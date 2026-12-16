@@ -53,11 +53,11 @@ export function buildCard(manifest: Manifest, synced: boolean) {
           markdown([
             '**安装提示**',
             test
-              ? 'macOS 测试版默认签名并通过 Apple 公证。手动安装时，将 OpenDesign TV（OpenTV.app）拖入「应用程序」后直接打开。\n' +
-                '仅当发布者确认该包未公证且首次打开被拦截时，请先核对 SHA256SUMS.txt，再执行 `xattr -dr com.apple.quarantine /Applications/OpenTV.app`。'
+              ? 'macOS 测试版默认签名并通过 Apple 公证。手动安装时，将 OpenDesign TV（OpenDesign TV.app）拖入「应用程序」后直接打开。\n' +
+                '仅当发布者确认该包未公证且首次打开被拦截时，请先核对 SHA256SUMS.txt，再执行 `xattr -dr com.apple.quarantine \'/Applications/OpenDesign TV.app\'`。'
               : 'macOS 已签名并公证，拖入「应用程序」后直接打开。',
             'Windows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。',
-            ...(files.some(f => f.platform === 'linux-x64') ? ['Linux 运行 `chmod +x OpenTV-*.AppImage` 后打开。'] : []),
+            ...(files.some(f => f.platform === 'linux-x64') ? ['Linux 运行 `chmod +x OpenDesign-TV-*.AppImage` 后打开。'] : []),
           ].join('\n')),
           markdown(`[GitHub 发布页](${releases}/tag/${tag})${test ? " · <font color='grey'>测试版不自动更新，请手动下载新版本。</font>" : ''}`),
         ],

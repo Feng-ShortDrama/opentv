@@ -14,7 +14,7 @@ npm --prefix desktop run pack:linux
 ```
 
 This produces `desktop/release/linux-unpacked/opentv` and
-`desktop/release/OpenTV-0.1.0-linux-x86_64.AppImage`. Use `pack:dir` to skip
+`desktop/release/OpenDesign-TV-0.1.0-linux-x86_64.AppImage`. Use `pack:dir` to skip
 the AppImage. The first build downloads Electron and builder tools.
 No signing or publishing is required.
 
@@ -295,7 +295,7 @@ removes it and checks that it is gone, even after a packaging failure.
 
 Microsoft SignTool verifies the installer and every installed EXE and DLL.
 Trusted third-party files retain their signatures and must match their
-pre-install SHA-256 hashes. OpenTV, its bundled tools and the NSIS installer
+pre-install SHA-256 hashes. OpenDesign TV, its bundled tools and the NSIS installer
 and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
 and a timestamp issued under `Certum Timestamping 2021 CA`.
 Also check the UAC publisher on a clean Windows 11 VM.

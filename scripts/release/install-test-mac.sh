@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# OpenTV macOS test-channel installer
+# OpenDesign TV macOS test-channel installer
 # Installs a Developer ID signed test build without Apple notarization quarantine prompts.
 
 DEFAULT_LATEST_URL="https://releases.open-design.ai/opentv/desktop/test/latest.json"
@@ -13,7 +13,7 @@ INSTALL_DIR="${OPENTV_INSTALL_DIR:-/Applications}"
 USE_MIRROR="${OPENTV_MIRROR:-0}"
 ARCH_OVERRIDE="${OPENTV_ARCH:-}"
 NO_LAUNCH="${OPENTV_NO_LAUNCH:-0}"
-APP_NAME="OpenTV.app"
+APP_NAME="OpenDesign TV.app"
 
 usage() {
   cat <<'EOF'
@@ -125,8 +125,8 @@ function run(argv) {
   const zipSuffix = '-mac-' + arch + '.zip';
   const dmgSuffix = '-mac-' + arch + '.dmg';
   const entry =
-    files.find(f => typeof f.name === 'string' && f.name.startsWith('OpenTV-') && f.name.endsWith(zipSuffix)) ||
-    files.find(f => f.platform === 'mac-' + arch || (typeof f.name === 'string' && f.name.startsWith('OpenTV-') && f.name.endsWith(dmgSuffix)));
+    files.find(f => typeof f.name === 'string' && f.name.startsWith('OpenDesign-TV-') && f.name.endsWith(zipSuffix)) ||
+    files.find(f => f.platform === 'mac-' + arch || (typeof f.name === 'string' && f.name.startsWith('OpenDesign-TV-') && f.name.endsWith(dmgSuffix)));
   if (!entry) {
     throw new Error('No macOS ' + arch + ' package found in latest.json (version ' + manifest.version + ')');
   }
@@ -209,7 +209,7 @@ fi
 
 TARGET_APP="$INSTALL_DIR/$APP_NAME"
 if [[ "$INSTALL_DIR" == "/Applications" ]]; then
-  osascript -e 'tell application "OpenTV" to quit' >/dev/null 2>&1 || true
+  osascript -e 'tell application id "io.opentv.desktop" to quit' >/dev/null 2>&1 || true
   sleep 1
 fi
 

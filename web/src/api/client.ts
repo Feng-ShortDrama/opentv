@@ -48,6 +48,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
+import type { UiPreferenceSource } from '@shared/ui-preferences';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -961,10 +962,17 @@ export const api = {
     return unwrap<UserSettingsConfig>(data, 'settings');
   },
 
-  async updateSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
+  async updateSettings(
+    patch: Partial<UserSettingsConfig>,
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+  ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+      ...(options?.keepalive ? { keepalive: true } : {}),
+      ...(options?.uiPreferenceSource
+        ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }
+        : {}),
     });
     return unwrap<UserSettingsConfig>(data, 'settings');
   },

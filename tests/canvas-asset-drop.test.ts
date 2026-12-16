@@ -116,15 +116,17 @@ describe('shared/asset-drop', () => {
   });
 
   it('partitions home import files for zip bundles, mixed assets, and unsupported files', () => {
+    assert.ok(HOME_IMPORT_ACCEPT.includes('.opendesign-tv.zip'));
     assert.ok(HOME_IMPORT_ACCEPT.includes('.opentv.zip'));
+    assert.equal(isZipArchiveFile('demo.opendesign-tv.zip'), true);
     assert.equal(isZipArchiveFile('demo.opentv.zip'), true);
     assert.equal(isZipArchiveFile('bundle.zip'), true);
     assert.equal(isZipArchiveFile('hero.png'), false);
 
     const zipOnly = partitionHomeImportFiles([
-      { name: 'story.opentv.zip', type: 'application/zip' },
+      { name: 'story.opendesign-tv.zip', type: 'application/zip' },
     ]);
-    assert.equal(zipOnly.zipFile?.name, 'story.opentv.zip');
+    assert.equal(zipOnly.zipFile?.name, 'story.opendesign-tv.zip');
     assert.equal(zipOnly.validEntries.length, 0);
     assert.equal(zipOnly.unsupportedNames.length, 0);
 

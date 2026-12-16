@@ -2773,6 +2773,7 @@ ${choiceHint}
         const nodeId = args.nodeId;
         const { node, canvas, job } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
           guarded: true, ...guard?.executionOptions(nodeId),
+          canAccessProject: id => id === projectId,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
           tracking: {
@@ -2802,6 +2803,7 @@ ${choiceHint}
         const { job, canvas } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
           ...parseWorkflowScope(args),
           guarded: true, ...guard?.executionOptions(),
+          canAccessProject: id => id === projectId,
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),

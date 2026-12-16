@@ -3429,14 +3429,6 @@ svg.otv-subtle {
   border-bottom: 0;
 }
 
-.otv-ledger-row--interactive {
-  cursor: pointer;
-}
-
-.otv-ledger-row--interactive:hover {
-  background: var(--otv-surface-2);
-}
-
 .otv-ledger-main {
   display: flex;
   flex-direction: column;
@@ -3500,17 +3492,6 @@ svg.otv-subtle {
   min-width: 68px;
   text-align: right;
   white-space: nowrap;
-}
-
-.otv-ledger-chevron {
-  color: var(--otv-text-3);
-  opacity: 0;
-  transition: opacity 120ms ease;
-  flex-shrink: 0;
-}
-
-.otv-ledger-row--interactive:hover .otv-ledger-chevron {
-  opacity: 1;
 }
 
 @media (max-width: 960px) {

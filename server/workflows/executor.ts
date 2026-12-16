@@ -65,7 +65,7 @@ import {
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
-import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import { CanvasRevisionConflictError, isCanonicalProjectId, type ProjectStore } from '../projects/store.ts';
 import {
   resolveTrackingBillingRoute,
   type TrackingCaller,
@@ -230,7 +230,10 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }>;
 }
 
+type ProjectAccess = (id: string) => boolean;
+
 export interface RunNodeOptions extends ExecutionOptions {
+  canAccessProject?: ProjectAccess;
   expectedVideoSpecs?: ExpectedVideoSpecs;
   workflowJobId?: string;
   videoRuns?: Map<string, { count: number; fingerprint: string; job: WorkflowJob }>;
@@ -260,6 +263,7 @@ export interface RunNodeOptions extends ExecutionOptions {
 }
 
 export interface RunWorkflowOptions extends ExecutionOptions {
+  canAccessProject?: ProjectAccess;
   expectedVideoSpecs?: ExpectedVideoSpecs;
   reviewedOverrides?: ReadonlyMap<string, RunChoice>;
   onWorkflowStarted?: (jobId: string) => void;
@@ -872,11 +876,19 @@ export class WorkflowExecutor {
       .filter((s): s is string => Boolean(s));
   }
 
+  private resolveInputAsset(owner: string, relativePath: string, canAccessProject?: ProjectAccess) {
+    if (!isCanonicalProjectId(owner) || (canAccessProject && !canAccessProject(owner))) {
+      throw new Error('Asset not found');
+    }
+    return this.store.resolveAssetAbsolutePath(owner, relativePath);
+  }
+
   private async resolveConsistencyContext(
     project: ProjectMetadata,
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
+    canAccessProject?: ProjectAccess,
   ): Promise<{
     promptSnippets: string[];
     refImagePaths: string[];
@@ -900,10 +912,7 @@ export class WorkflowExecutor {
       if (!relativePath) return;
       const displayLabel = label?.trim() || path.basename(relativePath);
       try {
-        const abs = await this.store.resolveAssetAbsolutePath(
-          owner,
-          relativePath,
-        );
+        const abs = await this.resolveInputAsset(owner, relativePath, canAccessProject);
         if (!existsSync(abs)) {
           missingRef = true;
           missingMediaItems.push({
@@ -987,6 +996,7 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
+    canAccessProject?: ProjectAccess,
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
@@ -1181,9 +1191,8 @@ export class WorkflowExecutor {
     for (const entry of imageEntries) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
-        const abs = await this.store.resolveAssetAbsolutePath(
-          entry.ref.sourceProjectId || projectId,
-          entry.ref.relativePath,
+        const abs = await this.resolveInputAsset(
+          entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
           missingDirectImages.push({
@@ -1236,9 +1245,8 @@ export class WorkflowExecutor {
     for (const entry of videoAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
-        const abs = await this.store.resolveAssetAbsolutePath(
-          entry.ref.sourceProjectId || projectId,
-          entry.ref.relativePath,
+        const abs = await this.resolveInputAsset(
+          entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
           missingVideos.push({
@@ -1338,9 +1346,8 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       if (omittedAudio.has(entry.node.id)) continue;
       try {
-        const abs = await this.store.resolveAssetAbsolutePath(
-          entry.ref.sourceProjectId || projectId,
-          entry.ref.relativePath,
+        const abs = await this.resolveInputAsset(
+          entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
           missingAudios.push({
@@ -1397,6 +1404,7 @@ export class WorkflowExecutor {
       canvas,
       node,
       plannedUpstreamNodeIds,
+      canAccessProject,
     );
     for (const [abs, meta] of consistency.pathMeta) {
       if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
@@ -1432,6 +1440,7 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     editorNodeId: string,
     signal?: AbortSignal,
+    canAccessProject?: ProjectAccess,
   ): Promise<{
     editorNode: CanvasNode;
     clips: Array<{ path: string; durationSec?: number }>;
@@ -1448,7 +1457,7 @@ export class WorkflowExecutor {
     if (!editorNode) {
       throw new NodeValidationError(`Node not found: ${editorNodeId}`);
     }
-    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode);
+    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject);
     if (upstream.unreadyUpstreamVideoNodes.length > 0) {
       const labels = upstream.unreadyUpstreamVideoNodes.map((u) => `「${u.label}」`).join('、');
       throw new NodeValidationError(
@@ -1612,6 +1621,7 @@ export class WorkflowExecutor {
     effectiveNode: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     signal?: AbortSignal,
+    canAccessProject?: ProjectAccess,
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
@@ -1620,6 +1630,7 @@ export class WorkflowExecutor {
       canvas,
       effectiveNode,
       plannedUpstreamNodeIds,
+      canAccessProject,
     );
     const combinedPrompt = await this.composePrompt(
       effectiveNode,
@@ -1850,6 +1861,7 @@ export class WorkflowExecutor {
       effectiveNode,
       undefined,
       options.signal,
+      options.canAccessProject,
     );
     const reader: TakeReviewer | undefined = !guarded && project.adaptationMeta && project.tags?.includes('adaptation') &&
       !options.overrides?.model && !options.overrides?.mode && this.providers.reviewVideo
@@ -3393,6 +3405,7 @@ export class WorkflowExecutor {
               node,
               planned,
               options.signal,
+              options.canAccessProject,
             );
             validatedNodes.push(node);
             const context = this.buildModelValidationContext(node, upstream, project, videoMode, firstFramePath, lastFramePath);
@@ -3573,6 +3586,7 @@ export class WorkflowExecutor {
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 guarded,
+                canAccessProject: options.canAccessProject,
                 expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,
                 onRejected: () => { rejected = true; },

@@ -251,16 +251,16 @@ test('buildAcpMcpServers reuses the current runtime instead of PATH node, resolv
   await writeFile(path.join(sourceRoot, 'mcp', 'index.ts'), '// source mcp\n', 'utf8');
   const fakeOldNode = await writeFakeOldNode(fakeNodeDir);
 
-  const fakeMainApp = path.join(dir, 'OpenTV.app', 'Contents', 'MacOS', 'OpenTV');
+  const fakeMainApp = path.join(dir, 'OpenDesign TV.app', 'Contents', 'MacOS', 'OpenDesign TV');
   const fakeMacHelper = path.join(
     dir,
-    'OpenTV.app',
+    'OpenDesign TV.app',
     'Contents',
     'Frameworks',
-    'OpenTV Helper.app',
+    'OpenDesign TV Helper.app',
     'Contents',
     'MacOS',
-    'OpenTV Helper',
+    'OpenDesign TV Helper',
   );
   await mkdir(path.dirname(fakeMainApp), { recursive: true });
   await writeFile(fakeMainApp, '', 'utf8');

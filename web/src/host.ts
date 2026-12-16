@@ -5,6 +5,7 @@ import type { ShellSdk } from '@opendesignai/shell-sdk';
 
 export type ClientPlatform = 'darwin' | 'win32' | 'linux';
 type Theme = 'dark' | 'light';
+type ThemeSource = Theme | 'system';
 type SelectFolder = () => Promise<string | null>;
 type OpenResult = { ok: boolean; error?: string };
 
@@ -20,7 +21,7 @@ interface Preload {
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
   windowClose?: () => Promise<void>;
-  setTheme?: (theme: Theme) => Promise<void>;
+  setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
 }
@@ -113,9 +114,16 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     providers.push({
       id: nativeTheme,
       methods: {
-        async setTheme({ theme }) {
+        async setTheme({ theme, source }) {
           if (theme !== 'dark' && theme !== 'light') return invalid;
-          await setTheme(theme);
+          if (source !== undefined && source !== 'dark' && source !== 'light' && source !== 'system') {
+            return invalid;
+          }
+          if (source !== undefined) {
+            await setTheme(theme, source);
+          } else {
+            await setTheme(theme);
+          }
           return hostOk(null);
         },
       },

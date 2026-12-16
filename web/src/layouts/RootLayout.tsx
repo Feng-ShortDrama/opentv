@@ -155,7 +155,7 @@ export function RootLayout() {
       !hosted && typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialTheme = initialParams?.get('theme');
     if (initialTheme === 'dark' || initialTheme === 'light') {
-      setTheme(initialTheme);
+      setTheme(initialTheme, { persist: false });
     }
 
     void bootstrap().then(async () => {
@@ -199,7 +199,7 @@ export function RootLayout() {
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
-        setTheme(data.theme);
+        setTheme(data.theme, { persist: false });
         return;
       }
       if (data.type === 'opentv:navigate') {
@@ -416,7 +416,7 @@ export function RootLayout() {
         <div className="otv-bundle-drop-overlay" aria-hidden="true">
           <div className="otv-bundle-drop-pill">
             <RiArchiveLine size={16} aria-hidden="true" />
-            <span>{locale === 'zh-CN' ? '松开以导入 .opentv.zip 项目包' : 'Drop .opentv.zip bundle to import'}</span>
+            <span>{locale === 'zh-CN' ? '松开以导入 .opendesign-tv.zip 项目包' : 'Drop .opendesign-tv.zip bundle to import'}</span>
           </div>
         </div>
       )}

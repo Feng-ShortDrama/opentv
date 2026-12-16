@@ -1,6 +1,6 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/exte
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
+import { readPersistedDesktopTheme, resolveDesktopStartupTheme } from './preferences.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,8 +24,23 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
 
-// Keep the 0.1.0 userData directory independent of the display name.
-app.setName('OpenTV');
+// Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
+const profile = path.join(app.getPath('appData'), 'OpenTV');
+const crashDumps = path.join(profile, 'Crashpad');
+const logs = platform === 'darwin'
+  ? path.join(app.getPath('home'), 'Library', 'Logs', 'OpenTV')
+  : path.join(profile, 'logs');
+// Recursive creation also prepares the profile on first launch.
+mkdirSync(crashDumps, { recursive: true });
+mkdirSync(logs, { recursive: true });
+app.setPath('userData', profile);
+app.setPath('sessionData', profile);
+app.setPath('crashDumps', crashDumps);
+app.setPath('logs', logs);
+
+// Electron 43 takes the macOS Keychain service and Linux password store name
+// from app.name during PostCreateMainMessageLoop, before ready.
+if (platform !== 'win32') app.setName('OpenTV');
 if (platform === 'win32' && app.isPackaged) app.setAppUserModelId('io.opentv.desktop');
 
 function resolveAppRoot(): string {
@@ -57,15 +73,20 @@ const sidecar = new DesktopSidecarManager({
 });
 
 let mainWindow: BrowserWindow | null = null;
-let currentTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 let drainingBundles = false;
 const pendingBundlePaths: string[] = [];
 
+function isBundleFilePath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith('.opendesign-tv.zip') || lower.endsWith('.opentv.zip');
+}
+
 function findBundleArg(argv: string[]): string | null {
   for (const arg of argv) {
     if (typeof arg !== 'string' || arg.startsWith('-')) continue;
-    if (arg.toLowerCase().endsWith('.opentv.zip') && existsSync(arg)) {
+    if (isBundleFilePath(arg) && existsSync(arg)) {
       return arg;
     }
   }
@@ -301,29 +322,38 @@ function registerIpc(): void {
     projectsDir,
   }));
 
-  ipcMain.handle('opentv:set-theme', (_event, theme: 'light' | 'dark') => {
-    currentTheme = theme === 'light' ? 'light' : 'dark';
-    nativeTheme.themeSource = currentTheme;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      const bg = currentTheme === 'light' ? '#f7f7f8' : '#080808';
-      try {
-        mainWindow.setBackgroundColor(bg);
-      } catch {
-        // Ignore on unsupported Electron platforms.
+  ipcMain.handle(
+    'opentv:set-theme',
+    (_event, theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => {
+      if (themeSource === 'system') {
+        // Restore OS theme tracking before reading shouldUseDarkColors so window chrome matches OS immediately.
+        nativeTheme.themeSource = 'system';
+        currentTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+      } else {
+        currentTheme = theme === 'light' ? 'light' : 'dark';
+        nativeTheme.themeSource = currentTheme;
       }
-      if (platform === 'win32') {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const bg = currentTheme === 'light' ? '#f7f7f8' : '#080808';
         try {
-          mainWindow.setTitleBarOverlay({
-            color: bg,
-            symbolColor: currentTheme === 'light' ? '#111111' : '#f5f5f5',
-            height: 40,
-          });
+          mainWindow.setBackgroundColor(bg);
         } catch {
           // Ignore on unsupported Electron platforms.
         }
+        if (platform === 'win32') {
+          try {
+            mainWindow.setTitleBarOverlay({
+              color: bg,
+              symbolColor: currentTheme === 'light' ? '#111111' : '#f5f5f5',
+              height: 40,
+            });
+          } catch {
+            // Ignore on unsupported Electron platforms.
+          }
+        }
       }
-    }
-  });
+    },
+  );
 
   ipcMain.handle('opentv:open-external', async (_event, url: string) => {
     if (!isAllowedExternalUrl(url)) {
@@ -442,6 +472,18 @@ async function openMainWindow(): Promise<void> {
   const started = await sidecar.start();
   sidecarAppUrl = started.appUrl;
 
+  const savedTheme = readPersistedDesktopTheme({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot });
+  if (savedTheme === 'system' || savedTheme === undefined) {
+    // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
+    nativeTheme.themeSource = 'system';
+  }
+  const startupTheme = resolveDesktopStartupTheme(
+    savedTheme,
+    Boolean(nativeTheme.shouldUseDarkColors),
+  );
+  currentTheme = startupTheme.resolved;
+  nativeTheme.themeSource = startupTheme.themeSource;
+
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   const uiOrigin = new URL(started.appUrl).origin;
   win.webContents.on('will-navigate', event => {
@@ -480,7 +522,7 @@ async function openMainWindow(): Promise<void> {
 }
 
 app.on('open-file', (event, filePath) => {
-  if (!filePath.toLowerCase().endsWith('.opentv.zip') || !existsSync(filePath)) return;
+  if (!isBundleFilePath(filePath) || !existsSync(filePath)) return;
   event.preventDefault();
   pendingBundlePaths.push(filePath);
   if (app.isReady()) {
@@ -667,6 +709,7 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
   installMenu();

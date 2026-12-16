@@ -1,6 +1,6 @@
 {
   "name": "@opentv/desktop",
-  "productName": "OpenTV",
+  "productName": "OpenDesign TV",
   "desktopName": "opentv.desktop",
   "private": true,
   "version": "0.1.1",

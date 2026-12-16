@@ -82,7 +82,7 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
     keywords: '打开 预览 浏览器 跳转 聚焦 画布 preview studio',
   },
   opentv_export_project: {
-    summary: '将项目画布、剧本与本地素材打包导出为便携式 .opentv.zip 归档。',
+    summary: '将项目画布、剧本与本地素材打包导出为便携式 .opendesign-tv.zip 归档。',
     keywords: '导出 打包 归档 zip 迁移 分享 项目',
   },
   opentv_list_canvases: {
@@ -630,8 +630,8 @@ export function McpView() {
         setSyncNotice({
           ok: false,
           message: isZh
-            ? '请先将 OpenDesign TV（OpenTV.app）移至「应用程序」并重新打开，再重试同步。'
-            : 'Move OpenDesign TV (OpenTV.app) to /Applications and relaunch before syncing.',
+            ? '请先将 OpenDesign TV.app移至「应用程序」并重新打开，再重试同步。'
+            : 'Move OpenDesign TV.app to /Applications and relaunch before syncing.',
         });
       } else if (s.synced) {
         setSyncNotice({
@@ -780,8 +780,8 @@ export function McpView() {
           }
           description={
             isZh
-              ? '请先将 OpenDesign TV（OpenTV.app）拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
-              : 'Move OpenDesign TV (OpenTV.app) to /Applications and relaunch before connecting local Agents.'
+              ? '请先将 OpenDesign TV.app拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
+              : 'Move OpenDesign TV.app to /Applications and relaunch before connecting local Agents.'
           }
         />
       )}
