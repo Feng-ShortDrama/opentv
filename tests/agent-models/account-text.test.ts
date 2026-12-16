@@ -724,7 +724,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   assert.equal(state.chats, 2);
 });
 
-async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) {
+async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean, media: string[] = []) {
   const executablePath = chromePath;
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store } = await fixture(t);
@@ -747,6 +747,9 @@ async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) 
     ...local, id: 'opendesign:one', displayName: 'Model One', isDefault: true,
     providerId: 'opendesign-account', providerKind: 'opendesign-account',
   };
+  const generationModels = media.map((modality, index) => ({
+    ...cloud, modality, id: 'opendesign:' + modality + index, displayName: modality + index, isDefault: false,
+  }));
   let signedIn = initiallySignedIn;
   await page.setRequestInterception(true);
   page.on('request', request => {
@@ -754,7 +757,9 @@ async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) 
     if (target.origin !== new URL(url).origin) return request.abort();
     const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
     if (target.pathname === apiUrl('/agents')) return reply({ agents: [] });
-    if (target.pathname === apiUrl('/models')) return reply({ models: signedIn ? [cloud, local] : [local] });
+    if (target.pathname === apiUrl('/models')) {
+      return reply({ models: signedIn ? [cloud, local, ...generationModels] : [local] });
+    }
     if (target.pathname === apiUrl('/providers')) {
       return reply({ providers: [{ id: 'studio', enabled: true, kind: 'openai-compatible', baseUrl: url }] });
     }
@@ -769,6 +774,38 @@ async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) 
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   return page;
 }
+
+test('generation model mentions on Home and canvas keep the agent text model unchanged', async t => {
+  if (!chromePath || !existsSync(chromePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const page = await accountPickerFixture(t, true, [...Array(25).fill('image'), 'video', 'audio']);
+  await page.setViewport({ width: 1440, height: 900 });
+  const agent = '.otv-picker-trigger[data-value="opendesign:one"]';
+  const types = '.otv-mention-types button';
+  const rows = '.otv-mention-models button';
+  await page.waitForSelector(agent);
+  await page.click('[data-testid="home-mention-btn"]');
+  await page.waitForSelector(rows);
+  assert.equal(await page.$$eval(rows, items => items.length), 25);
+  assert.equal(await page.$$eval(types, items => items.length), 3);
+  await page.click(types + ':nth-child(2)');
+  assert.deepEqual(await page.$$eval(rows, items => items.map(item => item.title)), ['video25']);
+  await page.click(rows);
+  assert.equal(await page.$eval('textarea[data-testid="home-composer-input"]', el => el.value.trim()), '@model:opendesign:video25');
+  assert.ok(await page.$(agent));
+
+  await page.click('[data-testid="nav-projects"]');
+  await page.locator('[data-testid="projects-new-btn"]:enabled').click();
+  await page.waitForSelector(agent);
+  await page.click('[data-testid="agent-context-btn"]');
+  await page.click('.otv-mention-tab:nth-child(3)');
+  await page.click(types + ':last-child');
+  assert.deepEqual(await page.$$eval(rows, items => items.map(item => item.title)), ['audio26']);
+  await page.click(rows);
+  assert.equal(await page.$eval('.otv-agent-composer textarea', el => el.value.trim()), '@model:opendesign:audio26');
+  assert.ok(await page.$(agent));
+});
 
 test('a live BYOK choice stays selected when login adds an account default', async t => {
   if (!chromePath || !existsSync(chromePath) || !existsSync('web/dist/index.html')) {

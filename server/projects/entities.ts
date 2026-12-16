@@ -6,6 +6,7 @@ import type {
   ProjectMetadata,
   StoryEntity,
 } from '../../shared/types.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { emitEvent } from '../events.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
@@ -217,7 +218,7 @@ ${sourceText}
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
   } catch (error) {
     opts.signal?.throwIfAborted();
-    if (error instanceof LinkError || error instanceof CanvasRevisionConflictError) throw error;
+    if (error instanceof LinkError || error instanceof MissingProviderCredentialsError || error instanceof CanvasRevisionConflictError) throw error;
     extracted = deterministicFallbackEntities(sourceText);
   }
 
