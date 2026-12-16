@@ -656,20 +656,20 @@ releaseDate: '2026-12-16T09:15:10.697Z'
   return { root, prefix, objects, events, manifest, store };
 }
 
-test('feeds_only stages and clears the current version without reading or uploading installers', async t => {
+test('feeds_only stages and refreshes all aliases on full promotion without downloading installers', async t => {
   const { root, prefix, objects, events, store } = existingChannel();
   for (const key of stableDownloads) objects.set(root + key, 'unchanged ' + key);
   const options = { tag: 'v0.1.0', channel: 'stable', feedsOnly: true };
   for (const percentage of [5, 100, undefined]) {
     events.length = 0;
     await updatePointers(temp(t), { ...options, percentage }, store);
-    for (const key of stableDownloads) assert.equal(objects.get(root + key), 'unchanged ' + key);
-    assert.deepEqual(events, [
-      'get ' + root + 'latest.json', 'get ' + prefix + sums,
-      'get ' + prefix + 'latest-mac.yml', 'get ' + prefix + 'latest.yml',
-      'get ' + root + 'latest-mac.yml', 'put ' + root + 'latest-mac.yml',
-      'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
-    ]);
+    if (percentage === 5) {
+      for (const key of stableDownloads) assert.equal(objects.get(root + key), 'unchanged ' + key);
+      assert.ok(!events.some(e => e.startsWith('copy ')));
+    } else {
+      assert.ok(stableDownloads.every(key => events.includes('copy ' + root + key)));
+    }
+    assert.ok(!events.some(e => e.startsWith('get ' + prefix) && /\.(dmg|zip|exe)$/.test(e)));
     for (const name of ['latest-mac.yml', 'latest.yml']) {
       const feed = parse(objects.get(root + name)!);
       assert.equal(feed.stagingPercentage, percentage);
@@ -681,7 +681,7 @@ test('feeds_only stages and clears the current version without reading or upload
   await assert.rejects(updatePointers(temp(t), { ...options, tag: 'v0.0.9' }, store), /current R2 version/);
   objects.set(prefix + 'latest.yml', 'changed');
   await assert.rejects(updatePointers(temp(t), options, store), /does not match/);
-  assert.ok(events.every(event => event.startsWith('get ')));
+  assert.ok(!events.some(event => /^(put|copy) /.test(event)));
 });
 
 test('rollback verifies the entire R2 directory before restoring manifest, copies, then unstaged feeds', async t => {
@@ -874,7 +874,10 @@ test('independent OS staging preserves both public download pointers until full 
   await assert.rejects(updatePointers(dir, { ...options, percentage: 50, minVersion: '0.1.0' }, store), /full rollout/);
   await assert.rejects(updatePointers(dir, { ...options, preflight() { throw new Error('draft'); } }, store), /draft/);
   assert.ok(!events.some(e => /^(put|copy) /.test(e)));
-  await updatePointers(dir, { ...options, percentage: 100, minVersion: '0.1.0' }, store);
+  const full = { ...options, percentage: 100, minVersion: '0.1.0' };
+  await assert.rejects(updatePointers(dir, full, { ...store, copy() { throw new Error('copy interrupted'); } }), /copy interrupted/);
+  assert.equal(JSON.parse(objects.get(root + 'latest.json')!).version, '0.1.0');
+  await updatePointers(dir, { ...options, percentage: 100 }, store);
   for (const key of ['latest-mac.yml', 'latest.yml', 'latest.json']) {
     const data = parse(objects.get(root + key)!);
     assert.equal(data.minVersion, '0.1.0');

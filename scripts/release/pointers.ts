@@ -50,6 +50,7 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
   if (current.revokedVersions?.includes(version)) throw new Error('Cannot promote a revoked version');
   if (!feedsOnly && options.fromVersion !== current.version) throw new Error('from_version must match latest.json');
   if (options.minVersion && (!feedsOnly || partial(percentage))) throw new Error('Set min_version only at full rollout');
+  let previous = current.version;
   let manifest: Manifest;
   if (feedsOnly) {
     manifest = current;
@@ -70,15 +71,15 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
       throw new Error('Current manifest does not match SHA256SUMS.txt');
     }
     const digests = readChecksums(files);
-    if (promoting && store && !partial(percentage)) {
-      for (const file of manifest.files) await store.check(file.url, file.size);
-    }
     for (const name of feedNames) {
       const path = join(files, name);
       await download(prefix + name, path);
       if (await sha256(path) !== digests.get(name) || digests.get(name) !== manifest.files.find(file => file.name === name)?.sha256) {
         throw new Error(`Current manifest does not match ${name}`);
       }
+    }
+    if (store && !partial(percentage)) {
+      for (const file of manifest.files) await store.check(file.url, file.size);
     }
   } else {
     if (compareVersions(version, current.version) > 0) throw new Error('Rollback cannot promote a newer version');
@@ -106,7 +107,10 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
     if (current.version !== version) revoked.add(current.version);
     if (store && store.get(root + '/rollout.json', join(dir, 'rollout.json'))) {
       const staged = JSON.parse(readFileSync(join(dir, 'rollout.json'), 'utf8'));
-      if (compareVersions(staged.version, current.version) > 0) revoked.add(staged.version);
+      if (compareVersions(staged.version, current.version) > 0 && !revoked.has(staged.version)) {
+        revoked.add(staged.version);
+        previous = staged.version;
+      }
     }
     manifest.revokedVersions = [...revoked];
     for (const file of manifest.files) {
@@ -139,9 +143,11 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
       throw new Error(`Invalid primary payload in ${feed.name}`);
     }
   }
-  const promote = !partial(percentage) && (promoting || Boolean(options.minVersion));
+  // A prior attempt may have committed latest.json and then failed mid-copy.
+  // Replaying a full promotion must repair every alias before moving GitHub.
+  const promote = !partial(percentage);
   options.preflight?.(manifest);
   writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
   if (store) writePointers(manifest, objects, dir, store, etag, !feedsOnly ? 'rollback' : promote ? 'publish' : 'feeds');
-  return { manifest, objects, previous: current.version };
+  return { manifest, objects, previous };
 }

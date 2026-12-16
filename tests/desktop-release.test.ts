@@ -258,7 +258,8 @@ test('workflow only creates new tags and waits for full promotion to set Latest'
   assert.equal(sync.if, 'inputs.publish_and_sync && !inputs.dry_run');
   assert.equal(sync.uses, './.github/workflows/release-sync.yml');
   assert.deepEqual(sync.with, { tag: '${{ inputs.tag }}', dry_run: false, notify: true,
-    staging_percentage: '${{ inputs.staging_percentage }}', require_sync: true });
+    staging_percentage: '${{ inputs.staging_percentage }}', mac_percentage: '${{ inputs.mac_percentage }}',
+    windows_percentage: '${{ inputs.windows_percentage }}', require_sync: true });
   const target = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   assert.equal(target.on.workflow_call.inputs.dry_run.default, true);
   assert.deepEqual(Object.keys(sync.secrets).sort(), Object.keys(target.on.workflow_call.secrets).sort());

@@ -175,7 +175,7 @@ done
 
 ## 8. 分批推送、最低版本与回滚
 
-1. 灰度首发用第 3 节的自动发布流程，设置 `publish_and_sync=true` 和 `staging_percentage=10`。手动发布草稿会触发全量同步。灰度期间只更新两个根清单和 `rollout.json`。GitHub Latest、`latest.json` 和固定下载地址保留上一正式版。
+1. 灰度首发用第 3 节的自动发布流程，设置 `publish_and_sync=true` 和 `staging_percentage=10`。也可以从首发就指定 `mac_percentage=10`、`windows_percentage=0`。手动发布草稿会触发全量同步。灰度期间只更新两个根清单和 `rollout.json`。GitHub Latest、`latest.json` 和固定下载地址保留上一正式版。
 2. 在 `release-sync.yml` 使用 `feeds_only=true`、`tag=v0.1.3`。先按默认 `dry_run=true` 预览，再经批准执行。可以分别传 `mac_percentage=50`、`windows_percentage=0`，或用统一的 `staging_percentage=50`。观察下载失败、安装确认和崩溃情况，再将两个平台都调到 100 并传 `notify=true`。全量才切换下载入口，正式渠道会移动并回读 GitHub Latest。重复第 5 节公网核验。
 3. 仅全量时可以传 `min_version=0.1.3`，不得高于目标版本。以当前全量 tag 再跑一次即可单独调整，留空继承，`clear` 清除。低于门槛且支持此策略的客户端提供手动下载和重试。安排长时间生成任务并编辑画布，确认任务完成前不能重启，保存后才安装。断网时不得安装已下载的包。早期客户端无法追溯支持新策略。
 4. 回滚时不传 tag 或百分比。传 `from_version=0.1.3`（必须精确匹配当前 latest.json）和 `rollback_to=0.1.2`。撤回尚未全量的灰度时两者都填当前全量版本。回滚会验证历史文件、撤销问题版本、恢复根清单和下载入口，并在已配置通知时发送红色卡片。测试渠道加 `pointer_channel=test`，不会移动 GitHub Latest。已升级用户需要更高版本的修复包。

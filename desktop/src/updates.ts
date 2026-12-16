@@ -211,6 +211,8 @@ export function createDesktopUpdates({
   let pending: Promise<void> | undefined;
   let manual = false;
   let downloaded: string | undefined;
+  let payloads: string | undefined;
+
   let differential = false;
   let transferred: number | undefined;
   let total: number | undefined;
@@ -220,9 +222,14 @@ export function createDesktopUpdates({
   const enabled = packaged && channel !== 'none';
   const releases = feedUrl(channel);
 
+  function payloadIdentity(info: { files?: { url: string; sha512: string }[] }) {
+    return JSON.stringify(info.files?.map(file => [file.url, file.sha512]));
+  }
+
   function invalidate() {
     if (updater) updater.autoInstallOnAppQuit = false;
     downloaded = undefined;
+    payloads = undefined;
     invalidated?.();
   }
 
@@ -242,14 +249,13 @@ export function createDesktopUpdates({
         ready.checkForUpdates(),
         new Promise<null>(resolve => { setTimeout(() => resolve(null), 8000).unref(); }),
       ]);
-      if (!fresh?.isUpdateAvailable || fresh.updateInfo.version !== downloaded) {
+      if (!fresh?.isUpdateAvailable || fresh.updateInfo.version !== downloaded || payloadIdentity(fresh.updateInfo) !== payloads) {
         invalidate();
         return false;
       }
       if (platform === 'darwin') {
         const verified = once(nativeMacUpdater, 'update-downloaded', { signal: AbortSignal.timeout(120_000) });
-        nativeMacUpdater.checkForUpdates!();
-        await verified;
+        await Promise.all([verified, Promise.resolve().then(() => nativeMacUpdater.checkForUpdates!())]);
       }
       ready.autoInstallOnAppQuit = true;
       return true;
@@ -347,7 +353,7 @@ export function createDesktopUpdates({
       report?.({ ...checked, outcome: result.isUpdateAvailable ? 'available' : 'current' });
     }
     if (closing) return;
-    if (downloaded && result && (!result.isUpdateAvailable || downloaded !== version)) {
+    if (downloaded && result && (!result.isUpdateAvailable || downloaded !== version || payloadIdentity(result.updateInfo) !== payloads)) {
       invalidate();
       if (result.isUpdateAvailable && version) return run(trigger);
     }
@@ -371,6 +377,7 @@ export function createDesktopUpdates({
         await result.downloadPromise;
         if (closing) return;
         downloaded = version;
+        payloads = payloadIdentity(result.updateInfo);
         report?.({ ...metrics(), outcome: 'success' });
       } catch (error) {
         report?.({ ...metrics(), ...failure(error) });

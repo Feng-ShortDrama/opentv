@@ -13,7 +13,7 @@ export function trustedUpdateUrl(value: string, channel: UpdateChannel) {
   try {
     const url = new URL(value);
     const parts = url.pathname.split('/');
-    return channel !== 'none' && origins.has(url.origin) && !url.username && !url.password &&
+    return channel !== 'none' && url.protocol === 'https:' && origins.has(url.origin) && !url.username && !url.password &&
       !url.hash && !/%|\\/.test(url.pathname) && parts.includes(channel) &&
       !parts.includes(channel === 'stable' ? 'test' : 'stable');
   } catch {

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { partial, rollout } from './channel.ts';
 import { assemble } from './assemble.ts';
 import { sums, versionOf } from './manifest.ts';
 
@@ -35,6 +36,8 @@ export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dry
 
 if (import.meta.main) {
   const env = process.env;
+  const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
+  if (partial(percentage) && env.PUBLISH_AND_SYNC !== 'true') throw new Error('Staging requires publish_and_sync');
   const repo = env.GITHUB_REPOSITORY!;
   const id = env.CANDIDATE_RUN_ID!;
   const tag = env.RELEASE_TAG!;

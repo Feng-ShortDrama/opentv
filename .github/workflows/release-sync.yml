@@ -10,6 +10,10 @@ on:
         required: true
       staging_percentage:
         type: string
+      mac_percentage:
+        type: string
+      windows_percentage:
+        type: string
       require_sync:
         type: boolean
         default: true

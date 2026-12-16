@@ -21,6 +21,12 @@ on:
       staging_percentage:
         description: Initial rollout percentage (1-100, blank for full)
         type: string
+      mac_percentage:
+        description: Initial macOS percentage (0-100, supply both OS fields instead of common percentage)
+        type: string
+      windows_percentage:
+        description: Initial Windows percentage (0-100)
+        type: string
       publish_and_sync:
         description: Publish the new draft, then run R2 and Feishu delivery (main only)
         type: boolean
@@ -44,7 +50,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      STAGE: ${{ inputs.staging_percentage }}
+      STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+      MAC_PERCENTAGE: ${{ inputs.mac_percentage }}
+      WINDOWS_PERCENTAGE: ${{ inputs.windows_percentage }}
       RELEASE_TAG: ${{ inputs.tag }}
       NOTES_PATH: ${{ inputs.notes_path }}
       PRERELEASE: ${{ inputs.prerelease }}
@@ -74,7 +82,6 @@ jobs:
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
         run: |
           # GitHub ignores --target for existing tags. Drafts may not have a tag ref yet.
-          if [[ -n "$STAGE" && ! "$STAGE" =~ ^([1-9][0-9]?|100)$ ]]; then exit 1; fi
           version=${RELEASE_TAG#v}
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           for tag in "$version" "v$version"; do
@@ -104,6 +111,8 @@ jobs:
       dry_run: false
       notify: true
       staging_percentage: ${{ inputs.staging_percentage }}
+      mac_percentage: ${{ inputs.mac_percentage }}
+      windows_percentage: ${{ inputs.windows_percentage }}
       require_sync: true
     secrets:
       CLOUDFLARE_R2_RELEASES_AK: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}

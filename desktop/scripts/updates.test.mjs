@@ -550,7 +550,7 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system') {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', readiness = []) {
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
@@ -627,7 +627,10 @@ describe('desktop update entry points', () => {
       nativeTheme: {}, powerMonitor: new EventEmitter(),
       Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
       dialog: {
-        async showMessageBox(_win, options) { dialogs.push(options); return { response: 1 }; },
+        async showMessageBox(_win, options) {
+          dialogs.push(options);
+          return { response: options.type === 'warning' && options.message.startsWith('Update to ') ? 0 : 1 };
+        },
         async showOpenDialog(_win, options) { dialogs.push(options); return { canceled: true }; },
       },
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
@@ -642,7 +645,7 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       electron,
-      './updatePolicy.ts': { idleForUpdate: async () => true },
+      './updatePolicy.ts': { idleForUpdate: async () => readiness.shift() ?? true },
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
         constructor(options) { sidecarDir = options.projectsDir; }
@@ -679,6 +682,19 @@ describe('desktop update entry points', () => {
       native: electron.autoUpdater, get checks() { return checks; },
     };
   }
+
+  test('a required update waits for active jobs, then saves the canvas before restarting', async t => {
+    const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', [false, true, true]);
+    fixture.result.resolve({
+      isUpdateAvailable: true, updateInfo: { version: '0.1.1', minVersion: '0.1.1' }, downloadPromise: Promise.resolve(),
+    });
+    await fixture.updates.check('startup');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(fixture.dialogs.map(d => [...d.buttons]), [
+      ['Check again', 'Download manually'], ['Save and restart', 'Download manually', 'Quit'],
+    ]);
+    assert.deepEqual(fixture.actions, ['save', 'stop', 'restart']);
+  });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
     for (const platform of ['darwin', 'win32', 'linux']) {
@@ -1027,7 +1043,7 @@ test('redirects stay on the selected HTTPS channel, with flexible product names 
   assert.equal(feedUrl('test'), stable.replace('stable/', 'test/'));
   assert.equal(trustedUpdateUrl(stable + 'latest.yml', 'test'), false);
   assert.equal(trustedUpdateUrl('https://releases-cn.open-design.ai/new/test/latest.yml', 'test'), true);
-  for (const url of ['http://releases.open-design.ai/test/', 'https://releases.open-design.ai.invalid/test/',
+  for (const url of ['blob:https://releases.open-design.ai/test/', 'http://releases.open-design.ai/test/', 'https://releases.open-design.ai.invalid/test/',
     'https://evil@releases.open-design.ai/test/', 'https://releases.open-design.ai/test/../stable/',
     'https://releases.open-design.ai/test/%2fstable', 'https://releases.open-design.ai:8080/test/']) {
     assert.equal(trustedUpdateUrl(url, 'test'), false);
@@ -1066,13 +1082,15 @@ test('test prereleases enforce a reachable floor, with manual fallback when down
 });
 
 test('Mac never hands a ZIP to Squirrel before the final online check and waits for verification', async () => {
-  for (const mode of ['same', 'withdrawn', 'offline', 'signature']) {
+  for (const mode of ['same', 'withdrawn', 'offline', 'signature', 'changed-digest']) {
     let checks = 0;
     const updater = Object.assign(new EventEmitter(), {
       async checkForUpdates() {
         assert.equal(this.autoInstallOnAppQuit, false);
         if (++checks === 2 && mode === 'offline') throw new Error('offline');
-        return { isUpdateAvailable: checks === 1 || mode !== 'withdrawn', updateInfo: { version: '1.0.1' },
+        return { isUpdateAvailable: checks === 1 || mode !== 'withdrawn', updateInfo: {
+          version: '1.0.1', files: [{ url: 'test.zip', sha512: mode === 'changed-digest' && checks === 2 ? 'changed' : 'original' }],
+        },
           downloadPromise: this.autoDownload ? Promise.resolve() : null };
       },
     });
