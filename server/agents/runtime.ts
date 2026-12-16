@@ -4361,7 +4361,7 @@ ${choiceHint}
         session.errorCode = 'QUEUE_BLOCKED';
         session.error = error instanceof CanvasRevisionConflictError || error instanceof StaleAgentSelectionError
           ? '画布或选中节点已变更，排队消息已保留。请检查画布后重新选择目标并发送。'
-          : error instanceof AgentSettingsConflict
+          : error instanceof AgentSettingsConflict || error instanceof AgentImportError
             ? '排队消息已保留。' + error.message
             : '无法发送排队消息。消息已保留，请检查目标画布后重试。';
         session.updatedAt = new Date().toISOString();
@@ -4369,7 +4369,7 @@ ${choiceHint}
         this.emitSessionSnapshot(session, true);
       }
       if (manual) {
-        if (error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
+        if (error instanceof AgentImportError || error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
           || error instanceof SessionCanvasMismatchError
           || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError) throw error;
         throw new AgentTurnNotSavedError('Could not send the queued message.', { cause: error });

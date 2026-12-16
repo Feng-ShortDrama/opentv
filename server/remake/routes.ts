@@ -337,10 +337,10 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
   api.get('/sessions', async c => c.json({ sessions: await service.listSessions() }));
   api.post('/sessions', async c => {
     const { fields, videoFile, actorPhotoFile } = await input(c, true);
-    const result = await service.createSession(
+    const result = await opts.store.withProjectCreation(() => service.createSession(
       { ...createSchema.parse(fields), videoFile, actorPhotoFile },
       extractRequestTrackingContext(c.req.raw),
-    );
+    ));
     await Promise.resolve(opts.onProjectCreated?.(result.session.projectId)).catch(() => {});
     return c.json(result, 201);
   });

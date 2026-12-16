@@ -416,6 +416,11 @@ export function clientProject(project: ProjectMetadata) {
   };
 }
 
+export interface UserDataScope {
+  accountId: string;
+  workspaceId: string;
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -430,7 +435,45 @@ export class ProjectStore {
     return this.readAccess.run(parent ? id => parent(id) && allowed(id) : allowed, run);
   }
 
-  constructor(projectsRoot?: string) {
+  readonly hosted: boolean;
+  private readonly userData = new AsyncLocalStorage<string | null>();
+
+  // Only the host may supply this identity. A project permission alone cannot
+  // establish ownership of personal drafts, portraits or material presets.
+  withUserDataScope<T>(scope: UserDataScope | undefined, run: () => T): T {
+    const key = scope?.accountId?.trim() && scope.workspaceId?.trim()
+      ? createHash('sha256').update(JSON.stringify([scope.accountId, scope.workspaceId])).digest('hex')
+      : null;
+    return this.userData.run(key ? path.join(this.projectsRoot, '.users', key) : null, run);
+  }
+
+  get userDataRoot(): string | undefined {
+    const root = this.userData.getStore();
+    if (root === undefined && !this.hosted) return this.projectsRoot;
+    return root ?? undefined;
+  }
+
+  // Hosts register new projects after success. Allow only directories we
+  // exclusively reserved in this initializer, and revoke even in detached work.
+  private readonly creating = new AsyncLocalStorage<Map<string, string>>();
+
+  async withProjectCreation<T>(initialize: () => Promise<T>): Promise<T> {
+    const allowed = this.readAccess.getStore();
+    if (!allowed || this.creating.getStore()) return initialize();
+    const roots = new Map<string, string>();
+    try {
+      return await this.creating.run(roots, () =>
+        this.readAccess.run(id => roots.has(id) || allowed(id), initialize));
+    } catch (error) {
+      for (const rootDir of roots.values()) await rm(rootDir, { recursive: true, force: true });
+      throw error;
+    } finally {
+      roots.clear();
+    }
+  }
+
+  constructor(projectsRoot?: string, options: { hosted?: boolean } = {}) {
+    this.hosted = options.hosted ?? false;
     this.projectsRoot = path.resolve(
       projectsRoot ??
         process.env.OPENTV_PROJECTS_DIR ??
@@ -498,8 +541,9 @@ export class ProjectStore {
     return path.join(this.projectsRoot, '.linked-projects.json');
   }
 
-  private get userMaterialsPath(): string {
-    return path.join(this.projectsRoot, '.user-materials.json');
+  private get userMaterialsPath() {
+    const root = this.userDataRoot;
+    return root && path.join(root, '.user-materials.json');
   }
 
   async ensureRoot(): Promise<void> {
@@ -543,19 +587,21 @@ export class ProjectStore {
     await this.ensureRoot();
     // A disconnected external folder still owns its registered ID.
     const linkedIds = new Set((await this.readLinkedRecords()).map(record => record.id));
-    let id = archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
+    const roots = this.creating.getStore();
+    let id = !roots && archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
     for (;;) {
       if (id && !linkedIds.has(id)) {
         const rootDir = path.join(this.projectsRoot, id);
         try {
           // Claim the directory exclusively, including for concurrent imports of the same ZIP.
           await mkdir(rootDir);
+          roots?.set(id, rootDir);
           return { id, rootDir };
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         }
       }
-      id = `proj-${randomUUID().slice(0, 8)}`;
+      id = `proj-${roots ? randomUUID() : randomUUID().slice(0, 8)}`;
     }
   }
 
@@ -637,9 +683,10 @@ export class ProjectStore {
     input: CreateProjectInput,
   ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
     await this.ensureRoot();
-    const id = input.id ? sanitizeId(input.id) : `proj-${randomUUID().slice(0, 8)}`;
-    const rootDir = path.join(this.projectsRoot, id);
-    if (existsSync(path.join(rootDir, 'project.json'))) {
+    const reserved = this.creating.getStore() ? await this.reserveImportRoot('') : undefined;
+    const id = reserved?.id ?? (input.id ? sanitizeId(input.id) : `proj-${randomUUID().slice(0, 8)}`);
+    const rootDir = reserved?.rootDir ?? path.join(this.projectsRoot, id);
+    if (!reserved && existsSync(path.join(rootDir, 'project.json'))) {
       throw new Error(`Project already exists: ${id}`);
     }
 
@@ -2029,7 +2076,7 @@ export class ProjectStore {
 
   async listMaterials(category?: MaterialCategory): Promise<MaterialPreset[]> {
     let userPresets: MaterialPreset[] = [];
-    if (existsSync(this.userMaterialsPath)) {
+    if (this.userMaterialsPath && existsSync(this.userMaterialsPath)) {
       try {
         const parsed = await readJsonFile<MaterialPreset[]>(this.userMaterialsPath);
         if (Array.isArray(parsed)) userPresets = parsed;
@@ -2044,7 +2091,7 @@ export class ProjectStore {
   async createUserMaterial(
     input: Omit<MaterialPreset, 'id' | 'source'>,
   ): Promise<MaterialPreset> {
-    await this.ensureRoot();
+    if (!this.userMaterialsPath) throw new Error('Material library not found');
     let existing: MaterialPreset[] = [];
     if (existsSync(this.userMaterialsPath)) {
       try {
@@ -2063,7 +2110,7 @@ export class ProjectStore {
   }
 
   async deleteUserMaterial(id: string): Promise<void> {
-    if (!existsSync(this.userMaterialsPath)) return;
+    if (!this.userMaterialsPath || !existsSync(this.userMaterialsPath)) return;
     const existing = await readJsonFile<MaterialPreset[]>(this.userMaterialsPath);
     await writeJsonAtomic(
       this.userMaterialsPath,

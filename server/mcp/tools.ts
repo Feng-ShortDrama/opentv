@@ -195,9 +195,19 @@ function hasProjectRestrictions(deps: McpDeps) {
 }
 
 function withProjectAccess<T>(deps: McpDeps, run: () => T): T {
-  return hasProjectRestrictions(deps)
-    ? deps.projectStore.withProjectAccess(projectAccess(deps), run)
-    : run();
+  if (!hasProjectRestrictions(deps)) return run();
+  const scoped = () => deps.projectStore.withProjectAccess(projectAccess(deps), run);
+  // Direct MCP integrations may only supply project permissions. Never fall
+  // back to the standalone library if there is no enclosing host identity.
+  if (deps.canAccessProject && deps.projectStore.userDataRoot === deps.projectStore.projectsRoot) {
+    return deps.projectStore.withUserDataScope(undefined, scoped);
+  }
+  return scoped();
+}
+
+function createMcpProject<T>(deps: McpDeps, initialize: () => Promise<T>) {
+  if (deps.projectScope || deps.turn) throw new Error('Cannot create a project in project-scoped mode.');
+  return deps.projectStore.withProjectCreation(initialize);
 }
 
 export function createDefaultMcpDeps(options: {
@@ -1159,13 +1169,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             kind: args.kind,
             aspectRatio: args.aspectRatio,
           })
-        : await deps.projectStore.createProject({
+        : await createMcpProject(deps, () => deps.projectStore.createProject({
             name: String(args.name),
             description: args.description,
             kind: args.kind,
             aspectRatio: args.aspectRatio,
             tags: args.tags,
-          });
+          }));
       rememberCurrent(deps, result.project.id, result.canvas.id);
       emitEvent({
         type: 'project:updated',
@@ -2981,11 +2991,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         });
         return res;
       }
-      const res = await tplStore.instantiateProject(
+      const res = await createMcpProject(deps, () => tplStore.instantiateProject(
         deps.projectStore,
         templateId,
         { name: args.name, providers: deps.providers },
-      );
+      ));
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
         type: 'project:updated',
