@@ -410,12 +410,13 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
     await page.click('[data-testid="enter-created-canvas"]');
     await page.waitForSelector('[data-testid="preview-task"]');
     assert.equal(await draft(), '');
-    assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
     await page.click('.otv-composer-settings-btn');
+    await page.waitForSelector('[data-testid="agent-canvas-scope"]');
+    assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
     page.once('dialog', prompt => void prompt.dismiss());
     await page.click('button[data-composer-mode="auto"]');
-    await page.click('.otv-composer-settings-btn');
     assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
+    await page.click('.otv-composer-settings-btn');
     await page.click('[data-testid="preview-task"]');
     assert.equal(await draft(), '');
     assert.equal(await page.$eval('.otv-agent-task-preview', item => item.textContent), '调整镜头');

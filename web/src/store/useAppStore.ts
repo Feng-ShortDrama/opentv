@@ -38,7 +38,9 @@ import {
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canNodesConnect,
   canvasPortMode,
+  defaultTargetHandleForChannel,
   getNodeInputPorts,
   getNodeOutputPorts,
   reconcileEdgesForNodeMode,
@@ -2164,14 +2166,22 @@ function createAppStore(
   },
 
   importProjectZip: async (file) => {
-    const { project, missingAssets } = await api.importProjectZip(file);
+    const { project, blockedNodes, missingAssets } = await api.importProjectZip(file);
     await get().refreshProjects();
     const opened = await get().openProject(project.id, missingAssets?.[0]?.canvasId);
+    const isZh = get().locale === 'zh-CN';
     if (opened.ok) {
       if (missingAssets?.length) {
         set({ modal: { kind: 'missing-assets', items: missingAssets } });
+      } else if (blockedNodes && blockedNodes.length > 0) {
+        get().pushToast(
+          isZh
+            ? `项目包已导入，其中 ${blockedNodes.length} 个节点需先登录或切换可用模型后运行`
+            : `Project imported. ${blockedNodes.length} node(s) need sign-in or an available model before running.`,
+          'warning',
+        );
       } else {
-        get().pushToast(get().locale === 'zh-CN' ? '项目包导入成功' : 'Project imported', 'success');
+        get().pushToast(isZh ? '项目包导入成功' : 'Project imported', 'success');
       }
     }
     return project;
@@ -3049,6 +3059,23 @@ function createAppStore(
       return;
     }
 
+    const normalizedSourceHandle =
+      sourceHandle && sourceHandle.trim() && sourceHandle.trim() !== 'out'
+        ? sourceHandle.trim()
+        : undefined;
+    const normalizedTargetHandle =
+      targetHandle && targetHandle.trim() && targetHandle.trim() !== 'in'
+        ? targetHandle.trim()
+        : undefined;
+
+    if (!normalizedTargetHandle && !canNodesConnect(srcNode.type, tgtNode.type)) {
+      get().pushToast(
+        isZh ? '暂不支持将此类节点直接相连' : 'These nodes cannot be connected directly',
+        'warning',
+      );
+      return;
+    }
+
     let nodesWorking = current.nodes;
     let edgesWorking = current.edges;
     let nodesById = new Map(nodesWorking.map((n) => [n.id, n]));
@@ -3056,13 +3083,12 @@ function createAppStore(
       edgesWorking,
       srcNode,
       tgtNode,
-      sourceHandle,
-      targetHandle,
+      normalizedSourceHandle,
+      normalizedTargetHandle,
       nodesById,
     );
 
-    let switchedModeMessage: string | null = null;
-    if (plan.status === 'invalid' && tgtNode.type === 'video' && !targetHandle?.trim()) {
+    if (plan.status === 'invalid' && tgtNode.type === 'video' && !normalizedTargetHandle) {
       const srcChannel = getNodeOutputPorts(srcNode.type)[0]?.channel;
       const hasFrameEdges = edgesWorking.some((e) => {
         if (e.target !== tgtNode!.id) return false;
@@ -3081,6 +3107,8 @@ function createAppStore(
             ? 'lipsync'
             : null;
       if (autoMode) {
+        const targetId = tgtNode.id;
+        const activeCanvasIdSnapshot = activeCanvasId;
         const updatedTarget: CanvasNode = {
           ...tgtNode,
           data: {
@@ -3096,25 +3124,48 @@ function createAppStore(
           edgesWorking,
           srcNode,
           tgtNode,
-          sourceHandle,
+          normalizedSourceHandle,
           srcChannel === 'video' ? 'video' : 'audio',
           nodesById,
         );
-        switchedModeMessage =
-          autoMode === 'video-to-video'
-            ? isZh
-              ? '已自动切换为「视频重绘 (V2V)」模式并连线'
-              : 'Switched video node to Video-to-Video (V2V) and connected'
-            : isZh
-              ? '已自动切换为「唇形同步」模式并连线'
-              : 'Switched video node to Lip-Sync and connected';
+        void import('../components/canvas/nodeModeSelection').then(({ resolveNodeModeSwitchPatch }) => {
+          const state = get();
+          if (state.activeCanvasId !== activeCanvasIdSnapshot) return;
+          const liveCanvas = state.getActiveCanvas();
+          const liveNode = liveCanvas?.nodes.find((n) => n.id === targetId);
+          if (!liveNode || liveNode.type !== 'video' || liveNode.data.mode !== autoMode) return;
+          const modePatch = resolveNodeModeSwitchPatch({
+            nodeType: liveNode.type,
+            nodeData: liveNode.data,
+            modeId: autoMode,
+            models: state.models,
+            providers: state.providers,
+            accountStatus: state.accountStatus,
+            defaultModels: state.userSettings.defaultModels,
+          });
+          state.updateNode(targetId, { ...modePatch, mode: autoMode }, false);
+        });
       }
+    }
+
+    if (plan.status === 'invalid' && !normalizedTargetHandle && canNodesConnect(srcNode.type, tgtNode.type)) {
+      const alreadyLinked = edgesWorking.some(
+        (e) => e.source === srcNode!.id && e.target === tgtNode!.id,
+      );
+      if (alreadyLinked) return;
+      const srcPort = getNodeOutputPorts(srcNode.type)[0];
+      const fallbackChannel = srcPort?.channel ?? 'text';
+      plan = {
+        status: 'connect',
+        resolvedSourceHandle: srcPort?.id ?? null,
+        resolvedTargetHandle: defaultTargetHandleForChannel(fallbackChannel),
+        replaceEdgeIds: [],
+      };
     }
 
     if (plan.status === 'invalid') {
       get().pushToast(
-        (isZh ? plan.check.reasonZh : plan.check.reasonEn) ??
-          (isZh ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
+        isZh ? '暂不支持将此类节点直接相连' : 'These nodes cannot be connected directly',
         'warning',
       );
       return;
@@ -3170,9 +3221,6 @@ function createAppStore(
       },
       selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
     }));
-    if (switchedModeMessage) {
-      get().pushToast(switchedModeMessage, 'info');
-    }
     void get().saveActiveCanvas();
   },
 
@@ -4136,18 +4184,19 @@ function createAppStore(
       providers: state.providers.some((p) => p.id === saved.id)
         ? state.providers.map((p) => (p.id === saved.id ? saved : p))
         : [...state.providers, saved],
-      modelsStatus: 'loading',
+      ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
-    await get().refreshModels();
+    void get().refreshModels().catch(() => false);
   },
 
   deleteProvider: async (providerId) => {
     await api.deleteProvider(providerId);
     set((state) => ({
       providers: state.providers.filter((p) => p.id !== providerId),
-      modelsStatus: 'loading',
+      models: state.models.filter((m) => m.providerId !== providerId),
+      ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
-    await get().refreshModels();
+    void get().refreshModels().catch(() => false);
   },
 
   testProvider: async (providerId, input) => {
@@ -4161,7 +4210,13 @@ function createAppStore(
     if (!get().modelsLoaded || get().modelsStatus === 'error') {
       set({ modelsStatus: 'loading' });
     }
-    const result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+    let result: Awaited<ReturnType<NonNullable<Capabilities['models']>['listModels']>>;
+    try {
+      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+    } catch {
+      if (request === modelRequest) set({ modelsStatus: 'error' });
+      return false;
+    }
     if (request !== modelRequest) return false;
     if (!result.ok) {
       set({ modelsStatus: 'error' });

@@ -48,6 +48,7 @@ function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
 
 function SidebarUsage({ balance }: { balance?: number }) {
   const standalone = useAppStore(s => s.standalone);
+  const syncFailed = useAppStore(s => s.standalone && s.accountStatus?.signedIn && !!s.accountStatus.billingSyncWarning);
   const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
@@ -55,7 +56,8 @@ function SidebarUsage({ balance }: { balance?: number }) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = amount ? `${t.app.cloudBalance} ${amount}` : t.app.usageDetails;
+  const value = amount ?? (syncFailed ? t.workspace.syncFailed : null);
+  const description = value ? `${t.app.cloudBalance} ${value}` : t.app.usageDetails;
 
   return (
     <span
@@ -64,7 +66,7 @@ function SidebarUsage({ balance }: { balance?: number }) {
       title={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      {amount ? <><span>{t.app.sidebarBalance} </span>{amount}</> : t.app.usageDetails}
+      {value ? <><span>{t.app.sidebarBalance} </span>{value}</> : t.app.usageDetails}
     </span>
   );
 }
