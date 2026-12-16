@@ -1,11 +1,8 @@
 import { z } from 'zod';
 import {
-  buildOpenDesignImagePayload,
-  buildOpenDesignVideoPayload,
-  fetchExactMediaUsd,
-  getOpenDesignBearer,
-  listOpenDesignModelsWithWarnings,
-  type GetAccountStatusOptions,
+  buildOpenDesignImagePayload, buildOpenDesignVideoPayload,
+  fetchExactMediaUsd, getOpenDesignBearer,
+  listOpenDesignModelsWithWarnings, type GetAccountStatusOptions,
 } from './opendesign.ts';
 
 const estimateSpec = z.strictObject({

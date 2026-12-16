@@ -708,10 +708,10 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
   await choose('.otv-rail-btn', '全部功能');
+  await page.waitForNetworkIdle();
   await choose('.react-flow__node', '角色对白配音');
-  await page.waitForSelector('[data-testid="dock-params-btn"]');
-  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /el1/);
-  await page.click('[data-testid="dock-models-btn"]');
+  assert.match(await page.locator('[data-testid="dock-params-btn"]').map(button => button.textContent).wait(), /el1/);
+  await page.locator('[data-testid="dock-models-btn"]').click();
   await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:byteplus-tts-2');
   await page.click('[data-testid="dock-params-btn"]');
   await page.waitForSelector('.otv-dock-popover-params .active[title="bp2"]');
