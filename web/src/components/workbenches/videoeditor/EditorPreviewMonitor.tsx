@@ -180,7 +180,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   const activeFailCount = mediaFailState.key === activeMediaKey ? mediaFailState.count : 0;
   const activeUrl = activeCandidates[activeFailCount] ?? '';
   const activeMediaExhausted = Boolean(
-    activeClip && activeCandidates.length > 0 && activeFailCount >= activeCandidates.length,
+    activeClip && activeFailCount >= activeCandidates.length,
   );
   const outgoingUrl = outgoingClip ? resolveMediaSrc(projectId, outgoingClip) : '';
 
@@ -450,8 +450,8 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
                 <span>
                   {activeMediaExhausted
                     ? isZh
-                      ? '当前片段预览加载失败，请检查素材文件是否存在或重试'
-                      : 'Failed to load clip preview. Verify the asset file or retry.'
+                      ? `无法预览「${activeClip?.label}」，请检查素材文件是否存在或重试`
+                      : `Cannot preview “${activeClip?.label}”. Check the source file or retry.`
                     : timeline.clips.some((c) => c.track === 'video')
                       ? isZh
                         ? '当前播放头位置无画面片段'

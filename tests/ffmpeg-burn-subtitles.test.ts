@@ -131,3 +131,21 @@ test('long Chinese dialogue wraps inside the frame without modifying the sidecar
     assert.ok(pixels.left > width * 0.04 && pixels.right < width * 0.96);
     assert.ok(pixels.bottom - pixels.top > 30);
   });
+
+for (const [name, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+  test(`selectable subtitles respect the cut across multiple ${name} blank lines`, { skip: missingTools }, async () => {
+    const subtitlesSrt = [
+      '1', '00:00:00,000 --> 00:00:01,000', '有人在敲门', '', '',
+      '2', '00:00:02,000 --> 00:00:08,000', '<i>At the end</i>', '', '  ', '',
+      '3', '00:00:09,000 --> 00:00:10,000', 'Past the end',
+    ].join(newline);
+    const movie = await render(name, { subtitlesSrt });
+    const srt = await readFile(path.join(dir, name + '.srt'), 'utf8');
+    assert.match(srt, /00:00:02,000 --> 00:00:02,750\r?\n<i>At the end<\/i>/);
+    assert.doesNotMatch(srt, /Past the end/);
+    const { stdout } = await exec(ffprobe, [
+      '-v', 'error', '-select_streams', 's', '-show_entries', 'stream=duration', '-of', 'csv=p=0', movie,
+    ]);
+    assert.equal(Number(stdout.trim()), 2.75);
+  });
+}
