@@ -20,6 +20,8 @@ export const zh = {
     },
     openFailed: '无法打开充值页面',
     stopped: '已停止生成。',
+    dshMissingProvider: 'DSH 缺少 agent-default-model.provider，请用 provider/model 格式指定模型。',
+    dshConfigError: '请检查 DSH 安装、配置文件、OPENTV_DSH_PATCH 和临时目录。',
     authTitle: '请先登录',
     auth: '请先登录，再使用账户模型。',
     signIn: '登录 OpenDesign',

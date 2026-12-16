@@ -2,7 +2,8 @@ import { agentModelRequest, agentProviderModelId } from '../../shared/agent-mode
 import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -833,9 +834,16 @@ export async function readSwitchedAgentModel(
   return model;
 }
 
-async function writeDshModelPatch(args: string[], projectDir: string, patch: string, modelId: string) {
-  const [provider, ...rest] = modelId.split('/');
-  const config = rest.length ? { provider, model: rest.join('/') } : { model: modelId };
+function missingDshProvider() {
+  return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
+}
+
+async function writeDshModelPatch(
+  args: string[], projectDir: string, patch: string, modelId: string,
+  bin: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+) {
+  const [prefix, ...rest] = modelId.split('/');
+  const id = 'agent-default-model';
   const flag = args.indexOf('--patch');
   try {
     // A configured Cordis overlay can also contain plugin registrations.
@@ -845,14 +853,30 @@ async function writeDshModelPatch(args: string[], projectDir: string, patch: str
     if (document.errors.length) throw new Error();
     const entries: unknown = document.toJS();
     if (!Array.isArray(entries)) throw new Error();
-    const id = 'agent-default-model';
     const existing = entries.findLast(entry => entry?.id === id);
+    let provider: unknown = rest.length ? prefix : existing?.config?.provider;
+    if (!rest.length && provider == null) {
+      // Cordis replaces the whole config. Ask DSH to compose bundle, profile
+      // and home layers without booting the agent or passing the user prompt.
+      const { stdout } = await promisify(execFile)(bin, ['--profile', args[1], '--dump-config'], {
+        cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
+      });
+      const profile = parseDocument(stdout, { logLevel: 'silent' });
+      if (profile.errors.length) throw new Error();
+      const rows = profile.toJS();
+      if (!Array.isArray(rows)) throw new Error();
+      provider = rows.findLast(row => row?.id === id)?.config?.provider;
+    }
+    if (typeof provider !== 'string' || !provider.trim()) throw missingDshProvider();
+    const config = { provider, model: rest.length ? rest.join('/') : modelId };
     if (existing) existing.config = { ...existing.config, ...config };
     else entries.push({ id, config });
     await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
-  } catch {
-    // YAML diagnostics can include configuration values and absolute paths.
-    throw new Error('无法生成 DSH 模型配置，请检查 OPENTV_DSH_PATCH 和临时目录。');
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof AgentTurnError) throw error;
+    // A config dump or YAML diagnostic may contain private settings.
+    throw new AgentTurnError('dsh_config_error', 'Check the DSH installation, profile, OPENTV_DSH_PATCH and temporary directory.');
   }
   if (flag < 0) args.splice(-1, 0, '--patch', patch);
   else args[flag + 1] = patch;
@@ -3162,13 +3186,16 @@ ${choiceHint}
         if (canonicalAgentId === 'dsh' && effectiveNonDefaultModel) {
           patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
           const patch = path.join(patchDir, 'model.patch.yml');
-          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel);
+          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal);
         }
         abortSignal.throwIfAborted();
         const msgId = randomUUID();
         let fullText = '';
         await new Promise<void>((resolve, reject) => {
-          const failure = (diagnostic: string) => new Error(cliFailureSummary(canonicalAgentId, diagnostic));
+          const failure = (diagnostic: string) =>
+            canonicalAgentId === 'dsh' && diagnostic.includes('$.provider missing required value')
+              ? missingDshProvider()
+              : new Error(cliFailureSummary(canonicalAgentId, diagnostic));
           let child;
           try {
             child = spawn(bin, args, {
@@ -4207,7 +4234,7 @@ ${choiceHint}
       const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
       session.error = aborted ? '已手动停止当前生成' : message;
       session.errorCode = code;
-      if (native) session.turnError = {
+      if (native || (agentId === 'dsh' && error instanceof AgentTurnError)) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
         details: error instanceof AgentTurnError ? error.details : billing,
       };

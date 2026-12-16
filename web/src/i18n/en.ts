@@ -20,6 +20,8 @@ export const en = {
     },
     openFailed: 'Could not open the top-up page',
     stopped: 'Generation stopped.',
+    dshMissingProvider: 'DSH is missing agent-default-model.provider. Select a model using provider/model.',
+    dshConfigError: 'Check the DSH installation, profile, OPENTV_DSH_PATCH and temporary directory.',
     authTitle: 'Sign-in required',
     auth: 'Sign in to use your account models.',
     signIn: 'Sign in to OpenDesign',

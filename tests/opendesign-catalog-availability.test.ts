@@ -7,9 +7,9 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import puppeteer from 'puppeteer-core';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
@@ -67,12 +67,13 @@ interface MockLinkRow {
 
 async function createCatalogFixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-od-catalog-'));
+  const runtime = manageOpenDesignFixture(t, home);
   const amr = path.join(home, '.amr');
   await mkdir(amr, { recursive: true });
   loadLocalEnvOnce(home);
 
   const originalEnv = process.env;
-  process.env = {
+  runtime.setEnvironment({
     HOME: home,
     USERPROFILE: home,
     AMR_HOME: amr,
@@ -86,7 +87,7 @@ async function createCatalogFixture(t: TestContext) {
     NO_PROXY: '127.0.0.1,localhost',
     SystemRoot: originalEnv.SystemRoot,
     NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
-  };
+  });
   clearOpenDesignCaches();
 
   const controlKey = randomUUID();
@@ -245,6 +246,7 @@ async function createCatalogFixture(t: TestContext) {
 
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
+  runtime.trackUpstream(upstream);
   const address = upstream.address();
   assert.ok(address && typeof address === 'object');
   const apiUrl = `http://127.0.0.1:${address.port}`;
@@ -276,15 +278,7 @@ async function createCatalogFixture(t: TestContext) {
     apiKey: '',
   });
 
-  t.after(async () => {
-    process.env = originalEnv;
-    clearOpenDesignCaches();
-    upstream.close();
-    upstream.closeAllConnections();
-    await rm(home, { recursive: true, force: true });
-  });
-
-  return { home, apiUrl, state, providers, signIn, signOut, audio };
+  return { home, runtime, apiUrl, state, providers, signIn, signOut, audio };
 }
 
 const speechRows = [
@@ -464,14 +458,14 @@ test('OPEND-7130: editing either voice field via MCP replaces the previous picke
 });
 
 test('OPEND-7130: registered native canvas tools create and replace a speech voice', async t => {
-  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Agent voice' });
   const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
   const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
@@ -487,7 +481,7 @@ test('OPEND-7130: registered native canvas tools create and replace a speech voi
 });
 
 test('OPEND-7130: native and MCP model updates reconcile speech voices across models and providers', async t => {
-  const { home, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
   state.mediaModels = [
     ...speechRows,
     { model: 'elevenlabs-music-v2', kind: 'audio_music' },
@@ -505,7 +499,7 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Voice switch' });
   const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
   const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
@@ -627,18 +621,15 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
-async function startCatalogCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
+async function startCatalogCanvas(runtime: ReturnType<typeof manageOpenDesignFixture>, home: string, providers: ProviderService, executablePath: string) {
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Catalog models' });
   const { url } = await studio.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
-  });
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   await page.setRequestInterception(true);
   page.on('request', request => new URL(request.url()).pathname === '/api/agents'
@@ -660,7 +651,7 @@ async function startCatalogCanvas(t: TestContext, home: string, providers: Provi
 test('OPEND-7130: quick-connect persists a speech voice only for the voiceover input', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime } = await createCatalogFixture(t);
   state.mediaModels = [
     { model: 'elevenlabs-music-v2', kind: 'audio_music' },
     { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects' },
@@ -668,7 +659,7 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
   ];
   await signIn();
   await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
@@ -696,7 +687,7 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
 test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home, apiUrl } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime, apiUrl } = await createCatalogFixture(t);
   state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
   await signIn();
   await providers.upsertProvider({
@@ -707,7 +698,7 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     }],
   });
   await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
@@ -793,7 +784,7 @@ const extensionModel = {
 async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime } = await createCatalogFixture(t);
   state.mediaModels = [extensionModel];
   await signIn();
   await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
@@ -802,7 +793,7 @@ async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const now = Date.now;
   t.mock.method(Date, 'now', () => now() + 16 * 60_000);
   state.mediaStatus = mediaStatus;
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await Promise.all([
@@ -830,10 +821,10 @@ test('OPEND-7190: the Extend tool and MCP cannot switch to Atlas during a catalo
 test('OPEND-7190: picking HappyWan preserves extension, its source edge and the saved ratio for other modes', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime } = await createCatalogFixture(t);
   state.mediaModels = [extensionModel, { ...extensionModel, model: 'regular-only', input_schema: undefined }];
   await signIn();
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await studio.store.updateCanvas(project.id, canvas.id, {
     nodes: [
       { id: 'source', type: 'video', position: { x: 0, y: 0 }, data: { nodeType: 'video', label: 'Source', status: 'idle' } },
@@ -944,7 +935,7 @@ test('OPEND-7190: an expired catalog cannot authorize extension when refresh fai
 });
 
 test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
-  const { home, providers, state, signIn } = await createCatalogFixture(context);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(context);
   state.mediaModels = [extensionModel];
   await signIn();
   await assert.rejects(() => generateOpenDesignVideo({
@@ -956,7 +947,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  context.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Video extension' });
   const source = await studio.store.saveAssetBuffer(project.id, {
     buffer: VALID_MP4_BUFFER, filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
@@ -997,7 +988,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
 });
 
 test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {
-  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels.push({ model: 'happywan', kind: 'video', capabilities: { max_input_images: 50 } });
   state.mediaModels.push({ model: 'single', kind: 'video', capabilities: { max_input_images: 1 } });
   await signIn();
@@ -1008,7 +999,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { store, executor } = studio;
   const { project, canvas } = await store.createProject({ name: 'Video image roles' });
   const sampleImages = {
@@ -1482,7 +1473,7 @@ test('missing runtimeKey and Link failures emit safe warnings while preserving m
 });
 
 test('Settings API rejects disabled default models and persists valid OpenDesign defaults', async (t) => {
-  const { home, providers, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, signIn } = await createCatalogFixture(t);
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1491,7 +1482,7 @@ test('Settings API rejects disabled default models and persists valid OpenDesign
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
 
   // Persisted stale disabled image default must NOT deadlock updating the text default.
@@ -1533,7 +1524,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     return t.skip('Requires npm run build and local Chrome');
   }
 
-  const { home, providers, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, signIn } = await createCatalogFixture(t);
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1542,13 +1533,10 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  const browser = await puppeteer.launch({
+  runtime.trackStudio(studio);
+  const browser = await runtime.launchBrowser({
     executablePath,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-  });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');
@@ -1679,7 +1667,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
 });
 
 test('OPEND-7130: REST take switch restores the audio provider and reconciles both voices on disk', async t => {
-  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels = [...speechRows, { model: 'minimax-music', kind: 'audio_music' }];
   await signIn();
   const studio = await createStudio({
@@ -1689,7 +1677,7 @@ test('OPEND-7130: REST take switch restores the audio provider and reconciles bo
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
   const { project, canvas } = await studio.store.createProject({ name: 'REST take switch' });
 

@@ -1284,7 +1284,8 @@ export async function runAcpAdapter(opts: {
     if (alt) effectiveBin = alt;
   }
   const args = [...(opts.agentDef.acpArgs ?? ['--acp'])];
-  if (opts.model && opts.model !== 'default' && opts.agentDef.modelFlag) {
+  const isAgy = opts.agentDef.id === 'agy';
+  if (!isAgy && opts.model && opts.model !== 'default' && opts.agentDef.modelFlag) {
     args.push(opts.agentDef.modelFlag, opts.model);
   }
   const command = await agentInvocation(effectiveBin, args, { allowShell: true });
@@ -1570,6 +1571,7 @@ export async function runAcpAdapter(opts: {
         }
       }
 
+      const newSession = !acpSessionId;
       if (!acpSessionId) {
         sessionResult = await request('session/new', {
           cwd: opts.cwd,
@@ -1577,11 +1579,23 @@ export async function runAcpAdapter(opts: {
         });
         acpSessionId = String(sessionResult?.sessionId || '');
         if (!acpSessionId) throw new Error(`${opts.agentDef.label} ACP did not return sessionId`);
-        await opts.callbacks.onThreadId(acpSessionId);
       }
 
       const { modelOpt, thoughtOpt } = pickAcpConfigValues(sessionResult?.configOptions);
-      if (opts.model && opts.model !== 'default' && modelOpt?.id) {
+      // agy acp rejects --model. Negotiate before the first prompt so a
+      // rejected selection can still fall back without replaying a turn.
+      if (isAgy && opts.model && opts.model !== 'default') {
+        const current = modelOpt?.currentValue ?? sessionResult?.models?.currentModelId;
+        if (current !== opts.model) {
+          if (modelOpt?.id) {
+            await request('session/set_config_option', {
+              sessionId: acpSessionId, configId: modelOpt.id, value: opts.model,
+            });
+          } else {
+            await request('session/set_model', { sessionId: acpSessionId, modelId: opts.model });
+          }
+        }
+      } else if (opts.model && opts.model !== 'default' && modelOpt?.id) {
         const modelChoices = flattenAcpSelectOptions(modelOpt.options).map((o: any) => String(o.value ?? o.id ?? ''));
         if (!modelChoices.length || modelChoices.includes(opts.model)) {
           await request('session/set_config_option', {
@@ -1591,6 +1605,7 @@ export async function runAcpAdapter(opts: {
           }).catch(() => {});
         }
       }
+      if (newSession) await opts.callbacks.onThreadId(acpSessionId);
       if (opts.reasoning && opts.reasoning !== 'default' && thoughtOpt?.id) {
         const effortChoices = flattenAcpSelectOptions(thoughtOpt.options).map((o: any) => String(o.value ?? o.id ?? ''));
         const matched = matchSupportedReasoning(effortChoices, opts.reasoning) ?? opts.reasoning;
@@ -1669,7 +1684,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     let stderr = '';
     const msgId = randomUUID();
     let streamedText = '';
-    let failed = false;
+    let resultError: string | undefined;
     const activeTools = new Map<string, { event: AgentToolEvent; args: Record<string, unknown>; startedAt: number }>();
 
     const onAbort = () => {
@@ -1687,7 +1702,7 @@ export async function runAgyStreamJsonAdapter(opts: {
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (c: string) => {
-      stderr = (stderr + c).slice(-8000);
+      stderr = (stderr + c).slice(0, 8000);
     });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -1715,7 +1730,7 @@ export async function runAgyStreamJsonAdapter(opts: {
         // accepting the message/tool events from earlier CLI versions below.
         if (ev.event === 'result' && ev.result) {
           const result = ev.result;
-          failed = result.status === 'ERROR';
+          if (result.status === 'ERROR') resultError = typeof result.error === 'string' ? result.error : '';
           if (typeof result.conversation_id === 'string' && result.conversation_id) {
             await opts.callbacks.onThreadId(result.conversation_id);
           }
@@ -1778,18 +1793,20 @@ export async function runAgyStreamJsonAdapter(opts: {
         reject(err);
       }
     });
-    child.once('close', (code) => {
+    child.once('close', (code, exitSignal) => {
       opts.signal.removeEventListener('abort', onAbort);
       void queue.then(async () => {
         if (settled) return;
         settled = true;
-        if (failed) {
-          reject(agentExitError('Antigravity reported a failed turn.', code));
-          return;
-        }
-        if (code && code !== 0 && !streamedText.trim()) {
-          const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          reject(agentExitError(msg || `Antigravity exited (${code})`, code));
+        if (code !== 0 || resultError !== undefined) {
+          // Help text can end in a list of subcommands. Only surface known
+          // launch errors from result.error, which can contain private data.
+          const diagnostic = resultError || stderr;
+          const cause = diagnostic.match(/flags? provided but not defined: -{1,2}[\w-]+|authentication (?:required|failed(?: or timed out)?)/i);
+          const msg = cause?.[0] ?? (resultError === undefined
+            ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' '))
+            : 'reported a failed turn.');
+          reject(agentExitError(`Antigravity ${msg || `exited (${exitSignal ?? code})`}`, code, exitSignal));
           return;
         }
         if (streamedText.trim()) {

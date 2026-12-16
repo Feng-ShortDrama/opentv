@@ -23,6 +23,8 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   const locale = useAppStore((s) => s.locale);
   const openSettings = useAppStore((s) => s.openSettings);
   const copy = getTranslations(locale).agentFeedback;
+  if (error.code === 'dsh_missing_provider') return <div role="alert">{copy.dshMissingProvider}</div>;
+  if (error.code === 'dsh_config_error') return <div role="alert">{copy.dshConfigError}</div>;
   if (error.code === 'aborted') {
     return <div className="otv-muted">{copy.stopped}</div>;
   }

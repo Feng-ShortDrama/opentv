@@ -6,7 +6,7 @@ export const platforms = [
   { id: 'mac-arm64', suffix: '-mac-arm64.dmg', label: 'macOS Apple 芯片' },
   { id: 'mac-x64', suffix: '-mac-x64.dmg', label: 'macOS Intel' },
   { id: 'win-x64', suffix: '-win-x64-setup.exe', label: 'Windows 安装版' },
-  { id: 'linux-x64', suffix: '-linux-x86_64.AppImage', label: 'Linux AppImage' },
+  { id: 'linux-x64', suffix: '-linux-x86_64.AppImage', label: 'Linux AppImage', optional: true },
 ];
 
 type Release = {
@@ -46,8 +46,10 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
   if (new Set(files.map(f => f.name)).size !== files.length || !files.some(f => f.name === sums)) {
     throw new Error('Duplicate asset or missing SHA256SUMS.txt');
   }
-  for (const { id } of platforms) {
-    if (files.filter(f => f.platform === id).length !== 1) throw new Error(`Expected one installer for ${id}`);
+  for (const { id, optional } of platforms) {
+    const count = files.filter(f => f.platform === id).length;
+    if (optional && count === 0) continue;
+    if (count !== 1) throw new Error(`Expected one installer for ${id}`);
   }
   return { tag: release.tag_name, version, channel, publishedAt: release.published_at, files };
 }
