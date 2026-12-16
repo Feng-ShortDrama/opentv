@@ -1,3 +1,4 @@
+import { pricingLabels } from '../i18n/pricing';
 import { PortalContainer } from '../productRoot';
 import { use, useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
@@ -29,20 +30,13 @@ export function useDocumentMeta(): void {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const projects = useAppStore((s) => s.projects);
 
-  // Sync optional `?lang=en|zh` query param once on mount for SEO alternate links.
+  const preference = useAppStore((s) => s.languagePreference);
   useEffect(() => {
-    if (productRoot) return;
-    try {
-      const langParam = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
-      if (langParam === 'en' || langParam === 'en-us') {
-        setLocale('en-US');
-      } else if (langParam === 'zh' || langParam === 'zh-cn') {
-        setLocale('zh-CN');
-      }
-    } catch {
-      // Ignore query parsing failures
-    }
-  }, [productRoot, setLocale]);
+    if (productRoot || preference !== 'system') return;
+    const sync = () => setLocale('system');
+    window.addEventListener('languagechange', sync);
+    return () => window.removeEventListener('languagechange', sync);
+  }, [productRoot, preference, setLocale]);
 
   useEffect(() => {
     if (productRoot) return;
@@ -98,15 +92,16 @@ export function useDocumentMeta(): void {
         challenge: 'Creator Arena & Challenges · OpenDesign TV',
         skills: 'Skills · OpenDesign TV',
       };
-      title = isZh ? tabTitlesZh[homeTab] ?? tabTitlesZh.home : tabTitlesEn[homeTab] ?? tabTitlesEn.home;
+      const titles = isZh ? tabTitlesZh : tabTitlesEn;
+      title = homeTab === 'pricing' ? `${pricingLabels[locale]} · OpenDesign TV` : titles[homeTab] ?? titles.home;
       description = isZh
         ? 'OpenDesign TV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
         : 'OpenDesign TV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
     }
 
     const keywords = isZh
-      ? 'OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code'
-      : 'OpenTV, opendesign.tv, AI video studio, AI short drama, motion comic, infinite canvas, open-source Higgsfield alternative, open-source LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity';
+      ? 'OpenDesign TV, OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code'
+      : 'OpenDesign TV, OpenTV, opendesign.tv, AI video studio, AI short drama, motion comic, infinite canvas, open-source Higgsfield alternative, open-source LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity';
 
     const origin =
       typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin) && !window.location.hostname.startsWith('127.') && window.location.hostname !== 'localhost'
@@ -115,7 +110,7 @@ export function useDocumentMeta(): void {
     const ogImageUrl = `${origin}/${isZh ? 'og-image.png' : 'og-image-en.png'}`;
 
     document.title = title;
-    document.documentElement.setAttribute('lang', isZh ? 'zh-CN' : 'en');
+    document.documentElement.setAttribute('lang', locale === 'en-US' ? 'en' : locale);
 
     const syncThemeColor = () => {
       const resolvedTheme = resolveThemeMode(theme);
@@ -141,7 +136,7 @@ export function useDocumentMeta(): void {
     upsertMeta('name', 'keywords', keywords);
     upsertMeta('property', 'og:title', title);
     upsertMeta('property', 'og:description', description);
-    upsertMeta('property', 'og:locale', isZh ? 'zh_CN' : 'en_US');
+    upsertMeta('property', 'og:locale', locale.replace('-', '_'));
     upsertMeta('property', 'og:image', ogImageUrl);
     upsertMeta('property', 'og:image:secure_url', ogImageUrl);
     upsertMeta(

@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { channelObjects, isLatestRelease, stagingPercentage } from './channel.ts';
 import { buildCard, send } from './feishu-release-card.ts';
 import { plan, verify, versionOf, type Manifest } from './manifest.ts';
+import { updatePointers } from './pointers.ts';
 import { latestKey, publish, r2Store } from './r2.ts';
 
 const env = process.env;
@@ -11,6 +13,7 @@ const files = join(dir, 'files');
 const latest = join(dir, 'latest.json');
 const card = join(dir, 'card.json');
 const dryRun = env.DRY_RUN !== 'false';
+const percentage = stagingPercentage(env.STAGING_PERCENTAGE);
 
 function summary(message: string) {
   console.log(message);
@@ -21,7 +24,32 @@ function json(value: unknown) {
   return JSON.stringify(value, null, 2) + '\n';
 }
 
+function showPlan(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>, feedsOnly: boolean) {
+  if (!feedsOnly) {
+    summary(`### After public HEAD checks\n\n- ${latestKey(manifest)}\n` +
+      copies.map(c => `- Copy ${c.source} → ${c.key} (${c.headers.cacheControl}, ${c.headers.contentDisposition})`).join('\n'));
+  }
+  for (const feed of feeds) {
+    summary(`#### ${feed.key} (${feed.headers.cacheControl})\n\n~~~yaml\n${feed.body}\n~~~`);
+  }
+}
+
 switch (process.argv[2]) {
+  case 'pointers': {
+    const feedsOnly = env.FEEDS_ONLY === 'true';
+    if (!dryRun && (!env.BUCKET || !env.ENDPOINT || !env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY)) {
+      throw new Error('Missing R2 configuration for pointer change');
+    }
+    const { manifest, objects, previous } = await updatePointers(dir, {
+      channel: env.POINTER_CHANNEL!, tag: env.RELEASE_TAG, rollbackTo: env.ROLLBACK_TO,
+      origin: env.PUBLIC_ORIGIN || undefined, feedsOnly, percentage,
+    }, dryRun ? undefined : r2Store(env.BUCKET!, env.ENDPOINT!));
+    summary(`### ${dryRun ? 'Preview' : 'Updated'} ${manifest.channel} ${feedsOnly ? 'feeds' : 'rollback'} · ${previous} → ${manifest.version}`);
+    showPlan(manifest, objects, feedsOnly);
+    if (!feedsOnly) summary('Rollback prevents further upgrades. Already updated clients need a higher fixed version.');
+    summary(dryRun ? 'Dry run — R2 writes and Feishu delivery skipped.' : 'Feishu delivery skipped.');
+    break;
+  }
   case 'prepare': {
     const tag = env.RELEASE_TAG!;
     versionOf(tag);
@@ -32,7 +60,19 @@ switch (process.argv[2]) {
     execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--dir', files], { stdio: 'inherit' });
     await verify(manifest, files);
     writeFileSync(latest, json(manifest));
-    summary(`### Verified ${tag} · R2 plan\n\n${manifest.files.map(f => `- ${f.url} (${f.size} bytes)`).join('\n')}\n- ${latestKey(manifest)} after public HEAD checks`);
+    summary(`### Verified ${tag} · R2 plan\n\n${manifest.files.map(f => `- ${f.url} (${f.size} bytes)`).join('\n')}`);
+    const releases = execFileSync('gh', [
+      'api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {tag_name, prerelease, draft}',
+    ], { encoding: 'utf8' });
+    const latestRelease = isLatestRelease(manifest, releases.trim().split('\n').map(line => JSON.parse(line)));
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `latest_release=${latestRelease}\n`);
+    if (latestRelease) {
+      const { copies, feeds } = channelObjects(manifest, files, percentage);
+      summary(`If R2 already lists ${manifest.version} as current, changed versioned objects will be replaced using their ETags.`);
+      showPlan(manifest, { copies, feeds }, false);
+    } else {
+      summary('Skipping channel pointers because GitHub has a newer release.');
+    }
     if (dryRun) summary('Dry run — R2 writes and Feishu delivery skipped.');
     break;
   }
@@ -43,7 +83,8 @@ switch (process.argv[2]) {
       summary('R2 skipped — missing CLOUDFLARE_R2_RELEASES_AK/SK credentials or CLOUDFLARE_R2_RELEASES_BUCKET/URL configuration. Using GitHub downloads.');
       break;
     }
-    const status = await publish(JSON.parse(readFileSync(latest, 'utf8')), dir, r2Store(BUCKET, ENDPOINT));
+    if (!['true', 'false'].includes(env.LATEST_RELEASE ?? '')) throw new Error('Missing latest release check');
+    const status = await publish(JSON.parse(readFileSync(latest, 'utf8')), dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage);
     summary(`R2 synchronized. ${status}.`);
     appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\n');
     break;
@@ -56,7 +97,7 @@ switch (process.argv[2]) {
     break;
   }
   case 'notify': {
-    if (dryRun || env.NOTIFY_ENABLED !== 'true' || !env.WEBHOOK) {
+    if (dryRun || percentage !== undefined || env.POINTERS_ONLY === 'true' || env.NOTIFY_ENABLED !== 'true' || !env.WEBHOOK) {
       summary('Feishu delivery skipped — dry run, notifications disabled or webhook missing.');
       break;
     }
@@ -64,5 +105,5 @@ switch (process.argv[2]) {
     summary('Feishu card sent.');
     break;
   }
-  default: throw new Error('Expected prepare, upload, card or notify');
+  default: throw new Error('Expected pointers, prepare, upload, card or notify');
 }

@@ -208,9 +208,18 @@ export async function analyzeTimeline(
     }
     throw new RemakeError(422, 'INCOMPLETE_TIMELINE', '原片时间轴不完整，请重新拆解。');
   }
+  let failure: 'failed' | 'timeout' | 'incomplete' | 'truncated' = 'failed';
   if (canRead) {
     try { return { ...await runDirector(true), audioFallback: undefined }; }
-    catch { /* The alternate route must receive frames only, never an unsupported MP4. */ }
+    catch (error) {
+      // Keep only a safe reason. Provider messages can contain URLs or raw media.
+      if (error instanceof RemakeError && error.code === 'INCOMPLETE_TIMELINE') failure = 'incomplete';
+      else if (error instanceof Error) {
+        if (error.name === 'TimeoutError' || /timed?\s*out|超时/i.test(error.message)) failure = 'timeout';
+        else if (/模型输出未完成|输出被截断/.test(error.message)) failure = 'truncated';
+      }
+    }
   }
-  return { ...await runDirector(false), audioFallback: !src.hasAudio ? 'no-track' : canRead ? 'failed' : 'unavailable' } as const;
+  // A fallback receives fresh frame-only messages, never the rejected MP4.
+  return { ...await runDirector(false), audioFallback: !src.hasAudio ? 'no-track' : canRead ? failure : 'unavailable' } as const;
 }

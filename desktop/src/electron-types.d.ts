@@ -73,6 +73,7 @@ declare module 'electron' {
   export const app: {
     readonly isPackaged: boolean;
     setName(name: string): void;
+    setAppUserModelId(id: string): void;
     getName(): string;
     getVersion(): string;
     getLocale(): string;
@@ -92,10 +93,13 @@ declare module 'electron' {
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 
+  export interface MessageBoxOptions {
+    title?: string;
+    type: 'info'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
+  }
   export const dialog: {
-    showMessageBox(window: BrowserWindow, options: {
-      type: 'info'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
-    }): Promise<{ response: number }>;
+    showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>;
+    showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
     showErrorBox(title: string, content: string): void;
     showOpenDialog(
       window: BrowserWindow,
@@ -132,6 +136,27 @@ declare module 'electron' {
 
   export const contextBridge: {
     exposeInMainWorld(apiKey: string, api: unknown): void;
+  };
+
+  export const autoUpdater: NodeJS.EventEmitter;
+
+  export class Notification {
+    static isSupported(): boolean;
+    static handleActivation(callback: (details: { type: string; arguments: string }) => void): void;
+    readonly id: string;
+    title: string;
+    body: string;
+    toastXml: string;
+    constructor(options: {
+      title: string; body: string; silent: boolean; actions?: { type: 'button'; text: string }[];
+    });
+    once(event: 'click' | 'action' | 'show' | 'failed', listener: () => void): this;
+    show(): void;
+  }
+
+  export const powerMonitor: {
+    on(event: 'resume', listener: () => void): void;
+    removeListener(event: 'resume', listener: () => void): void;
   };
 
   export const nativeTheme: {

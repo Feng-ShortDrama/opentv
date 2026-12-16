@@ -1,4 +1,4 @@
-import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprint } from './run-review.ts';
+import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -51,7 +51,7 @@ import type {
   VideoOrder,
 } from '../../shared/types.ts';
 import { LinkError } from '../providers/link.ts';
-import { OpenDesignMediaError, type BeforeVideoDispatch, type VideoReceipt } from '../providers/opendesign.ts';
+import { OpenDesignMediaError, VideoSubmissionUnknownError, type BeforeVideoDispatch, type VideoReceipt } from '../providers/opendesign.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent } from '../events.ts';
 import {
@@ -1788,7 +1788,7 @@ export class WorkflowExecutor {
           outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
           lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
           staleReason: undefined, staleSince: undefined,
-        }, undefined, new ExecutionRevision(current.revision));
+        });
         canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新')).canvas;
         emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
       }
@@ -1822,7 +1822,10 @@ export class WorkflowExecutor {
     const project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
-    const revision = workflowRevision ?? new ExecutionRevision(options.expectedRevision ?? (guarded ? canvas.revision : undefined));
+    // For unguarded (GUI) runs, expectedRevision guards launch only; mid-run writes
+    // rely on mutateCanvas + expectedJobId so concurrent node runs or unrelated edits
+    // never drop finished assets with a CanvasRevisionConflictError.
+    const revision = workflowRevision ?? new ExecutionRevision(guarded ? (options.expectedRevision ?? canvas.revision) : undefined);
     const readCanvas = () => this.store.getCanvas(project.id, canvas.id);
     if (!workflowRevision && options.expectedRevision !== undefined && options.expectedRevision !== canvas.revision) {
       throw new CanvasRevisionConflictError(options.expectedRevision, canvas.revision ?? '');
@@ -2050,7 +2053,7 @@ export class WorkflowExecutor {
             providerId: effectiveNode.data.providerId,
             prompt: combinedPrompt,
             systemPrompt:
-              '你是 OpenTV 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。',
+              '你是 OpenDesign TV 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。',
             signal: controller.signal,
           });
           updatePatch.outputText = res.text;
@@ -2131,7 +2134,7 @@ export class WorkflowExecutor {
           providerId: effectiveNode.data.providerId,
           prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
-            '你是 OpenTV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
+            '你是 OpenDesign TV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
           responseFormatJson: true,
           signal: controller.signal,
         });
@@ -2756,12 +2759,21 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
-      if (reviewInputs && updatePatch.outputAssets?.length) {
-        const inputFingerprint = reviewFingerprint(reviewInputs, submittedVideoSpec);
-        take.inputFingerprint = await takeFingerprint(this.store, project.id, inputFingerprint, updatePatch.outputAssets)
-          .catch(() => undefined);
-      }
       const nextTakes = [...(latestNode.data.takeHistory ?? []), ...extraTakes, take];
+      if (updatePatch.outputAssets?.length) {
+        const inputs = reviewInputs ? reviewFingerprint(reviewInputs, submittedVideoSpec) : undefined;
+        const fingerprints = await takeFingerprints(this.store, project.id, inputs, updatePatch.outputAssets)
+          .catch(() => undefined);
+        if (fingerprints) Object.assign(take, fingerprints);
+        // Older takes have no digest. Backfill only the active comparison, never the full history.
+        const index = latestNode.data.activeTakeIndex ?? (latestNode.data.takeHistory?.length ?? 0) - 1;
+        const prior = latestNode.data.takeHistory?.[index];
+        if (take.outputDigest && prior?.outputAssets?.length && !prior.outputDigest) {
+          const previous = await takeFingerprints(this.store, project.id, undefined, prior.outputAssets)
+            .catch(() => undefined);
+          if (previous) nextTakes[index] = { ...prior, outputDigest: previous.outputDigest };
+        }
+      }
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
       if (!latestNode.data.model && !options.overrides?.model && usedModel) {
@@ -3336,7 +3348,7 @@ export class WorkflowExecutor {
     if (options.expectedRevision !== undefined && options.expectedRevision !== initialCanvas.revision) {
       throw new CanvasRevisionConflictError(options.expectedRevision, initialCanvas.revision ?? '');
     }
-    const revision = new ExecutionRevision(options.expectedRevision ?? (guarded ? initialCanvas.revision : undefined));
+    const revision = new ExecutionRevision(guarded ? (options.expectedRevision ?? initialCanvas.revision) : undefined);
     const known = new Set(initialCanvas.nodes.map(n => n.id));
     for (const id of targetIds ?? known) {
       if (!known.has(id)) throw new NodeValidationError(`Node not found: ${id}`);
@@ -3626,6 +3638,29 @@ export class WorkflowExecutor {
           }
           signal.throwIfAborted();
 
+          // An uncertain submission can still be charged. Wait for the actual
+          // order before spending on later batches, even with stopOnError off.
+          if (isAdaptation && results.some((r, i) => r.status === 'rejected' && batch[i].type === 'video')) {
+            if (results.some((r, i) => batch[i].type === 'video' && r.status === 'rejected' &&
+              (r.reason instanceof VideoSubmissionUnknownError ||
+                (r.reason instanceof Error && /video submission and charge unknown/i.test(r.reason.message))))) {
+              throw new Error('视频提交和扣费状态未知，已暂停后续拍摄。请先核对工作区订单。');
+            }
+            const orders = (await this.store.getProject(projectId)).videoOrders;
+            if (orders?.some(o => o.canvasId === canvasId && o.status === 'pending' &&
+                batch.some((node, i) => node.id === o.nodeId && results[i].status === 'rejected'))) {
+              throw new Error('视频订单待确认，已暂停后续拍摄。请先查询原订单。');
+            }
+          }
+
+          // A fresh catalog can list a model that dispatch later denies. Don't
+          // spend on more shots or change the selected model behind the user.
+          if (isAdaptation && results.some(r => r.status === 'rejected' &&
+            r.reason instanceof OpenDesignMediaError &&
+            (r.reason.billing?.code ?? r.reason.limitCode) === 'tier_limit_exceeded')) {
+            throw new Error('当前工作区套餐不含此模型。请在「模型与声音设置」更换模型，已完成的素材会保留。');
+          }
+
           // A full preparation batch failed on the same upstream. Keep later
           // shots pending instead of submitting the same broken model repeatedly.
           if (isAdaptation && !guarded && batch.length > 1 &&
@@ -3657,6 +3692,8 @@ export class WorkflowExecutor {
         const nodes = await repairOnce({
           project, canvas: finalCanvas, store: this.store, providers: this.providers,
           selected: targetIds ?? known, key: workflowIdempotencyKey, signal, check, asRef: toAssetRef,
+          tracker: this.tracker,
+          tracking: options.tracking,
           report: message => { job = this.upsertJob({ ...job, progress: 98, message }); },
           bill: async cost => {
             totalCostUsd += cost;

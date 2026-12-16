@@ -1,4 +1,6 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, use } from 'react';
+import { PortalContainer } from '../productRoot';
+import { isHostChromeMode } from '../utils/hostChrome';
 import {
   Navigate,
   createBrowserRouter,
@@ -16,6 +18,7 @@ import {
   McpPage,
   NotFoundPage,
   PluginsPage,
+  PricingPage,
   ProjectsPage,
   RemakePage,
   SettingsPage,
@@ -31,6 +34,10 @@ const LazyRootRouteErrorBoundary = lazy(() =>
     default: m.RootRouteErrorBoundary,
   })),
 );
+
+function PricingRoute() {
+  return use(PortalContainer) || isHostChromeMode() ? <NotFoundPage /> : <PricingPage />;
+}
 
 function ProjectIndexRedirect() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -82,6 +89,7 @@ export const appRoutes: RouteObject[] = [
           { path: 'assets', element: <AssetsPage /> },
           { path: 'mcp-hub', element: <McpPage /> },
           { path: 'plugins', element: <PluginsPage /> },
+          { path: 'pricing', element: <PricingRoute /> },
           { path: 'usage', element: <UsagePage /> },
           { path: 'academy', element: <CommunityPage mode="academy" /> },
           { path: 'featured', element: <CommunityPage mode="featured" /> },

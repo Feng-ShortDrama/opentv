@@ -3,9 +3,11 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createCanvasSaves } from '../web/src/store/canvasSaves.ts';
+import { desktopAppVersion } from '../web/src/components/settings/desktopVersion.ts';
+import { settingsNavFor } from '../web/src/i18n/settings-nav.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
-  appInfo, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
+  appInfo, appUpdates, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
   nativeCanvasFlush, nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
@@ -55,6 +57,45 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
   const missing = await host.invoke(windowControls, 'windowMinimize');
   assert.ok(!missing.ok && missing.error.code === 'UNSUPPORTED');
   assert.deepEqual(calls, ['dark', 'example:open', '/chosen', 'close']);
+});
+
+test('About reads the running Electron version and falls back when app info is unavailable', async () => {
+  const desktop = (getAppInfo: () => Promise<unknown>) => createStandaloneHost({
+    __OPENTV_DESKTOP__: { platform: 'win32', getAppInfo },
+  });
+  assert.equal(await desktopAppVersion(desktop(async () => ({ appVersion: '0.0.9' }))), '0.0.9');
+  assert.equal(await desktopAppVersion(desktop(async () => ({ appVersion: ' ' }))), undefined);
+  assert.equal(await desktopAppVersion(desktop(async () => { throw new Error(); })), undefined);
+  assert.equal(await desktopAppVersion(createStandaloneHost()), undefined);
+});
+
+test('Windows exposes updates in the About label and settings search in both languages', () => {
+  for (const locale of ['en-US', 'zh-CN'] as const) {
+    const { nav } = settingsNavFor(locale, true);
+    assert.equal(nav.items.about, locale === 'zh-CN' ? '关于与更新' : 'About & Updates');
+    assert.ok(nav.keywords.about.includes('check for updates') && nav.keywords.about.includes('检查更新'));
+    assert.doesNotMatch(settingsNavFor(locale, false).nav.items.about, /Updates|更新/);
+  }
+});
+
+test('update checks require a desktop preload and forward only checking state', async () => {
+  assert.equal(createStandaloneHost().available(appUpdates), false);
+  assert.equal(createStandaloneHost({ __OPENTV_DESKTOP__: {} }).available(appUpdates), false);
+  const states: unknown[] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    checkForUpdates: async () => { throw new Error('private IPC details'); },
+    subscribeUpdateChecking(callback) {
+      callback(true);
+      return () => states.push('unsubscribed');
+    },
+  } });
+  assert.ok(host.available(appUpdates));
+  host.subscribe(appUpdates, 'unknown', () => assert.fail())();
+  host.subscribe(appUpdates, 'checking', value => states.push(value))();
+  assert.deepEqual(states, [true, 'unsubscribed']);
+  assert.deepEqual(await host.invoke(appUpdates, 'checkForUpdates'), {
+    ok: false, error: { code: 'EXEC_FAILED', message: 'Native call failed' },
+  });
 });
 
 test('legacy picker, cancellation, partial preloads and IPC failures degrade independently', async () => {

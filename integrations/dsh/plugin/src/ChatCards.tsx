@@ -1200,10 +1200,10 @@ export function OpenTvPanelPill({ callId, block, onOpenStudio }: DshToolViewProp
         <span className={`otv-chat-dot ${action === 'close' ? 'otv-chat-dot-muted' : 'otv-chat-dot-ok'}`} />
         <span className="otv-chat-receipt-text">
           {action === 'close'
-            ? '已收起右侧 OpenTV 画布'
+            ? '已收起右侧 OpenDesign TV 画布'
             : projectId
-              ? `已在右屏打开 OpenTV 项目 · ${projectId}`
-              : `已在右屏打开 OpenTV · ${view}`}
+              ? `已在右屏打开 OpenDesign TV 项目 · ${projectId}`
+              : `已在右屏打开 OpenDesign TV · ${view}`}
         </span>
       </div>
       {action === 'open' && onOpenStudio ? (

@@ -1,7 +1,15 @@
 {
   "name": "opentv",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Open-source alternative to Higgsfield & LibTV — the best tool to make & watch hit short dramas and motion comics for ReelShort, DramaBox & PineDrama at 10x lower cost",
+  "homepage": "https://github.com/nexu-io/opendesign-tv#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nexu-io/opendesign-tv.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nexu-io/opendesign-tv/issues"
+  },
   "license": "Apache-2.0",
   "keywords": [
     "ai-film",
@@ -71,6 +79,7 @@
     "@opendesignai/contracts": "0.1.0-alpha.4",
     "@opendesignai/shell-sdk": "0.1.0-alpha.4",
     "@powerformer/lens": "^0.1.7",
+    "@powerformer/prism-client": "^1.0.1",
     "@powerformer/vela-cli": "0.1.14",
     "@xyflow/react": "^12.10.2",
     "eventsource-parser": "3.1.1",

@@ -155,6 +155,8 @@ export interface NodeTake {
   providerId?: string;
   voiceId?: string;
   inputFingerprint?: string;
+  /** Ordered media content hashes, independent of generated file names and take IDs. */
+  outputDigest?: string;
   /** Submitted settings for this take, independent of the editable node. */
   mode?: string;
   outscale?: number;
@@ -360,6 +362,7 @@ export interface EditorTimelineClip {
   transitionIn?: EditorTransitionType;
   transitionDurationSec?: number;
   sourceNodeId?: string;
+  sourceProjectId?: string;
   thumbnailUrl?: string;
 }
 
@@ -382,6 +385,7 @@ export interface EditorTimelineState {
 }
 
 export interface AdaptProductionSettings {
+  videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;

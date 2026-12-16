@@ -16,7 +16,7 @@ import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import { Menu } from 'open-design-ui/menu';
-import { settingsNav } from '../../i18n/settings-nav';
+import { settingsNavFor } from '../../i18n/settings-nav';
 import { useAppStore, type SettingsSection } from '../../store/useAppStore';
 
 type NavGroupKey = 'personal' | 'modelsConnections' | 'preferences' | 'resources';
@@ -68,14 +68,16 @@ const NAV_GROUPS: NavGroupDef[] = [
 ];
 
 interface SettingsNavRailProps {
+  windowsUpdates: boolean;
   section: SettingsSection;
   onSelectSection: (section: SettingsSection) => void;
   onClose: () => void;
 }
 
-export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsNavRailProps) {
+export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onClose }: SettingsNavRailProps) {
   const locale = useAppStore((s) => s.locale);
-  const t = settingsNav[locale];
+  const t = useMemo(() => settingsNavFor(locale === 'zh-CN' ? 'zh-CN' : 'en-US', windowsUpdates),
+    [locale, windowsUpdates]);
   const [navSearch, setNavSearch] = useState('');
   const navSearchInputRef = useRef<HTMLInputElement | null>(null);
 

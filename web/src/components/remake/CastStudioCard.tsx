@@ -12,6 +12,7 @@ import type { RemakeLibraryItem } from '@shared/remake-types';
 import { formatCopy, remakeApi, remakeErrorMessage } from '../../api/remake';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import './remake.css';
 
@@ -252,6 +253,7 @@ export function CastStudioCard({
   const handleGenerate = async () => {
     const text = description.trim();
     if (!text || generating || disabled) return;
+    trackUiClick('remake', 'generate_cast', { option_value: styleId });
     setGenerating(true);
     setGenerateError(null);
     try {

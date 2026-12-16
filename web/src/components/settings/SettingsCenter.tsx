@@ -1,9 +1,11 @@
+import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, getHost } from '../../host';
+import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
@@ -27,7 +29,9 @@ import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
+  trackUiClick,
 } from '../../tracking/tracert';
+import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
   formatPlanTierLabel,
@@ -40,6 +44,7 @@ import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
 import { McpClientAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
+import { LanguageSelect } from '../common/LanguageSelect';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
@@ -59,7 +64,6 @@ export function SettingsCenter() {
   const closeSettings = useAppStore((s) => s.closeSettings);
 
   const setTheme = useAppStore((s) => s.setTheme);
-  const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginPolling = useAppStore((s) => s.loginPolling);
@@ -93,6 +97,31 @@ export function SettingsCenter() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [accountBusy, setAccountBusy] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const host = getHost();
+  const [appVersion, setAppVersion] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void desktopAppVersion(host).then(version => {
+      if (active) setAppVersion(version);
+    });
+    return () => { active = false; };
+  }, [host]);
+  const version = host.surface === 'desktop' ? appVersion ?? health?.version : BUILD_VERSION;
+  const canCheckUpdates = host.surface === 'desktop' && host.available(appUpdates);
+  useEffect(() => {
+    if (canCheckUpdates) return host.subscribe(appUpdates, 'checking', value => setCheckingUpdates(value === true));
+  }, [canCheckUpdates, host]);
+
+  const checkForUpdates = async () => {
+    setCheckingUpdates(true);
+    const result = await host.invoke(appUpdates, 'checkForUpdates').catch(() => ({ ok: false }));
+    setCheckingUpdates(false);
+    if (!result.ok) {
+      pushToast(isZh ? '无法启动更新检查，请重试。' : 'Could not start the update check. Try again.', 'error');
+    }
+  };
+
   const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
@@ -711,6 +740,9 @@ export function SettingsCenter() {
                   testId="settings-default-agent-picker"
                   onSelect={async (next) => {
                     await setDefaultAgent(next.agentId, next.modelId, next.reasoning);
+                    trackUiClick('settings_models', 'set_default_agent', {
+                      agent_id: normalizeTrackingAgentId(next.agentId),
+                    });
                     pushToast(isZh ? '已更新默认 Agent 与模型' : 'Default Agent & model updated', 'success');
                   }}
                 />
@@ -771,6 +803,9 @@ export function SettingsCenter() {
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
+                        trackUiClick('settings_models', 'set_default_model', {
+                          modality: row.id,
+                        });
                         pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={list.map((m) => {
@@ -977,19 +1012,7 @@ export function SettingsCenter() {
                     {isZh ? '工作区与设置界面的显示语言' : 'Display language for the workspace.'}
                   </div>
                 </div>
-                <SelectDropdown
-                  size="sm"
-                  placement="bottom-end"
-                  style={{ minWidth: 170 }}
-                  value={locale}
-                  testId="settings-language-select"
-                  ariaLabel={isZh ? '界面语言' : 'Language'}
-                  onValueChange={(val) => setLocale(val as 'zh-CN' | 'en-US')}
-                  options={[
-                    { value: 'zh-CN', label: '简体中文' },
-                    { value: 'en-US', label: 'English' },
-                  ]}
-                />
+                <LanguageSelect />
               </div>
 
               <div className="otv-sc-row">
@@ -1510,7 +1533,21 @@ export function SettingsCenter() {
                   ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
-              <span className="otv-sc-pill">v{health?.version ?? '0.1.0'}</span>
+              {version && <span className="otv-sc-pill">v{version}</span>}
+              {canCheckUpdates && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={checkingUpdates}
+                  aria-busy={checkingUpdates}
+                  onClick={checkForUpdates}
+                >
+                  {checkingUpdates
+                    ? (isZh ? '检查中…' : 'Checking…')
+                    : (isZh ? '检查更新' : 'Check for Updates')}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1535,6 +1572,7 @@ export function SettingsCenter() {
     <div className="otv-sc" data-testid="settings-modal">
       {settingsCss && <LazyStyle id="settings-center" css={settingsCss} />}
       <SettingsNavRail
+        windowsUpdates={canCheckUpdates && host.platform === 'win32'}
         section={section}
         onSelectSection={setSettingsSection}
         onClose={closeSettings}

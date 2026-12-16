@@ -82,7 +82,8 @@ test('one continuous scene compiles to one native job with multiple speakers, no
   assert.ok(vid.data.generateAudio && !canvas.edges.some(e => e.target === vid.id));
   assert.equal(canvas.nodes.filter(n => n.type === 'audio').length, 0);
   assert.match(vid.data.prompt!, /江边水汽.*1–3秒 旅客.*没开船.*5.5–8秒 船长.*别急/s);
-  assert.doesNotMatch(vid.data.prompt!, /只等你一个了/);
+  assert.doesNotMatch(vid.data.prompt!, /只等你一个了|不加任何屏幕文字/);
+  assert.match(vid.data.prompt!, /道具文字和数字/);
   assert.throws(() => configureProduction(canvas, wf, { ...readProduction(canvas.nodes), videoModel: short.id }, short), /连续表演/);
 });
 
@@ -121,8 +122,14 @@ test('recurring performers keep a portrait across renders, even after locations 
     ] } }; },
   });
   const { analysis } = await service.analyzeReference({ storyText: '船长对旅客点点头，旅客回过头招手让家人跟上。' });
-  const draft = await service.draftScript({ analysisId: analysis.id, targetStyle: LIVE_ACTION_STYLE });
+  const args = { analysisId: analysis.id, targetStyle: LIVE_ACTION_STYLE };
+  await assert.rejects(service.draftScript({ ...args, videoModelMode: 'fixed' }), /先指定视频模型/);
+  const draft = await service.draftScript({ ...args, videoModelMode: 'auto' });
+  assert.equal(draft.videoModelMode, 'auto');
+  await assert.rejects(service.buildWorkflow({ analysisId: analysis.id, draft,
+    videoModelMode: 'fixed', videoModel: 'missing' }), /视频模型当前不可用/);
   const wf = await service.buildWorkflow({ analysisId: analysis.id, draft });
+  assert.equal(wf.videoModelMode, 'auto');
   const canvas = await store.getCanvas(wf.projectId, wf.canvasId);
   assert.equal(wf.videoModel, wan.id);
   assert.ok(!wf.directVideo);
@@ -130,9 +137,23 @@ test('recurring performers keep a portrait across renders, even after locations 
   assert.equal(wf.autoRetake, false);
   assert.equal(canvas.nodes.find(n => n.id === 'adapt-script')?.data.scriptShots?.[1]?.handoff,'reverse');
   for (const n of [1,2]) {
+    const opening = canvas.nodes.find(node => node.id === 'adapt-shot-' + n + '-img')!.data.prompt!;
+    assert.match(opening, /旅客：绿外套/);
+    assert.match(opening, /船长：蓝色帽子/);
+    assert.match(opening, /开场：船尾/);
     assert.ok(canvas.edges.some(e => e.source === 'adapt-char-1' && e.target === 'adapt-shot-' + n + '-img'));
     assert.ok(canvas.edges.some(e => e.source === 'adapt-shot-' + n + '-img' && e.target === 'adapt-shot-' + n + '-vid'));
   }
+  const done = canvas.nodes.find(n => n.id === 'adapt-shot-1-vid')!;
+  const next = canvas.nodes.find(n => n.id === 'adapt-shot-2-vid')!;
+  done.data.status = 'completed';
+  Object.assign(next.data, { status: 'error', errorCode: 'tier_limit_exceeded', errorMessage: '套餐不含此模型' });
+  configureProduction(canvas, wf, { ...readProduction(canvas.nodes), videoModel: long.id, videoModelMode: 'fixed' }, long);
+  assert.equal(readProduction(canvas.nodes).videoModelMode, 'fixed');
+  assert.equal(done.data.model, wan.id);
+  assert.equal(next.data.model, long.id);
+  assert.equal(next.data.status, 'idle');
+  assert.equal(next.data.errorCode, undefined);
   const direct = await service.buildWorkflow({analysisId: analysis.id, draft, directVideo: true});
   assert.equal(direct.directVideo,true);
 });

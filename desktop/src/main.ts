@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type BrowserWindowConstructorOptions } from 'electron';
+import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
-import { checkDesktopUpdate, createShutdown } from './updates.ts';
+import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
@@ -22,7 +23,9 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
 
+// Keep the 0.1.0 userData directory independent of the display name.
 app.setName('OpenTV');
+if (platform === 'win32' && app.isPackaged) app.setAppUserModelId('io.opentv.desktop');
 
 function resolveAppRoot(): string {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -117,7 +120,7 @@ async function drainPendingBundleImports(): Promise<void> {
       } catch (err) {
         const zh = app.getLocale().startsWith('zh');
         dialog.showErrorBox(
-          'OpenTV',
+          'OpenDesign TV',
           zh
             ? `导入项目包失败：${err instanceof Error ? err.message : String(err)}`
             : `Failed to import bundle: ${err instanceof Error ? err.message : String(err)}`,
@@ -128,12 +131,17 @@ async function drainPendingBundleImports(): Promise<void> {
     drainingBundles = false;
   }
 }
+// Installation errors can arrive after the sidecar has exited.
+const updateTracking = app.isPackaged && !candidate
+  ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
+  : undefined;
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
-  () => dialog.showErrorBox('OpenTV', app.getLocale().startsWith('zh')
-    ? '更新安装失败。OpenTV 将退出，请重新打开应用后重试。'
-    : 'Update installation failed. OpenTV will quit. Reopen the app to try again.'),
+  () => dialog.showErrorBox('OpenDesign TV', app.getLocale().startsWith('zh')
+    ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
+    : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
+  updateTracking && { ...updateTracking, staged: () => updates?.staged },
 );
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
@@ -141,6 +149,7 @@ let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 async function confirmDiscard(win: BrowserWindow) {
   const zh = app.getLocale().startsWith('zh');
   const result = await dialog.showMessageBox(win, {
+    title: 'OpenDesign TV',
     type: 'info',
     message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
     detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
@@ -168,7 +177,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     minWidth: 960,
     minHeight: 620,
     show: false,
-    title: 'OpenTV',
+    title: 'OpenDesign TV',
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
     webPreferences: {
@@ -217,7 +226,30 @@ function dispatchMenuAction(action: DesktopMenuAction): void {
   }
 }
 
+let updates: ReturnType<typeof createDesktopUpdates>;
+
+function sendUpdateStatus() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('opentv:update-checking', updates.manual);
+  }
+}
+
+function checkForUpdates() {
+  if (shutdown.active) return;
+  if (updates.manual) return updates.check('manual');
+  const check = updates.check('manual');
+  sendUpdateStatus();
+  return check.finally(sendUpdateStatus);
+}
+
 function registerIpc(): void {
+  ipcMain.handle('opentv:check-for-updates', event => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame) return;
+    return checkForUpdates();
+  });
+
   if (candidate) {
     ipcMain.handle('opentv:switch-api-environment', async (event, next: unknown) => {
       const win = mainWindow;
@@ -225,6 +257,7 @@ function registerIpc(): void {
           (next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
       const zh = app.getLocale().startsWith('zh');
       const { response } = await dialog.showMessageBox(win, {
+        title: 'OpenDesign TV',
         type: 'info',
         message: zh ? `切换到 ${next.toUpperCase()} 环境并重启？` : `Restart in ${next.toUpperCase()}?`,
         detail: (next === 'prod' ? (zh ? '生产环境会真实扣款。' : 'Production charges are real. ') : '') +
@@ -245,7 +278,7 @@ function registerIpc(): void {
   ipcMain.handle('opentv:select-folder', async () => {
     const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
     const options = {
-      title: '连接本地文件夹 / Connect Local OpenTV Folder',
+      title: '连接本地 OpenDesign TV 文件夹 / Connect Local OpenDesign TV Folder',
       defaultPath: projectsDir,
       properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
     };
@@ -325,21 +358,35 @@ function registerIpc(): void {
   });
 }
 
-function installMenu(): void {
+function installMenu(readyVersion?: string): void {
+  const zh = app.getLocale().startsWith('zh');
+  const checkItem = {
+    label: zh ? '检查更新…' : 'Check for Updates…',
+    enabled: app.isPackaged && !candidate,
+    click: () => { void checkForUpdates()?.catch(() => {}); },
+  };
   const template: Array<Record<string, unknown>> = [
     ...(platform === 'darwin'
       ? [{
-          label: 'OpenTV',
+          label: 'OpenDesign TV',
           submenu: [
-            { role: 'about' },
+            { role: 'about', label: zh ? '关于 OpenDesign TV' : 'About OpenDesign TV' },
+            checkItem,
+            ...(readyVersion ? [{
+              label: zh ? `重启以安装 ${readyVersion}` : `Restart to Install ${readyVersion}`,
+              click: () => {
+                const staged = updates.staged;
+                if (staged?.target === readyVersion) void restartAndInstall(staged.updater, readyVersion);
+              },
+            }] : []),
             { type: 'separator' },
             { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
             { type: 'separator' },
-            { role: 'hide' },
+            { role: 'hide', label: zh ? '隐藏 OpenDesign TV' : 'Hide OpenDesign TV' },
             { role: 'hideOthers' },
             { role: 'unhide' },
             { type: 'separator' },
-            { role: 'quit' },
+            { role: 'quit', label: zh ? '退出 OpenDesign TV' : 'Quit OpenDesign TV' },
           ],
         }]
       : []),
@@ -384,6 +431,8 @@ function installMenu(): void {
         { role: 'togglefullscreen' },
       ],
     },
+    // Windows uses a hidden title bar with an overlay. Settings exposes About & Updates.
+    ...(platform === 'linux' ? [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -399,6 +448,7 @@ async function openMainWindow(): Promise<void> {
     if (new URL(event.url).origin !== uiOrigin) event.preventDefault();
   });
   mainWindow = win;
+  win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
   win.once('ready-to-show', () => {
@@ -503,51 +553,127 @@ app.on('before-quit', event => {
   });
 });
 
-void app.whenReady().then(async () => {
-  registerIpc();
-  installMenu();
-  await openMainWindow();
-  if (candidate) return; // A release update would replace this build with a production-only app.
+const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
+  await afterCanvasSave('quit', () => {
+    win.hide();
+    void shutdown.restartAndInstall(updater, version);
+  });
+};
+
+function createUpdates() {
   const zh = app.getLocale().startsWith('zh');
-  void checkDesktopUpdate({
+  // The macOS application menu remains available after closing the last window.
+  function show(options: MessageBoxOptions) {
+    options.title = 'OpenDesign TV';
+    return mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBox(mainWindow, options)
+      : dialog.showMessageBox(options);
+  }
+
+  return createDesktopUpdates({
+    // A release update would replace a candidate with a production-only app.
+    report: updateTracking?.report,
     packaged: app.isPackaged,
+    candidate: Boolean(candidate),
+    async notify(notice) {
+      if (shutdown.active) return;
+      const details = {
+        current: zh ? `当前版本 ${app.getVersion()}` : `Current version: ${app.getVersion()}`,
+        development: zh ? '开发版不支持检查更新。' : 'Development builds cannot check for updates.',
+        unsupported: zh ? '此安装方式不支持检查更新。' : 'This installation does not support update checks.',
+        failed: zh ? '无法获取版本信息。请检查网络连接后重试。' : 'Could not retrieve version information. Check your connection and try again.',
+        download: zh ? '无法下载更新。请稍后重试。' : 'Could not download the update. Try again later.',
+        open: zh ? '无法在浏览器中开始下载。请稍后重试。' : 'Could not start the download in your browser. Try again later.',
+      };
+      await show({
+        type: 'info',
+        message: notice === 'current'
+          ? (zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date')
+          : (zh ? 'OpenDesign TV 检查更新失败' : 'OpenDesign TV could not check for updates'),
+        detail: details[notice],
+        buttons: [zh ? '好' : 'OK'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+    },
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
-    async promptRelease(version) {
-      if (shutdown.active || !mainWindow || mainWindow.isDestroyed()) return 'later';
-      const { response } = await dialog.showMessageBox(mainWindow, {
+    async promptRelease(version, shown) {
+      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
+      const dialog = show({
         type: 'info',
-        message: zh ? `发现新版本 OpenTV ${version}` : `OpenTV ${version} is available`,
-        detail: zh ? '可在 GitHub 发布页手动下载。' : 'Download manually from GitHub Releases.',
-        buttons: zh ? ['打开下载页', '稍后', '不再提示这个版本'] : ['Open download page', 'Later', 'Skip this version'],
+        message: zh ? `发现新版本 OpenDesign TV ${version}` : `OpenDesign TV ${version} is available`,
+        detail: zh ? '可通过浏览器下载安装包，手动更新。' : 'Download the installer in your browser to update manually.',
+        buttons: zh ? ['下载新版本', '稍后', '不再提示这个版本'] : ['Download update', 'Later', 'Skip this version'],
         defaultId: 1,
         cancelId: 1,
       });
+      shown();
+      const { response } = await dialog;
       if (response === 0) return 'open';
       return response === 2 ? 'skip' : 'later';
     },
-    async confirmRestart(version) {
-      if (shutdown.active || !mainWindow || mainWindow.isDestroyed()) return false;
-      const result = await dialog.showMessageBox(mainWindow, {
+    nativeMacUpdater: autoUpdater,
+    showReady(version, restart, shown, failed) {
+      if (shutdown.active) return;
+      // On macOS isSupported() can be true even when the user hasn't granted
+      // permission. Keep a passive command available even with no window open.
+      if (platform === 'darwin') installMenu(version);
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({
+        title: zh ? `OpenDesign TV ${version} 已准备好` : `OpenDesign TV ${version} is ready`,
+        body: zh ? '退出时将自动更新。点击此通知立即重启。' : 'Updates automatically when you quit. Click to restart now.',
+        silent: true,
+        ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: zh ? '立即重启' : 'Restart now' }] } : {}),
+      });
+      if (platform === 'win32') {
+        // Electron 43's default toast has no launch arguments. A click in
+        // Action Center can arrive via COM after the live banner times out.
+        const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        notification.toastXml = `<toast launch="type=click&amp;tag=${notification.id}">` +
+          `<visual><binding template="ToastGeneric"><text>${xml(notification.title)}</text>` +
+          `<text>${xml(notification.body)}</text></binding></visual><audio silent="true"/></toast>`;
+        // Keep this notification alive and ignore other or stale activations.
+        // The live click and COM callback share the same one-shot restart.
+        Notification.handleActivation(details => {
+          if (details.type === 'click' && details.arguments === `type=click&tag=${notification.id}` &&
+              !shutdown.active && updates.staged?.target === version) restart();
+        });
+      }
+      notification.once('show', shown);
+      notification.once('failed', failed);
+      notification.once('click', restart);
+      notification.once('action', restart);
+      notification.show();
+    },
+    async confirmRestart(version, shown) {
+      if (shutdown.active) return;
+      const dialog = show({
         type: 'info',
-        message: zh ? `OpenTV ${version} 已下载，是否重启安装？` : `Restart to install OpenTV ${version}?`,
-        detail: zh ? '请先保存工作。选择稍后将在下次启动时重新检查。' : 'Save your work first. Choose Later to check again at the next launch.',
-        buttons: zh ? ['重启安装', '稍后'] : ['Restart and install', 'Later'],
+        message: zh ? `OpenDesign TV ${version} 已下载，是否重启安装？` : `Restart to install OpenDesign TV ${version}?`,
+        detail: zh ? '选择稍后，退出应用时将自动更新。' : 'Choose Later to update automatically when you quit.',
+        buttons: zh ? ['立即重启', '稍后'] : ['Restart now', 'Later'],
         defaultId: 1,
         cancelId: 1,
       });
-      return result.response === 0 && !shutdown.active;
+      shown();
+      const result = await dialog;
+      if (!shutdown.active) return result.response === 0;
     },
-    async restartAndInstall(updater) {
-      const win = mainWindow;
-      if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater);
-      await afterCanvasSave('quit', () => {
-        win.hide();
-        void shutdown.restartAndInstall(updater);
-      });
-    },
+    restartAndInstall,
   });
+}
+
+void app.whenReady().then(async () => {
+  updates = createUpdates();
+  registerIpc();
+  installMenu();
+  await openMainWindow();
+  const stopUpdates = updates.start(powerMonitor);
+  app.on('will-quit', stopUpdates);
 }).catch(error => {
-  dialog.showErrorBox('OpenTV', String(error));
+  dialog.showErrorBox('OpenDesign TV', String(error));
   app.quit();
 });

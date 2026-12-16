@@ -18,6 +18,7 @@ import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/p
 import type { ProviderConfig, ProviderEndpointExpectation, ProviderKind } from '@shared/types';
 import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { formatUserError } from '../../utils/errorDisplay';
 import { LocalH3Card } from './LocalH3Card';
 import { ProviderAvatar } from '../common/BrandIcons';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -113,6 +114,7 @@ export function ModelManagerPanel() {
     const { id } = provider;
     const draft = getDraft(provider);
     setTestingId(id);
+    const currentLocale = useAppStore.getState().locale;
     try {
       const res = await testProvider(id, {
         expectedKind: draft.expectedKind,
@@ -125,7 +127,10 @@ export function ModelManagerPanel() {
         [id]: {
           ok: res.ok,
           message: res.ok
-            ? res.message ?? `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`
+            ? res.message ??
+              (locale === 'zh-CN'
+                ? `连接成功${res.modelCount ? `（${res.modelCount} 个模型）` : ''}`
+                : `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`)
             : formatProviderTestFailureMessage(res, {
                 providerKind: provider.kind,
                 baseUrl: draft.baseUrl.trim() || provider.baseUrl,

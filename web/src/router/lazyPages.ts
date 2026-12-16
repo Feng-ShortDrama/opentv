@@ -31,6 +31,12 @@ export const NotFoundPage = lazyWithRetry(() => import('../pages/NotFoundPage'),
   name: 'NotFoundPage',
 });
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+export const PricingPage = mounted ? NotFoundPage : lazyWithRetry(() => import('../pages/PricingPage'), {
+  name: 'PricingPage',
+});
+
 export const WorkspaceLayout = lazyWithRetry(() => import('../layouts/WorkspaceLayout'), {
   name: 'WorkspaceLayout',
 });
@@ -48,6 +54,7 @@ const HOME_TAB_PRELOADERS: Record<HomeTab, () => Promise<void>> = {
   assets: AssetsPage.preload,
   mcp: McpPage.preload,
   plugins: PluginsPage.preload,
+  pricing: PricingPage.preload,
   usage: UsagePage.preload,
   academy: CommunityPage.preload,
   featured: CommunityPage.preload,

@@ -1044,6 +1044,9 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
     const rerunBottom = await executor.runNode(project.id, canvas.id, imgBottom.id);
     assert.equal(rerunBottom.node.data.stale, false);
     assert.equal(rerunBottom.node.data.takeHistory?.length, 2);
+    const images = rerunBottom.node.data.takeHistory!;
+    assert.ok(images[0].outputDigest);
+    assert.notEqual(images[0].outputDigest, images[1].outputDigest);
 
     const afterRerunCanvas = await store.getCanvas(project.id, canvas.id);
     const vidAfterRerun = afterRerunCanvas.nodes.find((n) => n.id === vidNode.id)!;
@@ -1056,6 +1059,9 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
     // Re-running vidNode clears its own stale state
     const vidRefresh = await executor.runNode(project.id, canvas.id, vidNode.id);
     assert.equal(vidRefresh.node.data.stale, false);
+    const clips = vidRefresh.node.data.takeHistory!;
+    assert.ok(clips[0].outputDigest);
+    assert.equal(clips[0].outputDigest, clips[1].outputDigest, 'identical bytes across different takes');
     assert.equal(vidRefresh.node.data.staleReason, undefined);
     assert.equal(vidRefresh.node.data.staleSince, undefined);
 
@@ -1229,6 +1235,10 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
 });
 
 describe('shared/prompt-mentions', () => {
+  it('counts Unicode code points and visible mention labels', () => {
+    assert.equal(computeVisiblePromptLength('🎬雨@[0123456789abcdef.png]', [], false), 2 + 'Reference Image'.length);
+  });
+
   it('resolves hash asset filenames into LibTV-style numbered thumbnail chips and computes visible length', () => {
     const imageName = '14c4eb66d754e9ee70c306e56ef3ff8.jpg';
     const refs: PromptMentionRef[] = [

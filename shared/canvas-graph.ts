@@ -147,6 +147,54 @@ export function computeQuickSpawnPosition(
   return { x: candidateX, y: candidateY };
 }
 
+// Saved shot bindings identify the current version even after reload. Do not infer
+// ownership from translated labels, node order or the positions of earlier versions.
+export function getDirectorBranches(nodes: CanvasNode[], edges: CanvasEdge[]) {
+  const directors = nodes.filter(n => n.type === 'director' && Array.isArray(n.data.scriptShots));
+  if (!directors.length) return;
+  const incoming = new Map<string, Set<string>>();
+  for (const { source, target } of edges) {
+    if (!incoming.has(target)) incoming.set(target, new Set());
+    incoming.get(target)!.add(source);
+  }
+  const current = new Set<string>();
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const downstream = new Set(findDownstreamNodeIds(edges, directors.map(n => n.id)));
+  let hasBindings = false;
+  for (const director of directors) {
+    for (const { imageNodeId, videoNodeId, audioNodeId } of director.data.scriptShots ?? []) {
+      if (imageNodeId || videoNodeId || audioNodeId) hasBindings = true;
+      if (imageNodeId && byId.get(imageNodeId)?.type === 'image' && incoming.get(imageNodeId)?.has(director.id)) {
+        current.add(imageNodeId);
+        if (videoNodeId && byId.get(videoNodeId)?.type === 'video' && incoming.get(videoNodeId)?.has(imageNodeId)) {
+          current.add(videoNodeId);
+        }
+      }
+      if (audioNodeId && byId.get(audioNodeId)?.type === 'audio' && incoming.get(audioNodeId)?.has(director.id)) {
+        current.add(audioNodeId);
+      }
+    }
+  }
+  // Editors read every connected clip, even outside the execution scope. Never
+  // schedule a mixed edit implicitly. The user can still select it explicitly.
+  const editors = nodes.filter(n => n.type === 'editor' && downstream.has(n.id));
+  if (!hasBindings && editors.length < 2) return;
+  for (const editor of editors) {
+    const sources = [...(incoming.get(editor.id) ?? [])];
+    const hasVisual = sources.some(id => {
+      const type = byId.get(id)?.type;
+      return type === 'video' || type === 'image';
+    });
+    if (hasVisual && sources.every(id => current.has(id))) {
+      current.add(editor.id);
+    }
+  }
+  const other = new Set(nodes.filter(n => downstream.has(n.id) && !current.has(n.id) &&
+    ['image', 'video', 'audio', 'editor'].includes(n.type)).map(n => n.id));
+  // Even a single bound branch must not fall back to running the director again.
+  if (current.size || other.size) return { current, other };
+}
+
 export function findDownstreamNodeIds(
   edges: CanvasEdge[],
   startNodeIds: string[],
@@ -191,7 +239,16 @@ export function markDownstreamStale(
   reason: string,
   nowIso?: string,
 ): { nodes: CanvasNode[]; staleIds: string[] } {
-  const downstreamIds = findDownstreamNodeIds(edges, changedNodeIds);
+  return markCompletedStale(nodes, findDownstreamNodeIds(edges, changedNodeIds), reason, nowIso);
+}
+
+export function markInputsStale(
+  nodes: CanvasNode[], edges: CanvasEdge[], targetIds: string[], reason: string, nowIso: string,
+) {
+  return markCompletedStale(nodes, [...targetIds, ...findDownstreamNodeIds(edges, targetIds)], reason, nowIso);
+}
+
+function markCompletedStale(nodes: CanvasNode[], downstreamIds: string[], reason: string, nowIso?: string) {
   if (downstreamIds.length === 0) {
     return { nodes, staleIds: [] };
   }

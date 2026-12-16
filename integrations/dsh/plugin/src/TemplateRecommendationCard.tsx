@@ -23,8 +23,8 @@ export interface TemplateRecommendationCardProps {
 }
 
 export function TemplateRecommendationCard({
-  title = 'OpenTV 工业化视频模板推荐',
-  subtitle = '一键复刻到 DSH 右侧分屏 OpenTV 无限画布，串联关键帧、视频、配音与成片导出',
+  title = 'OpenDesign TV 工业化视频模板推荐',
+  subtitle = '一键复刻到 DSH 右侧分屏 OpenDesign TV 无限画布，串联关键帧、视频、配音与成片导出',
   templates,
   onCloneTemplate,
   onOpenStudio,
@@ -35,7 +35,7 @@ export function TemplateRecommendationCard({
         <div className="opentv-dsh-card-heading">
           <div className="opentv-dsh-card-eyebrow">
             <span className="opentv-dsh-card-eyebrow-dot" />
-            <span>OpenTV Studio · Split-Screen Canvas</span>
+            <span>OpenDesign TV Studio · Split-Screen Canvas</span>
           </div>
           <h3 className="opentv-dsh-card-title">{title}</h3>
           <p className="opentv-dsh-card-subtitle">{subtitle}</p>

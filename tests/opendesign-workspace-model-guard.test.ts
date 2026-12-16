@@ -2797,3 +2797,69 @@ test('OPEND-7140: a recovered video keeps the original submission settings', asy
   assert.deepEqual(data.takeHistory?.map(take => [take.durationSec, take.resolution]), [[4, '480p']]);
   assert.equal(state.videoSubmissions.length, 1);
 });
+
+test('OPEND-7199: canvas defaults to the current director branch and only runs all after an explicit choice', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { studio, url, runtime } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'Director versions' });
+  const providerId = 'opendesign-account';
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'director', type: 'director', data: {
+      label: 'Director', model: 'opendesign:deepseek-v4.1-flash', providerId, prompt: 'Story',
+      scriptShots: [{ id: 'shot', index: 1, title: 'Shot', scene: 'Rain', durationSec: 5,
+        visualPrompt: 'Rain', imageNodeId: 'new-image', videoNodeId: 'new-video' }],
+    },
+  });
+  for (const version of ['old', 'new']) {
+    const y = version === 'old' ? 80 : 900;
+    await studio.store.addNode(project.id, canvas.id, {
+      id: version + '-image', type: 'image', position: { x: 640, y },
+      data: { label: 'Image', mode: 'text-to-image', model: 'opendesign:nano-banana-3', providerId, prompt: version },
+    });
+    await studio.store.addNode(project.id, canvas.id, {
+      id: version + '-video', type: 'video', position: { x: 1200, y },
+      data: { label: 'Video', mode: 'image-to-video', model: 'opendesign:happywan', providerId,
+        prompt: version, durationSec: 5, resolution: '720p' },
+    });
+    await studio.store.connectNodes(project.id, canvas.id, { source: 'director', target: version + '-image' });
+    await studio.store.connectNodes(project.id, canvas.id, { source: version + '-image', target: version + '-video' });
+  }
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.setViewport({ width: 1440, height: 900 });
+  const submitted: { all?: boolean; nodeIds?: string[]; expectedVideoSpecs: Record<string, unknown> }[] = [];
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/canvases/' + canvas.id + '/run')) {
+      submitted.push(JSON.parse(request.postData()!));
+      return request.respond({ status: 400, contentType: 'application/json', body: '{"error":"Intercepted in test"}' });
+    }
+    return request.continue();
+  });
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+  await page.locator('.otv-bar-run-btn').click();
+  await t.waitFor(() => assert.equal(submitted.length, 1));
+  assert.deepEqual(submitted[0].nodeIds, ['new-image', 'new-video']);
+  assert.equal(submitted[0].all, undefined);
+  assert.deepEqual(Object.keys(submitted[0].expectedVideoSpecs), ['new-video']);
+  await page.locator('[data-testid="director-run-options"]').click();
+  await page.locator('[data-testid="director-run-all"]').click();
+  await t.waitFor(() => assert.equal(submitted.length, 2));
+  assert.equal(submitted[1].all, true);
+  assert.equal(submitted[1].nodeIds, undefined);
+  assert.deepEqual(Object.keys(submitted[1].expectedVideoSpecs).sort(), ['new-video', 'old-video']);
+
+  // Deleting old shots must not switch the default back to rerunning the director.
+  await studio.store.deleteNode(project.id, canvas.id, 'old-video');
+  await studio.store.deleteNode(project.id, canvas.id, 'old-image');
+  await page.reload();
+  await page.locator('.otv-bar-run-btn').click();
+  await t.waitFor(() => assert.equal(submitted.length, 3));
+  assert.deepEqual(submitted[2].nodeIds, ['new-image', 'new-video']);
+  assert.equal(submitted[2].all, undefined);
+  assert.equal(await page.$('[data-testid="director-run-options"]'), null);
+  const title = await page.$eval('[data-id="new-image"] .otv-node-eyebrow-title', el => el.textContent);
+  assert.doesNotMatch(title ?? '', /当前|Current/);
+});

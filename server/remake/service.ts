@@ -19,6 +19,8 @@ import {
 import { REPO_ROOT } from '../paths.ts';
 import { buildAssetUrl, mimeTypeFromFilename, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import type { MediaGenerationResult, ProviderService } from '../providers/store.ts';
+import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import { resolveTrackingBillingRoute } from '../../shared/tracking-config.ts';
 import { cropFaceRegion, detectAndClusterFaces, isFaceDetectionAvailable } from './face-detect.ts';
 import { checkSize, downloadVideo, findYtDlp, RemakeError, VIDEO_EXTENSIONS } from './url-ingest.ts';
 
@@ -80,6 +82,7 @@ interface Run {
   job: RemakeJob;
   abort: AbortController;
   wake?: () => void;
+  trackingCtx?: RequestTrackingContext;
 }
 const now = () => new Date().toISOString();
 const active = (job: RemakeJob | null) => job && !['completed', 'cancelled', 'error'].includes(job.status);
@@ -346,12 +349,14 @@ function assetRef(asset: AssetItem): AssetRef {
 export class RemakeService {
   private readonly store: ProjectStore;
   private readonly providers: ProviderService;
+  private readonly tracker?: OpenTvTracker;
   private readonly runs = new Map<string, Run>();
   private readonly locks = new Map<string, Promise<unknown>>();
 
-  constructor(store: ProjectStore, providers: ProviderService) {
+  constructor(store: ProjectStore, providers: ProviderService, tracker?: OpenTvTracker) {
     this.store = store;
     this.providers = providers;
+    this.tracker = tracker;
   }
 
   // The asset index and JSON snapshot both use read-modify-write. Only serialize
@@ -462,18 +467,49 @@ export class RemakeService {
     return items.filter(i => (!kind || i.kind === kind) && (i.name + ' ' + i.prompt).toLowerCase().includes(q));
   }
 
-  async generateCast(input: { description: string; name?: string; aspectRatio?: string; styleHint?: string; imageModel?: string }, r?: RecordV2) {
+  async generateCast(input: { description: string; name?: string; aspectRatio?: string; styleHint?: string; imageModel?: string }, r?: RecordV2, trackingCtx?: RequestTrackingContext) {
     const model = input.imageModel || r?.imageModel || preferredAdaptImageModel(await this.models('image'), input.aspectRatio ?? '9:16');
     if (!model) throw new RemakeError(422, 'PORTRAIT_MODEL', '暂无可用的生图模型，请检查登录和模型供应商设置。');
     const description = input.description.trim();
     if (!description) throw invalid();
     const name = input.name || description.slice(0, 32);
-    const result = await this.providers.generateImage({
-      model, mode: 'text-to-image', aspectRatio: input.aspectRatio ?? '9:16',
-      prompt: ['Canonical studio portrait for a multi-shot casting reference. One subject, front-facing,',
-        'head and upper body visible, clear even lighting, neutral background, sharp unobstructed face,',
-        'consistent facial features, hair and wardrobe. No text, no collage, no watermark.', description, input.styleHint].join(' '),
-    }).catch(reportPortraitFailure);
+    const genStartedMs = Date.now();
+    let result: MediaGenerationResult;
+    try {
+      result = await this.providers.generateImage({
+        model, mode: 'text-to-image', aspectRatio: input.aspectRatio ?? '9:16',
+        prompt: ['Canonical studio portrait for a multi-shot casting reference. One subject, front-facing,',
+          'head and upper body visible, clear even lighting, neutral background, sharp unobstructed face,',
+          'consistent facial features, hair and wardrobe. No text, no collage, no watermark.', description, input.styleHint].join(' '),
+      });
+      this.tracker?.trackGenerationFinished({
+        workId: r?.projectId,
+        nodeType: 'image',
+        model: result.modelId || model,
+        modelProvider: result.providerId,
+        billingRoute: resolveTrackingBillingRoute(result.providerId),
+        caller: 'ui',
+        runScope: 'single_node',
+        durationMs: Date.now() - genStartedMs,
+        estimatedCostUsd: result.estimatedCostUsd,
+        outcome: 'success',
+        ctx: trackingCtx,
+      });
+    } catch (error) {
+      this.tracker?.trackGenerationFinished({
+        workId: r?.projectId,
+        nodeType: 'image',
+        model,
+        billingRoute: resolveTrackingBillingRoute(model.startsWith('opendesign:') ? 'opendesign-account' : undefined),
+        caller: 'ui',
+        runScope: 'single_node',
+        durationMs: Date.now() - genStartedMs,
+        outcome: 'failure',
+        error,
+        ctx: trackingCtx,
+      });
+      reportPortraitFailure(error);
+    }
     const output = result.outputs[0];
     if (!output?.buffer.length) throw invalidMedia();
     const id = 'cast-' + randomUUID();
@@ -645,7 +681,7 @@ export class RemakeService {
     }
   }
 
-  async createSession(input: CreateRemakeSessionInput) {
+  async createSession(input: CreateRemakeSessionInput, trackingCtx?: RequestTrackingContext) {
     if ([input.sampleId, input.videoUrl, input.videoFile].filter(Boolean).length !== 1) throw invalid();
     const sourceId = input.inheritCastFromProjectId;
     if (sourceId !== undefined && (!sourceId.trim() || sanitizeId(sourceId) !== sourceId)) throw invalid();
@@ -731,6 +767,14 @@ export class RemakeService {
         }
         if (record.mode === 'rewrite_story' && record.storyPremise) await this.writeStory(record);
         await this.save(record, true);
+        this.tracker?.trackWorkCreated({
+          workId: project.id,
+          source: 'remake',
+          kind: project.kind,
+          aspectRatio: project.aspectRatio,
+          caller: 'ui',
+          ctx: trackingCtx,
+        });
         return sessionResult(record);
       } catch (error) {
         await this.store.deleteProject(project.id).catch(() => undefined);
@@ -988,7 +1032,7 @@ export class RemakeService {
     emitEvent({ type: 'canvas:updated', projectId: r.projectId, canvasId: r.canvasId, payload: { canvas } });
   }
 
-  async startJob(id: string, kind: JobKind, opts: JobOptions = {}) {
+  async startJob(id: string, kind: JobKind, opts: JobOptions = {}, trackingCtx?: RequestTrackingContext) {
     return this.serial('edit-' + id, async () => {
       if (this.runs.has(id)) throw new RemakeError(409, 'BUSY', 'A remake job is already running.');
       const r = await this.read(id);
@@ -1015,7 +1059,7 @@ export class RemakeService {
         concurrency: 5, etaSec: null, createdAt: now(), updatedAt: now(),
       };
       r.job = job;
-      const run: Run = { record: r, job, abort: new AbortController() };
+      const run: Run = { record: r, job, abort: new AbortController(), trackingCtx };
       this.runs.set(id, run);
       try { await this.save(r); }
       catch (error) { this.runs.delete(id); throw error; }
@@ -1180,41 +1224,72 @@ export class RemakeService {
   }
 
   private async generate(run: Run, phase: Phase, shot: Shot) {
-    const { record: r, abort } = run;
+    const { record: r, abort, trackingCtx } = run;
     const signal = abort.signal;
     const resolve = (p: string) => this.store.resolveAssetAbsolutePath(r.projectId, p);
     const kind = phase === 'keyframes' ? 'image' : phase === 'tts' ? 'audio' : 'video';
+    const requestedModel = r[`${kind}Model`];
+    const startedMs = Date.now();
     let result: MediaGenerationResult;
-    if (kind === 'image') {
-      let plan = keyframePlan(r, shot);
-      let previous: Buffer | undefined;
-      while (true) {
-        const referenceImages: Array<string | Buffer> = await Promise.all(plan.paths.map(resolve));
-        if (previous) referenceImages.splice(1, 0, previous);
-        signal.throwIfAborted();
-        result = await this.providers.generateImage({
-          model: r.imageModel, prompt: plan.prompt, aspectRatio: r.aspectRatio, referenceImages, signal,
+    try {
+      if (kind === 'image') {
+        let plan = keyframePlan(r, shot);
+        let previous: Buffer | undefined;
+        while (true) {
+          const referenceImages: Array<string | Buffer> = await Promise.all(plan.paths.map(resolve));
+          if (previous) referenceImages.splice(1, 0, previous);
+          signal.throwIfAborted();
+          result = await this.providers.generateImage({
+            model: r.imageModel, prompt: plan.prompt, aspectRatio: r.aspectRatio, referenceImages, signal,
+          });
+          if (plan.next === null) break;
+          previous = result.outputs[0]?.buffer;
+          if (!previous?.length) throw invalidMedia();
+          await this.serial('assets-' + r.projectId, () => this.charge(r, 'imageCalls', result.estimatedCostUsd));
+          plan = keyframePlan(r, shot, plan.next);
+        }
+      } else if (kind === 'audio') {
+        if (!r.audioModel) throw new Error('No TTS provider');
+        result = await this.providers.generateAudio({
+          model: r.audioModel, voice: r.voiceId || undefined, prompt: shot.dialogue, signal,
         });
-        if (plan.next === null) break;
-        previous = result.outputs[0]?.buffer;
-        if (!previous?.length) throw invalidMedia();
-        await this.serial('assets-' + r.projectId, () => this.charge(r, 'imageCalls', result.estimatedCostUsd));
-        plan = keyframePlan(r, shot, plan.next);
+      } else {
+        if (shot.keyframeStatus !== 'completed' || !shot.cloneFrameUrl) throw new Error('Missing generated frame');
+        const image = await resolve(shot.cloneFrameUrl);
+        signal.throwIfAborted();
+        const preferredRes = /happywan/i.test(r.videoModel) ? undefined : /magi-2/i.test(r.videoModel) ? '1080p' : '720p';
+        result = await this.providers.generateVideo({
+          model: r.videoModel, prompt: motionPrompt(r, shot), image,
+          duration: duration(shot, r.videoModel), aspectRatio: r.aspectRatio, resolution: preferredRes, signal,
+        });
       }
-    } else if (kind === 'audio') {
-      if (!r.audioModel) throw new Error('No TTS provider');
-      result = await this.providers.generateAudio({
-        model: r.audioModel, voice: r.voiceId || undefined, prompt: shot.dialogue, signal,
+      this.tracker?.trackGenerationFinished({
+        workId: r.projectId,
+        nodeType: kind,
+        model: result.modelId || requestedModel,
+        modelProvider: result.providerId,
+        billingRoute: resolveTrackingBillingRoute(result.providerId),
+        caller: 'ui',
+        runScope: 'workflow',
+        durationMs: Date.now() - startedMs,
+        estimatedCostUsd: result.estimatedCostUsd,
+        outcome: 'success',
+        ctx: trackingCtx,
       });
-    } else {
-      if (shot.keyframeStatus !== 'completed' || !shot.cloneFrameUrl) throw new Error('Missing generated frame');
-      const image = await resolve(shot.cloneFrameUrl);
-      signal.throwIfAborted();
-      const preferredRes = /happywan/i.test(r.videoModel) ? undefined : /magi-2/i.test(r.videoModel) ? '1080p' : '720p';
-      result = await this.providers.generateVideo({
-        model: r.videoModel, prompt: motionPrompt(r, shot), image,
-        duration: duration(shot, r.videoModel), aspectRatio: r.aspectRatio, resolution: preferredRes, signal,
+    } catch (error) {
+      this.tracker?.trackGenerationFinished({
+        workId: r.projectId,
+        nodeType: kind,
+        model: requestedModel,
+        billingRoute: resolveTrackingBillingRoute(requestedModel?.startsWith('opendesign:') ? 'opendesign-account' : undefined),
+        caller: 'ui',
+        runScope: 'workflow',
+        durationMs: Date.now() - startedMs,
+        outcome: signal.aborted ? 'cancelled' : 'failure',
+        error,
+        ctx: trackingCtx,
       });
+      throw error;
     }
     // Once a provider returns, finish recording the paid output even if cancelled.
     const output = result.outputs[0];
@@ -1279,42 +1354,70 @@ export class RemakeService {
   }
 
   private async stitch(run: Run) {
-    const { job, record: r } = run;
+    const { job, record: r, abort, trackingCtx } = run;
     const resolve = (p: string) => this.store.resolveAssetAbsolutePath(r.projectId, p);
+    const startedMs = Date.now();
     job.phase = 'stitch';
     await this.save(r);
-    await temporary(async dir => {
-      const clips = await Promise.all(r.shots.map(async s => {
-        const file = s.keepOriginal ? s.origClipUrl : s.cloneVideoUrl;
-        if (!file || (!s.keepOriginal && s.videoStatus !== 'completed')) throw invalidMedia();
-        if (needsSpeech(r, s) && !s.ttsAudioUrl) throw invalidMedia();
-        return { file: await resolve(file), durationSec: s.durationSec,
-          speech: needsSpeech(r, s) ? await resolve(s.ttsAudioUrl!) : null };
-      }));
-      const output = path.join(dir, 'final.mp4');
-      await stitchRemakeClips({
-        clips, output, width: r.width + r.width % 2, height: r.height + r.height % 2,
-        originalAudio: r.mode === 'swap_actor' && r.originalAudio ? await resolve(r.originalAudio) : null,
+    try {
+      await temporary(async dir => {
+        const clips = await Promise.all(r.shots.map(async s => {
+          const file = s.keepOriginal ? s.origClipUrl : s.cloneVideoUrl;
+          if (!file || (!s.keepOriginal && s.videoStatus !== 'completed')) throw invalidMedia();
+          if (needsSpeech(r, s) && !s.ttsAudioUrl) throw invalidMedia();
+          return { file: await resolve(file), durationSec: s.durationSec,
+            speech: needsSpeech(r, s) ? await resolve(s.ttsAudioUrl!) : null };
+        }));
+        const output = path.join(dir, 'final.mp4');
+        await stitchRemakeClips({
+          clips, output, width: r.width + r.width % 2, height: r.height + r.height % 2,
+          originalAudio: r.mode === 'swap_actor' && r.originalAudio ? await resolve(r.originalAudio) : null,
+        });
+        await this.checkpoint(run);
+        job.completedUnits++;
+        job.phase = 'compare';
+        await this.save(r);
+        const compare = path.join(dir, 'compare-split.mp4');
+        await buildSplitCompareVideo(await resolve(r.sourceVideoUrl), output, compare, {
+          height: Math.min(r.height, r.aspectRatio === '16:9' ? 720 : 960), useCloneAudio: true,
+        });
+        await this.checkpoint(run);
+        const save = async (file: string) => (await this.store.importAssetFile(r.projectId, file, {
+          filename: path.basename(file), category: 'final', role: 'final', kind: 'video', source: 'generated',
+          durationSec: r.durationSec, canvasId: r.canvasId,
+        })).relativePath;
+        const final = await save(output);
+        const comparison = await save(compare);
+        r.finalVideoUrl = final;
+        r.compareVideoUrl = comparison;
+        r.usage.reusedOriginalShots = r.shots.filter(s => s.keepOriginal).length;
+        job.completedUnits++;
       });
-      await this.checkpoint(run);
-      job.completedUnits++;
-      job.phase = 'compare';
-      await this.save(r);
-      const compare = path.join(dir, 'compare-split.mp4');
-      await buildSplitCompareVideo(await resolve(r.sourceVideoUrl), output, compare, {
-        height: Math.min(r.height, r.aspectRatio === '16:9' ? 720 : 960), useCloneAudio: true,
+      this.tracker?.trackExportFinished({
+        workId: r.projectId,
+        exportKind: 'video_stitch',
+        format: 'mp4',
+        caller: 'ui',
+        durationMs: Date.now() - startedMs,
+        outcome: 'success',
+        clipCount: r.shots.length,
+        hasSubtitles: false,
+        ctx: trackingCtx,
       });
-      await this.checkpoint(run);
-      const save = async (file: string) => (await this.store.importAssetFile(r.projectId, file, {
-        filename: path.basename(file), category: 'final', role: 'final', kind: 'video', source: 'generated',
-        durationSec: r.durationSec, canvasId: r.canvasId,
-      })).relativePath;
-      const final = await save(output);
-      const comparison = await save(compare);
-      r.finalVideoUrl = final;
-      r.compareVideoUrl = comparison;
-      r.usage.reusedOriginalShots = r.shots.filter(s => s.keepOriginal).length;
-      job.completedUnits++;
-    });
+    } catch (error) {
+      this.tracker?.trackExportFinished({
+        workId: r.projectId,
+        exportKind: 'video_stitch',
+        format: 'mp4',
+        caller: 'ui',
+        durationMs: Date.now() - startedMs,
+        outcome: abort.signal.aborted ? 'cancelled' : 'failure',
+        clipCount: r.shots.length,
+        hasSubtitles: false,
+        error,
+        ctx: trackingCtx,
+      });
+      throw error;
+    }
   }
 }

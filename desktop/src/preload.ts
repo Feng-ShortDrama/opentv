@@ -28,6 +28,8 @@ export interface OpenTVDesktopBridge {
   readonly insetLeft: number;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
+  checkForUpdates: () => Promise<void>;
+  subscribeUpdateChecking: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'prod' | 'test') => Promise<void>;
   setTheme: (theme: 'light' | 'dark') => Promise<void>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
@@ -42,6 +44,14 @@ const rawPlatform = typeof process !== 'undefined' ? process.platform : 'linux';
 const platform: DesktopPlatform =
   rawPlatform === 'darwin' || rawPlatform === 'win32' ? rawPlatform : 'linux';
 
+// Replay the current state if Settings opens after a menu check has started.
+let checking = false;
+const updateListeners = new Set<(checking: boolean) => void>();
+ipcRenderer.on('opentv:update-checking', (_event, value: boolean) => {
+  checking = value;
+  for (const listener of updateListeners) listener(checking);
+});
+
 const bridge: OpenTVDesktopBridge = {
   isDesktop: true,
   ...(__OPENTV_TEST_BUILD__ ? {
@@ -51,6 +61,12 @@ const bridge: OpenTVDesktopBridge = {
   insetLeft: platform === 'darwin' ? 76 : 0,
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
+  checkForUpdates: () => ipcRenderer.invoke('opentv:check-for-updates'),
+  subscribeUpdateChecking(callback) {
+    updateListeners.add(callback);
+    callback(checking);
+    return () => { updateListeners.delete(callback); };
+  },
   setTheme: theme => ipcRenderer.invoke('opentv:set-theme', theme),
   openExternal: url => ipcRenderer.invoke('opentv:open-external', url),
   openPath: targetPath => ipcRenderer.invoke('opentv:open-path', targetPath),
