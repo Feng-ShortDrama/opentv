@@ -151,6 +151,7 @@ export const zh = {
     importZip: '导入项目包 (.opentv.zip)',
     exportProject: '导出项目',
     defaultModel: '默认',
+    unavailableModels: '不可用模型',
     recentModels: '最近使用',
     allModels: '全部模型',
     backToModels: '返回模型列表',
