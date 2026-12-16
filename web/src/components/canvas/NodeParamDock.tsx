@@ -863,6 +863,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (node.type !== 'image' && node.type !== 'video') return;
     if (!effectiveModel && (node.type === 'image' || modelId)) return;
     const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
+    // Selecting a Director recording or its restyle node must preserve the cinema
+    // frame. Explicit model/ratio changes still use the model's supported ratios.
+    if (node.type === 'video' && node.data.aspectRatio === '2.39:1') {
+      delete patch.aspectRatio;
+    }
     if (Object.keys(patch).length > 0) {
       updateNode(node.id, patch);
     }

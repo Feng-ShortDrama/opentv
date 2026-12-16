@@ -42,6 +42,7 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
   });
   t.after(() => browser.close());
 
+  let firstBounds: number[] | undefined;
   for (const [width, height, aspectRatio, mode] of [
     [1440, 920, '16:9', 'camera'],
     [1280, 800, '16:9', 'camera'],
@@ -59,13 +60,15 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
         data: {
           label: 'Stage',
           stage3d: {
-            actors: [],
+            actors: [
+              { id: 'subject', label: 'Subject', color: '#00ff00', position: [0, 0, 0] },
+            ],
             activeCameraId: 'a',
             startCameraId: 'b',
             endCameraId: 'a',
             cameras: [
               { id: 'a', label: 'A', position: [3.8, 2.4, 4.2], target: [0, 1, 0], aspectRatio },
-              { id: 'b', label: 'B', position: [-1.8, 1.65, 2.2], target: [0.6, 1.25, -0.3] },
+              { id: 'b', label: 'B', position: [-2.6, 1.65, 3.2], target: [0.6, 1, -0.3] },
             ],
           },
         },
@@ -109,7 +112,50 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
         Math.abs(media.width / media.height / (w / h) - 1) <= 0.01,
         `Expected ${aspectRatio} from viewport ${viewport}, got ${media.width}x${media.height}`,
       );
+      if (aspectRatio === '9:16') {
+        // A successful decode alone won't detect chroma corruption during scaling.
+        const { stdout } = await promisify(execFile)(ffmpeg, [
+          '-v', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=90:160',
+          '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+        ], { encoding: 'buffer' });
+        // The studio backdrop in the top-left corner should be dark.
+        assert.ok(stdout.subarray(0, 90 * 3 * 10).every((v) => v < 80));
+      }
+      if (aspectRatio === '16:9' && mode === 'camera') {
+        // Measure the green actor in the first decoded frame, including its offset
+        // from the center. A fixed output size alone can still hide a zoom change.
+        const { stdout } = await promisify(execFile)(ffmpeg, [
+          '-v', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=320:180',
+          '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+        ], { encoding: 'buffer' });
+        const bounds = [320, 180, 0, 0];
+        for (let i = 0; i < stdout.length; i += 3) {
+          if (stdout[i + 1] < Math.max(stdout[i], stdout[i + 2]) + 40) continue;
+          const x = (i / 3) % 320;
+          const y = Math.floor(i / 3 / 320);
+          bounds[0] = Math.min(x, bounds[0]);
+          bounds[1] = Math.min(y, bounds[1]);
+          bounds[2] = Math.max(x, bounds[2]);
+          bounds[3] = Math.max(y, bounds[3]);
+        }
+        st.diagnostic(`subject bounds ${bounds}`);
+        assert.ok(bounds[3] - bounds[1] > 40);
+        firstBounds ??= bounds;
+        assert.ok(bounds.every((v, i) => Math.abs(v - firstBounds![i]) <= 3));
+      }
       assert.deepEqual(nodes.map((node) => node.data.aspectRatio), [aspectRatio, aspectRatio]);
+      if (aspectRatio === '2.39:1') {
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('.otv-d3d-shell', { hidden: true });
+        for (const node of nodes) {
+          const selector = `.react-flow__node[data-id="${node.id}"]`;
+          await page.$eval(selector, (el) => (el as HTMLElement).click());
+          await page.waitForSelector(selector + '.selected');
+          await page.waitForFunction(() => document.querySelector('.otv-param-dock')?.textContent?.includes('2.39:1'));
+          await delay(800);
+          assert.deepEqual((await videos()).map((n) => n.data.aspectRatio), [aspectRatio, aspectRatio]);
+        }
+      }
     });
   }
 });

@@ -309,7 +309,13 @@ export const Director3DViewport = React.forwardRef<
       [cameras, activeCameraId],
     );
 
-    const recordFrameRef = useRef<(() => void) | null>(null);
+    const activeAspect: DirectorAspectRatio = activeCamera?.aspectRatio ?? '16:9';
+    const previewAspectRef = useRef<DirectorAspectRatio | null>(null);
+    previewAspectRef.current = viewMode === 'camera' ? activeAspect : null;
+    const recordingRef = useRef<{
+      aspectRatio: DirectorAspectRatio;
+      drawFrame: (width: number, height: number) => void;
+    } | null>(null);
     const engineRef = useRef<{
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
@@ -461,6 +467,30 @@ export const Director3DViewport = React.forwardRef<
       const actorRigs = new Map<string, MannequinRig>();
       const propObjects = new Map<string, { sig: string; obj: THREE.Group }>();
 
+      const gateCamera = new THREE.PerspectiveCamera();
+      const size = new THREE.Vector2();
+      const renderViewport = () => {
+        const recording = recordingRef.current;
+        const aspect = recording?.aspectRatio ?? previewAspectRef.current;
+        if (!aspect) {
+          renderer.render(scene, camera);
+          return;
+        }
+
+        // The lens FOV belongs to the gate. Extend the frustum to fill the margins
+        // around it without changing the subject's size inside the recorded frame.
+        renderer.getSize(size);
+        const gate = computeCameraGateSize(size.x, size.y, aspect);
+        gateCamera.copy(camera, false);
+        gateCamera.setViewOffset(
+          gate.width, gate.height,
+          (gate.width - size.x) / 2, (gate.height - size.y) / 2,
+          size.x, size.y,
+        );
+        renderer.render(scene, gateCamera);
+        recording?.drawFrame(gate.width / size.x, gate.height / size.y);
+      };
+
       const engine = {
         scene,
         camera,
@@ -532,7 +562,8 @@ export const Director3DViewport = React.forwardRef<
               camera.updateProjectionMatrix();
             }
             orbit.update();
-            renderer.render(scene, camera);
+            if (recordingRef.current) renderViewport();
+            else renderer.render(scene, camera);
             return Promise.resolve();
           }
 
@@ -732,7 +763,7 @@ export const Director3DViewport = React.forwardRef<
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
-        renderer.render(scene, camera);
+        renderViewport();
       });
       resizeObserver.observe(container);
 
@@ -781,8 +812,7 @@ export const Director3DViewport = React.forwardRef<
               isAttached || camObj.position.distanceTo(camera.position) > 2.0;
           }
         }
-        renderer.render(scene, camera);
-        recordFrameRef.current?.();
+        renderViewport();
       };
       rafId = requestAnimationFrame(animate);
 
@@ -1255,21 +1285,17 @@ export const Director3DViewport = React.forwardRef<
           // Keep a fixed, even encoder size while the WebGL viewport can resize or change DPR.
           const spec =
             ASPECT_RATIO_OPTIONS.find((o) => o.value === aspectRatio) ?? ASPECT_RATIO_OPTIONS[0];
-          const longEdge = 1280;
-          const even = (px: number) => 2 * Math.round(px / 2);
+          // The upload transcoder scales widths below 1280. Avoid a second resize,
+          // especially for portrait clips (1296 is the first even multiple of 9 >= 1280).
           const output = document.createElement('canvas');
-          output.width = even(longEdge * Math.min(1, spec.ratio));
-          output.height = even(longEdge / Math.max(1, spec.ratio));
+          output.width = spec.value === '9:16' ? 1296 : 1280;
+          output.height = 2 * Math.round(output.width / spec.ratio / 2);
           const ctx = output.getContext('2d', { alpha: false });
           if (!ctx) return null;
 
-          const size = new THREE.Vector2();
-          const drawFrame = () => {
-            // The viewfinder padding is in CSS pixels, drawImage reads drawing-buffer pixels.
-            engine.renderer.getSize(size);
-            const gate = computeCameraGateSize(size.x, size.y, spec.value);
-            const w = gate.width * canvas.width / size.x;
-            const h = gate.height * canvas.height / size.y;
+          const drawFrame = (widthFraction: number, heightFraction: number) => {
+            const w = widthFraction * canvas.width;
+            const h = heightFraction * canvas.height;
             ctx.drawImage(
               canvas, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h,
               0, 0, output.width, output.height,
@@ -1321,9 +1347,8 @@ export const Director3DViewport = React.forwardRef<
 
             engine.camerasGroup.visible = false;
             engine.transform.getHelper().visible = false;
+            recordingRef.current = { aspectRatio: spec.value, drawFrame };
             await engine.setPose(from, false);
-            drawFrame();
-            recordFrameRef.current = drawFrame;
             recorder.start(100);
             await new Promise<void>((r) => window.setTimeout(r, 120));
             await engine.setPose(to, true, durationMs);
@@ -1332,7 +1357,7 @@ export const Director3DViewport = React.forwardRef<
             const blob = await stopped;
             return blob ? { blob, mimeType: blob.type || chosenMime || 'video/webm' } : null;
           } finally {
-            recordFrameRef.current = null;
+            recordingRef.current = null;
             for (const track of stream.getTracks()) track.stop();
             if (engineRef.current === engine) {
               engine.camerasGroup.visible = prevCamGroupVisible;
@@ -1443,7 +1468,6 @@ export const Director3DViewport = React.forwardRef<
       void engine.setPose(pose, true, 300);
     };
 
-    const activeAspect: DirectorAspectRatio = activeCamera?.aspectRatio ?? '16:9';
     const gateSize = useMemo(
       () => computeCameraGateSize(viewportSize.width, viewportSize.height, activeAspect),
       [viewportSize.width, viewportSize.height, activeAspect],
