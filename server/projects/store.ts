@@ -1244,14 +1244,19 @@ export class ProjectStore {
     return readProjectFile('assets', indexPath);
   }
 
-  private async writeAssetIndex(
-    projectRoot: string,
-    index: Record<string, AssetItem>,
+  private async updateAssetIndex(
+    project: ProjectMetadata,
+    mutate: (index: Record<string, AssetItem>) => void | Promise<void>,
   ): Promise<void> {
-    await writeJsonAtomic(
-      path.join(projectRoot, 'assets-index.json'),
-      assetIndexDocument(storedAssetIndex(index)),
-    );
+    // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
+    await this.withProjectLock(project.id, async () => {
+      const index = await this.readAssetIndex(project.rootDir);
+      await mutate(index);
+      await writeJsonAtomic(
+        path.join(project.rootDir, 'assets-index.json'),
+        assetIndexDocument(storedAssetIndex(index)),
+      );
+    });
   }
 
   private async walkAssetFiles(
@@ -1504,10 +1509,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1631,10 +1635,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1690,9 +1693,9 @@ export class ProjectStore {
       createdAt: meta.createdAt ?? new Date().toISOString(),
     };
 
-    const index = await this.readAssetIndex(project.rootDir);
-    index[normalizedRel] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
     await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
   }
@@ -1701,11 +1704,11 @@ export class ProjectStore {
     const project = await this.getProject(projectId);
     const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
-    const index = await this.readAssetIndex(project.rootDir);
-    this.notifyWrite(project.id);
-    await rm(absPath, { force: true });
-    delete index[normalizedRel];
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, async (index) => {
+      this.notifyWrite(project.id);
+      await rm(absPath, { force: true });
+      delete index[normalizedRel];
+    });
   }
 
   async resolveAssetAbsolutePath(

@@ -1627,3 +1627,49 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     }
   });
 });
+
+for (const concurrency of [1, 2]) {
+  it(`OPEND-7133: preserves image history after reopening (concurrency ${concurrency})`, { timeout: 10000 }, async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7133-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'TV-61' });
+    for (const prompt of ['landscape', 'portrait']) {
+      await store.addNode(project.id, canvas.id, {
+        type: 'image', data: { prompt, model: `mock/${prompt}` },
+      });
+    }
+
+    // Release both parallel requests together so their asset saves overlap.
+    const ready = Promise.withResolvers<void>();
+    let calls = 0;
+    const executor = new WorkflowExecutor(store, makeMockProviders({
+      generateImage: async ({ prompt, model }) => {
+        assert.ok(model);
+        if (++calls === concurrency) ready.resolve();
+        await ready.promise;
+        return { model, outputs: [{ buffer: Buffer.from(prompt), mimeType: 'image/png' }] };
+      },
+    }));
+    const result = await executor.runWorkflow(project.id, canvas.id, { all: true, concurrency });
+    assert.equal(calls, 2);
+
+    for (const reader of [store, new ProjectStore(root)]) {
+      const loaded = await reader.getCanvas(project.id, canvas.id);
+      const assets = await reader.listProjectAssets(project.id, { kind: 'image' });
+      assert.equal(assets.filter(asset => asset.source === 'generated').length, 2);
+      for (const { id, data } of result.canvas.nodes) {
+        const output = data.outputAssets?.[0];
+        assert.ok(output);
+        const node = loaded.nodes.find(n => n.id === id);
+        assert.equal(node?.data.outputAssets?.[0]?.id, output.id);
+        const asset = assets.find(item => item.relativePath === output.relativePath);
+        assert.equal(asset?.id, output.id);
+        assert.equal(asset?.nodeId, id);
+        assert.equal(asset?.source, 'generated');
+        assert.equal(asset?.model, node?.data.model);
+        assert.equal(asset?.prompt, node?.data.prompt);
+      }
+    }
+  });
+}
