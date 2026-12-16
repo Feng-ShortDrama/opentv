@@ -78,6 +78,6 @@ export function useDockCostLabel({
   const cost = model
     ? online ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
-  if (cost) return ` ~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
+  if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
   return '';
 }

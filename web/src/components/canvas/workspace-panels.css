@@ -1363,6 +1363,14 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  margin-inline-start: auto;
+  gap: var(--od-space-10);
+}
+
+.otv-dock-cost {
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  white-space: nowrap;
 }
 
 .otv-dock-run-wrap.is-running,

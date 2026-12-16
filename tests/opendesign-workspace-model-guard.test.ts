@@ -557,23 +557,25 @@ test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote
     return page;
   };
   const page = await openDock('opendesign:magi-2', 'opendesign-account');
-  const expectLabel = (label: string) => page.waitForFunction(
-    text => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.includes(text), {}, label);
-  await expectLabel('$0.320');
+  const expectCost = (cost: string | null) => page.waitForFunction(
+    text => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成' &&
+      (document.querySelector('.otv-dock-cost')?.textContent ?? null) === text, {}, cost);
+  await expectCost('~$0.320');
   await page.locator('[data-testid="dock-params-btn"]').click();
   await page.locator('button.otv-chip::-p-text(5s)').click();
-  await expectLabel('$0.400');
+  await expectCost('~$0.400');
   state.estimateStatus = 500;
   const failed = page.waitForResponse(response => response.url().endsWith('/api/models/estimate'));
   await page.locator('button.otv-chip::-p-text(4s)').click();
   assert.deepEqual(await (await failed).json(), { costUsd: null });
-  await page.waitForFunction(() => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成');
+  await expectCost(null);
   await page.close();
   state.mediaStatus = 403;
   clearOpenDesignCaches();
   const reopened = await openDock('sand-ai/magi-2/text-to-video', 'atlascloud');
   await reopened.waitForSelector('[data-testid="dock-catalog-error-notice"]');
   assert.equal(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent?.trim()), '生成');
+  assert.equal(await reopened.$('.otv-dock-cost'), null);
   assert.equal(state.videoSubmissions.length, 0);
 });
 
