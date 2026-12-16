@@ -13,6 +13,7 @@ interface Preload {
   insetLeft?: number;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
   openPath?: (path: string) => Promise<OpenResult>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
@@ -35,6 +36,7 @@ export const nativeTheme = 'opentv.theme@1';
 export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
+export const apiEnvironment = 'opentv.apiEnvironment@1';
 export const appInfo = 'opentv.appInfo@1';
 export const localPath = 'opentv.path@1';
 export const windowControls = 'opentv.window@1';
@@ -82,6 +84,19 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   const { getAppInfo, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
+  const switchEnvironment = desktop?.switchApiEnvironment;
+  if (switchEnvironment) {
+    providers.push({
+      id: apiEnvironment,
+      methods: {
+        async switchApiEnvironment({ environment }) {
+          if (environment !== 'prod' && environment !== 'test') return invalid;
+          await switchEnvironment(environment);
+          return hostOk(null);
+        },
+      },
+    });
+  }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
   if (typeof setTheme === 'function') {
     providers.push({

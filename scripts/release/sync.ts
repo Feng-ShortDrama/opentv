@@ -25,7 +25,7 @@ switch (process.argv[2]) {
   case 'prepare': {
     const tag = env.RELEASE_TAG!;
     versionOf(tag);
-    const repo = 'nexu-io/opentv';
+    const repo = 'nexu-io/opendesign-tv';
     const release = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' }));
     if (release.tag_name !== tag) throw new Error('Release tag mismatch');
     const manifest = plan(release, env.PUBLIC_ORIGIN || undefined);

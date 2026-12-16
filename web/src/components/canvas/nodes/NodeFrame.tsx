@@ -62,6 +62,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   children,
 }) => {
   const displayLabel = displayNodeLabel(data);
+  const errorNumber = useAppStore(s => s.workflowErrors?.numbers.get(id));
   const locale = useAppStore((s) => s.locale);
   const activeCanvas = useAppStore((s) =>
     s.activeProjectId && s.activeCanvasId
@@ -233,6 +234,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         isRunning && 'running',
         isError && 'error',
         isStale && 'stale',
+        errorNumber && 'preflight-error',
       )}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -245,7 +247,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             {isRunning || isUploading ? <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
           <span className="otv-node-eyebrow-title" title={displayLabel}>
-            {displayLabel}
+            {errorNumber && `#${errorNumber} `}{displayLabel}
           </span>
         </div>
 

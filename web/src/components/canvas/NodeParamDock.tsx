@@ -71,7 +71,9 @@ import {
   normalizeImageMode,
   normalizeVideoMode,
   resolveCanvasVideoMode,
+  validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
+  type NodeValidationReasonCode,
 } from '@shared/node-validation';
 import {
   canonicalizeVideoMode,
@@ -981,6 +983,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [effectiveModel],
   );
 
+  const [openedForPreflight] = useState(() => useAppStore.getState().workflowErrors?.numbers.has(node.id));
+
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
     const patch = reconcileNodeParamsForModel(node.type, data, model);
     // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
@@ -992,6 +996,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   }
 
   useEffect(() => {
+    if (openedForPreflight) return;
     if (node.type !== 'image' && node.type !== 'video') return;
     if (!effectiveModel && (node.type === 'image' || modelId)) return;
     const patch = reconcileDockParams(node.data, effectiveModel);
@@ -1004,6 +1009,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       updateNode(node.id, patch);
     }
   }, [
+    openedForPreflight,
     node.id,
     node.type,
     modelId,
@@ -1375,6 +1381,31 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const handleRun = () => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || isRunBlocked) return;
+    if (node.type !== 'editor') {
+      const validationIssue = validateCanvasNodeInputs(canvas, node, {
+        locale,
+        entities: activeProjectEntities,
+        models,
+        mediaHealth: canvasMediaHealth,
+      });
+      if (validationIssue && validationIssue.code !== 'image_reference_model_conflict') {
+        const promptFocusCodes = new Set<NodeValidationReasonCode>([
+          'text_missing_input',
+          'script_missing_input',
+          'director_missing_input',
+          'image_t2i_missing_prompt',
+          'video_t2v_missing_prompt',
+          'audio_tts_missing_text',
+          'audio_sfx_missing_prompt',
+          'audio_bgm_missing_prompt',
+        ]);
+        pushToast(validationIssue.message, 'warning');
+        if (promptFocusCodes.has(validationIssue.code)) {
+          promptEditorRef.current?.focus();
+        }
+        return;
+      }
+    }
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'

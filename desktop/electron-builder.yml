@@ -6,7 +6,7 @@ artifactName: OpenTV-${version}-${os}-${arch}.${ext}
 publish:
   provider: github
   owner: nexu-io
-  repo: opentv
+  repo: opendesign-tv
 
 directories:
   output: release

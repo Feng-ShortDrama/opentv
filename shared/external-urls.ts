@@ -1,3 +1,5 @@
+import { API_ENV, isProductionHost } from './api-environment.ts';
+
 const ALLOWED_STDIO_COMMAND_BASENAMES = new Set([
   'node',
   'node.exe',
@@ -137,6 +139,7 @@ export function isAllowedWebExternalUrl(rawUrl: unknown): boolean {
   }
   try {
     const parsed = new URL(rawUrl);
+    if (API_ENV === 'test' && isProductionHost(parsed.hostname)) return false;
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
   } catch {
     return false;

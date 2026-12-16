@@ -54,9 +54,13 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
     }
 
     const session = await browser.createBrowserContext();
-    const page = await session.newPage();
-    page.setDefaultTimeout(10_000);
-    await page.setViewport({ width: 1280, height: 800 });
+    const newPage = async () => {
+      const tab = await session.newPage();
+      tab.setDefaultTimeout(10_000);
+      await tab.setViewport({ width: 1280, height: 800 });
+      return tab;
+    };
+    const page = await newPage();
     await page.evaluateOnNewDocument((mode, widthKey, prefix) => {
       localStorage.setItem(prefix + 'theme', mode);
       localStorage.setItem(prefix + 'locale', 'zh-CN');
@@ -145,10 +149,33 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
     for (const [check, passed] of Object.entries({ ...layout, toastClear })) {
       if (!passed) failures.push(`${theme} ${check}`);
     }
+    const blank = await server.store.createProject({ name: '小地图与图片参数' });
+    const editor = await newPage();
+    await editor.goto(`${url}/projects/${blank.project.id}/canvas/${blank.canvas.id}`, { waitUntil: 'domcontentloaded' });
+    await editor.locator('.otv-empty-card:nth-child(2)').click();
+    await editor.waitForFunction(() => {
+      const card = document.querySelector('.react-flow__node.selected')?.getBoundingClientRect();
+      const stage = document.querySelector('.otv-flow-wrap')!.getBoundingClientRect();
+      return card && document.querySelector('.otv-node-actions') && Math.abs(card.left + card.right - stage.left - stage.right) < 1;
+    });
+    const usable = await editor.$eval('.otv-minimap', map => {
+      const box = map.getBoundingClientRect();
+      const stage = document.querySelector('.otv-flow-wrap')!.getBoundingClientRect();
+      return box.top >= stage.top && box.right <= stage.right &&
+        map.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) &&
+        ['.otv-param-dock', '.otv-node-actions', '.otv-canvas-bottom-bar'].every(selector => {
+          const other = document.querySelector(selector)!.getBoundingClientRect();
+          return box.right <= other.left || box.left >= other.right || box.bottom <= other.top || box.top >= other.bottom;
+        });
+    });
+    assert.ok(usable, `${theme} minimap reachable with image dock`);
+    await editor.click('.react-flow__pane', { offset: { x: 24, y: 24 } });
+    await editor.waitForSelector('.otv-param-dock', { hidden: true });
+    assert.equal(await editor.$eval('.otv-minimap', map =>
+      document.querySelector('.otv-canvas-bottom-bar')!.getBoundingClientRect().top - map.getBoundingClientRect().bottom), 16);
+    await editor.close();
     if (theme === 'dark') {
-      const host = await session.newPage();
-      host.setDefaultTimeout(10_000);
-      await host.setViewport({ width: 1280, height: 800 });
+      const host = await newPage();
       await host.goto(`${url}/projects/${project.id}/canvas/${canvas.id}?hostChrome=1`, { waitUntil: 'networkidle2' });
       await host.waitForSelector('.otv-workspace');
       await host.click('[data-testid="rail-sculta-3d-btn"]');
@@ -158,9 +185,7 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
       assert.equal(await toastGap(host), 12, 'host chrome fallback');
       await host.close();
 
-      const quick = await session.newPage();
-      quick.setDefaultTimeout(10_000);
-      await quick.setViewport({ width: 1280, height: 800 });
+      const quick = await newPage();
       await quick.goto(`${url}/featured`, { waitUntil: 'networkidle2' });
       await quick.click('[data-testid="remix-template-tpl-comic-changan-16x9"]');
       await quick.waitForSelector('.otv-quick-edit', { visible: true });

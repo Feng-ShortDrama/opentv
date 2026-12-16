@@ -1,3 +1,5 @@
+import { API_ENV } from '@shared/api-environment';
+import { apiEnvironment, getHost } from '../../host';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
@@ -1057,6 +1059,33 @@ export function SettingsCenter() {
               <h1 className="otv-sc-page-title">{isZh ? '通用' : 'General'}</h1>
             </div>
 
+            {getHost().available(apiEnvironment) && (
+              <div className="otv-sc-card" data-testid="settings-api-environment">
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? 'API 环境' : 'API environment'}</div>
+                    <div className="otv-sc-row-desc">
+                      {isZh ? '切换后将重启并要求重新登录。Prod 会真实扣款。' : 'Switching requires a restart and a new sign-in. Prod charges are real.'}
+                    </div>
+                  </div>
+                  <SelectDropdown
+                    size="sm"
+                    placement="bottom-end"
+                    value={API_ENV}
+                    ariaLabel={isZh ? 'API 环境' : 'API environment'}
+                    onValueChange={async environment => {
+                      try {
+                        const result = await getHost().invoke(apiEnvironment, 'switchApiEnvironment', { environment });
+                        if (result.ok) return;
+                      } catch { /* IPC unavailable */ }
+                      pushToast(isZh ? '无法切换环境' : 'Could not switch environments', 'error');
+                    }}
+                    options={[{ value: 'test', label: 'Test' }, { value: 'prod', label: 'Prod' }]}
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Language & Connect Agent */}
             <div className="otv-sc-card">
               <div className="otv-sc-row">
@@ -1508,7 +1537,7 @@ export function SettingsCenter() {
 
             <div className="otv-sc-card">
               <a
-                href="https://github.com/nexu-io/opentv#readme"
+                href="https://github.com/nexu-io/opendesign-tv#readme"
                 target="_blank"
                 rel="noreferrer"
                 className="otv-sc-row"
@@ -1524,7 +1553,7 @@ export function SettingsCenter() {
               </a>
 
               <a
-                href="https://github.com/nexu-io/opentv/issues"
+                href="https://github.com/nexu-io/opendesign-tv/issues"
                 target="_blank"
                 rel="noreferrer"
                 className="otv-sc-row"

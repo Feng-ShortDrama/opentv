@@ -32,6 +32,7 @@ import RiImageAddLine from 'open-design-ui/icons/image-add-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import {
   ASSET_UPLOAD_ACCEPT,
@@ -45,6 +46,7 @@ import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { addNodeStylePreset } from '@shared/node-presets';
 import {
   computeCompactAutoLayout,
+  computeNonOverlappingPosition,
   computeQuickSpawnPosition,
   findDownstreamNodeIds,
   getDefaultNodeDimensions,
@@ -233,6 +235,10 @@ const CanvasInner: React.FC = () => {
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
   const focusNodeId = useAppStore((s) => s.focusNodeId);
   const requestFocusNode = useAppStore((s) => s.requestFocusNode);
+  const workflowErrors = useAppStore((s) => s.workflowErrors);
+  const locateWorkflowError = useAppStore((s) => s.locateWorkflowError);
+  const dismissWorkflowErrors = useAppStore((s) => s.dismissWorkflowErrors);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const setSelectedEdgeIds = useAppStore((s) => s.setSelectedEdgeIds);
   const pushHistorySnapshot = useAppStore((s) => s.pushHistorySnapshot);
   const runNode = useAppStore((s) => s.runNode);
@@ -418,7 +424,8 @@ const CanvasInner: React.FC = () => {
       const nodeW = measured?.width ?? fallback.width;
       const nodeH = measured?.height ?? fallback.height;
       const dockTotalH = estimateDockHeight(target.type) + 18;
-      const topPad = 76;
+      const notice = noticeRef.current;
+      const topPad = notice ? notice.offsetTop + notice.offsetHeight + 84 : 76;
       const bottomPad = 60;
 
       const rect = stageRef.current?.getBoundingClientRect();
@@ -463,6 +470,14 @@ const CanvasInner: React.FC = () => {
           y: Math.round(center.y - dim.height / 2 - dockShiftY),
         };
       }
+      const existingNodes = useAppStore.getState().getActiveCanvas()?.nodes ?? [];
+      pos = computeNonOverlappingPosition(
+        existingNodes,
+        pos,
+        nodeType,
+        measuredRef.current,
+        ar,
+      );
       const created = addNode(nodeType, { position: pos });
       if (created) {
         schedule(() => centerOnNode(created, { duration: 260 }), 40);
@@ -477,15 +492,37 @@ const CanvasInner: React.FC = () => {
     const target = canvasNodes.find((n) => n.id === focusNodeId);
     if (target) {
       selectNode(focusNodeId);
+      if (selectedNodeId !== focusNodeId || selectedNodeIds.length !== 1) return;
       centerOnNode(target, { duration: 300 });
     }
     requestFocusNode(null);
-  }, [focusNodeId, canvasNodes, selectNode, centerOnNode, requestFocusNode]);
+  }, [focusNodeId, canvasNodes, selectNode, selectedNodeId, selectedNodeIds.length, centerOnNode, requestFocusNode]);
 
   const nodesById = useMemo(
     () => new Map(canvasNodes.map((n) => [n.id, n])),
     [canvasNodes],
   );
+  const issue = workflowErrors?.issues[workflowErrors.index];
+  const invalidNode = issue && nodesById.get(issue.nodeId);
+
+  React.useLayoutEffect(() => {
+    const notice = noticeRef.current;
+    const stage = stageRef.current;
+    const app = notice?.closest<HTMLElement>('.otv-app');
+    if (!notice || !stage || !app) return;
+    const update = () => {
+      const bottom = notice.getBoundingClientRect().bottom - app.getBoundingClientRect().top;
+      app.style.setProperty('--otv-workflow-bottom', `${bottom}px`);
+    };
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(notice);
+    observer?.observe(stage);
+    return () => {
+      observer?.disconnect();
+      app.style.removeProperty('--otv-workflow-bottom');
+    };
+  }, [invalidNode?.id]);
 
   const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
 
@@ -1702,7 +1739,36 @@ const CanvasInner: React.FC = () => {
     };
   }, [singleSelectedNode, viewport, dimsTick, stageSize]);
 
+  React.useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!minimapVisible || !stage || !singleSelectedNode) return;
+    const map = stage.querySelector<HTMLElement>('.otv-minimap');
+    const dock = stage.querySelector('.otv-param-dock-wrap');
+    const bar = stage.querySelector('.otv-canvas-bottom-bar');
+    if (!map || !dock || !bar) return;
+    const place = () => {
+      const frame = stage.getBoundingClientRect();
+      const panel = dock.getBoundingClientRect();
+      const bottom = bar.getBoundingClientRect().top - 16;
+      const blocked = panel.right + 8 > frame.right - 16 - map.offsetWidth && panel.bottom + 8 > bottom - map.offsetHeight;
+      const quick = stage.parentElement?.querySelector('.otv-quick-edit');
+      const top = Math.max(frame.top + 12, noticeRef.current?.getBoundingClientRect().bottom ?? 0,
+        (quick?.getBoundingClientRect().bottom ?? 0) + 8);
+      const leftFree = panel.left - frame.left >= map.offsetWidth + 24;
+      map.style.inset = !blocked ? '' : leftFree
+        ? `auto auto ${frame.bottom - bottom}px 16px` : `${top - frame.top}px 16px auto auto`;
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(dock);
+    return () => {
+      observer?.disconnect();
+      map.style.removeProperty('inset');
+    };
+  }, [minimapVisible, dockAnchor, invalidNode?.id]);
+
   const makeDockRoom = React.useEffectEvent(() => {
+    if (focusNodeId) return;
     if (dockAnchor.fitBottom && singleSelectedNode) {
       void reactFlow.fitView({
         nodes: [{ id: singleSelectedNode.id }],
@@ -1784,6 +1850,36 @@ const CanvasInner: React.FC = () => {
           openSpawnPickerAt(e.clientX, e.clientY);
         }}
       >
+        {workflowErrors && issue && invalidNode && (
+          <div ref={noticeRef} className="otv-toast-stack otv-workflow-errors" onDoubleClick={event => event.stopPropagation()}>
+            <Alert
+              className="otv-toast"
+              variant="error"
+              compact
+              closable
+              closeLabel={isZh ? '关闭提示' : 'Dismiss notification'}
+              onClose={dismissWorkflowErrors}
+              description={
+                <>
+                  <strong>#{workflowErrors.numbers.get(issue.nodeId)} {displayNodeLabel(invalidNode.data) || invalidNode.type}</strong>
+                  {isZh ? '：' : ': '}{issue.message}
+                </>
+              }
+              action={
+                <>
+                  <Button type="button" size="xs" variant="secondary" onClick={() => locateWorkflowError()}>
+                    {isZh ? '定位到节点' : 'Locate node'}
+                  </Button>
+                  {workflowErrors.issues.length > 1 && (
+                    <Button type="button" size="xs" variant="ghost" onClick={() => locateWorkflowError(true)}>
+                      {isZh ? '下一个' : 'Next'} ({workflowErrors.index + 1}/{workflowErrors.issues.length})
+                    </Button>
+                  )}
+                </>
+              }
+            />
+          </div>
+        )}
         <ReactFlow
           nodes={rfNodes}
           edges={rfEdges}
@@ -1888,7 +1984,8 @@ const CanvasInner: React.FC = () => {
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--otv-dot-color)" />
           {minimapVisible && (
-            <MiniMap className="otv-minimap" pannable zoomable />
+            <MiniMap className="otv-minimap" pannable zoomable
+              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined} />
           )}
         </ReactFlow>
 

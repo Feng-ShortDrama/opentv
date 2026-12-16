@@ -298,6 +298,81 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     }
   });
 
+  it('OPEND-7349: locates each invalid image without covering the node actions or dock', async t => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const root = await makeTempDir('opentv-workflow-errors-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), prismCatalog: { env: 'off' }, tracking: { spmA: null },
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const { project, canvas } = await handle.store.createProject({ name: 'Workflow errors' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: ['first', 'second'].map((id, index) => ({
+        id, type: 'image', position: { x: index * 1500, y: 0 },
+        data: { label: 'image', nodeType: 'image', status: 'completed', stale: index === 1, aspectRatio: '16:9' },
+      })),
+      edges: [],
+    });
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
+    page.setDefaultTimeout(6000);
+    const submissions: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/run')) submissions.push(request.url());
+    });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'networkidle2' });
+    const action = '.otv-workflow-errors [data-slot="alert-action"] button';
+    const check = async (id: string, number: number) => {
+      await page.waitForFunction(target => {
+        const card = document.querySelector(`.react-flow__node.selected[data-id="${target}"] .preflight-error`)?.getBoundingClientRect();
+        const stage = document.querySelector('.otv-flow-wrap')?.getBoundingClientRect();
+        return card && stage && Math.abs(card.left + card.right - stage.left - stage.right) < 1;
+      }, {}, id);
+      const layout = await page.evaluate(() => {
+        const selectors = ['[data-testid="canvas-sub-bar"]', '.otv-workflow-errors .otv-toast',
+          '.otv-node-actions', '.react-flow__node.selected .otv-node-surface', '.otv-param-dock', '.otv-canvas-bottom-bar'];
+        const boxes = selectors.map(selector => document.querySelector(selector)!.getBoundingClientRect());
+        return {
+          clear: boxes.every((box, index) => !index || boxes[index - 1].bottom < box.top),
+          label: document.querySelector('.otv-workflow-errors strong')?.textContent,
+          title: document.querySelector('.react-flow__node.selected .otv-node-eyebrow-title')?.textContent,
+        };
+      });
+      assert.deepEqual(layout, { clear: true, label: `#${number} image`, title: `#${number} image` });
+    };
+    await page.click('.otv-bar-run-btn');
+    await check('first', 1);
+    await page.click(`${action}:nth-child(2)`);
+    await check('second', 2);
+    await page.click('.otv-canvas-bottom-bar .otv-badge-stale');
+    await page.waitForSelector(`${action}:only-child`);
+    await check('second', 2);
+    assert.equal(await page.$$eval('.preflight-error', nodes => nodes.length), 1);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('c');
+    await page.keyboard.up('Control');
+    await page.waitForSelector('.otv-app > .otv-toast-stack .otv-toast', { visible: true });
+    const gap = (selector: string) => page.evaluate(origin =>
+      document.querySelector('.otv-app > .otv-toast-stack .otv-toast')!.getBoundingClientRect().top -
+      document.querySelector(origin)!.getBoundingClientRect().bottom, selector);
+    assert.ok(await gap('.otv-workflow-errors .otv-toast') >= 8, 'workflow notice');
+    await page.addStyleTag({ content: '.otv-row2,.otv-workflow-errors{anchor-name:none!important}' });
+    assert.ok(await gap('.otv-workflow-errors .otv-toast') >= 8, 'workflow notice without anchors');
+    await page.click('.otv-workflow-errors [data-slot="alert-close"]');
+    await page.waitForSelector('.otv-workflow-errors', { hidden: true });
+    assert.equal(await gap('.otv-row2'), 12, 'released space after dismissal');
+    assert.deepEqual(submissions, []);
+  });
+
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
