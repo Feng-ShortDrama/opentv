@@ -88,6 +88,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     // Exercise the real launcher without starting a model or downloading weights.
     await writeFile(path.join(scripts, 'start-h3.ps1'), `
       param($Mirror, $Engine, [int]$Port)
+      $ErrorActionPreference = 'Stop'
       $result = "fixture $Mirror $Engine $Port"
       [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'result.txt'), $result)
       Write-Host $result
@@ -101,9 +102,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       status = await getLocalH3LaunchStatus();
     }
     assert.equal(status.exitCode, 0, status.lines.join('\n'));
+    assert.ok(status.lines.includes('fixture cn auto 8199'), JSON.stringify(status.lines));
     const result = await readFile(path.join(scripts, 'result.txt'), 'utf8');
     assert.equal(result, 'fixture cn auto 8199');
-    assert.ok(status.lines.includes(result), JSON.stringify(await readFile(launch.logPath, 'utf8')));
   });
 
   it('OPEND-7356 stops before git, make or registration on low disk or an unusable SDK', {
