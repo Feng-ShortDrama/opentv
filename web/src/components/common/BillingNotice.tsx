@@ -27,7 +27,7 @@ export function BillingNotice({
     : (tier ? ('agent_upgrade' as const) : ('agent_topup' as const));
   const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
   const [viewKey] = useState<string>(() => `billing_notice:${hookId}:${entryId}`);
-  useElementViewed(standalone || pricing, viewKey, area, 'paywall_cta', {
+  useElementViewed(pricing, viewKey, area, 'paywall_cta', {
     hook_id: hookId,
     entry_id: entryId,
     ...(activeProjectId ? { work_id: activeProjectId } : {}),

@@ -1,4 +1,6 @@
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
+import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
+import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
@@ -214,6 +216,7 @@ export interface ServerOptions {
   enableWatcher?: boolean;
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
+  runtimeConfig?: RuntimeConfigStore;
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
@@ -333,10 +336,13 @@ export async function createServer(
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
   await store.ensureRoot();
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
+  const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
+  const config = () => runtime?.current() ?? defaultRuntimeConfig;
   const skillStore =
     options.skillStore ??
     new SkillStore({
       ...options.skills,
+      ...(runtime && { hostedCatalogEnabled: () => runtime.current().featureFlags.hostedSkillsCatalogEnabled }),
       ...(options.canAccessProject ? { includeCustom: false } : {}),
     });
 
@@ -3500,6 +3506,9 @@ export async function createServer(
     });
   });
 
+  const probeStdio = (transport: Parameters<typeof checkStdioMcpTransport>[0]) =>
+    checkStdioMcpTransport(transport, { hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled });
+
   api.post('/mcp/check', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -3519,7 +3528,7 @@ export async function createServer(
       mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
       mode === 'http'
         ? Promise.resolve(null)
-        : checkStdioMcpTransport({
+        : probeStdio({
             type: 'stdio',
             command: nodeRuntime.command,
             args: mcpArgs(),
@@ -3574,7 +3583,7 @@ export async function createServer(
       verification =
         result.transport === 'http'
           ? await checkHttpMcpEndpoint(result.endpoint)
-          : await checkStdioMcpTransport(result.transportConfig as any);
+          : await probeStdio(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
   });
@@ -3622,6 +3631,18 @@ export async function createServer(
   });
 
   registerProductCovers(api, webDistDir);
+  app.get(standaloneApiPrefix + '/runtime-config', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (c.req.query('wake') === '1') await runtime?.refresh();
+    return c.json(config());
+  });
+  app.use(standaloneApiPrefix + '/billing/*', async (c, next) => {
+    const unavailable = () => c.json({ error: 'wallet_unavailable' }, 503, { 'Cache-Control': 'no-store' });
+    if (!config().featureFlags.pricingPageEnabled) return unavailable();
+    await next();
+    // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
+    if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
+  });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
@@ -3782,6 +3803,8 @@ export async function createServer(
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    // Bootstrap the same public snapshot before the first route or promo can mount.
+    if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
@@ -3820,6 +3843,7 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    runtime?.start();
     if (shouldWriteRuntimeState) {
       await writeRuntimeState(
         {
@@ -3870,6 +3894,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     eventsShutdown.abort();
+    await runtime?.close();
     await waitForStartupMcpReady();
     await agentRuntime.close();
     cancelPendingLogin();
