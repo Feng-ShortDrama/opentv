@@ -10,7 +10,8 @@ import { ProviderService } from '../server/providers/store.ts';
 import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
 import { fingerprint, verifiedWeights } from '../scripts/local-h3/weights.mjs';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import childProcess, { ChildProcess, execFile } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import fs, { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
@@ -353,9 +354,82 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal((await fs.stat(log + '.1')).size, 8 * 1024 ** 2);
     assert.deepEqual(await fs.readdir(path.join(home, '.opentv', 'h3-activity')), []);
     assert.equal(status.exitCode, 0, status.lines.join('\n'));
+    assert.equal(status.managed, false);
     const saved = JSON.parse(await readFile(cfg, 'utf8'));
     assert.ok(saved.providers.some((p: ProviderConfig) => p.id === 'local-minimax-h3' && p.baseUrl === baseUrl));
     assert.equal(cancelLocalH3(), false);
+  });
+
+  it('tracks only verified FreeVideo launches across setup, explicit stop and sidecar shutdown', async t => {
+    const home = await makeTempDir('h3-owned-');
+    t.mock.method(os, 'homedir', () => home);
+    const handle = await createServer({
+      projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
+      templatesPath: path.join(home, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
+    });
+    const dir = path.join(home, '.opentv', 'local-h3');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'FreeVideo.exe'), bytes);
+    t.mock.property(freeVideo, 'size', bytes.length);
+    t.mock.property(freeVideo, 'sha256', artifact.sha256);
+    t.mock.property(process, 'platform', 'win32');
+    t.mock.property(process, 'arch', 'x64');
+    let engine: ChildProcess | undefined;
+    let launches = 0;
+    let verified = 0;
+    t.mock.method(globalThis, 'fetch', async () => engine ? Response.json({ devices: [] }) : new Response(null, { status: 503 }));
+    const spawn = t.mock.method(childProcess, 'spawn', (file: string) => {
+      const child = Object.assign(new ChildProcess(), { pid: 100 + launches, stdout: new PassThrough(), stderr: new PassThrough() });
+      if (file.endsWith('powershell.exe')) {
+        verified++;
+        queueMicrotask(() => {
+          child.stdout.end(JSON.stringify({ status: 'Valid', certificate: freeVideo.signer }));
+          child.emit('exit', 0, null);
+          child.emit('close', 0, null);
+        });
+      } else {
+        assert.equal(file, path.join(dir, 'FreeVideo.exe'));
+        assert.equal(++launches, verified);
+        engine = child;
+        queueMicrotask(() => child.emit('spawn'));
+      }
+      return child;
+    });
+    const kill = t.mock.method(childProcess, 'execFile', (
+      file: string, args: string[], _options: unknown, done: (error: Error | null) => void,
+    ) => {
+      assert.equal(file, 'taskkill');
+      assert.deepEqual(args, ['/pid', String(engine!.pid), '/T', '/F']);
+      engine!.emit('exit', 0, null);
+      engine = undefined;
+      done(null);
+    });
+    syncBuiltinESMExports();
+    const post = (action: string) => handle.app.request('/api/local-h3/' + action, action === 'start'
+      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"engine":"freevideo"}' }
+      : { method: 'POST' });
+    try {
+      for (const action of ['stop', 'close']) {
+        assert.equal((await post('start')).status, 200);
+        for (let i = 0; i < 200 && getLocalH3LaunchStatus().running; i++) await delay(25);
+        const status = await (await handle.app.request('/api/local-h3/logs')).json();
+        assert.equal(status.exitCode, 0, status.lines.join('\n'));
+        assert.equal(status.managed, true);
+        assert.equal((await (await post('start')).json()).alreadyRunning, true);
+        if (action === 'stop') {
+          assert.deepEqual(await (await post('stop')).json(), { stopped: true });
+          assert.deepEqual(await (await post('stop')).json(), { stopped: false });
+        }
+      }
+    } finally {
+      await handle.close();
+      spawn.mock.restore();
+      kill.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(launches, 2);
+    assert.equal(engine, undefined);
+    assert.equal(getLocalH3LaunchStatus().managed, false);
   });
 
   it('accepts empty JSON setup, rejects non-object bodies and guards H3 writes before setup', async t => {

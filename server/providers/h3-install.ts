@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { runCommand, stopChild } from '../child-processes.ts';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { reserveH3, rotateH3Log } from '../storage-maintenance.ts';
 import { freeVideo, launchFreeVideo } from './h3-freevideo.ts';
@@ -34,16 +34,28 @@ interface LaunchStatus {
 
 const installDir = () => path.join(os.homedir(), '.opentv', 'local-h3');
 const logPath = () => path.join(os.homedir(), '.opentv', 'logs', 'local-h3.log');
-let active: { status: LaunchStatus; controller: AbortController } | undefined;
+let active: { status: LaunchStatus; controller: AbortController; providers: ProviderService } | undefined;
+// Finishing or cancelling setup leaves the FreeVideo app under its original owner's control.
+const engines = new WeakMap<ProviderService, { child: ChildProcess; signal: AbortSignal }>();
 
-export function getLocalH3LaunchStatus(): LaunchStatus {
-  return active?.status ?? {
+export function getLocalH3LaunchStatus(providers = active?.providers): LaunchStatus & { managed: boolean } {
+  const managed = !!providers && engines.has(providers);
+  return active && active.providers === providers ? { ...active.status, managed } : {
+    managed,
     running: false, cancellable: false, exitCode: null, logPath: logPath(), command: '', lines: [],
   };
 }
 
-export function cancelLocalH3() {
-  if (!active?.status.cancellable) return false;
+export async function stopLocalH3(providers: ProviderService) {
+  const engine = engines.get(providers);
+  if (!engine) return false;
+  if (active?.controller.signal === engine.signal) cancelLocalH3(providers);
+  await stopChild(engine.child);
+  return true;
+}
+
+export function cancelLocalH3(providers = active?.providers) {
+  if (!active?.status.cancellable || active.providers !== providers) return false;
   active.status.cancellable = false;
   active.controller.abort();
   return true;
@@ -109,7 +121,7 @@ async function setup(
     await verifyBundledH3(signal);
     log('Downloading and verifying FL2VA weights (SHA-256).');
     const directory = await prepareWeights(dir, opts.modelFolder, mirror, signal, progress(totalWeightBytes), false, log);
-    await promisify(execFile)(bundledH3, ['--info', '-d', directory], {
+    await runCommand(bundledH3, ['--info', '-d', directory], {
       cwd: path.dirname(bundledH3), signal, timeout: 30_000,
     });
     return register('h3c', 'h3c://' + directory);
@@ -118,7 +130,12 @@ async function setup(
     throw new Error('Start FreeVideo or ComfyUI and rescan to connect. Automatic FreeVideo installation requires Windows x64.');
   }
   log(`Downloading and checking FreeVideo ${freeVideo.version} (SHA-256 and Authenticode).`);
-  await launchFreeVideo(dir, mirror, signal, progress(freeVideo.size));
+  const child = await launchFreeVideo(dir, mirror, signal, progress(freeVideo.size));
+  engines.set(providers, { child, signal });
+  child.once('exit', () => {
+    engines.delete(providers);
+    clearLocalH3DoctorCache();
+  });
   status.progressDetail = 'Waiting for FreeVideo';
   log('Complete Install & launch in FreeVideo. FreeVideo manages its own model downloads.');
   for (let retry = 0; retry < 45; retry++) {
@@ -130,6 +147,9 @@ async function setup(
 
 export function startLocalH3(providers: ProviderService, options: H3Options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Expected H3 options object');
+  if (engines.has(providers)) {
+    return { started: true, alreadyRunning: true, command: 'FreeVideo', logPath: logPath(), message: 'FreeVideo already launched' };
+  }
   if (active?.status.running) {
     const { command, logPath } = active.status;
     return { started: true, alreadyRunning: true, command, logPath, message: 'H3 setup already running' };
@@ -148,7 +168,7 @@ export function startLocalH3(providers: ProviderService, options: H3Options = {}
   const controller = new AbortController();
   mkdirSync(installDir(), { recursive: true, mode: 0o700 });
   mkdirSync(path.dirname(status.logPath), { recursive: true, mode: 0o700 });
-  active = { status, controller };
+  active = { status, controller, providers };
   let releaseActivity: (() => Promise<void>) | undefined;
   let writable = false;
   const log = (line: string) => {

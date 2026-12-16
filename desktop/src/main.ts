@@ -1,8 +1,9 @@
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
 import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup } from '../../shared/storage.ts';
 import { createInventory } from './storage.ts';
-import { bundleBody, findActivation, parseLink, type Activation } from './activation.ts';
+import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
+import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -214,15 +215,7 @@ async function drainActivations(): Promise<void> {
           await navigateTo(mainWindow, activation.route);
           continue;
         }
-        const res = await fetch(`${sidecarAppUrl}/api/projects/import?wait=1`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/zip' },
-          body: await bundleBody(activation.file),
-        });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const payload = (await res.json()) as {
+        const payload = await uploadBundle(sidecarAppUrl, activation.file) as {
           project?: { id?: string; activeCanvasId?: string };
           canvas?: { id?: string };
         };
@@ -298,6 +291,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
     webPreferences: {
+      backgroundThrottling: true,
       preload: preloadPath,
       ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
       contextIsolation: true,
@@ -906,6 +900,8 @@ void app.whenReady().then(async () => {
   installMenu();
   await openMainWindow(startupPreferences);
   if (startupFailed || shutdown.active) return;
+  app.on('browser-window-focus', () => sidecar.refreshProjects());
+  powerMonitor.on('resume', () => sidecar.refreshProjects());
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
   health?.loaded();

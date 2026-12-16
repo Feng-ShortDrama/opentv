@@ -9,7 +9,8 @@ import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
 import { fingerprint, receiptPath } from '../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../shared/api-environment.ts';
 import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '../server/mcp/runtime-state.ts';
-import { bundleBody, findActivation, parseLink } from '../desktop/src/activation.ts';
+import { uploadBundle } from '../desktop/src/import-bundle.ts';
+import { findActivation, parseLink } from '../desktop/src/activation.ts';
 import { createInventory, storageLayout } from '../desktop/src/storage.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
@@ -49,16 +50,14 @@ test('activation permits only channel-local canvas and preview routes', async t 
   }
 });
 
-test('desktop imports use a file-backed ZIP and reject oversized archives before upload', async t => {
+test('desktop imports reject empty or oversized archives before opening a connection', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'bundle-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'project.odtv');
-  await writeFile(file, 'small');
-  const body = await bundleBody(file);
-  assert.equal(body.type, 'application/zip');
-  assert.equal(await body.text(), 'small');
+  await writeFile(file, '');
+  await assert.rejects(uploadBundle('http://127.0.0.1:1', file), /Invalid project archive size/);
   await truncate(file, 512 * 1024 * 1024 + 1);
-  await assert.rejects(bundleBody(file), /512 MiB/);
+  await assert.rejects(uploadBundle('http://127.0.0.1:1', file), /Invalid project archive size/);
 });
 
 async function fixture(t: TestContext) {

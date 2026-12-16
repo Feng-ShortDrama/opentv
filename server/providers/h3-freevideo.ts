@@ -1,6 +1,6 @@
-import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { runCommand, spawnManaged } from '../child-processes.ts';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { downloadH3Artifact } from './h3-download.ts';
 
 // Update these pins together after checking the upstream release and leaf certificate.
@@ -23,7 +23,7 @@ export function checkAuthenticode(status: unknown, certificate: unknown) {
 export async function verifyFreeVideo(file: string, signal: AbortSignal) {
   const system = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
   const probe = path.win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const { stdout } = await promisify(execFile)(probe, ['-NoProfile', '-NonInteractive', '-Command', [
+  const { stdout } = await runCommand(probe, ['-NoProfile', '-NonInteractive', '-Command', [
     "$ErrorActionPreference = 'Stop'",
     '$s = Get-AuthenticodeSignature -LiteralPath $env:OPENTV_VERIFY_FILE',
     '$hash = [Security.Cryptography.SHA256]::Create().ComputeHash($s.SignerCertificate.RawData)',
@@ -51,12 +51,7 @@ export async function launchFreeVideo(
   ]);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.has(key.toLowerCase())));
   if (mirror) env.HF_ENDPOINT = 'https://hf-mirror.com';
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(file, [], { cwd: dir, stdio: 'ignore', env });
-    child.once('error', reject);
-    child.once('spawn', () => {
-      child.unref();
-      resolve();
-    });
-  });
+  const child = spawnManaged(file, [], { cwd: dir, stdio: 'ignore', env });
+  await once(child, 'spawn');
+  return child;
 }
