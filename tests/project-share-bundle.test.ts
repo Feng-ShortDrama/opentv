@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
+import { resolveTimelineClipMediaCandidates } from '../web/src/components/workbenches/videoeditor/timelineUtils.ts';
 import { createServer } from '../server/index.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import type { CanvasNode, ImportedBlockedNode, ProjectMetadata } from '../shared/types.ts';
@@ -496,6 +497,49 @@ function clipNode(paths: [string, string?][]): CanvasNode {
       })),
     } },
   };
+}
+
+for (const available of [true, false]) {
+  test(`ZIP round trips discard stale absolute thumbnails for ${available ? 'inlined' : 'missing'} timeline media`, async t => {
+    const { server: { store } } = await serverFixture(t);
+    const { server: destination } = await serverFixture(t);
+    const { project: source } = await store.createProject({ name: 'Footage' });
+    const assetPath = 'assets/local.mp4';
+    const stale = 'http://127.0.0.1:3100/api/projects/cut/assets/file?path=assets%2Flocal.mp4';
+    const editor = clipNode([[assetPath, source.id], [assetPath]]);
+    for (const clip of editor.data.editorTimeline!.clips) clip.thumbnailUrl = stale;
+    const { project } = await store.createProject({ id: 'cut', name: 'Cut', initialNodes: [editor] });
+    await writeFile(path.join(project.rootDir, assetPath), 'wrong local file');
+    if (available) await writeFile(path.join(source.rootDir, assetPath), 'actual source');
+
+    for (const mode of ['full', 'lightweight'] as const) {
+      const { buffer } = await exportProjectZip(store, project.id, { mode });
+      const zip = await JSZip.loadAsync(buffer);
+      const entry = zip.file(/\.canvas\.json$/)[0];
+      const doc = JSON.parse(await entry.async('string')) as { nodes: CanvasNode[] };
+      const [packed, ordinary] = doc.nodes[0].data.editorTimeline!.clips;
+      assert.equal(packed.thumbnailUrl, undefined);
+      assert.equal(ordinary.thumbnailUrl, stale);
+      // Recreate an older ZIP that kept the absolute URL after rewriting the path.
+      packed.thumbnailUrl = stale;
+      zip.file(entry.name, JSON.stringify(doc));
+      for (const bundle of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
+        const imported = await importProjectZip(destination.store, bundle);
+        const [clip, local] = imported.canvas.nodes[0].data.editorTimeline!.clips;
+        assert.equal(clip.sourceProjectId, undefined);
+        assert.equal(clip.thumbnailUrl, undefined);
+        assert.equal(local.thumbnailUrl, stale);
+        assert.ok(clip.assetPath.startsWith(available ? 'assets/shared/' : 'assets/missing/'));
+        const url = `/api/projects/${imported.project.id}/assets/file?path=${encodeURIComponent(clip.assetPath)}`;
+        assert.deepEqual(resolveTimelineClipMediaCandidates(imported.project.id, clip), [url]);
+        // Also guard previously imported canvases that still have the stale URL.
+        assert.deepEqual(resolveTimelineClipMediaCandidates(imported.project.id, { ...clip, thumbnailUrl: stale }), [url]);
+        const response = await destination.app.request(url);
+        assert.equal(response.status, available ? 200 : 404);
+        if (available) assert.equal(await response.text(), 'actual source');
+      }
+    }
+  });
 }
 
 test('hosted ZIP exports enforce request access before reading linked media in both job modes', async t => {
