@@ -488,10 +488,10 @@ jobs:
           [[ ${#apps[@]} -eq 1 && -x "${apps[0]}" ]]
           node desktop/e2e/smoke.mjs "${apps[0]}" "$RUNNER_TEMP/ui-screenshots"
       - name: Stage UI screenshots even on smoke failure
-        if: always() && (steps.windows_ui.outcome != 'skipped' || steps.mac_ui.outcome != 'skipped') && runner.os != 'Linux'
+        if: always() && (steps.windows_ui.outcome != 'skipped' || steps.mac_ui.outcome != 'skipped')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-shots-${{ runner.os }}-${{ matrix.arch }}
+          name: ui-smoke-screenshots-stage-${{ runner.os }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/ui-screenshots/*.png
           if-no-files-found: error
           overwrite: true
@@ -597,13 +597,13 @@ jobs:
       - name: Collect UI screenshots from the package matrix
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: ui-shots-*
+          pattern: ui-smoke-screenshots-stage-*
           merge-multiple: true
           path: screenshots
       - name: Upload combined Windows and macOS screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-ui-screenshots
+          name: ui-smoke-screenshots-combined
           path: screenshots/*.png
           if-no-files-found: error
           overwrite: true
