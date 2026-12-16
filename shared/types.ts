@@ -392,6 +392,13 @@ export interface CanvasNodeData extends Record<string, unknown> {
   staleReason?: string;
   staleSince?: string;
   speakerVoice?: string;
+  voiceSource?: 'selected' | 'default' | 'unconfirmed' | 'built-in';
+  previousVoice?: {
+    model: string;
+    providerId?: string;
+    voiceId: string;
+    source: 'selected' | 'default';
+  };
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
   editorTimeline?: EditorTimelineState;
@@ -612,6 +619,7 @@ export interface ModelCapabilities {
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;
+  acceptsVoiceId?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
   supportsOmniReferenceExtend?: boolean;

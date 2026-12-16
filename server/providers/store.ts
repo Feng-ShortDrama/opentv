@@ -29,6 +29,7 @@ import {
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  speechVoiceState,
 } from '../../shared/model-capabilities.ts';
 import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
@@ -91,6 +92,7 @@ import {
   withWorkflowAccount,
   hasWorkflowAccount,
   generateOpenDesignAudio,
+  validateOpenDesignSpeechVoice,
   generateOpenDesignImage,
   generateOpenDesignText,
   generateOpenDesignVideo,
@@ -262,6 +264,7 @@ export interface MediaAssetBuffer {
 }
 
 export interface MediaGenerationResult {
+  voiceId?: string;
   modelId: string;
   providerId: string;
   predictionId?: string;
@@ -2813,11 +2816,9 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
-        onReceipt: async receipt => req.onReceipt?.({
+        onReceipt: async (receipt, spec) => req.onReceipt?.({
           ...receipt,
-          estimatedCostUsd: estimateModelGenerationCostUsd(model, {
-            resolution: req.resolution, durationSec: req.duration, count: 1,
-          }),
+          estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
         }),
         model: model.id,
         mode: req.nodeMode ?? req.mode,
@@ -2928,6 +2929,10 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" does not support video generation.`);
   }
 
+  async validateSpeechVoice(model: ModelDescriptor, requested?: string, signal?: AbortSignal) {
+    await validateOpenDesignSpeechVoice(model, requested, await this.getOpenDesignScopeOptions(), signal);
+  }
+
   async generateAudio(req: AudioGenerationRequest): Promise<MediaGenerationResult> {
     const { model, provider } = await this.resolveModel(req.model, 'audio', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
@@ -2935,11 +2940,17 @@ export class ProviderService {
       audioTrackKind: req.audioTrackKind,
     });
     checkProviderSupport(provider, 'audio');
-    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
+    if (provider.kind === 'fal' || provider.kind === 'wavespeed') {
+      if (req.voice?.trim() || model.capabilities?.voiceRequired) {
+        throw new ModelUnavailableError(model.id, 'Cannot verify the selected voice. 无法核实当前音色，请更换模型。');
+      }
+      await req.beforeDispatch?.();
+    }
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({
+        beforeDispatch: req.beforeDispatch,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model.id,
@@ -2955,6 +2966,7 @@ export class ProviderService {
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
       return {
         modelId: model.id,
+        voiceId: res.voiceId,
         providerId: provider.id,
         predictionId: res.predictionId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
@@ -2983,6 +2995,7 @@ export class ProviderService {
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
       return {
         modelId: model.id,
+        voiceId: res.voiceId,
         providerId: provider.id,
         predictionId: res.taskId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
@@ -2999,10 +3012,10 @@ export class ProviderService {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
       const mode = canonicalizeAudioRequest(req.mode, req.audioTrackKind);
       if (mode && mode !== 'text-to-speech') throw new ModelUnavailableError(model.id, `TTS cannot generate ${mode}.`);
-      const voice = req.voice?.trim() || model.capabilities?.defaultVoice || model.capabilities?.voices?.[0];
-      if (voice && !(model.capabilities?.voices?.includes(voice) ?? voice === model.capabilities?.defaultVoice)) {
-        throw new ModelUnavailableError(model.id, `Invalid TTS voice for ${model.id}. 请选择该模型支持的音色。`);
-      }
+      const { voice, blocked } = speechVoiceState(model, { voiceId: req.voice });
+      if (blocked) throw new ModelUnavailableError(model.id, `Invalid TTS voice for ${model.id}. 请选择该模型支持的音色。`);
+      if (!req.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
+      await req.beforeDispatch?.();
       const speech = await generateCompatibleSpeech({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -3014,6 +3027,7 @@ export class ProviderService {
       const outputs = await saveOutputIfRequested([speech], req.saveToPath);
       return {
         modelId: model.id,
+        voiceId: voice,
         providerId: provider.id,
         estimatedCostUsd: 0,
         outputs,
@@ -3116,6 +3130,15 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        if (type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind) === 'text-to-speech') {
+          const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
+          const state = speechVoiceState(model, data);
+          if (state.blocked) {
+            throw new ModelUnavailableError(model.id, `${data.label || id}: choose a supported voice for this shot. 请为本镜选择可用音色。`);
+          }
+          if (state.pendingVerification) await service.validateSpeechVoice(model, state.requested, signal);
+          continue;
+        }
         if (type === 'video' && context.mode === 'lipsync' && context.hasAudioInput) {
           const binding = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           assertLipsyncAudioSupport(binding.model, binding.provider);
@@ -3380,6 +3403,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        voiceId: res.voiceId,
         providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
