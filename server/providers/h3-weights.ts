@@ -3,13 +3,13 @@ import path from 'node:path';
 import manifest from '../../scripts/local-h3/fl2va.json' with { type: 'json' };
 import { checkInventory, fingerprint, modelDirectory, receiptPath } from '../../scripts/local-h3/weights.mjs';
 import { atomicWrite } from '../agent-models/engine/io.ts';
-import { downloadH3Artifact, matchesArtifact, regularFile } from './h3-download.ts';
+import { downloadH3Artifact, H3NetworkError, matchesArtifact, regularFile } from './h3-download.ts';
 
 export const totalWeightBytes = manifest.files.reduce((sum, file) => sum + file.size, 0);
 
 export async function prepareWeights(
   installDir: string, selected: string | undefined, mirror: boolean, signal: AbortSignal,
-  progress: (bytes: number) => void, offline = false,
+  progress: (bytes: number) => void, offline = false, log: (line: string) => void = console.error,
 ) {
   const directory = selected ?? modelDirectory(installDir);
   if (!path.isAbsolute(directory) || /[;\r\n]/.test(directory)) throw new Error('Invalid model folder');
@@ -53,8 +53,10 @@ export async function prepareWeights(
       if (mirror) {
         try {
           await get(url.replace('huggingface.co', 'hf-mirror.com'));
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
+          if (!(error instanceof H3NetworkError)) throw error;
+          log(`hf-mirror.com: ${error.message}. Retrying ${item.path} from huggingface.co.`);
           await get(url);
         }
       } else await get(url);

@@ -102,12 +102,12 @@ async function setup(
   }
   if (engine === 'comfyui') throw new Error('Start ComfyUI, then rescan Local H3.');
   if (engine === 'h3c' || (engine === 'auto' && process.platform === 'darwin')) {
-    if (!hasBundledH3() || process.arch !== 'arm64' || parseInt(os.release(), 10) < 24) {
-      throw new Error('Use a signed Apple Silicon desktop build on macOS 15 or newer for h3.c.');
+    if (!hasBundledH3() || process.arch !== 'arm64' || os.totalmem() < 24 * 1024 ** 3 || parseInt(os.release(), 10) < 24) {
+      throw new Error('Use a signed Apple Silicon desktop build with 24 GB of memory or more and macOS 15 or newer for h3.c.');
     }
     await verifyBundledH3(signal);
     log('Downloading and verifying FL2VA weights (SHA-256).');
-    const directory = await prepareWeights(dir, opts.modelFolder, mirror, signal, progress(totalWeightBytes));
+    const directory = await prepareWeights(dir, opts.modelFolder, mirror, signal, progress(totalWeightBytes), false, log);
     await promisify(execFile)(bundledH3, ['--info', '-d', directory], {
       cwd: path.dirname(bundledH3), signal, timeout: 30_000,
     });
@@ -128,6 +128,7 @@ async function setup(
 }
 
 export function startLocalH3(providers: ProviderService, options: H3Options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Expected H3 options object');
   if (active?.status.running) {
     const { command, logPath } = active.status;
     return { started: true, alreadyRunning: true, command, logPath, message: 'H3 setup already running' };
@@ -171,8 +172,8 @@ export function startLocalH3(providers: ProviderService, options: H3Options = {}
       status.failureReason = 'cancelled';
       log('Setup cancelled. Retry to resume incomplete downloads.');
     } else {
-      if (err.code === 'ENOSPC') status.failureReason = 'disk';
-      log(err.code === 'ELOCKED' ? 'H3 setup is running in another process.' : err.message);
+      if (err?.code === 'ENOSPC') status.failureReason = 'disk';
+      log(err?.code === 'ELOCKED' ? 'H3 setup is running in another process.' : err?.message || 'H3 setup failed');
     }
   }).finally(() => {
     status.cancellable = status.running = false;

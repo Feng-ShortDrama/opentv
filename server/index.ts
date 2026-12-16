@@ -2838,7 +2838,8 @@ export async function createServer(
 
   api.post('/local-h3/start', async (c) => {
     try {
-      return c.json(startLocalH3(providers, await c.req.json()));
+      const raw = await c.req.text();
+      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
     } catch {
       return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
     }

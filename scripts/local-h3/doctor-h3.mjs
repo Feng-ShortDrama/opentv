@@ -218,9 +218,14 @@ function detectComfyUiInstallPath(installDir) {
   return candidates.find((p) => existsSync(p));
 }
 
-function detectH3cBinary(installDir, platform) {
+function supportsAppleH3(hardware) {
+  return hardware.appleSilicon && hardware.totalRamGb >= 24 && Number.parseInt(os.release(), 10) >= 24;
+}
+
+function detectH3cBinary(installDir, hardware) {
+  const { platform } = hardware;
   const bundled = path.resolve(import.meta.dirname, '../../h3/h3');
-  if (platform === 'darwin' && existsSync(bundled)) return bundled;
+  if (platform === 'darwin' && existsSync(bundled)) return supportsAppleH3(hardware) ? bundled : undefined;
   const exeName = platform === 'win32' ? 'h3.exe' : 'h3';
   const candidates = [
     path.join(installDir, 'h3.c', exeName),
@@ -237,10 +242,10 @@ async function probeServices(port, installDir, hardware) {
   const comfyBaseUrl = `http://127.0.0.1:${port}`;
   const freeVideoPath = detectFreeVideoInstallPath(installDir, platform);
   const comfyUiPath = detectComfyUiInstallPath(installDir);
-  const h3cBin = detectH3cBinary(installDir, platform);
+  const h3cBin = detectH3cBinary(installDir, hardware);
   const h3cModelDir = modelDirectory(installDir);
   const h3cHasWeights = verifiedWeights(installDir, h3cModelDir);
-  const h3cReady = Boolean(h3cBin && h3cHasWeights && (platform !== 'darwin' || Number.parseInt(os.release(), 10) >= 24));
+  const h3cReady = Boolean(h3cBin && h3cHasWeights && (platform !== 'darwin' || supportsAppleH3(hardware)));
   const cachedGb = h3cHasWeights || platform === 'win32' ? 0 : cachedWeightGb(h3cModelDir);
 
   const [statsRes, objInfoRes, sglang30k, sglang8k] = await Promise.all([
@@ -385,7 +390,7 @@ function evaluateRecommendation(hardware, services) {
     typeof hardware.vramGb === 'number' &&
     hardware.vramGb >= 8 &&
     computeCapNum >= 8.0;
-  const hasStrongApple = hardware.appleSilicon && hardware.totalRamGb >= 24;
+  const hasStrongApple = supportsAppleH3(hardware);
 
   let recommendedEngine = 'cloud-fallback';
   let recommendationCode = 'hardware_below_threshold';
@@ -449,6 +454,9 @@ function evaluateRecommendation(hardware, services) {
     recommendedEngine = activeService.engine;
     recommendationCode = 'running_service_detected';
     summary = `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenDesign TV.`;
+  } else if (hardware.appleSilicon && hardware.totalRamGb >= 24) {
+    recommendationCode = 'apple_h3c_os_unsupported';
+    summary = 'Local h3.c requires macOS 15 or later. Upgrade macOS or connect to a running service.';
   } else {
     canRunLocally = false;
     recommendedEngine = 'cloud-fallback';

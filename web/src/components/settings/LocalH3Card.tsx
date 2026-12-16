@@ -123,11 +123,13 @@ export function LocalH3Card() {
   const manualStart = report?.recommendedEngine === 'freevideo' &&
     (report.hardware.platform !== 'win32' || report.hardware.arch !== 'x64');
   const isReadyRunning = isRunning && !isLaunching;
+  const canStart = report?.canRunLocally && !manualStart && !isReadyRunning;
+  const canInstallWeights = canStart && report?.recommendedEngine === 'h3c';
   const isEngineReadyMissingWeights = Boolean(
-    !isRunning && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
+    canInstallWeights && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
   );
   const isLowDiskForWeights = Boolean(
-    !isRunning && !isLaunching && report?.recommendedEngine === 'h3c' &&
+    canInstallWeights && !isLaunching &&
     ((!modelFolder && h3cService?.lowDisk) || launchState?.failureReason === 'disk'),
   );
   const launchFailed = Boolean(
@@ -340,7 +342,7 @@ export function LocalH3Card() {
           {manualStart && !isRunning && (
             <span className="otv-muted">{isZh ? '请先打开 FreeVideo 或 ComfyUI，再重新扫描。' : 'Start FreeVideo or ComfyUI, then rescan.'}</span>
           )}
-          {report && report.canRunLocally && !manualStart && !isReadyRunning && (
+          {canStart && (
             <Button
               type="button"
               variant="primary"
@@ -441,7 +443,7 @@ export function LocalH3Card() {
       )}
 
       {/* Hardware insufficient friendly inline fallback note (no modal / no nag) */}
-      {report && !report.canRunLocally && (
+      {report && !report.canRunLocally && report.recommendationCode !== 'apple_h3c_os_unsupported' && (
         <div
           style={{
             display: 'flex',
@@ -564,9 +566,9 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {report?.recommendedEngine === 'h3c' && !isReadyRunning && (
+      {canStart && (
         <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-          {getHost().available(folder) && (
+          {canInstallWeights && getHost().available(folder) && (
             <>
               <Button type="button" variant="secondary" size="sm" disabled={isLaunching}
                 data-testid="local-h3-folder" onClick={() => void chooseFolder()}>

@@ -14,6 +14,7 @@ const VALID_RECOMMENDATION_CODES = new Set<LocalH3RecommendationCode>([
   'apple_comfyui_running',
   'apple_sglang_running',
   'apple_freevideo_running',
+  'apple_h3c_os_unsupported',
   'apple_h3c_ready',
   'apple_h3c_low_disk',
   'apple_h3c_recommended',
@@ -142,6 +143,10 @@ export function formatLocalH3Summary(
       return isZh
         ? `已检测到 ${appleDesc}，本机 FreeVideo 正在运行，可直接接入。`
         : `${appleDesc} detected with FreeVideo running — ready to connect.`;
+    case 'apple_h3c_os_unsupported':
+      return isZh
+        ? '本地 h3.c 需要 macOS 15 或更高版本。请升级系统，或连接已启动的本地服务。'
+        : 'Local h3.c requires macOS 15 or later. Upgrade macOS or connect to a running service.';
     case 'apple_h3c_ready':
       return isZh
         ? `已检测到 ${appleDesc}，原生 Metal h3.c 引擎与模型权重均已就绪，点击「一键接入本地服务」即可本地生成。`

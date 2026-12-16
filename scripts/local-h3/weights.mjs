@@ -28,7 +28,7 @@ export function checkInventory(directory) {
     for (const name of readdirSync(path.join(directory, dir))) {
       if (/\.(incomplete|part|tmp)$/i.test(name) ||
         (name.endsWith('.safetensors') && !expected.has(dir + '/' + name))) {
-        throw new Error('Unexpected or incomplete FL2VA shard in ' + dir);
+        throw new Error('Unexpected or incomplete FL2VA shard: ' + dir + '/' + name);
       }
     }
   }

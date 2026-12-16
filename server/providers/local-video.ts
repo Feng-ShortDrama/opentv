@@ -1289,7 +1289,13 @@ export async function runLocalH3Doctor(
 export async function verifyLocalH3Engine(report: LocalH3DoctorReport): Promise<boolean> {
   const service = report.services.find((item) => item.engine === 'h3c' && item.running);
   if (!service?.binaryPath || !service.endpoint) return false;
-  if (service.binaryPath === bundledH3) await verifyBundledH3();
-  return execFileAsync(service.binaryPath, ['--info', '-d', service.endpoint.slice('h3c://'.length)], { timeout: 10_000 })
-    .then(() => true, () => false);
+  try {
+    if (service.binaryPath === bundledH3) await verifyBundledH3();
+    await execFileAsync(service.binaryPath, ['--info', '-d', service.endpoint.slice('h3c://'.length)], {
+      cwd: path.dirname(service.binaryPath), timeout: 10_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
