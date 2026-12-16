@@ -226,6 +226,47 @@ test('editor runs and quick stitches use video duration when metadata is missing
   assert.doesNotMatch(srt, /Past the cut/);
 });
 
+test('storyboard captions follow exported video order and measured durations instead of draft timings', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-storyboard-timing-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, store } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Storyboard timing' });
+  const paths = ['assets/videos/a.mp4', 'assets/videos/b.mp4'];
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x120:d=3:r=25',
+    '-c:v', 'libx264', path.join(project.rootDir, paths[0])]);
+  await copyFile(path.join(project.rootDir, paths[0]), path.join(project.rootDir, paths[1]));
+  const nodes: CanvasNode[] = paths.map((relativePath, i) => ({
+    id: 'v' + i, type: 'video', position: { x: 0, y: i * 100 },
+    data: { nodeType: 'video', label: 'Video', status: 'completed', outputAssets: [
+      { id: 'a' + i, kind: 'video', name: path.basename(relativePath), relativePath, createdAt: project.createdAt },
+    ] },
+  }));
+  const shots = nodes.map((node, i) => ({
+    id: 's' + i, index: i + 1, title: node.id, videoNodeId: node.id, scene: '', visualPrompt: '',
+    durationSec: 5, dialogue: 'Line ' + i,
+  }));
+  nodes.push({ id: 'script', type: 'script', position: { x: 200, y: 0 },
+    data: { nodeType: 'script', label: 'Script', status: 'completed', scriptShots: shots } });
+  await store.updateCanvas(project.id, canvas.id, { nodes, edges: [] });
+  const response = await app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clipPaths: [paths[1], paths[0]], audioPaths: [], generateSrt: true,
+      resolution: '720p', fps: 25, aspectRatio: '4:3' }),
+  });
+  assert.equal(response.status, 200);
+  const { asset } = await response.json() as { asset: AssetRef };
+  const movie = await inspectMovie(path.join(project.rootDir, asset.relativePath));
+  assert.match(movie.subtitles, /00:00:00,000 --> 00:00:02,850\r?\nLine 1/);
+  assert.match(movie.subtitles, /00:00:03,000 --> 00:00:05,850\r?\nLine 0/);
+});
+
 test('timeline export resolves video and audio in their source projects and rejects unsafe paths', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-source-clips-'));
   const handle = await createServer({
