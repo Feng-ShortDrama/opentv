@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       sign:
-        description: Sign the macOS apps with Developer ID
+        description: Sign macOS and enable Windows signing when WINDOWS_SIGNER is configured
         type: boolean
         default: true
       notarize:
@@ -37,14 +37,29 @@ permissions:
 
 jobs:
   validate:
+    permissions:
+      actions: read
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      signing_ready: ${{ steps.signing.outputs.ready }}
     steps:
+      # GitHub would silently create an unprotected environment if it did not exist.
+      - name: Check for the Windows signing environment
+        id: signing
+        if: inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if curl -fsS -o /dev/null -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/windows-signing"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check signing options and build matrix
         id: plan
         env:
           SIGN: ${{ inputs.sign }}
+          WINDOWS_SIGNER: ${{ vars.WINDOWS_SIGNER || 'none' }}
           NOTARIZE: ${{ inputs.notarize }}
           MAC_ARM64_RUNNER: ${{ inputs.mac_arm64_runner }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
@@ -55,8 +70,12 @@ jobs:
             exit 1
           fi
           matrix=$(node -e '
+            const signer = process.env.SIGN === "true" ? process.env.WINDOWS_SIGNER : "none";
+            if (!["none", "ssign"].includes(signer)) {
+              throw new Error("WINDOWS_SIGNER must be none or ssign.");
+            }
             const include = [
-              { runner: "windows-2025", arch: "x64" },
+              { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
               { runner: process.env.MAC_ARM64_RUNNER === "macos-26" ? "macos-26" : "macos-15", arch: "arm64" },
             ];
             if (process.env.INCLUDE_MAC_X64 === "true") {
@@ -72,7 +91,12 @@ jobs:
   package:
     name: package (${{ matrix.runner }}, ${{ matrix.arch }})
     needs: validate
-    environment: ${{ github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+    environment: >-
+      ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
+          !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+    concurrency:
+      group: ${{ matrix.certum && 'opentv-windows-signing' || format('desktop-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.runner) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
@@ -81,6 +105,23 @@ jobs:
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
     steps:
+      - name: Check Windows signing configuration
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SIGN_WINDOWS: ${{ matrix.certum }}
+          SIGNING_READY: ${{ needs.validate.outputs.signing_ready }}
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+        run: |
+          if ($env:SIGN_WINDOWS -ne 'true') {
+            Write-Host '::warning::Windows candidate will be unsigned. Signing requires sign=true and WINDOWS_SIGNER=ssign.'
+          } elseif ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Certum signing requires an ephemeral GitHub-hosted Windows runner.'
+          } elseif ($env:SIGNING_READY -ne 'true') {
+            throw 'WINDOWS_SIGNER=ssign requires the windows-signing environment with CERTUM_EMAIL and CERTUM_OTP.'
+          } elseif ($env:WINDOWS_PUBLISHER -notmatch '[\p{L}\p{N}]') {
+            throw 'Set WINDOWS_PUBLISHER to a specific certificate subject pattern.'
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -88,7 +129,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-          cache: ${{ (!inputs.sign || runner.os != 'macOS') && 'npm' || '' }}
+          cache: ${{ (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
@@ -102,7 +143,7 @@ jobs:
       # Native media tools (ffmpeg + openh264 + zlib) are pinned by SHA-256 in
       # desktop/scripts/media.sh. Restore from the trusted R2 release channel
       # first (write-once, protected environment), with GHA cache fallback for
-      # unsigned or non-macOS builds.
+      # builds that do not sign on this runner.
       - name: Restore native media tools from R2
         id: media_r2
         shell: bash
@@ -121,7 +162,7 @@ jobs:
             --base-dir .
       - name: Restore native media tools (GHA fallback)
         id: media_gha
-        if: steps.media_r2.outputs.cache-hit != 'true' && (!inputs.sign || runner.os != 'macOS')
+        if: steps.media_r2.outputs.cache-hit != 'true' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS'))
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -133,7 +174,7 @@ jobs:
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
-          cache: true
+          cache: ${{ !matrix.certum }}
           install: >-
             make diffutils patch tar gzip xz curl perl
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
@@ -181,7 +222,7 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: github.ref == 'refs/heads/main' && steps.media_r2.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
@@ -198,7 +239,7 @@ jobs:
             --path desktop/.media \
             --path desktop/media.sha256
       - name: Cache verified media before packaging (GHA fallback)
-        if: (!inputs.sign || runner.os != 'macOS') && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
+        if: (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -235,11 +276,51 @@ jobs:
         run: |
           ./node_modules/.bin/electron-builder --linux AppImage --x64 --publish never
           npm run smoke:linux -- --no-sandbox
-      - name: Package NSIS
+      - name: Package unsigned NSIS
         shell: pwsh
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !matrix.certum
         working-directory: desktop
-        run: .\node_modules\.bin\electron-builder.cmd --win nsis --x64 --publish never
+        run: |
+          .\node_modules\.bin\electron-builder.cmd --win nsis --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-AuthenticodeSignature -FilePath release/*-setup.exe).Status -ne 'NotSigned') {
+            throw 'Unexpected signature on unsigned NSIS candidate.'
+          }
+      - name: Prepare pinned ssign and Windows SDK SignTool
+        id: tools
+        if: matrix.certum
+        shell: pwsh
+        run: ./scripts/windows-signing/Setup-Tools.ps1
+      - name: Sign Windows app, uninstaller and NSIS installer
+        if: matrix.certum
+        working-directory: desktop
+        shell: pwsh
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          SSIGN_PATH: ${{ steps.tools.outputs.ssign }}
+          SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
+          SSIGN_SESSION: ${{ steps.tools.outputs.session }}
+        run: node scripts/sign-windows.mjs
+      - name: Remove Certum session cache
+        if: always() && matrix.certum && steps.tools.outputs.session != ''
+        shell: pwsh
+        env:
+          SSIGN_SESSION: ${{ steps.tools.outputs.session }}
+        run: |
+          if ($env:SSIGN_SESSION -notmatch '^opentv-signing-[a-f0-9]{32}$') {
+            throw 'Invalid signing session directory name.'
+          }
+          $session = Join-Path $env:RUNNER_TEMP $env:SSIGN_SESSION
+          if (Test-Path -LiteralPath $session) { Remove-Item -LiteralPath $session -Recurse -Force }
+          if (Test-Path -LiteralPath $session) { throw 'Certum session cleanup failed.' }
+      - name: Verify NSIS installer and every installed Windows executable and DLL
+        if: matrix.certum
+        shell: pwsh
+        env:
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+          SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
+        run: ./scripts/windows-signing/Verify-Installer.ps1
       - name: Package unsigned macOS app
         if: runner.os == 'macOS' && !inputs.sign
         working-directory: desktop
@@ -396,7 +477,7 @@ jobs:
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
       - name: Save Electron cache to R2
-        if: github.ref == 'refs/heads/main' && steps.electron_r2.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}

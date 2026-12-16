@@ -1,4 +1,4 @@
-import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprint } from './run-review.ts';
+import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -2759,12 +2759,21 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
-      if (reviewInputs && updatePatch.outputAssets?.length) {
-        const inputFingerprint = reviewFingerprint(reviewInputs, submittedVideoSpec);
-        take.inputFingerprint = await takeFingerprint(this.store, project.id, inputFingerprint, updatePatch.outputAssets)
-          .catch(() => undefined);
-      }
       const nextTakes = [...(latestNode.data.takeHistory ?? []), ...extraTakes, take];
+      if (updatePatch.outputAssets?.length) {
+        const inputs = reviewInputs ? reviewFingerprint(reviewInputs, submittedVideoSpec) : undefined;
+        const fingerprints = await takeFingerprints(this.store, project.id, inputs, updatePatch.outputAssets)
+          .catch(() => undefined);
+        if (fingerprints) Object.assign(take, fingerprints);
+        // Older takes have no digest. Backfill only the active comparison, never the full history.
+        const index = latestNode.data.activeTakeIndex ?? (latestNode.data.takeHistory?.length ?? 0) - 1;
+        const prior = latestNode.data.takeHistory?.[index];
+        if (take.outputDigest && prior?.outputAssets?.length && !prior.outputDigest) {
+          const previous = await takeFingerprints(this.store, project.id, undefined, prior.outputAssets)
+            .catch(() => undefined);
+          if (previous) nextTakes[index] = { ...prior, outputDigest: previous.outputDigest };
+        }
+      }
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
       if (!latestNode.data.model && !options.overrides?.model && usedModel) {

@@ -239,7 +239,16 @@ export function markDownstreamStale(
   reason: string,
   nowIso?: string,
 ): { nodes: CanvasNode[]; staleIds: string[] } {
-  const downstreamIds = findDownstreamNodeIds(edges, changedNodeIds);
+  return markCompletedStale(nodes, findDownstreamNodeIds(edges, changedNodeIds), reason, nowIso);
+}
+
+export function markInputsStale(
+  nodes: CanvasNode[], edges: CanvasEdge[], targetIds: string[], reason: string, nowIso: string,
+) {
+  return markCompletedStale(nodes, [...targetIds, ...findDownstreamNodeIds(edges, targetIds)], reason, nowIso);
+}
+
+function markCompletedStale(nodes: CanvasNode[], downstreamIds: string[], reason: string, nowIso?: string) {
   if (downstreamIds.length === 0) {
     return { nodes, staleIds: [] };
   }

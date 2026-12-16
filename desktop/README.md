@@ -221,12 +221,13 @@ publishes releases.
 
 Stable releases require `include_mac_x64`, `sign` and `notarize` enabled.
 Prereleases may omit Intel. Both `sign` and `notarize` default to true, including
-for test builds. They affect only macOS. Run signed builds only on trusted
+for test builds. Windows signing also requires the repository setting below.
+Notarization is macOS only. Run signed builds only on trusted
 revisions. For an unsigned internal build, turn off both options.
 Without notarization, the macOS job summary includes first-launch instructions
 for internal testers.
 
-| `sign` | `notarize` | macOS package | Required secrets |
+| `sign` | `notarize` | macOS package | Required Apple secrets |
 | --- | --- | --- | --- |
 | false | false | Unsigned | None |
 | true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD` |
@@ -239,3 +240,65 @@ Without notarization, Gatekeeper may reject the download. The workflow
 logs the `spctl` assessment without failing the build. With notarization,
 the app must pass `xcrun stapler validate`. Check Gatekeeper on a fresh Mac
 and test the actual downloaded DMG and extracted ZIP on both chips.
+
+### Windows signing
+
+Windows builds warn and produce an unsigned installer when `sign=false`
+or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
+signing, configure these settings in order.
+
+1. Create the GitHub environment `windows-signing` with required reviewers
+   and allow the `main` branch only. Review the selected commit before
+   approval. Release sync only copies published files and needs no tag access.
+2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
+   TOTP seed, never a one-time code. Check the authenticator URI. A bare
+   Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.
+   For different parameters, store the complete URI with explicit
+   `algorithm` (SHA1, SHA256 or SHA512), `digits` and `period` as the secret.
+3. Set repository variable `WINDOWS_PUBLISHER` to a PowerShell wildcard
+   pattern matching the expected certificate Subject. Include the full
+   publisher name and field delimiters, for example `CN=Example Corp, *`.
+4. Set repository variable `WINDOWS_SIGNER` to `ssign` last. With `sign=true`,
+   missing configuration, login failures and verification errors now fail
+   the Windows job. Signing runs are serialized.
+
+Signing requires an ephemeral GitHub-hosted Windows runner. The workflow
+checks the pinned ssign ZIP and requires a valid Microsoft signature on
+the x64 SignTool from Windows SDK `10.0.26100.0`.
+
+**Session storage exception.** ssign v0.1.12 derives codes locally but has
+no switch to disable its disk cache or keep the session in memory only.
+It writes the account email, certificate details and a signing-capable
+bearer token in plaintext to `ssign/session.json`. The TOTP seed stays out
+of the file. Only ssign receives the fresh session path under `RUNNER_TEMP`.
+Its Windows ACL grants access only to the runner account. Other processes
+running as that account could still read it, so approve only trusted code.
+The directory is outside all caches and artifact uploads. An always-run step
+removes it and checks that it is gone, even after a packaging failure.
+
+Microsoft SignTool verifies the installer and every installed EXE and DLL.
+Trusted third-party files retain their signatures and must match their
+pre-install SHA-256 hashes. OpenTV, its bundled tools and the NSIS installer
+and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
+and a timestamp issued under `Certum Timestamping 2021 CA`.
+Also check the UAC publisher on a clean Windows 11 VM.
+
+#### Manual fallback on Windows
+
+Install the Windows SDK and Certum SimplySign Desktop on a trusted Windows
+machine. Log in interactively and select the code signing certificate from
+`Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert`. After preparing media
+and building the desktop app, run electron-builder from `desktop` with
+`--win nsis --x64 --publish never` and a local custom signing hook. In that
+hook, skip verified third-party files and run the following commands on
+each remaining file, including both NSIS executables. Use the selected
+certificate thumbprint and the file path supplied by electron-builder.
+
+```powershell
+signtool sign /sha1 $thumbprint /fd SHA256 /tr http://time.certum.pl /td SHA256 $file
+if ($LASTEXITCODE) { throw 'Signing failed.' }
+signtool verify /pa /all /tw $file
+if ($LASTEXITCODE) { throw 'Verification failed.' }
+```
+
+Check the installed files and publisher, then disconnect SimplySign Desktop.
