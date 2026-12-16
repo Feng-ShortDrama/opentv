@@ -27,7 +27,12 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
   const projects = useAppStore(s => s.projects);
   const openModal = useAppStore(s => s.openModal);
   return (
-    <Dropdown defaultOpen={defaultOpen}>
+    <Dropdown
+      defaultOpen={defaultOpen}
+      onOpenChange={(open) => {
+        if (open) trackUiClick('project_tab_bar', 'open_project_switcher');
+      }}
+    >
       <DropdownTrigger render={trigger} />
       <DropdownContent
         container={use(PortalContainer)}
@@ -47,7 +52,10 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
         </DropdownItem>
         <DropdownItem
           icon={<FolderOpen size={14} aria-hidden="true" />}
-          onClick={() => openModal('link-folder')}
+          onClick={() => {
+            trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
+            openModal('link-folder');
+          }}
         >
           {t.home.linkFolder}
         </DropdownItem>
@@ -60,7 +68,13 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
                 <DropdownItem
                   key={p.id}
                   icon={<GitBranch size={13} aria-hidden="true" />}
-                  onClick={() => navigateToProject(p.id)}
+                  onClick={() => {
+                    trackUiClick('project_tab_bar', 'switch_project_tab', {
+                      work_id: p.id,
+                      trigger: 'project_switcher',
+                    });
+                    navigateToProject(p.id);
+                  }}
                 >
                   <span className="otv-tab-label">{p.name}</span>
                 </DropdownItem>

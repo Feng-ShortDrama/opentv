@@ -32,6 +32,7 @@ import {
   isTelemetryForceDisabled,
   normalizeFeedbackReasons,
   normalizeTracertEnvironment,
+  normalizeTrackingAgentId,
   normalizeTrackingHostId,
   normalizeTrackingModelId,
   normalizeTrackingProvider,
@@ -45,9 +46,16 @@ import {
   resolveEffectiveUtmTouch,
   resolveTrackingBillingRoute,
   resolveTrackingPage,
+  resolveTrackingScene,
+  resolveTrackingWorkIdFromPath,
   sanitizeTrackingProperties,
   toTrackingWorkId,
 } from '../shared/tracking-config.ts';
+import {
+  TRACKING_UI_TIERS,
+  UI_CLICK_REGISTRY,
+  UI_VIEW_REGISTRY,
+} from '../shared/tracking-registry.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -1346,6 +1354,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
             if (specifier === '@shared/tracking-config') {
               return { url: pathToFileURL(path.join(repoRoot, 'shared', 'tracking-config.ts')).href, shortCircuit: true };
             }
+            if (specifier === '@shared/tracking-registry') {
+              return { url: pathToFileURL(path.join(repoRoot, 'shared', 'tracking-registry.ts')).href, shortCircuit: true };
+            }
             if (specifier === '@shared/types') {
               return { url: pathToFileURL(path.join(repoRoot, 'shared', 'types.ts')).href, shortCircuit: true };
             }
@@ -1706,6 +1717,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       try {
         const { url } = await handle.listen(0, '127.0.0.1');
         page = await browser.newPage();
+        await page.setViewport({ width: 1440, height: 900 });
       const pageErrors: string[] = [];
       page.on('pageerror', (err) => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
@@ -1974,8 +1986,47 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
 
       // 4. Create a project in the same SPA session
+      assert.equal(firstPageView.properties?.page, 'home', 'Auto page_view on / must include normalized page="home"');
+      assert.equal(browserPageView.properties?.page, 'plugins', 'Auto page_view on /plugins must include normalized page="plugins"');
+      await page.waitForSelector('[data-testid="nav-home"]', { timeout: 10_000 });
+      await page.click('[data-testid="nav-home"]');
+      await page.waitForSelector('[data-testid="home-composer-settings-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="home-composer-settings-btn"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'home_composer' &&
+              e.properties?.element === 'open_settings' &&
+              e.properties?.ui_tier === 'core',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'home_composer' &&
+              e.properties?.element === 'settings_popover' &&
+              e.properties?.ui_tier === 'core',
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
+
       await page.waitForSelector('[data-testid="nav-projects"]', { timeout: 10_000 });
       await page.click('[data-testid="nav-projects"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'sidebar' &&
+              e.properties?.element === 'nav_item' &&
+              e.properties?.option_value === 'projects' &&
+              e.properties?.nav_target === 'projects' &&
+              e.properties?.ui_tier === 'navigation',
+          ),
+        10_000,
+      );
       await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
       await page.click('[data-testid="projects-new-btn"]');
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'), 10_000);
@@ -2027,12 +2078,83 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         () =>
           collector.events.some(
             (e) =>
+              e.event === 'page_view' &&
+              e.properties?.page === 'canvas' &&
+              e.properties?.work_id === correlatedWork.properties?.work_id,
+          ) &&
+          collector.events.some(
+            (e) =>
               e.event === 'element_viewed' &&
               e.properties?.area === 'canvas_empty_state' &&
-              e.properties?.element === 'guide_cards',
+              e.properties?.element === 'guide_cards' &&
+              e.properties?.ui_tier === 'core',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'agent_panel' &&
+              e.properties?.element === 'panel' &&
+              e.properties?.ui_tier === 'core',
           ),
         10_000,
       );
+      // Canvas header billing popover + left rail drawer + bottom bar tool menu all emit tiered clicks & container views
+      await page.click('[data-testid="canvas-cost-pill"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_header' &&
+              e.properties?.element === 'open_billing' &&
+              e.properties?.ui_tier === 'core' &&
+              e.properties?.work_id === correlatedWork.properties?.work_id,
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'canvas_header' &&
+              e.properties?.element === 'billing_popover' &&
+              e.properties?.ui_tier === 'core',
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
+      await page.click('.otv-rail .otv-rail-btn');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_left_rail' &&
+              e.properties?.element === 'toggle_drawer' &&
+              e.properties?.option_value === 'nodes' &&
+              e.properties?.ui_tier === 'navigation',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'canvas_left_rail' &&
+              e.properties?.element === 'drawer' &&
+              e.properties?.option_value === 'nodes' &&
+              e.properties?.ui_tier === 'navigation',
+          ),
+        10_000,
+      );
+      await page.click('.otv-rail .otv-rail-btn');
+      await page.click('[data-testid="canvas-input-mode-btn"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_bottom_bar' &&
+              e.properties?.element === 'open_tool_menu' &&
+              e.properties?.ui_tier === 'utility',
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
       await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
@@ -2157,6 +2279,39 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(resolveTrackingPage('/projects/proj-12345678/canvas/c1'), 'canvas');
     assert.equal(resolveTrackingPage('/opentv/projects/proj-12345678/storyboard/c1'), 'storyboard');
     assert.equal(resolveTrackingPage('/unknown/secret/path'), 'other');
+
+    // Scene & route work_id derivation (auto-enriches page_view & UI events)
+    assert.equal(resolveTrackingScene('/settings/models'), 'providers');
+    assert.equal(resolveTrackingScene('/settings/feedback'), 'help');
+    assert.equal(resolveTrackingScene('/settings/local-h3'), 'local_h3');
+    assert.equal(resolveTrackingScene('/settings/unknown-slug'), 'other');
+    assert.equal(resolveTrackingScene('/'), undefined);
+    assert.equal(resolveTrackingWorkIdFromPath('/projects/proj-12345678/canvas/c1'), 'proj-12345678');
+    assert.equal(resolveTrackingWorkIdFromPath('/projects'), undefined);
+    const hashedPathWork = resolveTrackingWorkIdFromPath('/opentv/projects/my-secret-client/storyboard/c1');
+    assert.ok(hashedPathWork && /^work_[0-9a-f]{16}$/.test(hashedPathWork));
+    assert.ok(!hashedPathWork.includes('secret'));
+
+    // Agent ID normalizer & compile-time UI registry contract guard
+    assert.equal(normalizeTrackingAgentId('builtin'), 'opentv-native');
+    assert.equal(normalizeTrackingAgentId('claude-code'), 'claude-code');
+    assert.equal(normalizeTrackingAgentId('my-private-cli'), 'custom');
+    const validTiers = new Set<string>(TRACKING_UI_TIERS);
+    const snakeCaseRe = /^[a-z][a-z0-9_]*$/;
+    for (const [area, elements] of Object.entries(UI_VIEW_REGISTRY)) {
+      assert.match(area, snakeCaseRe, `UI_VIEW_REGISTRY area must be snake_case: ${area}`);
+      for (const [element, spec] of Object.entries(elements)) {
+        assert.match(element, snakeCaseRe, `UI_VIEW_REGISTRY element must be snake_case: ${area}.${element}`);
+        assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
+      }
+    }
+    for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
+      assert.match(area, snakeCaseRe, `UI_CLICK_REGISTRY area must be snake_case: ${area}`);
+      for (const [element, spec] of Object.entries(elements)) {
+        assert.match(element, snakeCaseRe, `UI_CLICK_REGISTRY element must be snake_case: ${area}.${element}`);
+        assert.ok(validTiers.has(spec.tier), `Invalid click tier on ${area}.${element}`);
+      }
+    }
 
     // Billing route & whitelist normalizers
     assert.equal(resolveTrackingBillingRoute('opendesign-account'), 'platform');

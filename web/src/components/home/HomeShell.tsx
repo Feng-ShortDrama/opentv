@@ -67,6 +67,7 @@ function SidebarUsage({
       data-long-amount={(amount && amount.length > 6) || undefined}
       onMouseEnter={() => void preloadHomeTab('usage')}
       onFocus={() => void preloadHomeTab('usage')}
+      onClick={() => trackUiClick('sidebar', 'open_usage_balance')}
     >
       {amount ? <><span>{workspaceLabel ?? t.app.balance} </span>{amount}</> : t.app.usageDetails}
     </NavLink>
@@ -141,6 +142,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid={`nav-${item.id}`}
                 onMouseEnter={() => void preloadHomeTab(item.id)}
                 onFocus={() => void preloadHomeTab(item.id)}
+                onClick={() =>
+                  trackUiClick('sidebar', 'nav_item', {
+                    option_value: item.id,
+                    nav_target: item.id,
+                  })
+                }
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -159,6 +166,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid={`nav-${item.id}`}
                 onMouseEnter={() => void preloadHomeTab(item.id)}
                 onFocus={() => void preloadHomeTab(item.id)}
+                onClick={() =>
+                  trackUiClick('sidebar', 'nav_item', {
+                    option_value: item.id,
+                    nav_target: item.id,
+                  })
+                }
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -174,6 +187,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             data-testid="nav-usage"
             onMouseEnter={() => void preloadHomeTab('usage')}
             onFocus={() => void preloadHomeTab('usage')}
+            onClick={() =>
+              trackUiClick('sidebar', 'nav_item', {
+                option_value: 'usage',
+                nav_target: 'usage',
+              })
+            }
           >
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
@@ -219,7 +238,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
           <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
-          <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
+          <Popover
+            open={showUserMenu}
+            onOpenChange={(nextOpen) => {
+              if (nextOpen) trackUiClick('sidebar', 'open_account_menu');
+              setShowUserMenu(nextOpen);
+            }}
+          >
             <div className="otv-sidebar-account">
               <PopoverTrigger
                 render={
@@ -274,7 +299,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <DarkMode
                   size="sm"
                   value={theme}
-                  onValueChange={(mode) => setTheme(mode)}
+                  onValueChange={(mode) => {
+                    trackUiClick('sidebar', 'switch_theme', { option_value: mode });
+                    setTheme(mode);
+                  }}
                   aria-label={isZh ? '切换主题模式' : 'Switch theme mode'}
                   labels={
                     isZh
@@ -294,7 +322,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     type="button"
                     variant="plain"
                     className={`otv-locale-segment-btn ${locale === 'zh-CN' ? 'active' : ''}`}
-                    onClick={() => setLocale('zh-CN')}
+                    onClick={() => {
+                      trackUiClick('sidebar', 'switch_locale', { option_value: 'zh-CN' });
+                      setLocale('zh-CN');
+                    }}
                     data-testid="locale-zh-btn"
                   >
                     中文
@@ -303,7 +334,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     type="button"
                     variant="plain"
                     className={`otv-locale-segment-btn ${locale === 'en-US' ? 'active' : ''}`}
-                    onClick={() => setLocale('en-US')}
+                    onClick={() => {
+                      trackUiClick('sidebar', 'switch_locale', { option_value: 'en-US' });
+                      setLocale('en-US');
+                    }}
                     data-testid="locale-en-btn"
                   >
                     EN
@@ -336,6 +370,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid="sidebar-settings-btn"
                 onClick={() => {
                   setShowUserMenu(false);
+                  trackUiClick('sidebar', 'open_settings', { option_value: 'models' });
                   openModal('settings', 'models');
                 }}
               >
@@ -349,6 +384,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid="sidebar-shortcuts-btn"
                 onClick={() => {
                   setShowUserMenu(false);
+                  trackUiClick('sidebar', 'open_shortcuts');
                   openModal('shortcuts');
                 }}
               >
@@ -362,6 +398,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid="sidebar-feedback-btn"
                 onClick={() => {
                   setShowUserMenu(false);
+                  trackUiClick('sidebar', 'open_feedback');
                   openModal('settings', 'feedback');
                 }}
               >
@@ -419,7 +456,14 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     size="md"
                     onMouseEnter={() => void preloadHomeTab(item.id)}
                     onFocus={() => void preloadHomeTab(item.id)}
-                    onClick={() => void navigate(homeTabToPath(item.id))}
+                    onClick={() => {
+                      trackUiClick('sidebar', 'nav_item', {
+                        option_value: item.id,
+                        nav_target: item.id,
+                        trigger: 'host_pills',
+                      });
+                      void navigate(homeTabToPath(item.id));
+                    }}
                   >
                     <Icon size={13} aria-hidden="true" />
                     <span>{item.label}</span>
@@ -445,7 +489,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         title={t.app.help}
         aria-label={t.app.help}
         icon={<HelpCircle size={16} strokeWidth={1.7} aria-hidden="true" />}
-        onClick={() => openModal('help')}
+        onClick={() => {
+          trackUiClick('sidebar', 'open_help');
+          openModal('help');
+        }}
       />
     </div>
   );

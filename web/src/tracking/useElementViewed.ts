@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { UiViewArea, UiViewElement } from '@shared/tracking-registry';
 import { trackElementViewed } from './tracert';
 
 /**
@@ -6,11 +7,11 @@ import { trackElementViewed } from './tracert';
  * Uses a ref so React StrictMode double-effect mounts never double-report,
  * while closing and reopening a modal (unmount/remount or enabled toggle) tracks cleanly.
  */
-export function useElementViewed(
+export function useElementViewed<A extends UiViewArea>(
   enabled: boolean,
   dedupKey: string | null | undefined,
-  area: string,
-  element: string,
+  area: A,
+  element: UiViewElement<A>,
   properties?: Record<string, unknown>,
 ): void {
   const lastTrackedKeyRef = useRef<string | null>(null);

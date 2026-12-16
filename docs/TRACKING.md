@@ -89,39 +89,50 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 ## 4. 公参与私参字典
 
-### 4.1 公共属性与统一关联键
+### 4.1 公共属性、统一关联键与可扩展规范（UI 注册表 SSOT）
+
+> **未来扩展总原则（永不膨胀）**：未来新增任意页面、弹窗、抽屉或按钮，**严禁新建页面/按钮专属事件名**，全部收敛至 `page_view`（自动）、`element_viewed`（按需容器/卡点曝光）、`element_clicked`（全量按钮点击）3 个界面事件，并在唯一编译态事实源 [`shared/tracking-registry.ts`](../shared/tracking-registry.ts) 注册 `(area, element)` 与分级标签 `ui_tier`——未注册的埋点会在 `npm run typecheck` 编译期直接阻断。
+>
+> **3 条曝光边界铁律**：仅对 ① 非首屏默认可见的容器（弹窗、抽屉、浮层、空态/报错横幅）、② 带 `hook_id` + `entry_id` 的登录/付费转化卡点、③ 可折叠核心工作区（如导演助手面板）发 `element_viewed`；页面常驻按钮严禁逐个打曝光，统一以同 `page` 的 `page_view` 作为渗透率分母。
 
 | 字段 | 类型 | 枚举 / 说明 | 所在位置 |
 | --- | --- | --- | --- |
 | `product` | `string` | 固定 `'opentv'`（用于数仓与其他 OpenDesign 产品隔离） | `properties.product` / `context.runtime` |
 | `surface` | `string` | `'web' \| 'desktop' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
-| `page` | `string` | 仅前端自定义事件（`element_viewed` / `element_clicked` / `draft_edited`）自动注入，13 值闭集：`home \| projects \| assets \| plugins \| mcp \| usage \| academy \| featured \| challenge \| settings \| canvas \| storyboard \| other` | `properties.page` |
-| `work_id` | `string` | 项目级关联键（经 `toTrackingWorkId` 处理；贯穿前端画布/故事板/导出与后端全部产出终态） | `properties.work_id` |
+| `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，优先取事件自身 `context.page.path` 防软路由切页串位），13 值闭集：`home \| projects \| assets \| plugins \| mcp \| usage \| academy \| featured \| challenge \| settings \| canvas \| storyboard \| other` | `properties.page` |
+| `scene` | `string` | 可选，多子页路由自动注入的受控子场景（如设置中心 `/settings/models` → `'providers'`、`/settings/feedback` → `'help'`，白名单闭集） | `properties.scene` |
+| `ui_tier` | `string` | **注册表自动注入**（仅 `element_viewed` / `element_clicked`），3 级信号分层：`core`（核心创作/商业化/转化/反馈） \| `navigation`（导航/抽屉/标签切换/入口路由） \| `utility`（画布微操作：撤销/缩放/平移/布局/小地图/折叠/主题语言），供 BI 大盘一键降噪 | `properties.ui_tier` |
+| `nav_target` | `string` | 可选（点击跳转去向，优先取注册表默认值或动态路由目标）：`page` 枚举 \| `'modal'` \| `'drawer'` \| `'popover'` \| `'external'` \| `'none'` | `properties.nav_target` |
+| `work_id` | `string` | 项目级关联键（经 `toTrackingWorkId` 匿名化；工作区路由 `/projects/:id/...` 下所有浏览器事件自动注入，贯穿前后端与 `page_view`） | `properties.work_id` |
 | `chat_id` / `turn_id` | `string` | Agent 会话与轮次关联键（串联 `turn_finished`、`feedback_submitted` 与 Agent 触发的 `generation_finished` / `workflow_run_finished`） | `properties.chat_id` / `properties.turn_id` |
 | `locale` | `string` | `'zh-CN' \| 'en-US'`（仅浏览器端） | `context.browser.locale` |
 | `environment` | `string` | `'prod' \| 'test'` | `context.environment` |
 | `app_version` | `string` | 来自 `OPENTV_APP_VERSION` 或 `package.json`（上限 128 字符） | `context.app_version` |
 | `sdk.name` | `string` | `'tracert-browser'` / `'tracert-node'` / `'tracert-mcp-stdio'` | `context.sdk.name` |
 
-### 4.2 `element_viewed` 曝光点位清单（12 处核心卡点与分母）
+### 4.2 `element_viewed` 曝光点位清单（编译态注册表 `UI_VIEW_REGISTRY`）
 
-全部曝光通过 [`useElementViewed`](../web/src/tracking/useElementViewed.ts) 触发，利用 `useRef` 逻辑去重键防 React 19 `<StrictMode>` 双发，且不写入任何浏览器存储。涉及转化外链/登录的曝光与其按钮共用同一受控 `entry_id`。
+全部曝光通过 [`useElementViewed`](../web/src/tracking/useElementViewed.ts) 触发，受 [`shared/tracking-registry.ts`](../shared/tracking-registry.ts) 编译态强校验，利用 `useRef` 逻辑去重键防 React 19 `<StrictMode>` 双发，且不写入任何浏览器存储。涉及转化外链/登录的曝光与其按钮共用同一受控 `entry_id`。
 
-| `area` | `element` | 额外维度字段 | 触发条件 |
-| --- | --- | --- | --- |
-| `provider_setup` | `modal` | `trigger`（`run_node \| run_workflow \| agent_send \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
-| `pricing_modal` | `modal` | `hook_id`（来源触点）、`entry_id`、`work_id` | 套餐 / 积分定价弹窗打开 |
-| `export_modal` | `modal` | `work_id` | 导出成片 / ZIP 弹窗打开 |
-| `export_modal` | `upgrade_banner` | `hook_id: 'export_first_upgrade'`、`entry_id`、`work_id` | 导出弹窗内首次升级横幅可见 |
-| `canvas_node_error` | `paywall_cta` / `signin_cta` | `hook_id`（`node_402_topup \| node_403_upgrade \| session_expired_401`）、`entry_id`、`node_type`、`work_id` | 画布节点出现 402/403 计费或 401 登录过期引导条 |
-| `agent_error` | `paywall_cta` / `signin_cta` | `hook_id`（`agent_topup \| agent_upgrade \| agent_auth_signin`）、`entry_id`、`work_id` | Agent 面板出现余额不足 / 套餐受限 / 未登录引导卡 |
-| `billing_toast` | `paywall_cta` | `hook_id`（`toast_billing_topup \| toast_billing_upgrade`）、`entry_id`、`work_id` | 全局计费告警 Toast 出现升级/充值 CTA |
-| `session_expired_bar` | `banner` | `hook_id: 'session_expired_401'`、`entry_id`、`work_id` | 顶部全局会话过期恢复横幅可见 |
-| `model_picker` | `upgrade_cta` | `hook_id: 'model_picker_upgrade'`、`entry_id`、`option_value`（模态）、`work_id` | 模型选择面板内多模态升级引导可见 |
-| `canvas_empty_state` | `guide_cards` | `work_id` | 空白画布冷启动三张引导卡片曝光 |
-| `canvas_workspace` | `blocked_nodes_banner` | `work_id` | 画布存在缺少账号/模型凭据的受阻节点横幅曝光 |
-| `template_detail` | `modal` | `template_id`（官方原值 / 自建 `custom`） | 模板详情预览弹窗打开 |
-| `agent_panel` | `choice_card` / `approval_card` | `work_id`、`chat_id`、`turn_id`（选择卡）或 `option_value`（审批类型） | Agent 返回结构化选择卡或危险操作审批卡 |
+| `area` | `element` | `ui_tier` | 额外维度字段 | 触发条件 |
+| --- | --- | --- | --- | --- |
+| `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广公告横幅曝光 |
+| `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
+| `provider_setup` | `modal` | `core` | `trigger`（`run_node \| run_workflow \| agent_send \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
+| `pricing_modal` | `modal` | `core` | `hook_id`（来源触点）、`entry_id`、`work_id` | 套餐 / 积分定价弹窗打开 |
+| `export_modal` | `modal` / `upgrade_banner` | `core` | `hook_id`、`entry_id`（仅升级横幅）、`work_id` | 导出成片 / ZIP 弹窗或内嵌首次升级横幅曝光 |
+| `template_detail` | `modal` | `core` | `template_id`（官方原值 / 自建 `custom`） | 模板详情预览弹窗打开 |
+| `canvas_empty_state` | `guide_cards` | `core` | `work_id` | 空白画布冷启动 4 张引导卡片曝光 |
+| `canvas_workspace` | `blocked_nodes_banner` | `core` | `work_id` | 画布存在缺少账号/模型凭据的受阻节点横幅曝光 |
+| `canvas_left_rail` | `drawer` | `navigation` | `option_value`（`nodes \| materials \| assets \| add \| tools`）、`work_id` | 画布左侧 5 大功能抽屉展开 |
+| `canvas_header` | `jobs_popover` / `billing_popover` / `save_template_popover` | `navigation` / `core` | `work_id` | 画布顶栏任务队列、余额花费或存为模板浮层打开 |
+| `canvas_node_error` | `paywall_cta` / `signin_cta` | `core` | `hook_id`（`node_402_topup \| node_403_upgrade \| session_expired_401`）、`entry_id`、`node_type`、`work_id` | 画布节点出现 402/403 计费或 401 登录过期引导条 |
+| `model_picker` | `upgrade_cta` | `core` | `hook_id: 'model_picker_upgrade'`、`entry_id`、`option_value`（模态）、`work_id` | 模型选择面板内多模态升级引导可见 |
+| `agent_panel` | `panel` / `empty_state` / `session_drawer` / `agent_picker` / `settings_popover` | `core` / `navigation` | `option_value`（`sidebar \| floating`）、`work_id` | 右侧导演助手面板、空态示例卡、历史会话抽屉、模型选择器或设置浮层曝光 |
+| `agent_card` | `choice_card` / `approval_card` | `core` | `work_id`、`chat_id`、`turn_id`（选择卡）或 `option_value`（审批类型） | Agent 返回结构化选择卡或危险操作审批卡 |
+| `agent_error` | `paywall_cta` / `signin_cta` | `core` | `hook_id`（`agent_topup \| agent_upgrade \| agent_auth_signin`）、`entry_id`、`work_id` | Agent 面板出现余额不足 / 套餐受限 / 未登录引导卡 |
+| `billing_toast` | `paywall_cta` | `core` | `hook_id`（`toast_billing_topup \| toast_billing_upgrade`）、`entry_id`、`work_id` | 全局计费告警 Toast 出现升级/充值 CTA |
+| `session_expired_bar` | `banner` | `core` | `hook_id: 'session_expired_401'`、`entry_id`、`work_id` | 顶部全局会话过期恢复横幅可见 |
 
 ### 4.3 `draft_edited` 动笔事件
 
@@ -129,42 +140,42 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | --- | --- | --- |
 | `area` | `string` | `'home_composer'` |
 | `input_kind` | `string` | `'text'` |
+| `draft_id` | `string` | 单次输入草稿会话 UUID，与 `home_composer.launch_prompt` 串联 |
 | `page` | `string` | 自动注入 `'home'` |
 
 - 触发规则：仅在非输入法合成态（`!isComposing`）下从空白首次输入非空内容时触发一次，清空或提交后重置状态；**严禁上报输入正文与字数细节以外的敏感文本**。
 
-### 4.4 `element_clicked` 点位清单
+### 4.4 `element_clicked` 点位清单（编译态注册表 `UI_CLICK_REGISTRY`）
 
-| `area` | `element` | 额外维度字段 | 触发入口 |
-| --- | --- | --- | --- |
-| `home_composer` | `launch_prompt` / `select_agent` / `select_model` / `link_folder` / `import_zip` | `option_value`（Agent / 模型）、`attachment_count` | 首页导演台提交、切 Agent/模型、关联目录、导入 ZIP |
-| `template_wall` | `filter_category` / `filter_mode` / `open_template_detail` / `use_template` | `option_value`、`template_id`、`trigger`（`card_direct \| detail_modal`） | 模板墙分类/模式筛选、打开详情、使用模板 |
-| `template_detail` | `dismiss` | `template_id` | 主动关闭模板详情弹窗（不含点「使用模板」后的关闭） |
-| `project_create` | `create_blank` / `import_zip` / `open_link_folder` | `trigger`（`home_quick_new \| projects_page \| project_tab_bar \| project_switcher`） | 新建空白项目、导入项目包、关联本地目录 |
-| `sidebar` | `open_pricing` | `hook_id: 'sidebar_pricing'` | 左侧边栏打开定价弹窗 |
-| `home_banner` / `canvas_header` / `settings_usage` | `open_pricing` | `hook_id`（对应来源触点）、`work_id` | 首页横幅 / 画布顶栏 / 用量页打开定价弹窗 |
-| `provider_setup` | `open_byok` / `open_local_h3` / `continue_after_ready` / `dismiss` | `trigger`、`work_id` | 凭据引导窗去 BYOK、去本地 H3、就绪后继续执行、主动关闭 |
-| `pricing_modal` | `open_pricing` / `open_upgrade` / `open_recharge` / `open_byok` / `dismiss` | `hook_id`、`entry_id`、出站参数、`work_id` | 定价弹窗跳转官网/充值、切 BYOK 或主动关闭 |
-| `canvas_empty_state` | `add_node` / `open_template_wall` | `node_type`、`work_id` | 空画布引导卡片添加节点或逛模板 |
-| `canvas_add` | `add_node` / `add_preset_chain` | `node_type` / `option_value`、`trigger`、`work_id` | 工具栏 / 添加节点抽屉 / 全部工具抽屉添加节点或预设链 |
-| `canvas_run` | `run_node` / `run_selected` / `run_all` / `run_stale` / `cancel_job` / `run_blocked` | `node_type`、`option_value`、`work_id` | 节点停靠栏与画布底栏运行、取消或运行前校验阻断 |
-| `canvas_node` | `select_take` / `select_model` | `node_type`、`option_value`、`work_id` | 节点切换历史 Take 或切换模型 |
-| `canvas_workspace` | `open_export` / `fix_blocked_nodes` / `apply_template_quick_edit` | `work_id` | 画布打开导出、修复受阻节点、模板快速编辑应用 |
-| `canvas_node_error` | `node_402_topup` / `node_403_upgrade` / `open_byok` | `hook_id`、`entry_id`、`node_type`、`work_id` | 节点计费报错点击充值/升级或切换 BYOK |
-| `model_picker` | `model_picker_upgrade` | `hook_id`、`entry_id`、`option_value`、`work_id` | 模型选择器点击多模态升级外链 |
-| `export_modal` | `start_stitch` / `download_bundle` / `export_first_upgrade` / `dismiss_upgrade` / `dismiss` | `option_value`、`hook_id`、`entry_id`、`work_id` | 导出弹窗发起成片合成、下载项目包、升级或关闭 |
-| `stage3d` | `open_sculta` / `build_scene` / `render_views` / `import_glb` / `capture_view` | `option_value`、`work_id` | 3D 舞台节点与 Sculta 建模弹窗核心交互 |
-| `storyboard` | `select_shot` / `run_shot` / `add_shot` / `play_preview` | `work_id` | 故事板镜头切换、生成、新增与预览播放 |
-| `workspace_chrome` | `switch_view_mode` | `view_mode`（`canvas \| storyboard`）、`work_id` | 切换无限画布 / 故事板视图 |
-| `agent_panel` | `send_message` / `starter_prompt` / `stop_turn` / `switch_agent_mode` / `toggle_permission` / `confirm_choice` / `approve_tool` / `reject_tool` | `option_value`、`work_id`、`chat_id` | Agent 发送、示例提示词、中止、切模式/权限、选择卡确认、审批通过/拒绝 |
-| `agent_error` | `agent_topup` / `agent_upgrade` | `hook_id`、`entry_id`、出站参数、`work_id` | Agent 余额/套餐报错点击充值或升级 |
-| `billing_toast` | `toast_billing_topup` / `toast_billing_upgrade` | `hook_id`、`entry_id`、出站参数、`work_id` | 全局计费告警 Toast 点击充值或升级 |
-| `session_expired_bar` | `dismiss` | `work_id` | 主动关闭顶部会话过期横幅 |
-| `mcp_hub` | `one_click_setup` / `copy_config` / `install_skill` | `option_value`（白名单宿主 ID / transport） | MCP Hub 一键接入、复制配置、安装 Skill |
-| `settings_local_h3` | `install_engine` / `start_service` / `stop_service` / `check_status` | `option_value` | 本地 MiniMax H3 引擎安装与启停 |
-| `settings_providers` | `save_provider` / `test_provider` | `provider_kind` / `provider_id`（白名单）、`enabled` | 保存或测试供应商配置（不含 API Key） |
-| `settings_account` / `settings_usage` | `open_go` / `open_console` / `manage_subscription` / `open_recharge` | `hook_id`、`entry_id`、出站参数 | 设置中心账号与订阅跳转官网/控制台/充值 |
-| `account` | `signin_click` / `signout_click` | `hook_id`、`entry_id`、`entry_occurred_at`、`work_id` | 任意触点点击登录或退出 OpenDesign Go |
+所有按钮点击均受 [`shared/tracking-registry.ts`](../shared/tracking-registry.ts) 编译态强校验，自动附带 `ui_tier`（`core` / `navigation` / `utility`）、默认 `nav_target`、当前 `page` 与路由推导 `work_id`；同类按钮组通过 `option_value` 复用单一 `element` 防止枚举膨胀。
+
+| `area` | `element` | `ui_tier` | 关键维度字段 | 触发入口 |
+| --- | --- | --- | --- | --- |
+| `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `open_usage_balance` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/余额/头像菜单与右下角帮助 |
+| `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
+| `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
+| `home_composer` | `open_import_menu` / `attach_files` / `attach_folder` / `import_files_to_canvas` / `link_folder` / `import_zip` / `open_mention` / `select_mention` / `open_slash` / `select_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `select_aspect_ratio` / `starter_pill` / `launch_prompt` | `core` | `option_value`（归一化 Agent / 快捷指令 / 比例 / 示例 ID）、`model_id`、`draft_id`、`position`、`attachment_count`、`trigger` | 首页导演台全部输入工具、附件/导入、`@` 引用、`/` 指令、切智能体/模型、参数设置、示例词条与提交 |
+| `featured_wall` | `view_all_templates` / `filter_category` / `filter_mode` / `open_template_detail` / `use_template` | `navigation` / `core` | `option_value`、`template_id`、`position`、`trigger` | 首页精选模板「全部模板」、分类/模式筛选、查看详情与直接使用模板 |
+| `template_detail` | `use_template` / `dismiss` | `core` | `template_id` | 模板详情弹窗使用模板或主动关闭 |
+| `project_create` / `project_import` / `projects` | `create_blank` / `link_folder` / `import_zip` / `download_bundle` | `core` | `trigger`、`work_id` | 各入口新建空白项目、关联目录、导入与下载项目包 |
+| `usage` | `open_pricing` | `core` | `hook_id: 'settings_usage_pricing'` | 积分与用量页打开定价 |
+| `canvas_header` | `rename_project` / `switch_canvas` / `create_canvas` / `open_canvas_switcher` / `delete_canvas` / `undo` / `redo` / `retry_sync` / `open_jobs` / `open_budget_models` / `open_pricing` / `open_billing` / `refresh_balance` / `switch_workspace` / `open_usage_settings` / `open_account_settings` / `reopen_agent` / `open_account_menu` / `open_save_template` / `save_template` / `open_more_menu` / `open_export` | `core` / `navigation` / `utility` | `work_id`、`option_value`（`video \| bundle` / 模板品类）、`hook_id`、`trigger` | 画布二级顶栏全部按钮与窄屏「更多」菜单 |
+| `canvas_left_rail` | `toggle_drawer` / `open_settings` / `open_shortcuts` / `open_help` | `navigation` / `utility` | `option_value`（`nodes \| materials \| assets \| add \| tools`）、`trigger`（`open \| close`）、`work_id` | 画布左侧 5 个抽屉开关与左下角设置/快捷键/帮助 |
+| `canvas_bottom_bar` | `open_tool_menu` / `switch_tool_mode` / `switch_input_mode` / `open_view_menu` / `auto_layout` / `open_zoom_menu` / `set_zoom` / `fit_view` / `toggle_minimap` | `utility` / `navigation` | `option_value`（`select \| pan`、`auto \| trackpad \| mouse`、缩放档位、`on \| off`）、`work_id` | 画布底部控制条全量工具、布局、缩放、适应视口与小地图 |
+| `canvas_create` | `add_node` / `add_preset_chain` | `core` | `node_type` / `option_value`、`trigger`（`empty_guide \| add_drawer \| quick_connect \| context_menu \| all_tools`）、`work_id` | 空画布卡片、抽屉、连线快建与右键菜单添加节点或预设链 |
+| `canvas_run` | `run_node` / `run_selected` / `run_stale` / `run_all` / `cancel_job` / `run_blocked` | `core` | `node_type`、`option_value`、`work_id` | 节点停靠栏、多选条、右键菜单、底栏运行、取消或校验阻断 |
+| `node_dock` | `select_model` / `select_take` | `core` | `node_type`、`option_value`、`work_id` | 节点停靠栏切换模型或历史 Take |
+| `canvas_node_error` | `node_402_topup` / `node_403_upgrade` / `open_byok` | `core` | `hook_id`、`entry_id`、`node_type`、`work_id` | 节点计费报错点击充值/升级或切换 BYOK |
+| `template_quick_edit` | `select_step` / `dismiss` | `core` / `utility` | `work_id` | 模板快速编辑切步或关闭 |
+| `stage3d` | `add_stage3d` / `open_sculta` / `open_director_3d` / `sync_cameras` / `build_scene` | `core` | `trigger`、`option_value`、`work_id` | 左侧 3D 场景按钮、3D 节点与 Sculta 工作室交互 |
+| `storyboard` | `stitch_all` | `core` | `work_id` | 故事板一键合成成片 |
+| `workspace_chrome` / `overlay` | `switch_view_mode` / `open_modal` | `navigation` / `core` | `view_mode`、`nav_target`、`modal_kind`、`work_id` | 切换无限画布 / 故事板视图与打开 3D 导演/剪辑工作台 |
+| `agent_panel` | `open_session_drawer` / `create_session` / `compact_session` / `export_session_md` / `toggle_dock` / `starter_prompt` / `open_attach_menu` / `open_mention` / `open_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `switch_followup_mode` / `send_message` / `stop_turn` | `core` / `navigation` / `utility` | `option_value`（归一化 Agent / 模式 / 策略 / 停靠态）、`model_id`、`position`、`trigger`（`button \| enter`）、`work_id`、`chat_id` | 右侧导演助手顶栏、空态示例卡、输入工具栏、切模型/策略与发送/中止 |
+| `agent_card` | `confirm_choice` / `approve_tool` / `reject_tool` | `core` | `work_id`、`chat_id`、`turn_id` | 选择卡确认与危险操作审批通过/拒绝 |
+| `agent_error` / `billing_toast` / `session_expired_bar` / `model_picker` | `signin_cta` / `agent_topup` / `agent_upgrade` / `toast_billing_topup` / `toast_billing_upgrade` / `dismiss` / `model_picker_upgrade` | `core` | `hook_id`、`entry_id`、出站参数、`work_id` | 各类报错卡、计费 Toast、会话过期条与模型选择器升级转化 |
+| `provider_setup` / `pricing_modal` / `export_modal` | `open_byok` / `open_local_h3` / `continue_after_ready` / `open_pricing` / `open_upgrade` / `open_recharge` / `start_stitch` / `download_bundle` / `export_first_upgrade` / `dismiss_upgrade` / `dismiss` | `core` | `hook_id`、`entry_id`、`trigger`、`work_id` | 三大核心转化弹窗主动作、外链转化与对称关闭 |
+| `mcp_hub` | `copy_config` / `run_self_check` / `install_host` / `uninstall_host` / `sync_all` | `core` | `option_value`（白名单宿主 ID / transport） | MCP Hub 一键安装/卸载、复制配置、自检与全量同步 |
+| `settings_local_h3` / `settings_providers` / `settings_account` / `settings_usage` / `account` | `connect_local_h3` / `start_local_h3` / `save_provider` / `test_provider` / `open_go` / `open_console` / `manage_subscription` / `open_recharge` / `signin_click` / `signout_click` | `core` | `provider_id`、`hook_id`、`entry_id`、`work_id` | 本地 H3、供应商配置、官网/订阅跳转与全站登录/登出 |
 
 ### 4.5 服务端与 MCP 终态事件私参
 

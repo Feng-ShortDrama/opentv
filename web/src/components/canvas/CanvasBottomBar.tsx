@@ -133,6 +133,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <Popover
         open={inputMenuOpen}
         onOpenChange={(open) => {
+          if (open) trackUiClick('canvas_bottom_bar', 'open_tool_menu');
           setInputMenuOpen(open);
           if (open) {
             setViewMenuOpen(false);
@@ -193,6 +194,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             variant="plain"
             className={cn('otv-mention-item', canvasToolMode === 'select' && 'active')}
             onClick={() => {
+              trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'select' });
               setCanvasToolMode('select');
               setInputMenuOpen(false);
             }}
@@ -208,6 +210,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             variant="plain"
             className={cn('otv-mention-item', canvasToolMode === 'pan' && 'active')}
             onClick={() => {
+              trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'pan' });
               setCanvasToolMode('pan');
               setInputMenuOpen(false);
             }}
@@ -235,6 +238,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               className={cn('otv-mention-item', canvasInputMode === item.id && 'active')}
               data-testid={`canvas-input-mode-option-${item.id}`}
               onClick={() => {
+                trackUiClick('canvas_bottom_bar', 'switch_input_mode', { option_value: item.id });
                 setCanvasInputMode(item.id);
                 setInputMenuOpen(false);
               }}
@@ -255,6 +259,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <Popover
         open={viewMenuOpen}
         onOpenChange={(open) => {
+          if (open) trackUiClick('canvas_bottom_bar', 'open_view_menu');
           setViewMenuOpen(open);
           if (open) {
             setZoomMenuOpen(false);
@@ -332,7 +337,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         title={isZh ? '整理画布布局' : 'Arrange Layout'}
         aria-label={isZh ? '整理画布布局' : 'Arrange Layout'}
         icon={<LayoutGrid size={14} strokeWidth={1.6} aria-hidden="true" />}
-        onClick={onAutoLayout}
+        onClick={() => {
+          trackUiClick('canvas_bottom_bar', 'auto_layout');
+          onAutoLayout();
+        }}
       />
 
       <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
@@ -341,6 +349,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <Popover
         open={zoomMenuOpen}
         onOpenChange={(open) => {
+          if (open) trackUiClick('canvas_bottom_bar', 'open_zoom_menu');
           setZoomMenuOpen(open);
           if (open) {
             setViewMenuOpen(false);
@@ -390,7 +399,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               max={200}
               step={5}
               onPreview={(val) => onSetZoom(val / 100, true)}
-              onCommit={(val) => onSetZoom(val / 100, true)}
+              onCommit={(val) => {
+                trackUiClick('canvas_bottom_bar', 'set_zoom', { option_value: 'slider' });
+                onSetZoom(val / 100, true);
+              }}
             />
           </div>
           <Divider hairline="subtle" className="my-1" />
@@ -401,6 +413,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               variant="plain"
               className={cn('otv-mention-item', zoomPercent === pct && 'active')}
               onClick={() => {
+                trackUiClick('canvas_bottom_bar', 'set_zoom', { option_value: String(pct) });
                 onSetZoom(pct / 100);
                 setZoomMenuOpen(false);
               }}
@@ -415,6 +428,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             variant="plain"
             className="otv-mention-item"
             onClick={() => {
+              trackUiClick('canvas_bottom_bar', 'fit_view');
               onFitView();
               setZoomMenuOpen(false);
             }}
@@ -429,6 +443,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             variant="plain"
             className={cn('otv-mention-item', minimapVisible && 'active')}
             onClick={() => {
+              trackUiClick('canvas_bottom_bar', 'toggle_minimap', {
+                option_value: minimapVisible ? 'off' : 'on',
+              });
               toggleMinimap();
             }}
           >

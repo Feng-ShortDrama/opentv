@@ -4789,7 +4789,11 @@ function createAppStore(
   toggleDrawerExpanded: () => set((state) => ({ drawerExpanded: !state.drawerExpanded })),
   setViewMode: (viewMode) => {
     if (get().viewMode !== viewMode) {
-      trackUiClick('workspace_chrome', 'switch_view_mode', { view_mode: viewMode });
+      trackUiClick('workspace_chrome', 'switch_view_mode', {
+        view_mode: viewMode,
+        option_value: viewMode,
+        nav_target: viewMode,
+      });
     }
     set({ viewMode });
   },

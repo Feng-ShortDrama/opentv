@@ -376,7 +376,15 @@ export function FeaturedTemplateWall({
       ) : (
         <div className="otv-featured-header">
           <h1>{t.home.featuredTemplates}</h1>
-          <Button type="button" variant="ghost" size="md" onClick={() => void navigate('/featured')}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            onClick={() => {
+              trackUiClick('featured_wall', 'view_all_templates');
+              void navigate('/featured');
+            }}
+          >
             {zh
               ? (featuredItems.length > 8 ? `全部模板 (${featuredItems.length})` : '全部模板')
               : (featuredItems.length > 8 ? `All templates (${featuredItems.length})` : 'All templates')}

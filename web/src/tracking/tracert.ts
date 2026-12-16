@@ -14,6 +14,8 @@ import {
   parseUtmFromSearchParams,
   readTrackingRuntimeConfigFromDocument,
   resolveTrackingPage,
+  resolveTrackingScene,
+  resolveTrackingWorkIdFromPath,
   sanitizeTrackingProperties,
   sanitizeUtmTouch,
   toTrackingWorkId,
@@ -26,6 +28,15 @@ import {
   type UtmAttributionSnapshot,
   type UtmTouch,
 } from '@shared/tracking-config';
+import {
+  getUiClickSpec,
+  getUiViewSpec,
+  type TrackingNavTarget,
+  type UiClickArea,
+  type UiClickElement,
+  type UiViewArea,
+  type UiViewElement,
+} from '@shared/tracking-registry';
 import type { WebLensClient } from '@powerformer/lens/web';
 import { runOptionalImport } from '../utils/lazyWithRetry.ts';
 
@@ -59,6 +70,11 @@ interface QueuedEvent {
 interface TrackingEventDraftLike {
   readonly context: {
     readonly attribution?: Record<string, unknown>;
+    readonly page?: {
+      readonly path?: string;
+      readonly canonical_path?: string;
+      readonly [key: string]: unknown;
+    };
     readonly [key: string]: unknown;
   };
   readonly properties?: Record<string, unknown>;
@@ -512,11 +528,35 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
               const snapshot = syncInboundUtmAttribution();
               const utmProps = buildUtmEventProperties(snapshot);
               const utmContext = buildUtmContextAttribution(snapshot);
+              const rawProps = draft.properties ?? {};
+              const contextPagePath =
+                typeof draft.context.page?.path === 'string' && draft.context.page.path.trim()
+                  ? draft.context.page.path
+                  : typeof draft.context.page?.canonical_path === 'string' &&
+                      draft.context.page.canonical_path.trim()
+                    ? draft.context.page.canonical_path
+                    : undefined;
+              const pathname =
+                contextPagePath ??
+                (typeof window !== 'undefined' ? window.location.pathname : undefined);
+              const derivedPage = parseTrackingPage(rawProps.page) ?? resolveTrackingPage(pathname);
+              const derivedScene =
+                typeof rawProps.scene === 'string' && rawProps.scene.trim()
+                  ? rawProps.scene.trim()
+                  : resolveTrackingScene(pathname);
+              const derivedWorkId =
+                typeof rawProps.work_id === 'string' && rawProps.work_id.trim()
+                  ? toTrackingWorkId(rawProps.work_id)
+                  : resolveTrackingWorkIdFromPath(pathname);
               const cleaned = sanitizeTrackingProperties({
                 product: OPENTV_PRODUCT,
                 surface,
+                page: derivedPage,
+                ...(derivedScene ? { scene: derivedScene } : {}),
+                ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
                 ...utmProps,
-                ...(draft.properties ?? {}),
+                ...rawProps,
+                ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
               });
               const nextAttribution = utmContext
                 ? sanitizeTrackingProperties({
@@ -676,28 +716,46 @@ export function trackEvent(
   }
 }
 
-export function trackUiClick(
-  area: string,
-  element: string,
-  properties?: Record<string, unknown>,
+export function trackUiClick<A extends UiClickArea>(
+  area: A,
+  element: UiClickElement<A>,
+  properties?: Record<string, unknown> & { readonly nav_target?: TrackingNavTarget },
 ): void {
+  const spec = getUiClickSpec(area, element);
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
+  const derivedWorkId =
+    typeof properties?.work_id === 'string' && properties.work_id.trim()
+      ? properties.work_id
+      : resolveTrackingWorkIdFromPath(pathname);
+  const navTarget = properties?.nav_target ?? spec.navTarget;
   trackEvent('element_clicked', {
     page: currentTrackingPage(properties?.page),
     area,
     element,
+    ui_tier: spec.tier,
+    ...(navTarget ? { nav_target: navTarget } : {}),
+    ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
     ...properties,
   });
 }
 
-export function trackElementViewed(
-  area: string,
-  element: string,
+export function trackElementViewed<A extends UiViewArea>(
+  area: A,
+  element: UiViewElement<A>,
   properties?: Record<string, unknown>,
 ): void {
+  const spec = getUiViewSpec(area, element);
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
+  const derivedWorkId =
+    typeof properties?.work_id === 'string' && properties.work_id.trim()
+      ? properties.work_id
+      : resolveTrackingWorkIdFromPath(pathname);
   trackEvent('element_viewed', {
     page: currentTrackingPage(properties?.page),
     area,
     element,
+    ui_tier: spec.tier,
+    ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
     ...properties,
   });
 }
@@ -754,9 +812,9 @@ export function buildAttributedOutboundUrl(
   });
 }
 
-export function trackOutboundClick(input: {
-  area: string;
-  element: string;
+export function trackOutboundClick<A extends UiClickArea>(input: {
+  area: A;
+  element: UiClickElement<A>;
   target: OutboundConversionTarget;
   link: BuiltOutboundLink;
   workId?: string;
@@ -764,12 +822,17 @@ export function trackOutboundClick(input: {
 }): void {
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
   if (!input.link.attributed) return;
+  const spec = getUiClickSpec(input.area, input.element);
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
+  const derivedWorkId = input.workId ?? resolveTrackingWorkIdFromPath(pathname);
   trackEvent(
     'element_clicked',
     {
       page: currentTrackingPage(input.page),
       area: input.area,
       element: input.element,
+      ui_tier: spec.tier,
+      nav_target: spec.navTarget ?? 'external',
       target: input.target,
       source_product: OPENTV_PRODUCT,
       hook_id: input.link.hookId,
@@ -779,7 +842,7 @@ export function trackOutboundClick(input: {
       outbound_utm_source: input.link.utmSource,
       outbound_utm_medium: input.link.utmMedium,
       outbound_utm_campaign: input.link.utmCampaign,
-      ...(input.workId ? { work_id: input.workId } : {}),
+      ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
     },
     { sendInstantly: true },
   );

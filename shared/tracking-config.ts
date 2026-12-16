@@ -224,6 +224,48 @@ const KNOWN_MCP_HOST_IDS = new Set([
   'dsh',
   'hermes',
 ]);
+const KNOWN_AGENT_IDS = new Set([
+  'opentv-native',
+  'builtin',
+  'native',
+  'claude-code',
+  'claude',
+  'codex',
+  'cursor',
+  'opencode',
+  'antigravity',
+  'gemini',
+  'gemini-cli',
+  'windsurf',
+  'workbuddy',
+  'trae',
+  'kiro',
+  'aider',
+]);
+const SETTINGS_SCENE_MAP: Readonly<Record<string, string>> = {
+  account: 'account',
+  usage: 'usage',
+  subscription: 'usage',
+  providers: 'providers',
+  models: 'providers',
+  'local-h3': 'local_h3',
+  h3: 'local_h3',
+  defaults: 'defaults',
+  'default-models': 'defaults',
+  local: 'local',
+  agents: 'local',
+  mcp: 'mcp',
+  plugins: 'mcp',
+  general: 'general',
+  canvas: 'general',
+  notifications: 'general',
+  appearance: 'appearance',
+  privacy: 'privacy',
+  computer: 'privacy',
+  help: 'help',
+  feedback: 'help',
+  about: 'about',
+};
 const LEGACY_FEEDBACK_REASON_MAP: Readonly<Record<string, OpenTvFeedbackReason>> = {
   '结果准确': 'accurate',
   accurate: 'accurate',
@@ -431,6 +473,48 @@ export function parseTrackingPage(raw: unknown): OpenTvTrackingPage | null {
   return OPENTV_TRACKING_PAGE_SET.has(trimmed) ? (trimmed as OpenTvTrackingPage) : null;
 }
 
+/**
+ * Resolves an optional bounded sub-scene for multi-tab routes (e.g. `/settings/models` -> `'providers'`).
+ * Always returns a closed whitelist value so arbitrary URL slugs never leak into telemetry.
+ */
+export function resolveTrackingScene(pathname?: string | null): string | undefined {
+  if (!pathname || typeof pathname !== 'string') return undefined;
+  const cleaned = pathname.split(/[?#]/, 1)[0].trim().replace(/\/+$/, '');
+  if (!cleaned) return undefined;
+  const segments = cleaned.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i].toLowerCase() === 'settings') {
+      const sub = segments[i + 1]?.toLowerCase();
+      if (!sub) return 'general';
+      return SETTINGS_SCENE_MAP[sub] ?? 'other';
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts and privacy-normalizes `work_id` from workspace routes (`/projects/:projectId/...`).
+ * Handles optional mount basenames and guarantees custom project IDs are one-way hashed.
+ */
+export function resolveTrackingWorkIdFromPath(pathname?: string | null): string | undefined {
+  if (!pathname || typeof pathname !== 'string') return undefined;
+  const cleaned = pathname.split(/[?#]/, 1)[0].trim().replace(/\/+$/, '');
+  if (!cleaned) return undefined;
+  const segments = cleaned.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i].toLowerCase() === 'projects' && segments[i + 1]) {
+      let decoded = segments[i + 1];
+      try {
+        decoded = decodeURIComponent(decoded);
+      } catch {
+        // Keep raw segment if percent-encoding is malformed.
+      }
+      return toTrackingWorkId(decoded);
+    }
+  }
+  return undefined;
+}
+
 function fnv1a32(input: string, seed: number): number {
   let hash = seed >>> 0;
   for (let i = 0; i < input.length; i += 1) {
@@ -525,6 +609,15 @@ export function normalizeTrackingHostId(hostId?: string | null): string {
   const normalized = (hostId ?? '').trim().toLowerCase();
   if (normalized && KNOWN_MCP_HOST_IDS.has(normalized)) return normalized;
   return 'other';
+}
+
+export function normalizeTrackingAgentId(agentId?: string | null): string {
+  const lowered = (agentId ?? '').trim().toLowerCase();
+  if (!lowered || lowered === 'builtin' || lowered === 'native' || lowered === 'opentv-native') {
+    return 'opentv-native';
+  }
+  if (KNOWN_AGENT_IDS.has(lowered)) return lowered;
+  return 'custom';
 }
 
 export function normalizeFeedbackReasons(
