@@ -17,6 +17,7 @@ import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../rou
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { OpenTvMark } from '../common/OpenTvMark';
+import { GlobalAccountMenu } from './GlobalAccountMenu';
 import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -227,14 +228,19 @@ export function ProjectTabBar() {
         {isHome && <GitHubStarLink />}
 
         {parsedWorkspace && (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => openModal('settings', 'feedback')}
-            aria-label={t.app.feedback}
-            icon={<RiChat3Line size={14} aria-hidden="true" />}
-          />
+          <>
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => openModal('settings', 'feedback')}
+              title={t.app.feedback}
+              aria-label={t.app.feedback}
+              icon={<RiChat3Line size={14} aria-hidden="true" />}
+            />
+            <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
+            <GlobalAccountMenu />
+          </>
         )}
       </div>
     </header>
