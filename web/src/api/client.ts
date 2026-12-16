@@ -18,6 +18,7 @@ import type {
   AssetItem,
   AssetKind,
   AssetRef,
+  AssetRecoveryStatus,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
@@ -30,6 +31,9 @@ import type {
   ModelModality,
   ProjectMetadata,
   ProviderConfig,
+  ProviderSaveInput,
+  ProviderTestInput,
+  ProviderTestResult,
   ScultaBuildResult,
   ScultaPreset,
   ScultaStatus,
@@ -430,6 +434,14 @@ export const api = {
     return unwrap<import('@shared/node-validation').MediaHealthMap>(data, 'mediaHealth');
   },
 
+  async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
+      { method: 'PUT', signal: AbortSignal.timeout(6000), body: JSON.stringify({ name, expectedRevision }) },
+    );
+    return unwrap<CanvasDocument>(data, 'canvas');
+  },
+
   async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
@@ -477,6 +489,18 @@ export const api = {
       body: JSON.stringify({ sourceProjectId, relativePath }),
     });
     return unwrap<AssetItem>(data, 'asset');
+  },
+
+  async recoverAsset(projectId: string, asset: AssetRef, file?: File, signal?: AbortSignal): Promise<AssetRecoveryStatus> {
+    const query = new URLSearchParams({ path: asset.relativePath, assetId: asset.id });
+    const data = await request<{ status: AssetRecoveryStatus }>(
+      `/projects/${encodeURIComponent(projectId)}/assets/recovery?${query}`,
+      {
+        method: file ? 'PUT' : 'GET', cache: 'no-store', signal,
+        ...(file ? { body: file, headers: { 'Content-Type': 'application/octet-stream' } } : {}),
+      },
+    );
+    return data.status;
   },
 
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {
@@ -566,6 +590,12 @@ export const api = {
   async listJobs(projectId: string): Promise<WorkflowJob[]> {
     const data = await request<unknown>(`/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
     return unwrap<WorkflowJob[]>(data, 'jobs');
+  },
+
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+    return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
+      method: 'POST', body: '{}',
+    });
   },
 
   async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
@@ -681,7 +711,7 @@ export const api = {
     return unwrap<ProviderConfig[]>(data, 'providers');
   },
 
-  async upsertProvider(provider: ProviderConfig): Promise<ProviderConfig> {
+  async upsertProvider(provider: ProviderSaveInput): Promise<ProviderConfig> {
     const data = await request<unknown>('/providers', {
       method: 'POST',
       body: JSON.stringify(provider),
@@ -693,10 +723,10 @@ export const api = {
     await request(`/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
   },
 
-  async testProvider(providerId: string): Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }> {
+  async testProvider(providerId: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     return request(`/providers/${encodeURIComponent(providerId)}/test`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(input),
     });
   },
 

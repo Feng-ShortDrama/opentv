@@ -3192,6 +3192,7 @@ if (args.at(-1).includes('FAIL')) {
     };
 
     let apiBaseUrl = '';
+    let videoTaskId = 0;
     const mockOdServer = createHttpServer(async (req, res) => {
       const urlPath = req.url ?? '';
       const chunks: Buffer[] = [];
@@ -3292,15 +3293,15 @@ if (args.at(-1).includes('FAIL')) {
       if (urlPath === '/api/v1/media/videos/tasks') {
         submittedCalls.push({ path: urlPath, body: parsedBody });
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ task_id: 'vid-task-1' }));
+        res.end(JSON.stringify({ task_id: `video-${++videoTaskId}` }));
         return;
       }
-      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1') {
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}`) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'succeeded' }));
         return;
       }
-      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1/content') {
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) {
         res.writeHead(200, { 'Content-Type': 'video/mp4' });
         res.end(Buffer.from('fake-mp4-bytes'));
         return;

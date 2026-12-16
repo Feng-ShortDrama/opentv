@@ -178,6 +178,7 @@ async function createCatalogFixture(t: TestContext) {
   };
 
   const audio: Array<{ path: string; key: string; payload: unknown }> = [];
+  let videoTaskId = 0;
   const upstream = createServer(async (req, res) => {
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -200,10 +201,10 @@ async function createCatalogFixture(t: TestContext) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       state.videoTasks.push(JSON.parse(raw));
-      return json({ task_id: 'video-1' });
+      return json({ task_id: `video-${++videoTaskId}` });
     }
-    if (req.url === '/api/v1/media/videos/tasks/video-1') return json({ status: 'succeeded' });
-    if (req.url === '/api/v1/media/videos/tasks/video-1/content') return res.end('mock-video');
+    if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}`) return json({ status: 'succeeded' });
+    if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) return res.end('mock-video');
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
@@ -1532,7 +1533,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     return t.skip('Requires npm run build and local Chrome');
   }
 
-  const { home, runtime, providers, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1647,18 +1648,21 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
 
-  // 4b. Stale unavailable saved default shows empty value/placeholder so clicking even the first available option persists.
+  // 4b. A disabled saved default falls back to the available workspace default without replacing the saved preference.
+  state.mediaModels.push(
+    { model: 'workspace-image', kind: 'image', enabled: true },
+    { model: 'workspace-speech', kind: 'audio_speech', enabled: true },
+  );
+  clearOpenDesignCaches();
   await providers.updateUserSettings({
     defaultModels: { text: 'opendesign:claude-opus-4.8', image: 'opendesign:nano-banana-3' },
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="default-model-text"][data-value=""]');
-  await page.click('[data-testid="default-model-text"]');
-  await page.waitForSelector('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]', {
-    visible: true,
-  });
-  await page.click('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]');
   await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
+  await page.waitForSelector('[data-testid="default-model-video"][data-value="opendesign-account:opendesign:magi-2"]');
+  await page.waitForSelector('[data-testid="default-model-image"][data-value="opendesign-account:opendesign:workspace-image"]');
+  await page.waitForSelector('[data-testid="default-model-audio"][data-value="opendesign-account:opendesign:workspace-speech"]');
+  assert.equal((await providers.getUserSettings()).defaultModels?.text, 'opendesign:claude-opus-4.8');
 
   // 5. Missing runtimeKey surfaces visible warning banner in Providers view without breaking media models.
   await signIn({ withRuntimeKey: false });

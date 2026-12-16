@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generationLabel } from '../shared/agent-action.ts';
 import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
@@ -25,6 +26,21 @@ import { generateCompatibleText } from '../server/providers/compatible.ts';
 import { ProviderService } from '../server/providers/store.ts';
 
 describe('OpenTV Super Agent parity utilities', () => {
+  it('uses success labels only for completed workflow and node calls', () => {
+    for (const tool of ['opentv_run_workflow', 'run_node']) {
+      for (const summary of ['Node is outside the authorized scope: one',
+        'Required provider "atlascloud" has no credentials or conflicts with the requested model. No fallback is authorized.',
+        'The action was not approved and did not run.']) {
+        const failed = { status: 'failed', tool, summary } as const;
+        assert.match(generationLabel(failed)!, /blocked/);
+        assert.match(generationLabel(failed, undefined, true)!, /已阻止/);
+      }
+      assert.match(generationLabel({ tool, status: 'failed', summary: 'Job error' })!, /failed/);
+      assert.doesNotMatch(generationLabel({ tool, status: 'running' })!, /Generated|Executed/);
+      assert.match(generationLabel({ tool, status: 'completed' })!, /Generated|Executed/);
+    }
+  });
+
   it('describes canvas, generation, stitch, file, and command approvals in plain language', () => {
     const workflowApproval = describeAgentApproval(
       {

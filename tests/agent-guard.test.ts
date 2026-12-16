@@ -7,6 +7,7 @@ import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
 import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { workflowPreflight } from '../server/agents/turn-policy.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
@@ -229,6 +230,35 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
     assert.equal((await post(base + session.id + '/queue', 'later')).status, 200);
   }
   assert.equal(cli.mock.callCount(), 2);
+});
+
+test('OPEND-7249: external Studio MCP turns reuse videos and honor an explicit version count', async t => {
+  const { server, providers, projectId, canvasId, store, mcp, send } = await fixture(t);
+  await store.addNode(projectId, canvasId, {
+    id: 'clip', type: 'video', data: { mode: 'text-to-video', prompt: 'Rain' },
+  });
+  const generate = t.mock.method(providers, 'generateVideo', async () => ({
+    modelId: 'test', providerId: 'mock', estimatedCostUsd: 0, outputs: [],
+  }));
+  const session = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
+  const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
+  const jobs: string[] = [];
+  t.mock.method(runtime, 'runLocalCliTurn', async (...args: Parameters<typeof runtime.runLocalCliTurn>) => {
+    const turn = server.agentRuntime.getMcpTurn(new URL(args[4]).searchParams.get('turn')!);
+    assert.ok(turn);
+    for (let i = 0; i < 3; i++) {
+      const result = await mcp(turn, 'run_node', { nodeId: 'clip' });
+      assert.ok(!result.isError, String(result.structuredContent?.error));
+      jobs.push((result.structuredContent?.job as { id: string }).id);
+    }
+  });
+  for (const content of ['Generate one version', 'Generate two versions']) {
+    const res = await send({ content, selectedNodeIds: ['clip'] }, session.id);
+    assert.equal(res.status, 200, await res.text());
+  }
+  assert.equal(generate.mock.callCount(), 3);
+  assert.equal(new Set(jobs).size, 3);
+  assert.deepEqual(jobs, [jobs[0], jobs[0], jobs[0], jobs[3], jobs[4], jobs[4]]);
 });
 
 test('async turns and queue keep the original target, revision and choices until dispatch', async t => {
@@ -565,6 +595,61 @@ test('manual compaction keeps sourced decisions, ignores inferred permissions an
   assert.equal((await send(request, next.id)).status, 200);
   assert.match(latest, /<user_query>初稿<\/user_query>/);
   assert.doesNotMatch(latest, /confirmed_decision|history_summary|atlascloud|配乐|旁白/);
+});
+
+test('OPEND-7278 an explicit selected run can name every existing node without granting all:true', async t => {
+  const { bind, mcp, server, canvas } = await fixture(t);
+  const targets = { nodeIds: ['one', 'two'] };
+  const turn = () => new TurnGuard({ ...bind('auto').binding, selectedNodeIds: [...targets.nodeIds] }, '');
+  const run = t.mock.method(server.executor, 'runWorkflow', async () => ({
+    canvas, job: { id: 'mock-workflow', status: 'completed' },
+  }));
+
+  const referenceOnly = turn();
+  assert.equal(workflowPreflight(referenceOnly, '检查选中节点', targets), 'scope');
+  assert.ok((await mcp(referenceOnly, 'run_workflow', targets)).isError);
+
+  const selected = turn();
+  assert.equal(workflowPreflight(selected, '运行选中节点', targets), undefined);
+  for (const args of [{ all: true }, { nodeIds: ['one', 'extra'] }]) {
+    assert.ok((await mcp(selected, 'run_workflow', args)).isError);
+  }
+  assert.equal(run.mock.callCount(), 0);
+  assert.ok(!(await mcp(selected, 'run_workflow', targets)).isError);
+  assert.equal(run.mock.callCount(), 1);
+  assert.deepEqual(run.mock.calls[0].arguments[2]?.authorizedNodeIds, targets.nodeIds);
+});
+
+test('OPEND-7278 native retries malformed and overbroad workflow calls within the selected turn', async t => {
+  const { providers, send, server, canvas } = await fixture(t);
+  const requests: TextGenerationRequest[] = [];
+  const attempts = [{ nodeIds: ['two', 'two'] }, { all: true }, { nodeIds: ['one'] }, { nodeIds: ['two'] }];
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    const args = attempts[requests.length];
+    requests.push(request);
+    return { modelId: 'test', content: args ? '' : 'done', toolCalls: args ? [{
+      id: 'run-' + requests.length, type: 'function', function: { name: 'run_workflow', arguments: JSON.stringify(args) },
+    }] : [] };
+  });
+  const run = t.mock.method(server.executor, 'runWorkflow', async () => ({
+    canvas, job: { id: 'mock-workflow', status: 'completed' },
+  }));
+  const response = await send({
+    content: '重新运行工作流', explicitSettings: { executionScope: 'selected' }, expectedRevision: canvas.revision,
+  });
+  assert.equal(response.status, 200);
+  const { session } = await response.json();
+  const last = session.messages.at(-1);
+  assert.equal(last.content, 'done');
+  assert.equal(last.actionBlockReason, undefined);
+  assert.equal(requests.length, 5);
+  for (const request of requests.slice(1, 4)) {
+    const feedback = request.messages.findLast(message => message.role === 'tool');
+    assert.match(feedback?.content ?? '', /nodeIds.*two/);
+  }
+  assert.equal(run.mock.callCount(), 1);
+  assert.deepEqual(run.mock.calls[0].arguments[2]?.nodeIds, ['two']);
+  assert.deepEqual(run.mock.calls[0].arguments[2]?.authorizedNodeIds, ['two']);
 });
 
 test('native carries forward only its own write revision and refuses a concurrent edit', async t => {

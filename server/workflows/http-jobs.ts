@@ -69,7 +69,7 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status, billing: error.billing };
   }
   if (error instanceof OpenDesignMediaError) {
-    if (error.status === 429) return { status: 429 };
+    if (error.status === 429) return { status: 429, code: error.limitCode };
     if (error.billing) {
       return { status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402, billing: error.billing };
     }

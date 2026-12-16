@@ -4,9 +4,16 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
-import type { MaterialCategory, MaterialPreset, NodeStylePresets } from '@shared/types';
+import {
+  addNodeStylePreset,
+  appendPresetPromptSnippet,
+  getAllSelectedPresetIds,
+  supportsVisualPresets,
+} from '@shared/node-presets';
+import type { MaterialCategory, MaterialPreset } from '@shared/types';
 import { MaterialVisualPreview, getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 
@@ -32,7 +39,10 @@ export const MaterialSquareDrawer: React.FC = () => {
   const [newVoice, setNewVoice] = useState('');
 
   const isZh = locale === 'zh-CN';
+  const translations = useI18n();
   const selectedNode = canvas?.nodes.find((n) => n.id === selectedNodeId);
+  const presetTargetNode =
+    selectedNode && supportsVisualPresets(selectedNode.type) ? selectedNode : undefined;
 
   const presets = useMemo(() => {
     const base = sourceFilter === 'official' ? OFFICIAL_MATERIAL_PRESETS : userPresets;
@@ -40,53 +50,53 @@ export const MaterialSquareDrawer: React.FC = () => {
   }, [sourceFilter, userPresets, category]);
 
   const applyPreset = (preset: MaterialPreset) => {
-    if (selectedNode) {
-      const currentPresets: NodeStylePresets = { ...(selectedNode.data.presets ?? {}) };
-      if (preset.category === 'style') currentPresets.styleId = preset.id;
-      else if (preset.category === 'palette') currentPresets.paletteId = preset.id;
-      else if (preset.category === 'composition') currentPresets.compositionId = preset.id;
-      else if (preset.category === 'rhythm') currentPresets.rhythmId = preset.id;
-      else if (preset.category === 'camera') currentPresets.cameraId = preset.id;
-      else if (preset.category === 'character') {
-        const ids = currentPresets.characterIds ?? [];
-        if (!ids.includes(preset.id)) currentPresets.characterIds = [...ids, preset.id];
-      }
+    if (presetTargetNode) {
+      const { presets: nextPresets, added } = addNodeStylePreset(
+        presetTargetNode.data.presets,
+        preset.category,
+        preset.id,
+      );
+      const allPresets = [...OFFICIAL_MATERIAL_PRESETS, ...userPresets];
+      const presetById = new Map(allPresets.map((p) => [p.id, p]));
+      const protectedSnippets = getAllSelectedPresetIds(presetTargetNode.data.presets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter(
+          (s): s is string =>
+            typeof s === 'string' && s.length > 0 && s !== preset.promptSnippet.trim(),
+        );
+      const nextPrompt = appendPresetPromptSnippet(
+        presetTargetNode.data.prompt,
+        preset.promptSnippet,
+        protectedSnippets,
+      );
 
-      const prevPrompt = (selectedNode.data.prompt ?? '').trim();
-      const nextPrompt = prevPrompt
-        ? prevPrompt.includes(preset.promptSnippet)
-          ? prevPrompt
-          : `${prevPrompt}, ${preset.promptSnippet}`
-        : preset.promptSnippet;
-
-      updateNode(selectedNode.id, {
-        presets: currentPresets,
-        prompt: nextPrompt,
-        ...(preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
-      });
+      updateNode(
+        presetTargetNode.id,
+        {
+          presets: nextPresets,
+          prompt: nextPrompt,
+          ...(added && preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
+        },
+        true,
+        true,
+      );
       pushToast(
         isZh
-          ? `已将「${preset.name}」应用到 ${selectedNode.data.label}`
-          : `Applied "${preset.nameEn}" to ${selectedNode.data.label}`,
+          ? `已将「${preset.name}」应用到 ${presetTargetNode.data.label}`
+          : `Applied "${preset.nameEn}" to ${presetTargetNode.data.label}`,
         'success',
       );
       return;
     }
 
     const targetType = preset.category === 'character' ? 'image' : 'text';
+    const { presets: initialPresets } = addNodeStylePreset(undefined, preset.category, preset.id);
     addNode(targetType, {
       data: {
         label: preset.category === 'character' ? `${isZh ? '角色' : 'Character'}: ${preset.name}` : preset.name,
         prompt: preset.promptSnippet,
         aspectRatio: preset.aspectHint ?? '9:16',
-        presets: {
-          ...(preset.category === 'character' ? { characterIds: [preset.id] } : {}),
-          ...(preset.category === 'style' ? { styleId: preset.id } : {}),
-          ...(preset.category === 'palette' ? { paletteId: preset.id } : {}),
-          ...(preset.category === 'composition' ? { compositionId: preset.id } : {}),
-          ...(preset.category === 'rhythm' ? { rhythmId: preset.id } : {}),
-          ...(preset.category === 'camera' ? { cameraId: preset.id } : {}),
-        },
+        presets: initialPresets,
       },
     });
     pushToast(
@@ -248,13 +258,9 @@ export const MaterialSquareDrawer: React.FC = () => {
       )}
 
       <div className="otv-subtle otv-drawer-hint">
-        {selectedNode
-          ? isZh
-            ? `点击卡片将直接应用到当前选中节点：${selectedNode.data.label}`
-            : `Click any card to apply to selected node: ${selectedNode.data.label}`
-          : isZh
-            ? '未选中节点时，点击卡片将在画布新建参考节点'
-            : 'No node selected: clicking a card creates a new reference node'}
+        {presetTargetNode
+          ? translations.workspace.materialApplyToNode.replace('{label}', presetTargetNode.data.label)
+          : translations.workspace.materialCreateReferenceNode}
       </div>
 
       {presets.length === 0 ? (

@@ -27,7 +27,7 @@
 
 ## 2. 前置准备 / Prerequisites
 
-1. **Node.js >= 22.18.0**（支持 `--experimental-strip-types`）
+1. 从源码运行 OpenTV 需要 **Node.js >= 22.19.0**
 2. **DeepSeek Harness CLI (`dsh`)** 已安装并在 `PATH` 中可用（验证：`dsh --version`）
 3. 在 OpenTV 仓库根目录完成依赖安装与前端构建：
 
