@@ -61,7 +61,56 @@ function createSkillsStore(
     if (!signal.aborted) appStore.getState().pushToast(message, kind);
   };
 
-  return createStore<SkillsState>((set, get) => ({
+  let fallbackToastId: string | undefined;
+  async function loadSkills(manual: boolean) {
+    const { skillsLoading, skillSource: previous } = store.getState();
+    if (!manual && skillsLoading) return;
+    store.setState({ skillsLoading: true, skillsError: null });
+    try {
+      const res = await (manual ? syncSkillsCatalog() : listSkills());
+      if (signal.aborted) return;
+      const current = store.getState().skillSource;
+      if (current && current !== previous) {
+        // A concurrent response won the race. Compare revisions, not request or fetch times.
+        const incoming = Date.parse(res.source.generatedAt ?? '');
+        const shown = Date.parse(current.generatedAt ?? '');
+        const sameRevision = incoming === shown && res.source.catalogVersion === current.catalogVersion;
+        const improvesSource = current.stale && !res.source.stale;
+        const confirmsRefresh = manual && Boolean(current.stale) === Boolean(res.source.stale);
+        if (!(incoming > shown || (sameRevision && (improvesSource || confirmsRefresh)))) return;
+      }
+      store.setState({
+        skills: res.skills,
+        skillsLoaded: true,
+        skillsLoading: false,
+        skillsError: null,
+        skillSource: res.source,
+        skillInstallTargets: res.hosts,
+      });
+      if (fallbackToastId && (manual || !res.source.stale)) {
+        appStore.getState().dismissToast(fallbackToastId);
+        fallbackToastId = undefined;
+      }
+      if (!manual) return;
+      if (res.source.stale) {
+        const cached = res.source.mode === 'cached';
+        const message = isZh()
+          ? (cached ? '刷新失败，已显示缓存技能' : '刷新失败，已显示内置技能')
+          : (cached ? 'Refresh failed. Showing cached skills.' : 'Refresh failed. Showing bundled skills.');
+        pushToast(message, 'info');
+        fallbackToastId = appStore.getState().toasts.find(t => t.kind === 'info' && t.message === message)?.id;
+      } else {
+        pushToast(isZh() ? '技能目录已同步' : 'Skills catalog synced', 'success');
+      }
+    } catch (err) {
+      if (signal.aborted || store.getState().skillSource !== previous) return;
+      const msg = err instanceof Error ? err.message : (manual ? 'Sync failed' : 'Failed to load skills');
+      store.setState({ skillsLoading: false, skillsError: msg });
+      if (manual) pushToast(msg, 'error');
+    }
+  }
+
+  const store = createStore<SkillsState>((set, get) => ({
     skills: [],
     skillsLoaded: false,
     skillsLoading: false,
@@ -70,48 +119,8 @@ function createSkillsStore(
     skillInstallTargets: [],
     pendingSkillIds: [],
 
-    refreshSkills: async () => {
-      if (get().skillsLoading) return;
-      set({ skillsLoading: true, skillsError: null });
-      try {
-        const res = await listSkills();
-        if (signal.aborted) return;
-        set({
-          skills: res.skills,
-          skillsLoaded: true,
-          skillsLoading: false,
-          skillSource: res.source,
-          skillInstallTargets: res.hosts,
-        });
-      } catch (err) {
-        if (signal.aborted) return;
-        set({
-          skillsLoading: false,
-          skillsError: err instanceof Error ? err.message : 'Failed to load skills',
-        });
-      }
-    },
-
-    syncSkills: async () => {
-      set({ skillsLoading: true, skillsError: null });
-      try {
-        const res = await syncSkillsCatalog();
-        if (signal.aborted) return;
-        set({
-          skills: res.skills,
-          skillsLoaded: true,
-          skillsLoading: false,
-          skillSource: res.source,
-          skillInstallTargets: res.hosts,
-        });
-        pushToast(isZh() ? '技能目录已同步' : 'Skills catalog synced', 'success');
-      } catch (err) {
-        if (signal.aborted) return;
-        const msg = err instanceof Error ? err.message : 'Sync failed';
-        set({ skillsLoading: false, skillsError: msg });
-        pushToast(msg, 'error');
-      }
-    },
+    refreshSkills: () => loadSkills(false),
+    syncSkills: () => loadSkills(true),
 
     toggleSkillEnabled: async (id, enabled) => {
       try {
@@ -235,6 +244,7 @@ function createSkillsStore(
       trackUiClick('skill_marketplace', element, properties);
     },
   }));
+  return store;
 }
 
 const storesBySignal = new WeakMap<AbortSignal, StoreApi<SkillsState>>();

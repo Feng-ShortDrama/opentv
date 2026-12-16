@@ -271,6 +271,7 @@ export class DesktopSidecarManager {
         OPENTV_CONFIG_PATH: path.join(desktopEnvironment.candidate.home, 'config.json'),
       } : {}),
       OPENTV_DESKTOP_APP: '1',
+      OPENTV_DESKTOP_PACKAGED: this.packaged ? '1' : '0',
       OPENTV_WRITE_RUNTIME_STATE: '1',
       OPENTV_PARENT_PID: String(process.pid),
       ...(discoveredInstallMarker
