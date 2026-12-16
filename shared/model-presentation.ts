@@ -200,6 +200,30 @@ function resolveModelSummaries(model: ModelDescriptor): { zh: string; en: string
       en: 'Smooth 720P/1080P motion with synchronized audio',
     };
   }
+  if (/wan[- ]2\.5.*extend/.test(token)) {
+    return {
+      zh: '自然延展既有镜头，保持画面与动作连贯',
+      en: 'Seamless clip extension with consistent motion',
+    };
+  }
+  if (/gemini[- ]omni.*extend/.test(token)) {
+    return {
+      zh: '多模态视频续写，自然延长镜头并带原生音频',
+      en: 'Multimodal clip extension with native audio',
+    };
+  }
+  if (/gemini[- ]omni/.test(token)) {
+    return {
+      zh: '原生多模态音画同步视频生成，支持快速迭代',
+      en: 'Native multimodal video with synchronized audio',
+    };
+  }
+  if (/happywan.*extend/.test(token)) {
+    return {
+      zh: '1/10 成本自然续写视频镜头，支持原生音频',
+      en: '1/10-cost seamless video extension with native audio',
+    };
+  }
   if (/happywan/.test(token)) {
     return {
       zh: '1/10 成本影视级物理运动与多模式视频生成',

@@ -50,6 +50,7 @@ const sidecar = new DesktopSidecarManager({
   packaged: app.isPackaged,
   projectsDir,
   appVersion: app.getVersion(),
+  isPackaged: app.isPackaged,
 });
 
 let mainWindow: BrowserWindow | null = null;

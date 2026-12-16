@@ -992,7 +992,7 @@ export async function handleMcpHttp(
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),
     transport: 'http',
     locale: req.headers.get('accept-language')?.split(',')[0]?.trim(),
-    trackingContext: extractRequestTrackingContext(req, 'external_mcp'),
+    trackingContext: turn?.trackingContext ?? extractRequestTrackingContext(req, 'external_mcp'),
   };
 
   const responses: Array<Record<string, unknown>> = [];

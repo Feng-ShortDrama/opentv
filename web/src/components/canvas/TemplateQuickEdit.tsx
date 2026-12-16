@@ -12,11 +12,13 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNode } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import { focusCanvasNode } from '../drawers/NodeListDrawer';
+import { trackUiClick } from '../../tracking/tracert';
 import './template-quick-edit.css';
 
 export function TemplateQuickEdit() {
   const [dismissed, setDismissed] = useState(false);
   const zh = useAppStore(s => s.locale === 'zh-CN');
+  const activeProjectId = useAppStore(s => s.activeProjectId);
   const nodes = useAppStore(s => s.getActiveCanvas()?.nodes);
   const selected = useAppStore(s => s.selectedNodeId);
   const select = useAppStore(s => s.selectNode);
@@ -31,6 +33,10 @@ export function TemplateQuickEdit() {
   if (!groups.length) return null;
 
   function edit(node: CanvasNode) {
+    trackUiClick('template_quick_edit', 'select_step', {
+      option_value: node.type,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
     select(node.id);
     focusCanvasNode(node.id);
   }
@@ -71,7 +77,12 @@ export function TemplateQuickEdit() {
       })}
       <IconButton type="button" variant="ghost" size="xs" icon={<RiCloseLine size={14} aria-hidden="true" />}
         aria-label={zh ? '关闭快速修改' : 'Dismiss quick edit'} data-testid="dismiss-quick-edit"
-        onClick={() => setDismissed(true)} />
+        onClick={() => {
+          trackUiClick('template_quick_edit', 'dismiss', {
+            ...(activeProjectId ? { work_id: activeProjectId } : {}),
+          });
+          setDismissed(true);
+        }} />
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,8 +12,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   OpenTvTracker,
   readTrackingIdentitySync,
@@ -25,11 +27,19 @@ import {
   buildUtmContextAttribution,
   buildUtmEventProperties,
   buildUtmSnapshotHeaders,
+  classifyTrackingError,
   DEFAULT_TRACERT_ENDPOINT,
   injectTrackingRuntimeConfigIntoHtml,
   isAutomatedTestRuntime,
+  isDevModeTelemetryDisabled,
   isTelemetryForceDisabled,
+  normalizeFeedbackReasons,
   normalizeTracertEnvironment,
+  normalizeTrackingAgentId,
+  normalizeTrackingHostId,
+  normalizeTrackingModelId,
+  normalizeTrackingProvider,
+  normalizeTrackingTemplateId,
   parseBrowserTrackingRuntimeConfig,
   parseTracertEndpoint,
   parseTracertSpmA,
@@ -37,8 +47,18 @@ import {
   parseUtmSource,
   readTrackingRuntimeConfigFromDocument,
   resolveEffectiveUtmTouch,
+  resolveTrackingBillingRoute,
+  resolveTrackingPage,
+  resolveTrackingScene,
+  resolveTrackingWorkIdFromPath,
   sanitizeTrackingProperties,
+  toTrackingWorkId,
 } from '../shared/tracking-config.ts';
+import {
+  TRACKING_UI_TIERS,
+  UI_CLICK_REGISTRY,
+  UI_VIEW_REGISTRY,
+} from '../shared/tracking-registry.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -488,7 +508,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
   it('preserves the original pricing click event for each page entry', async () => {
     const source = (file: string) => readFile(path.join(REPO_ROOT, 'web/src', file), 'utf8');
     const store = await source('store/useAppStore.ts');
-    assert.match(store, /openPricingPage: [^{]+\{\s*trackUiClick\('overlay', 'open_modal', \{ modal_kind: 'pricing', hook_id: hookId \}\)/);
+    const action = store.slice(store.indexOf('openPricingPage: (hookId, viaLink'), store.indexOf('openModal: (kind, section'));
+    assert.equal(action.match(/trackUiClick\(/g)?.length, 1);
+    assert.ok(action.includes("trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' })"));
+    assert.equal(resolveTrackingPage('/pricing'), 'pricing');
     for (const [file, hook] of [
       ['home/HomeShell', 'sidebar_pricing'],
       ['chrome/ProjectTabBar', 'home_banner_pricing'],
@@ -496,7 +519,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     ]) {
       const component = await source(`components/${file}.tsx`);
       assert.ok(component.includes(`openPricingPage('${hook}'`), file);
-      const props = { modal_kind: 'pricing', hook_id: hook };
+      const props = { nav_target: 'pricing', hook_id: hook };
       assert.deepEqual(sanitizeTrackingProperties(props), props);
     }
   });
@@ -1028,6 +1051,14 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(event.properties?.agent_mode, mode);
       assert.equal(event.properties?.outcome, outcome);
       assert.equal(event.properties?.error_category, id === 'second' ? 'timeout' : undefined);
+      assert.equal(event.properties?.work_id, project.id);
+      assert.equal(event.properties?.chat_id, session.id);
+      assert.equal(typeof event.properties?.turn_id, 'string');
+      assert.equal(typeof event.properties?.tool_call_count, 'number');
+      assert.equal(typeof event.properties?.attachment_count, 'number');
+      assert.equal(typeof event.properties?.is_work_modified, 'boolean');
+      assert.equal(typeof event.properties?.had_choice_card, 'boolean');
+      assert.equal(typeof event.properties?.had_approval_card, 'boolean');
       assert.ok(Number(event.properties?.duration_ms) >= 0);
     }
     account = null;
@@ -1042,7 +1073,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     const stopped = turns().find(e => e.identity?.session_id === 'trace-manual');
     assert.ok(stopped);
     assert.equal(stopped.identity?.user_id ?? null, null);
-    assert.equal(stopped.properties?.outcome, 'failure');
+    assert.equal(stopped.properties?.outcome, 'cancelled');
     assert.equal(stopped.properties?.error_category, 'cancelled');
 
     const broken = t.mock.method(handle.tracker, 'trackTurnFinished', () => { throw new Error('offline'); });
@@ -1150,7 +1181,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(workCreated.context?.environment, 'test');
       assert.equal(workCreated.properties?.product, 'opentv');
       assert.equal(workCreated.properties?.surface, 'desktop');
-      assert.equal(workCreated.properties?.source, 'blank');
+      assert.equal(workCreated.properties?.source, 'home_prompt');
+      assert.equal(workCreated.properties?.caller, 'ui');
+      assert.equal(workCreated.properties?.work_id, created.project.id);
       assert.equal(workCreated.properties?.utm_source, 'xcom');
       assert.equal(workCreated.properties?.od_utm_source, 'xcom');
       assert.equal(workCreated.properties?.utm_campaign, 'launch_20261216');
@@ -1326,7 +1359,30 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // 7. Corrupt config.json fails closed on /api/settings (prevents renderer consent fail-open)
       const cfgPath = path.join(cfgDir, 'config.json');
+      // Rapid writes can share the same mtime on CI and coarse-grained filesystems.
+      const stamp = new Date('2026-01-01T00:00:00Z');
+      // Replace the file without changing its timestamp or byte count.
+      const replaceConsent = async (enabled: boolean) => {
+        const next = cfgPath + '.next';
+        const json = JSON.stringify({ settings: { telemetryEnabled: enabled } });
+        await writeFile(next, enabled ? json + ' ' : json, 'utf8');
+        await utimes(next, stamp, stamp);
+        await rename(next, cfgPath);
+      };
+      await replaceConsent(true);
+      assert.equal(handle.tracker.isActive(), true);
+      collector.reset();
+      await replaceConsent(false);
+      handle.tracker.trackWorkCreated({ source: 'blank' });
+      await handle.tracker.flush(3000);
+      assert.equal(collector.events.length, 0, 'Revoking consent must block the very next event');
+      assert.equal(handle.tracker.isActive(), false);
+
+      await replaceConsent(true);
+      assert.equal(handle.tracker.isActive(), true);
       await writeFile(cfgPath, '{corrupt json', 'utf8');
+      await utimes(cfgPath, stamp, stamp);
+      assert.equal(handle.tracker.isActive(), false, 'Same-mtime corruption must revoke consent before another event');
       const corruptSettingsRes = await fetch(`${url}/api/settings`);
       assert.equal(corruptSettingsRes.status, 200);
       const corruptSettings = (await corruptSettingsRes.json()) as {
@@ -1375,6 +1431,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           resolve(specifier, context, nextResolve) {
             if (specifier === '@shared/tracking-config') {
               return { url: pathToFileURL(path.join(repoRoot, 'shared', 'tracking-config.ts')).href, shortCircuit: true };
+            }
+            if (specifier === '@shared/tracking-registry') {
+              return { url: pathToFileURL(path.join(repoRoot, 'shared', 'tracking-registry.ts')).href, shortCircuit: true };
             }
             if (specifier === '@shared/types') {
               return { url: pathToFileURL(path.join(repoRoot, 'shared', 'types.ts')).href, shortCircuit: true };
@@ -1744,6 +1803,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       try {
         const { url } = await handle.listen(0, '127.0.0.1');
         page = await browser.newPage();
+        await page.setViewport({ width: 1440, height: 900 });
       const pageErrors: string[] = [];
       page.on('pageerror', (err) => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
@@ -1776,11 +1836,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
       ]);
       t.mock.method(handle.providers, 'listModelsWithWarnings', async () => ({
+        models: [],
         warnings: [],
-        models: [{
-          id: 'google/nano-banana-2/text-to-image', modality: 'image', name: 'Test image', displayName: 'Test image',
-          providerId: 'atlascloud', providerKind: 'atlascloud', available: true, categories: [],
-        }],
       }));
 
       // 1. First arrival with inbound UTM params persists first_touch & session_utm and stamps page_view
@@ -1793,18 +1850,20 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await waitForCondition(() => requests.some(asset => asset.includes('vendor-tracking')));
       assert.ok(!requests.some(asset => asset.includes('SettingsCenter')));
       await page.click('[data-testid="sidebar-user-btn"]');
-      await page.waitForSelector('[data-testid="sidebar-shortcuts-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="sidebar-shortcuts-btn"]');
-      await page.waitForSelector('.otv-modal', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="sidebar-membership-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-membership-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
       await page.keyboard.press('Escape');
       const modalClicks = () => collector.events.filter(event =>
         event.event === 'element_clicked' &&
-        event.properties?.element === 'open_modal' &&
-        event.properties?.modal_kind === 'shortcuts',
+        event.properties?.area === 'sidebar' &&
+        event.properties?.element === 'open_pricing' &&
+        event.properties?.hook_id === 'sidebar_pricing',
       );
       assert.equal(modalClicks().length, 0);
       releaseSdk();
       await waitForCondition(() => modalClicks().length > 0, 10_000);
+      assert.equal(modalClicks()[0].properties?.page, 'home');
 
       await waitForCondition(
         () =>
@@ -1864,6 +1923,43 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(storedAfterSecond.firstTouch?.utm_campaign, 'launch_20261216');
       assert.equal(storedAfterSecond.sessionUtm?.utm_source, 'reddit');
       assert.equal(storedAfterSecond.sessionUtm?.utm_medium, 'post');
+
+      // Typing into Home composer emits draft_edited once without leaking draft text
+      await page.waitForSelector('[data-testid="home-view"] textarea', { timeout: 10_000 });
+      await page.type('[data-testid="home-view"] textarea', 'PRIVATE_HOME_DRAFT_NEVER_SEND');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'draft_edited' &&
+              e.properties?.area === 'home_composer' &&
+              e.properties?.input_kind === 'text',
+          ),
+        10_000,
+      );
+      const draftEvents = collector.events.filter((e) => e.event === 'draft_edited');
+      assert.equal(draftEvents.length, 1, 'draft_edited should fire once per non-empty draft');
+      assert.equal(draftEvents[0].properties?.page, 'home');
+      const firstDraftId = draftEvents[0].properties?.draft_id;
+      assert.equal(typeof firstDraftId, 'string');
+      assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_HOME_DRAFT_NEVER_SEND/);
+
+      // Clearing the composer and typing again resets draft state and rotates draft_id
+      await page.click('[data-testid="home-view"] textarea', { count: 3 });
+      await page.keyboard.press('Backspace');
+      await page.type('[data-testid="home-view"] textarea', 'SECOND_PRIVATE_DRAFT');
+      await waitForCondition(
+        () => collector.events.filter((e) => e.event === 'draft_edited').length >= 2,
+        10_000,
+      );
+      const draftEventsAfterReset = collector.events.filter((e) => e.event === 'draft_edited');
+      assert.equal(draftEventsAfterReset.length, 2, 'Clearing composer must reset draft_edited tracking');
+      assert.notEqual(
+        draftEventsAfterReset[1].properties?.draft_id,
+        firstDraftId,
+        'Second draft after clear must rotate draft_id',
+      );
+      assert.doesNotMatch(JSON.stringify(collector.batches), /SECOND_PRIVATE_DRAFT/);
 
       // Navigate via History router -> automatic page_view for /plugins carries both first_touch and session_utm
       await page.click('[data-testid="nav-plugins"]');
@@ -1954,6 +2050,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(outboundClickEvt.properties?.outbound_utm_source, 'opentv');
       assert.equal(outboundClickEvt.properties?.utm_source, 'reddit');
       assert.equal(outboundClickEvt.properties?.first_utm_source, 'xcom');
+      assert.equal(outboundClickEvt.properties?.page, 'settings');
 
       await new Promise((resolve) => setTimeout(resolve, 60));
       const rotatedEntryId = await page.evaluate(() => {
@@ -1963,10 +2060,87 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.ok(rotatedEntryId);
       assert.notEqual(rotatedEntryId, clickedEntryId, 'Expected fresh od_entry_id after click');
 
-      // 4. Close Settings and create a project in the same SPA session
+      // 3b. Open PricingModal from user menu -> element_viewed.entry_id matches outbound CTA & Escape emits dismiss
       await page.click('[data-testid="settings-go-back"]');
+      await page.waitForSelector('[data-testid="sidebar-user-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-membership-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-membership-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+      const pricingHref = await page.evaluate(() => {
+        const anchor = document.querySelector<HTMLAnchorElement>(
+          '[data-testid="pricing-modal-plans-link"], [data-testid="pricing-modal-upgrade-link"]',
+        );
+        return anchor?.href ?? null;
+      });
+      assert.ok(pricingHref);
+      const pricingEntryId = new URL(pricingHref).searchParams.get('od_entry_id');
+      assert.ok(pricingEntryId);
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'pricing_modal' &&
+              e.properties?.element === 'modal' &&
+              e.properties?.entry_id === pricingEntryId,
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'pricing_modal' &&
+              e.properties?.element === 'dismiss',
+          ),
+        10_000,
+      );
+
+      // 4. Create a project in the same SPA session
+      assert.equal(firstPageView.properties?.page, 'home', 'Auto page_view on / must include normalized page="home"');
+      assert.equal(browserPageView.properties?.page, 'plugins', 'Auto page_view on /plugins must include normalized page="plugins"');
+      await page.waitForSelector('[data-testid="nav-home"]', { timeout: 10_000 });
+      await page.click('[data-testid="nav-home"]');
+      await page.waitForSelector('[data-testid="home-composer-settings-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="home-composer-settings-btn"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'home_composer' &&
+              e.properties?.element === 'open_settings' &&
+              e.properties?.ui_tier === 'core',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'home_composer' &&
+              e.properties?.element === 'settings_popover' &&
+              e.properties?.ui_tier === 'core',
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
+
       await page.waitForSelector('[data-testid="nav-projects"]', { timeout: 10_000 });
       await page.click('[data-testid="nav-projects"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'sidebar' &&
+              e.properties?.element === 'nav_item' &&
+              e.properties?.option_value === 'projects' &&
+              e.properties?.nav_target === 'projects' &&
+              e.properties?.ui_tier === 'navigation',
+          ),
+        10_000,
+      );
       await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
       await page.click('[data-testid="projects-new-btn"]');
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'), 10_000);
@@ -2004,23 +2178,199 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         'Lens wildcard autoClick and page_resource streaming must stay disabled',
       );
 
-      // The setup modal emits once per intent, without any pending node data.
-      const setupClicks = () => collector.events.filter((e) =>
-        e.event === 'element_clicked' && e.properties?.area === 'overlay' &&
-        e.properties?.element === 'open_modal' && e.properties?.modal_kind === 'provider-setup',
+      // Empty canvas guide cards expose once, and provider-setup gate emits element_viewed + dismiss without leaking prompt text.
+      const setupViews = () => collector.events.filter((e) =>
+        e.event === 'element_viewed' && e.properties?.area === 'provider_setup' &&
+        e.properties?.element === 'modal',
+      );
+      const setupDismisses = () => collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'provider_setup' &&
+        e.properties?.element === 'dismiss',
       );
       await page.waitForSelector('.otv-empty-card', { visible: true });
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'page_view' &&
+              e.properties?.page === 'canvas' &&
+              e.properties?.work_id === correlatedWork.properties?.work_id,
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'canvas_empty_state' &&
+              e.properties?.element === 'guide_cards' &&
+              e.properties?.ui_tier === 'core',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'agent_panel' &&
+              e.properties?.element === 'panel' &&
+              e.properties?.ui_tier === 'core',
+          ),
+        10_000,
+      );
+      // Canvas header billing popover + left rail drawer + bottom bar tool menu all emit tiered clicks & container views
+      await page.click('[data-testid="canvas-cost-pill"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_header' &&
+              e.properties?.element === 'open_billing' &&
+              e.properties?.ui_tier === 'core' &&
+              e.properties?.work_id === correlatedWork.properties?.work_id,
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'canvas_header' &&
+              e.properties?.element === 'billing_popover' &&
+              e.properties?.ui_tier === 'core',
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
+      await page.click('.otv-rail .otv-rail-btn');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_left_rail' &&
+              e.properties?.element === 'toggle_drawer' &&
+              e.properties?.option_value === 'nodes' &&
+              e.properties?.ui_tier === 'navigation',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'canvas_left_rail' &&
+              e.properties?.element === 'drawer' &&
+              e.properties?.option_value === 'nodes' &&
+              e.properties?.ui_tier === 'navigation',
+          ),
+        10_000,
+      );
+      await page.click('.otv-rail .otv-rail-btn');
+      await page.click('[data-testid="canvas-input-mode-btn"]');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_bottom_bar' &&
+              e.properties?.element === 'open_tool_menu' &&
+              e.properties?.ui_tier === 'utility',
+          ),
+        10_000,
+      );
+      await page.keyboard.press('Escape');
+      const collapse = 'button[aria-label="收起对话面板"],button[aria-label="Collapse panel"]';
+      if (await page.$(collapse)) await page.click(collapse);
+      const reopen = '[data-testid="reopen-agent-btn"]';
+      await page.waitForSelector(reopen, { visible: true });
+      await page.click(reopen);
+      await page.waitForSelector(reopen, {hidden: true});
+      const opens = () => collector.events.filter(e => e.event === 'element_clicked' && e.properties?.element === 'reopen_agent');
+      await waitForCondition(() => opens().length > 0, 10_000);
+      assert.equal(opens().length, 1);
+      assert.equal(opens()[0].properties?.trigger, 'floating_pill');
+
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
+      // The dock validates empty prompts before calling the store's runNode.
+      await page.click('[data-testid="dock-run-btn"]');
       await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
       await page.click('[data-testid="dock-run-btn"]');
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
       await page.keyboard.press('Escape');
       await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
       await page.waitForSelector('[data-testid="provider-setup-modal"]');
-      await waitForCondition(() => setupClicks().length >= 2, 10_000);
-      assert.deepEqual(setupClicks().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
-      assert.doesNotMatch(JSON.stringify(setupClicks()), /private-gate-prompt/);
+      await waitForCondition(() => setupViews().length >= 2, 10_000);
+      assert.deepEqual(setupViews().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
+      for (const view of setupViews()) {
+        assert.equal(view.properties?.hook_id, 'provider_setup_gate');
+        assert.equal(typeof view.properties?.entry_id, 'string');
+        assert.equal(view.properties?.page, 'canvas');
+        assert.ok(view.properties?.work_id);
+      }
+      assert.ok(setupDismisses().length >= 1, 'Expected symmetric dismiss click when closing ProviderSetupModal');
+      assert.doesNotMatch(JSON.stringify(setupViews()), /private-gate-prompt/);
+      const blockedRuns = collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'canvas_run' &&
+        e.properties?.element === 'run_blocked' && e.properties?.trigger === 'run_node',
+      );
+      assert.deepEqual(blockedRuns.map((e) => e.properties?.option_value), ['image_t2i_missing_prompt']);
+
+      // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
+      const customProjectRawId = 'imported-client-drama';
+      const expectedCustomWorkId = toTrackingWorkId(customProjectRawId);
+      assert.ok(expectedCustomWorkId && /^work_[0-9a-f]{16}$/.test(expectedCustomWorkId));
+      collector.reset();
+      const customCreated = await page.evaluate(async (id: string) => {
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, name: 'Custom Join Test', kind: 'video', aspectRatio: '16:9' }),
+        });
+        if (!res.ok) throw new Error(`Failed to create custom project: ${res.status}`);
+        return (await res.json()) as { project: { id: string }; canvas: { id: string } };
+      }, customProjectRawId);
+      await page.goto(`${url}/projects/${customCreated.project.id}/canvas/${customCreated.canvas.id}`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 20_000,
+      });
+      await page.waitForSelector('[data-testid="canvas-cost-pill"]', { timeout: 10_000 });
+      await page.click('[data-testid="canvas-cost-pill"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="rail-settings-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="rail-settings-btn"]');
+      await page.keyboard.press('Escape');
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created') &&
+          collector.events.some(
+            (e) => e.event === 'page_view' && e.properties?.page === 'canvas',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_header' &&
+              e.properties?.element === 'open_billing',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_left_rail' &&
+              e.properties?.element === 'open_settings',
+          ),
+        10_000,
+      );
+      const customServerWork = collector.events.find((e) => e.event === 'work_created');
+      const customPageView = collector.events.find(
+        (e) => e.event === 'page_view' && e.properties?.page === 'canvas',
+      );
+      const customExplicitClick = collector.events.find(
+        (e) =>
+          e.event === 'element_clicked' &&
+          e.properties?.area === 'canvas_header' &&
+          e.properties?.element === 'open_billing',
+      );
+      const customRouteClick = collector.events.find(
+        (e) =>
+          e.event === 'element_clicked' &&
+          e.properties?.area === 'canvas_left_rail' &&
+          e.properties?.element === 'open_settings',
+      );
+      assert.equal(customServerWork?.properties?.work_id, expectedCustomWorkId);
+      assert.equal(customPageView?.properties?.work_id, expectedCustomWorkId);
+      assert.equal(customExplicitClick?.properties?.work_id, expectedCustomWorkId);
+      assert.equal(customRouteClick?.properties?.work_id, expectedCustomWorkId);
 
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -2074,6 +2424,559 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
     } finally {
       await browser.close();
+    }
+  });
+
+  it('enforces dev-mode silent gate, app version override, privacy normalizers, page enum, and 402/403/401 error splits', async () => {
+    // Dev-mode silent gate: blocks when --dev or OPENTV_DEV_MODE=1 without explicit OPENTV_TRACERT_ENV
+    assert.equal(isDevModeTelemetryDisabled({ OPENTV_DEV_MODE: '1' }, []), true);
+    assert.equal(isDevModeTelemetryDisabled({}, ['node', 'server/index.ts', '--dev']), true);
+    assert.equal(
+      isDevModeTelemetryDisabled({ OPENTV_DEV_MODE: '1', OPENTV_TRACERT_ENV: 'test' }, ['--dev']),
+      false,
+    );
+    assert.equal(isDevModeTelemetryDisabled({}, ['node', 'server/index.ts']), false);
+
+    const devDir = await makeTempDir('opentv-dev-gate-');
+    const devTracker = new OpenTvTracker({
+      configDir: devDir,
+      configFilePath: path.join(devDir, 'config.json'),
+      env: { OPENTV_DEV_MODE: '1' },
+      execArgv: [],
+      argv: [],
+    });
+    assert.equal(devTracker.isActive(), false);
+    assert.equal(devTracker.getBrowserRuntimeConfig().reason, 'dev_mode');
+    assert.equal(existsSync(path.join(devDir, 'tracking-identity.json')), false);
+
+    const testOverrideTracker = new OpenTvTracker({
+      configDir: devDir,
+      configFilePath: path.join(devDir, 'config.json'),
+      env: { OPENTV_DEV_MODE: '1', OPENTV_TRACERT_ENV: 'test', OPENTV_APP_VERSION: '2.5.0-rc1' },
+      execArgv: [],
+      argv: ['--dev'],
+    });
+    assert.equal(testOverrideTracker.isActive(), true);
+    assert.equal(testOverrideTracker.getBrowserRuntimeConfig().tracert?.environment, 'test');
+    assert.equal(testOverrideTracker.getBrowserRuntimeConfig().tracert?.appVersion, '2.5.0-rc1');
+
+    // work_id anonymization: standard IDs pass through, custom IDs hash deterministically
+    assert.equal(toTrackingWorkId('proj-a1b2c3d4'), 'proj-a1b2c3d4');
+    assert.equal(toTrackingWorkId('linked-00ff99aa'), 'linked-00ff99aa');
+    const hashedA = toTrackingWorkId('secret-client-folder-2026');
+    const hashedB = toTrackingWorkId('secret-client-folder-2026');
+    assert.ok(hashedA && /^work_[0-9a-f]{16}$/.test(hashedA), `Expected hashed work_id, got ${hashedA}`);
+    assert.equal(hashedA, hashedB);
+    assert.equal(toTrackingWorkId(hashedA), hashedA, 'toTrackingWorkId must be idempotent for hashed work_id');
+    assert.equal(toTrackingWorkId(hashedA.toUpperCase()), hashedA);
+    assert.ok(!hashedA.includes('secret'));
+
+    // Page 15-value closed enum resolution (standalone & mounted prefix)
+    assert.equal(resolveTrackingPage('/'), 'home');
+    assert.equal(resolveTrackingPage('/projects'), 'projects');
+    assert.equal(resolveTrackingPage('/skills'), 'skills');
+    assert.equal(resolveTrackingPage('/remake'), 'remake');
+    assert.equal(resolveTrackingPage('/mcp'), 'mcp');
+    assert.equal(resolveTrackingPage('/settings/providers'), 'settings');
+    assert.equal(resolveTrackingPage('/projects/proj-12345678/canvas/c1'), 'canvas');
+    assert.equal(resolveTrackingPage('/opentv/projects/proj-12345678/storyboard/c1'), 'storyboard');
+    assert.equal(resolveTrackingPage('/unknown/secret/path'), 'other');
+
+    // Scene & route work_id derivation (auto-enriches page_view & UI events)
+    assert.equal(resolveTrackingScene('/settings/models'), 'providers');
+    assert.equal(resolveTrackingScene('/settings/feedback'), 'help');
+    assert.equal(resolveTrackingScene('/settings/local-h3'), 'local_h3');
+    assert.equal(resolveTrackingScene('/settings/unknown-slug'), 'other');
+    assert.equal(resolveTrackingScene('/'), undefined);
+    assert.equal(resolveTrackingWorkIdFromPath('/projects/proj-12345678/canvas/c1'), 'proj-12345678');
+    assert.equal(resolveTrackingWorkIdFromPath('/projects'), undefined);
+    const hashedPathWork = resolveTrackingWorkIdFromPath('/opentv/projects/my-secret-client/storyboard/c1');
+    assert.ok(hashedPathWork && /^work_[0-9a-f]{16}$/.test(hashedPathWork));
+    assert.equal(
+      toTrackingWorkId(resolveTrackingWorkIdFromPath('/projects/imported-client-drama/canvas/c1')),
+      toTrackingWorkId('imported-client-drama'),
+    );
+    assert.ok(!hashedPathWork.includes('secret'));
+
+    // Agent ID normalizer & compile-time UI registry contract guard
+    assert.equal(normalizeTrackingAgentId('builtin'), 'opentv-native');
+    assert.equal(normalizeTrackingAgentId('claude-code'), 'claude-code');
+    assert.equal(normalizeTrackingAgentId('my-private-cli'), 'custom');
+    const validTiers = new Set<string>(TRACKING_UI_TIERS);
+    const snakeCaseRe = /^[a-z][a-z0-9_]*$/;
+    for (const [area, elements] of Object.entries(UI_VIEW_REGISTRY)) {
+      assert.match(area, snakeCaseRe, `UI_VIEW_REGISTRY area must be snake_case: ${area}`);
+      for (const [element, spec] of Object.entries(elements)) {
+        assert.match(element, snakeCaseRe, `UI_VIEW_REGISTRY element must be snake_case: ${area}.${element}`);
+        assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
+      }
+    }
+    assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
+    assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
+    for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
+      assert.match(area, snakeCaseRe, `UI_CLICK_REGISTRY area must be snake_case: ${area}`);
+      for (const [element, spec] of Object.entries(elements)) {
+        assert.match(element, snakeCaseRe, `UI_CLICK_REGISTRY element must be snake_case: ${area}.${element}`);
+        assert.ok(validTiers.has(spec.tier), `Invalid click tier on ${area}.${element}`);
+      }
+    }
+
+    // Billing route & whitelist normalizers
+    assert.equal(resolveTrackingBillingRoute('opendesign-account'), 'platform');
+    assert.equal(resolveTrackingBillingRoute('local-h3'), 'local');
+    assert.equal(resolveTrackingBillingRoute('atlascloud'), 'byok');
+    assert.equal(resolveTrackingBillingRoute('my-private-gateway'), 'byok');
+    assert.equal(normalizeTrackingProvider('opendesign-account'), 'opendesign-account');
+    assert.equal(normalizeTrackingProvider('my-private-gateway'), 'custom_byok');
+    assert.equal(normalizeTrackingModelId('my-secret-finetune', 'byok', 'my-private-gateway'), 'custom_model');
+    assert.equal(normalizeTrackingModelId('seedance-2.0', 'platform', 'opendesign-account'), 'seedance-2.0');
+    assert.equal(normalizeTrackingTemplateId('tpl-official-01', true), 'tpl-official-01');
+    assert.equal(normalizeTrackingTemplateId('my-private-drama', false), 'custom');
+    assert.equal(normalizeTrackingHostId('cursor'), 'cursor');
+    assert.equal(normalizeTrackingHostId('private-host-name'), 'other');
+    assert.deepEqual(
+      normalizeFeedbackReasons(['off_target', '不合预期', 'too_slow', 'off_target', 'free text']),
+      ['off_target', 'too_slow'],
+    );
+
+    // Structured error classification splits 402/403/401 accurately
+    assert.equal(classifyTrackingError({ billing: { code: 'insufficient_balance' } }), 'insufficient_balance');
+    assert.equal(classifyTrackingError({ status: 402 }), 'insufficient_balance');
+    assert.equal(classifyTrackingError({ billing: { code: 'tier_limit_exceeded' } }), 'tier_limit_exceeded');
+    assert.equal(classifyTrackingError({ status: 403 }), 'tier_limit_exceeded');
+    assert.equal(classifyTrackingError({ authExpired: true }), 'auth_expired');
+    assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
+  });
+
+  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async () => {
+    const collector = await startMockCollector();
+    const projectsRoot = await makeTempDir('opentv-track-exec-proj-');
+    const cfgDir = await makeTempDir('opentv-track-exec-cfg-');
+
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir: projectsRoot,
+      configPath: path.join(cfgDir, 'config.json'),
+      templatesPath: path.join(cfgDir, 'templates.json'),
+      enableWatcher: false,
+      tracking: {
+        spmA: 99,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 30,
+        batchSize: 1,
+      },
+    });
+
+    try {
+      const { url } = await handle.listen(0);
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-Tracert-Session-Id': 'sess-exec-1',
+        'X-Tracert-Anonymous-Id': 'anon-exec-1',
+      };
+
+      // 1. Create blank project via UI route -> source='blank', caller='ui', work_id present
+      const createRes = await fetch(`${url}/api/projects`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'Exec Tracking Test', kind: 'video', aspectRatio: '16:9' }),
+      });
+      assert.equal(createRes.status, 201);
+      const { project, canvas } = (await createRes.json()) as {
+        project: { id: string };
+        canvas: { id: string };
+      };
+
+      // 2. Add two plain text nodes (no external provider credentials required)
+      const node1 = 'text-node-1';
+      const node2 = 'text-node-2';
+      const saveCanvasRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          nodes: [
+            {
+              id: node1,
+              type: 'text',
+              position: { x: 100, y: 100 },
+              data: { label: 'Text 1', nodeType: 'text', status: 'idle', prompt: 'First text prompt' },
+            },
+            {
+              id: node2,
+              type: 'text',
+              position: { x: 420, y: 100 },
+              data: { label: 'Text 2', nodeType: 'text', status: 'idle', prompt: 'Second text prompt' },
+            },
+          ],
+          edges: [],
+        }),
+      });
+      assert.equal(saveCanvasRes.status, 200);
+
+      // 3. Single node run twice -> exactly 2 generation_finished events with attempt_no 1 then 2 (zero double-counting)
+      const run1 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node1}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.equal(run1.status, 200);
+      const run2 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node1}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.equal(run2.status, 200);
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () => collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
+      );
+      const singleGens = collector.events.filter((e) => e.event === 'generation_finished');
+      assert.equal(singleGens.length, 2, 'Single node runs must not double-count generation_finished');
+      assert.deepEqual(
+        singleGens.map((e) => e.properties?.attempt_no),
+        [1, 2],
+      );
+      for (const gen of singleGens) {
+        assert.equal(gen.properties?.caller, 'ui');
+        assert.equal(gen.properties?.run_scope, 'single_node');
+        assert.equal(gen.properties?.work_id, project.id);
+        assert.equal(gen.properties?.node_type, 'text');
+        assert.equal(gen.properties?.outcome, 'success');
+      }
+
+      // 4. Batch workflow run -> emits 2 sub-node generation_finished (run_scope='workflow') + 1 workflow_run_finished
+      collector.reset();
+      const wfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ all: true }),
+      });
+      assert.equal(wfRes.status, 200);
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'workflow_run_finished') &&
+          collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
+      );
+      const wfGens = collector.events.filter((e) => e.event === 'generation_finished');
+      const wfRuns = collector.events.filter((e) => e.event === 'workflow_run_finished');
+      assert.equal(wfGens.length, 2, 'Workflow run must emit one generation_finished per executed node');
+      assert.equal(wfRuns.length, 1, 'Workflow run must emit exactly one workflow_run_finished');
+      for (const gen of wfGens) {
+        assert.equal(gen.properties?.run_scope, 'workflow');
+        assert.equal(gen.properties?.caller, 'ui');
+        assert.equal(gen.properties?.work_id, project.id);
+      }
+      assert.equal(wfRuns[0].properties?.total_nodes, 2);
+      assert.equal(wfRuns[0].properties?.executed_nodes, 2);
+      assert.equal(wfRuns[0].properties?.succeeded_nodes, 2);
+      assert.equal(wfRuns[0].properties?.failed_nodes, 0);
+      assert.equal(wfRuns[0].properties?.cancelled_nodes, 0);
+      assert.equal(wfRuns[0].properties?.caller, 'ui');
+      assert.equal(wfRuns[0].properties?.work_id, project.id);
+
+      // 5. External MCP calls emit business events with caller='external_mcp'
+      collector.reset();
+      const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+        const res = await fetch(`${url}/mcp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()) as { result?: { structuredContent?: Record<string, unknown> } };
+      };
+      const mcpCreated = await callMcp(1, 'opentv_create_project', { name: 'MCP Created Work', kind: 'video' });
+      const mcpProjectId = String((mcpCreated.result?.structuredContent?.project as { id?: string })?.id ?? '');
+      assert.ok(mcpProjectId);
+      await callMcp(2, 'opentv_run_node', { projectId: project.id, canvasId: canvas.id, nodeId: node2 });
+      await callMcp(3, 'opentv_export_project', { projectId: mcpProjectId });
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.caller === 'external_mcp') &&
+          collector.events.some((e) => e.event === 'generation_finished' && e.properties?.caller === 'external_mcp') &&
+          collector.events.some((e) => e.event === 'export_finished' && e.properties?.caller === 'external_mcp'),
+      );
+      const mcpWork = collector.events.find((e) => e.event === 'work_created' && e.properties?.caller === 'external_mcp');
+      const mcpGen = collector.events.find((e) => e.event === 'generation_finished' && e.properties?.caller === 'external_mcp');
+      const mcpExport = collector.events.find((e) => e.event === 'export_finished' && e.properties?.caller === 'external_mcp');
+      assert.equal(mcpWork?.properties?.work_id, mcpProjectId);
+      assert.equal(mcpWork?.properties?.surface, 'external_mcp');
+      assert.equal(mcpGen?.properties?.work_id, project.id);
+      assert.equal(mcpGen?.properties?.run_scope, 'single_node');
+      assert.equal(mcpExport?.properties?.work_id, mcpProjectId);
+      assert.equal(mcpExport?.properties?.format, 'zip');
+
+      // 6. Agent turn feedback emits feedback_submitted with action rate -> update and strips private note text
+      collector.reset();
+      const sessionRes = await fetch(`${url}/api/projects/${project.id}/agent/sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'Feedback Test Session' }),
+      });
+      assert.equal(sessionRes.status, 201);
+      const { session } = (await sessionRes.json()) as { session: { id: string } };
+      const msgId = 'msg-feedback-1';
+
+      const fb1 = await fetch(`${url}/api/projects/${project.id}/agent/sessions/${session.id}/feedback`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ messageId: msgId, rating: 'positive', reasons: ['accurate', 'custom_text'] }),
+      });
+      assert.equal(fb1.status, 200);
+      const fb2 = await fetch(`${url}/api/projects/${project.id}/agent/sessions/${session.id}/feedback`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          messageId: msgId,
+          rating: 'negative',
+          reasons: ['off_target', '不合预期'],
+          note: 'SECRET_USER_FEEDBACK_NOTE_NEVER_SEND',
+        }),
+      });
+      assert.equal(fb2.status, 200);
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(() => collector.events.filter((e) => e.event === 'feedback_submitted').length >= 2);
+      const feedbacks = collector.events.filter((e) => e.event === 'feedback_submitted');
+      assert.equal(feedbacks.length, 2);
+      assert.equal(feedbacks[0].properties?.action, 'rate');
+      assert.equal(feedbacks[0].properties?.rating, 'positive');
+      assert.deepEqual(feedbacks[0].properties?.reason_tags, ['accurate']);
+      assert.equal(feedbacks[0].properties?.has_note, false);
+      assert.equal(feedbacks[0].properties?.feedback_id, `${session.id}:${msgId}`);
+      assert.equal(feedbacks[0].properties?.work_id, project.id);
+      assert.equal(feedbacks[0].properties?.chat_id, session.id);
+      assert.equal(feedbacks[0].properties?.turn_id, msgId);
+
+      assert.equal(feedbacks[1].properties?.action, 'update');
+      assert.equal(feedbacks[1].properties?.rating, 'negative');
+      assert.deepEqual(feedbacks[1].properties?.reason_tags, ['off_target']);
+      assert.equal(feedbacks[1].properties?.has_note, true);
+      assert.notEqual(feedbacks[0].properties?.submission_id, feedbacks[1].properties?.submission_id);
+      assert.doesNotMatch(JSON.stringify(collector.batches), /SECRET_USER_FEEDBACK_NOTE_NEVER_SEND/);
+
+      // 7. Failed generation retries increment attempt_no monotonically, and mixed-batch workflow tallies every settled node
+      collector.reset();
+      const failNodeId = 'img-fail-node-1';
+      const okNodeId = 'text-ok-node-3';
+      const saveMixedRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          nodes: [
+            {
+              id: failNodeId,
+              type: 'image',
+              position: { x: 100, y: 100 },
+              data: {
+                label: 'Failing Image',
+                nodeType: 'image',
+                status: 'idle',
+                prompt: 'Will fail without key',
+                providerId: 'atlascloud',
+                model: 'atlas-test-img',
+              },
+            },
+            {
+              id: okNodeId,
+              type: 'text',
+              position: { x: 420, y: 100 },
+              data: { label: 'OK Text', nodeType: 'text', status: 'idle', prompt: 'Succeeds in parallel' },
+            },
+          ],
+          edges: [],
+        }),
+      });
+      assert.equal(saveMixedRes.status, 200);
+
+      // Run failing image node twice -> attempt_no must advance 1 -> 2 across failures
+      const failRun1 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${failNodeId}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.ok(failRun1.status >= 400);
+      const failRun2 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${failNodeId}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.ok(failRun2.status >= 400);
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.filter(
+            (e) => e.event === 'generation_finished' && e.properties?.node_type === 'image',
+          ).length >= 2,
+      );
+      const failedAttempts = collector.events.filter(
+        (e) => e.event === 'generation_finished' && e.properties?.node_type === 'image',
+      );
+      assert.deepEqual(
+        failedAttempts.map((e) => e.properties?.attempt_no),
+        [1, 2],
+        'Failed generation retries must increment attempt_no monotonically',
+      );
+
+      // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
+      collector.reset();
+      const mixedWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ all: true }),
+      });
+      assert.ok(mixedWfRes.status >= 400);
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'workflow_run_finished') &&
+          collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
+      );
+      const mixedSummary = collector.events.find((e) => e.event === 'workflow_run_finished');
+      assert.equal(mixedSummary?.properties?.total_nodes, 2);
+      assert.equal(mixedSummary?.properties?.executed_nodes, 2, 'Workflow summary must tally every settled node before throwing');
+      assert.equal(mixedSummary?.properties?.succeeded_nodes, 1);
+      assert.equal(mixedSummary?.properties?.failed_nodes, 1);
+      assert.equal(mixedSummary?.properties?.outcome, 'failure');
+
+      // 8. Stdio MCP deps seed surface='external_mcp' for business terminal events (not 'server')
+      collector.reset();
+      const stdioTracker = new OpenTvTracker({
+        configDir: cfgDir,
+        configFilePath: path.join(cfgDir, 'config.json'),
+        sdkName: 'tracert-mcp-stdio',
+        spmA: 99,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 30,
+        batchSize: 1,
+      });
+      const stdioDeps = createDefaultMcpDeps({
+        projectsRoot,
+        configPath: path.join(cfgDir, 'config.json'),
+        templatesPath: path.join(cfgDir, 'templates.json'),
+        tracker: stdioTracker,
+        transport: 'stdio',
+      });
+      assert.equal(stdioDeps.trackingContext?.surface, 'external_mcp');
+      await callOpenTvMcpTool(
+        'opentv_create_project',
+        { name: 'Stdio MCP Surface Test', kind: 'video' },
+        stdioDeps,
+      );
+      await stdioTracker.shutdown(3000);
+      await waitForCondition(() =>
+        collector.events.some(
+          (e) =>
+            e.event === 'work_created' &&
+            e.properties?.caller === 'external_mcp' &&
+            e.properties?.surface === 'external_mcp',
+        ),
+      );
+
+      // 9. Video reuse fast-path and NodeValidationError exits must not advance attempt_no before the next real generation
+      collector.reset();
+      const reuseProject = await handle.store.createProject({
+        name: 'Video Reuse Attempt Test',
+        kind: 'video',
+        aspectRatio: '16:9',
+      });
+      const reuseNodeId = 'video-reuse-node-1';
+      await handle.store.updateCanvas(reuseProject.project.id, reuseProject.canvas.id, {
+        nodes: [
+          {
+            id: reuseNodeId,
+            type: 'video',
+            position: { x: 100, y: 100 },
+            data: {
+              label: 'Video Reuse',
+              nodeType: 'video',
+              mode: 'text-to-video',
+              status: 'idle',
+              prompt: 'Initial cat motion',
+              providerId: 'opendesign-account',
+              model: 'seedance-2.0',
+            },
+          },
+        ],
+        edges: [],
+      });
+      let failValidationOnce = false;
+      const videoExecutor = new WorkflowExecutor(
+        handle.store,
+        {
+          validateMediaBindings: async () => {
+            if (failValidationOnce) {
+              failValidationOnce = false;
+              throw new NodeValidationError('Simulated validation guard');
+            }
+          },
+          generateText: async () => ({ text: '', model: 'mock' }),
+          generateImage: async () => ({ outputs: [], model: 'mock' }),
+          generateAudio: async () => ({ outputs: [], model: 'mock' }),
+          generateVideo: async () => ({
+            model: 'seedance-2.0',
+            providerId: 'opendesign-account',
+            outputs: [{ buffer: Buffer.from('mock-mp4'), mimeType: 'video/mp4' }],
+          }),
+        },
+        {},
+        handle.tracker,
+      );
+      const videoRuns = new Map<string, { count: number; fingerprint: string; job: any }>();
+      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+        videoRuns,
+        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+      });
+      // Second run with identical inputs reuses cached video and must not emit generation_finished or advance attempt_no
+      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+        videoRuns,
+        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+      });
+      // Precondition exit (NodeValidationError) also must not consume an attempt number
+      failValidationOnce = true;
+      await assert.rejects(
+        () =>
+          videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+            videoRuns,
+            overrides: { prompt: 'Validation blocked prompt' },
+            tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+          }),
+        NodeValidationError,
+      );
+      // Next real retry must emit attempt_no: 2 (not 3 or 4)
+      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+        videoRuns,
+        overrides: { prompt: 'Updated cat motion' },
+        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+      });
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.filter(
+            (e) => e.event === 'generation_finished' && e.properties?.node_type === 'video',
+          ).length >= 2,
+      );
+      const videoGens = collector.events.filter(
+        (e) => e.event === 'generation_finished' && e.properties?.node_type === 'video',
+      );
+      assert.deepEqual(
+        videoGens.map((e) => e.properties?.attempt_no),
+        [1, 2],
+        'Video reuse and validation exits must not consume attempt_no',
+      );
+    } finally {
+      await handle.close();
+      await collector.close();
     }
   });
 

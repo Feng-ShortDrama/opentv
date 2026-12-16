@@ -24,6 +24,8 @@ import { isPaidMultimodalPlan } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
+import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
@@ -63,6 +65,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const displayLabel = displayNodeLabel(data);
   const errorNumber = useAppStore(s => s.workflowErrors?.numbers.get(id));
   const locale = useAppStore((s) => s.locale);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvas = useAppStore((s) =>
     s.activeProjectId && s.activeCanvasId
       ? s.canvases[`${s.activeProjectId}:${s.activeCanvasId}`]
@@ -112,6 +115,29 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isRunning = data.status === 'running' || data.status === 'queued';
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const errorHookId =
+    data.errorCode === 'insufficient_balance'
+      ? 'node_402_topup'
+      : data.errorCode === 'tier_limit_exceeded'
+        ? 'node_403_upgrade'
+        : data.errorCode === 'auth_expired'
+          ? 'session_expired_401'
+          : null;
+  const [errorEntryId, setErrorEntryId] = useState<string>(() => createTrackingEntryId());
+  useElementViewed(
+    Boolean(isError && errorHookId),
+    isError && errorHookId ? `node_err:${id}:${errorHookId}` : null,
+    'canvas_node_error',
+    data.errorCode === 'auth_expired' ? 'signin_cta' : 'paywall_cta',
+    errorHookId
+      ? {
+          hook_id: errorHookId,
+          entry_id: errorEntryId,
+          node_type: nodeType,
+          ...(activeProjectId ? { work_id: activeProjectId } : {}),
+        }
+      : undefined,
+  );
   const tierFailure = data.errorCode === 'tier_limit_exceeded';
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
@@ -449,8 +475,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   <AttributedOutboundLink
                     targetKind="billing_recharge"
                     hookId="node_402_topup"
+                    entryId={errorEntryId}
+                    onEntryIdRotated={setErrorEntryId}
                     area="canvas_node_error"
                     element="node_402_topup"
+                    nodeType={nodeType}
                     variant="primary"
                     size="sm"
                     icon={<RiArrowRightUpLine size={11} aria-hidden="true" />}
@@ -462,8 +491,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   <AttributedOutboundLink
                     targetKind="billing_plan"
                     hookId="node_403_upgrade"
+                    entryId={errorEntryId}
+                    onEntryIdRotated={setErrorEntryId}
                     area="canvas_node_error"
                     element="node_403_upgrade"
+                    nodeType={nodeType}
                     recommendedPlan="plus"
                     variant="primary"
                     size="sm"
@@ -480,7 +512,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     disabled={!canLogin}
                     title={canLogin ? undefined : t.app.hostSignInUnavailable}
                     icon={<RiLoginBoxLine size={11} aria-hidden="true" />}
-                    onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
+                    onClick={() => void loginOpenDesign({ hookId: 'session_expired_401', entryId: errorEntryId })}
                   >
                     <span>{isZh ? '重新登录' : 'Sign in again'}</span>
                   </Button>
@@ -491,7 +523,17 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     variant="secondary"
                     size="sm"
                     icon={<RiKey2Line size={11} aria-hidden="true" />}
-                    onClick={() => openSettings('providers')}
+                    onClick={() => {
+                      if (errorHookId) {
+                        trackUiClick('canvas_node_error', 'open_byok', {
+                          hook_id: errorHookId,
+                          entry_id: errorEntryId,
+                          node_type: nodeType,
+                          ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                        });
+                      }
+                      openSettings('providers');
+                    }}
                   >
                     <span>{isZh ? '配置密钥' : 'Use Own Key'}</span>
                   </Button>

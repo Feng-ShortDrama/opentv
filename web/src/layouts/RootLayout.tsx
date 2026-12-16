@@ -1,5 +1,7 @@
 import { PortalContainer } from '../productRoot';
 import { use, useCallback, useEffect, useRef, useState } from 'react';
+import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
+import { useElementViewed } from '../tracking/useElementViewed';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiArchiveLine from 'open-design-ui/icons/archive-line';
@@ -52,6 +54,22 @@ export function RootLayout() {
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
+  const [expiredEntryId, setExpiredEntryId] = useState<string | null>(null);
+  useEffect(() => {
+    setExpiredEntryId(sessionExpired ? createTrackingEntryId() : null);
+  }, [sessionExpired]);
+  useElementViewed(
+    Boolean(sessionExpired && expiredEntryId),
+    sessionExpired && expiredEntryId ? `session_expired_bar:${expiredEntryId}` : null,
+    'session_expired_bar',
+    'banner',
+    expiredEntryId
+      ? {
+          hook_id: 'session_expired_401',
+          entry_id: expiredEntryId,
+        }
+      : undefined,
+  );
   const syncAccountOnReturn = useAppStore((s) => s.syncAccountOnReturn);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const openProject = useAppStore((s) => s.openProject);
@@ -437,7 +455,12 @@ export function RootLayout() {
                   disabled={!canLogin}
                   title={canLogin ? undefined : t.app.hostSignInUnavailable}
                   icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
-                  onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
+                  onClick={() =>
+                    void loginOpenDesign({
+                      hookId: 'session_expired_401',
+                      ...(expiredEntryId ? { entryId: expiredEntryId } : {}),
+                    })
+                  }
                 >
                   <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
                 </Button>
@@ -445,7 +468,13 @@ export function RootLayout() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={clearSessionExpired}
+                  onClick={() => {
+                    trackUiClick('session_expired_bar', 'dismiss', {
+                      hook_id: 'session_expired_401',
+                      ...(expiredEntryId ? { entry_id: expiredEntryId } : {}),
+                    });
+                    clearSessionExpired();
+                  }}
                 >
                   <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
                 </Button>
@@ -479,7 +508,7 @@ export function RootLayout() {
               compact
               variant={toast.kind}
               description={toast.billing
-                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} />
+                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} surface="toast" />
                 : toast.message}
               closable
               closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}

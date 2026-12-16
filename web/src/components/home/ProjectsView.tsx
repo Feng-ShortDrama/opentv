@@ -16,6 +16,7 @@ import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
@@ -117,7 +118,10 @@ export function ProjectsView() {
             size="sm"
             aria-description={t.home.linkFolder}
             icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
-            onClick={() => openModal('link-folder')}
+            onClick={() => {
+              trackUiClick('project_import', 'link_folder', { page: 'projects' });
+              openModal('link-folder');
+            }}
           >
             <span>{t.home.projectActions.linkFolder}</span>
           </Button>
@@ -128,7 +132,10 @@ export function ProjectsView() {
             aria-description={importing ? undefined : t.home.projectActions.importHint}
             icon={<RiUpload2Line size={14} aria-hidden="true" />}
             disabled={!!importing}
-            onClick={() => fileRef.current?.click()}
+            onClick={() => {
+              trackUiClick('project_import', 'import_zip', { page: 'projects' });
+              fileRef.current?.click();
+            }}
           >
             <span>{importing ? `ZIP · ${importing.progress}%` : t.home.projectActions.importBundle}</span>
           </Button>
@@ -152,7 +159,10 @@ export function ProjectsView() {
             aria-description={t.app.newProject}
             icon={<RiAddLine size={14} aria-hidden="true" />}
             disabled={busy}
-            onClick={() => void handleQuickNew()}
+            onClick={() => {
+              trackUiClick('project_create', 'create_blank', { page: 'projects', trigger: 'projects_new_btn' });
+              void handleQuickNew();
+            }}
           >
             <span>{t.home.projectActions.newProject}</span>
           </Button>
