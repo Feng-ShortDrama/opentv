@@ -276,7 +276,7 @@ export function PluginsView() {
             <input
               ref={zipInputRef}
               type="file"
-              accept=".zip,.opendesign-tv.zip,.opentv.zip"
+              accept=".zip,.opendesign-tv.zip,.opentv.zip,.odtv"
               hidden
               onChange={(e) => {
                 void handleZipImport(e.currentTarget.files?.[0]);

@@ -1,3 +1,4 @@
+import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -1103,7 +1104,8 @@ export async function generateLocalVideo(
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
 
   if (engine === 'h3c') {
-    return generateViaH3cCli(opts);
+    const release = await reserveH3('use');
+    return generateViaH3cCli(opts).finally(release);
   }
   if (engine === 'sglang') {
     return generateViaSglangVideo(opts);

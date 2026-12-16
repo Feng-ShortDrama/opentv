@@ -1,3 +1,4 @@
+import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
 import { apiEnvironment, appUpdates, getHost } from '../../host';
@@ -1066,6 +1067,8 @@ export function SettingsCenter() {
               </div>
               {host.surface === 'desktop' && <LocalIntegrationCleanup isZh={isZh} />}
             </div>
+
+            <StoragePanel />
 
             {/* Follow-ups */}
             <div className="otv-sc-card">

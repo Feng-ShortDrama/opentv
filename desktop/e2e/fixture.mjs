@@ -33,7 +33,10 @@ export function launchOptions(executablePath, home) {
     XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
     APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'),
     OPENTV_HOME: join(home, '.opentv'), OPENTV_CONFIG_PATH: join(home, 'config.json'),
-    OPENTV_PROJECTS_DIR: join(home, 'projects'), OPENTV_RUNTIME_PATH: join(home, '.opentv', 'runtime.json'),
+    OPENTV_PROJECTS_DIR: join(home, 'projects'),
+    OPENTV_RUNTIME_PATH: join(home, '.opentv',
+      candidate ? 'desktop-candidate/test' : process.env.OPENTV_UPDATE_CHANNEL === 'test' ? 'desktop-candidate/prod' : '.',
+      'runtime.json'),
     OPENTV_API_ENV: candidate ? 'prod' : 'test', // Runtime input cannot change the build.
     OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_SKILLS_SOURCE: 'repository',
     OPENTV_PORT: String(randomInt(20000, 45000)),
@@ -150,6 +153,7 @@ export const test = base.extend({
         ]);
         current = undefined;
         await checkStopped(runtime, env.OPENTV_RUNTIME_PATH);
+        env.OPENTV_RUNTIME_PATH = join(env.OPENTV_HOME, 'desktop-candidate', next, 'runtime.json');
       }
       return { app, page, origin, health, ui, stop, second, runtime, switchEnvironment };
     }

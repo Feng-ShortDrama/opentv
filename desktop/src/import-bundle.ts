@@ -1,5 +1,6 @@
+import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
 import { request as secureRequest } from 'node:https';
 import { json } from 'node:stream/consumers';
@@ -8,8 +9,9 @@ import { pipeline } from 'node:stream/promises';
 // Keep backpressure end to end. Node fetch can retain the entire streaming
 // request body until the response arrives, including with duplex: 'half'.
 export async function uploadBundle(origin: string, file: string) {
-  const { size } = await stat(file);
-  if (!size || size > 512 * 1024 * 1024) throw new Error('Invalid project archive size');
+  const info = await lstat(file);
+  const { size } = info;
+  if (!info.isFile() || !size || size > MAX_ARCHIVE_BYTES) throw new Error('Invalid project archive size');
   const url = new URL('/api/projects/import?wait=1', origin);
   const response = Promise.withResolvers<IncomingMessage>();
   const upload = (url.protocol === 'https:' ? secureRequest : request)(url, {
