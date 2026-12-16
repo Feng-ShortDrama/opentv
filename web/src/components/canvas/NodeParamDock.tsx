@@ -1378,7 +1378,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
-        ? stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' })
+        ? stitchCanvas({ nodeId: node.id })
         : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
