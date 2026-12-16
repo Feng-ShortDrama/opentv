@@ -1,7 +1,7 @@
 import {
   applyEdits, createScanner, findNodeAtLocation, modify, parse, parseTree, SyntaxKind, type ParseError,
 } from 'jsonc-parser';
-import { parseDocument } from 'yaml';
+import { isScalar, parseDocument, type Document } from 'yaml';
 import { parse as parseToml } from 'smol-toml';
 import type { FieldEdit, FileFormat } from '../types.ts';
 import { patchToml } from './toml.ts';
@@ -25,7 +25,7 @@ export function lookup(root: unknown, path: FieldEdit['path']): unknown {
   return node;
 }
 
-function yaml(text: string) {
+function yaml(text: string): Document {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error('Invalid YAML');
   return doc;
@@ -85,9 +85,18 @@ export function patch(format: FileFormat, input: string, edits: FieldEdit[]) {
       const doc = yaml(text);
       if (value === undefined) doc.deleteIn(path);
       else {
-        for (let i = 1; i < path.length; i++) {
+        // A bare section or document marker can parse as a null scalar
+        // carrying comments. Keep them when materializing the mapping.
+        for (let i = 0; i < path.length; i++) {
           const parent = path.slice(0, i);
-          if (doc.getIn(parent) === null) doc.setIn(parent, doc.createNode({}));
+          const node = i === 0 ? doc.contents : doc.getIn(parent, true);
+          if (!isScalar(node) || node.value !== null) continue;
+          const map = doc.createNode({});
+          map.anchor = node.anchor;
+          map.comment = node.comment;
+          map.commentBefore = node.commentBefore;
+          if (i === 0) doc.contents = map;
+          else doc.setIn(parent, map);
         }
         doc.setIn(path, value);
       }

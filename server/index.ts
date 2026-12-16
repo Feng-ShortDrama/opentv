@@ -3500,7 +3500,7 @@ export async function createServer(
       dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
       failedHosts: failedMcpHosts,
-      newHosts: newMcpHosts,
+      newHosts: newMcpHosts.splice(0),
       clients: baseConfig.clients.map((client) => ({
         ...client,
         connection: statusReport.hosts[client.hostId],
@@ -3596,12 +3596,15 @@ export async function createServer(
     if (!body.host || typeof body.host !== 'string') {
       return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
+    await startupMcpReady;
     const uninstall = await uninstallMcpHost({
       host: body.host,
       repoRoot: REPO_ROOT,
       removeSkills: body.removeSkills ?? true,
       force: body.force ?? false,
     });
+    failedMcpHosts = failedMcpHosts.filter(host => host !== uninstall.host);
+    newMcpHosts = newMcpHosts.filter(host => host !== uninstall.host);
     return c.json({ ok: true, uninstall });
   });
 
@@ -3610,7 +3613,10 @@ export async function createServer(
       return c.json({ error: 'Desktop cleanup confirmation required.' }, 403);
     }
     await startupMcpReady;
-    return c.json(await cleanupLocalIntegrations());
+    const result = await cleanupLocalIntegrations();
+    failedMcpHosts = result.failedHosts;
+    newMcpHosts = [];
+    return c.json(result);
   });
 
   api.post('/mcp/sync', async (c) => {

@@ -12,7 +12,7 @@ export function toolchainDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform 
   const data = env.XDG_DATA_HOME || p.join(home, '.local', 'share');
   const prefix = env.NPM_CONFIG_PREFIX || env.npm_config_prefix;
   const dirs = [
-    env.VP_HOME, env.PNPM_HOME, prefix && (win ? prefix : p.join(prefix, 'bin')),
+    env.VP_HOME && p.join(env.VP_HOME, 'bin'), env.VP_HOME, env.PNPM_HOME, prefix && (win ? prefix : p.join(prefix, 'bin')),
     ...['.local/bin', '.opencode/bin', '.claude/local', '.cursor/bin', '.antigravity/bin',
       '.npm-global/bin', '.npm-packages/bin', '.deno/bin', 'go/bin', '.pyenv/shims', '.nix-profile/bin',
     ].map(dir => p.join(home, dir)),

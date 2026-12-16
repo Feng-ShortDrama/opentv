@@ -1,3 +1,4 @@
+import { SwitchError } from '../agent-models/error.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { decode, hash, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
 import { fingerprint, lookup, parseConfig, patch } from '../agent-models/engine/patch.ts';
@@ -469,9 +470,13 @@ function entryArguments(raw: unknown): unknown[] {
   return Array.isArray(entry?.args) ? entry.args : [];
 }
 
+function launcherArgumentIndex(args: unknown[], targetPath: string) {
+  const target = normalizeForMatch(targetPath);
+  return args.findIndex(value => typeof value === 'string' && normalizeForMatch(value) === target);
+}
+
 function entryReferencesPath(raw: unknown, targetPath: string): boolean {
-  return entryArguments(raw).some(value =>
-    typeof value === 'string' && normalizeForMatch(value) === normalizeForMatch(targetPath));
+  return launcherArgumentIndex(entryArguments(raw), targetPath) >= 0;
 }
 
 export function isOwnedEntry(
@@ -533,7 +538,11 @@ function hostDocument(host: SupportedMcpHost, before: Buffer | null) {
     const text = decode(before);
     const root = parseConfig(format, text);
     const container = lookup(root, [key]);
-    if ([root, container].some(v => v !== undefined && (!v || typeof v !== 'object' || Array.isArray(v)))) {
+    const invalid = [root, container].some(value => {
+      if (value === undefined || (format === 'yaml' && value === null)) return false;
+      return !value || typeof value !== 'object' || Array.isArray(value);
+    });
+    if (invalid) {
       throw new Error('Invalid configuration structure');
     }
     return { format, text, field, entry: lookup(root, field) } as const;
@@ -649,18 +658,17 @@ async function withInstallLock<T>(options: { home?: string; env?: NodeJS.Process
   });
 }
 
-let setupQueue: Promise<unknown> = Promise.resolve();
+let setupQueue = Promise.resolve();
+
+function queueSetup<T>(work: () => Promise<T>) {
+  const run = setupQueue.then(work);
+  setupQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
 
 export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupMcpHostResult> {
   if (options.dryRun) return setupMcpHostUnlocked(options);
-  const run = setupQueue.catch(() => undefined).then(() =>
-    withInstallLock(options, () => setupMcpHostUnlocked(options)),
-  );
-  setupQueue = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  return queueSetup(() => withInstallLock(options, () => setupMcpHostUnlocked(options)));
 }
 
 async function setupMcpHostUnlocked(
@@ -765,7 +773,9 @@ async function setupMcpHostUnlocked(
     const config = { file: configFile, before, after, private: true };
     record.configFile = configFile;
     record.createdConfig = previous ? previous.createdConfig : before === null;
-    record.entryHash = fingerprint(lookup(parseConfig(format, after), field));
+    // Runtime repairs can preserve custom flags or environment. Only claim the
+    // exact entry a fresh managed install would have produced.
+    record.entryHash = fingerprint(next);
     const replacing = force && !owned && !repair;
     record.restoreEntry = replacing || previous?.restoreEntry;
     record.snapshot = replacing ? snapshotName(config)
@@ -863,7 +873,7 @@ function repairRuntime(format: ReturnType<typeof hostDocument>['format'], text: 
   const raw = entry as { command: unknown };
   const array = Array.isArray(raw.command);
   const args = entryArguments(entry);
-  const index = args.indexOf(previousLauncher);
+  const index = launcherArgumentIndex(args, previousLauncher);
   if (index < 0 || args.slice(0, index).some(arg => typeof arg !== 'string' || !arg.startsWith('-'))) {
     throw new Error('Custom launcher arguments');
   }
@@ -1015,7 +1025,13 @@ export async function inspectMcpHostStatuses(options: {
       continue;
     }
 
-    if (!isOwnedEntry(entry.raw, saved, launcherPath, endpoint, repoRoot)) {
+    // A missing runtime may still be repaired on sync. Otherwise, use the
+    // same fingerprint as setup and uninstall, including environment edits.
+    const missingRuntime = entry.command && path.isAbsolute(entry.command) && !existsSync(entry.command);
+    const owned = saved?.entryHash && !missingRuntime
+      ? saved.entryHash === fingerprint(entry.raw)
+      : isOwnedEntry(entry.raw, saved, launcherPath, endpoint, repoRoot);
+    if (!owned) {
       hosts[host] = {
         host,
         status: 'external_conflict',
@@ -1039,7 +1055,7 @@ export async function inspectMcpHostStatuses(options: {
       if (!launcherUpToDate) {
         reasons.push('Managed launcher points to an older OpenDesign TV path or build.');
       }
-      if (entry.command && path.isAbsolute(entry.command) && !existsSync(entry.command)) {
+      if (missingRuntime) {
         reasons.push('Configured runtime binary path no longer exists.');
       }
       if (isMacMainAppElectronBinary(entry.command, platform)) {
@@ -1138,14 +1154,7 @@ export interface UninstallMcpHostResult {
 export async function uninstallMcpHost(
   options: UninstallMcpHostOptions,
 ): Promise<UninstallMcpHostResult> {
-  const run = setupQueue.catch(() => undefined).then(() =>
-    withInstallLock(options, () => uninstallMcpHostUnlocked(options)),
-  );
-  setupQueue = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  return queueSetup(() => withInstallLock(options, () => uninstallMcpHostUnlocked(options)));
 }
 
 async function uninstallMcpHostUnlocked(
@@ -1190,10 +1199,18 @@ async function uninstallMcpHostUnlocked(
         throw new McpSetupError('MCP_OWNERSHIP_CONFLICT',
           `Existing opentv MCP entry in ${configFile} is not managed by OpenDesign TV installer. Pass --force to remove.`, 409);
       }
-      const original = same?.snapshot ? await tx.original(configFile, same.snapshot) : null;
+      let original: Buffer | null = null;
+      try {
+        if (same?.snapshot) original = await tx.original(configFile, same.snapshot);
+        else if (same?.restoreEntry) throw new Error('Missing MCP snapshot');
+      } catch (error) {
+        // Without a baseline only remove the managed field. Never discard a
+        // displaced user entry without explicit permission.
+        if ((error instanceof SwitchError && error.code === 'lock_lost') || (same?.restoreEntry && !force)) throw error;
+      }
       const value = same?.restoreEntry && original ? hostDocument(host, original).entry : undefined;
       const unchanged = same?.written === hash(before);
-      const after = unchanged && (original || same?.createdConfig)
+      const after = unchanged && (original || (same?.createdConfig && !same.snapshot && !same.restoreEntry))
         ? original : patch(format, text, [{ path: field, value }]);
       changes.push({ file: configFile, before, after, private: true });
       removedConfig = true;
@@ -1327,7 +1344,11 @@ async function uninstallMcpHostUnlocked(
 
 // Only visit hosts registered by this installer. Keep a failed record so
 // another cleanup can retry it, and suppress automatic reinstallation.
-export async function cleanupInstalledMcpHosts(env: NodeJS.ProcessEnv = process.env) {
+export function cleanupInstalledMcpHosts(env: NodeJS.ProcessEnv = process.env) {
+  return queueSetup(() => cleanupQueuedHosts(env));
+}
+
+async function cleanupQueuedHosts(env: NodeJS.ProcessEnv) {
   const home = resolveOpenTvHome(env);
   const tx = new InstallTransaction(home);
   if (!existsSync(tx.installState) && !existsSync(tx.state)) return [];
@@ -1353,7 +1374,11 @@ export async function cleanupInstalledMcpHosts(env: NodeJS.ProcessEnv = process.
         return ['launcher'];
       }
       for (const host of SUPPORTED_MCP_HOSTS) {
-        const other = await readExistingHostEntry(host, defaultHostConfigPath(host, env));
+        let configFile: string;
+        try {
+          configFile = defaultHostConfigPath(host, env);
+        } catch { continue; }
+        const other = await readExistingHostEntry(host, configFile);
         if (entryReferencesPath(other.raw, launcher)) return [host];
       }
       await tx.apply([removal]);
@@ -1421,14 +1446,7 @@ export async function syncInstalledMcpHosts(options: {
     };
   }
 
-  const run = setupQueue.catch(() => undefined).then(() =>
-    withInstallLock(options, () => syncInstalledMcpHostsUnlocked(options)),
-  );
-  setupQueue = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  return queueSetup(() => withInstallLock(options, () => syncInstalledMcpHostsUnlocked(options)));
 }
 
 async function syncInstalledMcpHostsUnlocked(options: {
@@ -1525,7 +1543,13 @@ async function syncInstalledMcpHostsUnlocked(options: {
 
   for (const [host, record] of hostEntries) {
     if (!isSupportedMcpHost(host) || record.transport !== 'stdio') continue;
-    const configFile = path.resolve(record.configFile ?? defaultHostConfigPath(host, env, platform));
+    let configFile: string;
+    try {
+      configFile = path.resolve(record.configFile ?? defaultHostConfigPath(host, env, platform));
+    } catch {
+      failedHosts.push(host);
+      continue;
+    }
     const existing = await readExistingHostEntry(host, configFile);
     if (existing.invalid) {
       failedHosts.push(host);
@@ -1873,14 +1897,7 @@ export async function bootstrapDetectedMcpHosts(
     return bootstrapDetectedMcpHostsUnlocked(options);
   }
 
-  const run = setupQueue.catch(() => undefined).then(() =>
-    withInstallLock(options, () => bootstrapDetectedMcpHostsUnlocked(options)),
-  );
-  setupQueue = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  return queueSetup(() => withInstallLock(options, () => bootstrapDetectedMcpHostsUnlocked(options)));
 }
 
 async function bootstrapDetectedMcpHostsUnlocked(
@@ -1950,7 +1967,13 @@ async function bootstrapDetectedMcpHostsUnlocked(
       continue;
     }
 
-    const configFile = path.resolve(defaultHostConfigPath(host, env, platform));
+    let configFile: string;
+    try {
+      configFile = path.resolve(defaultHostConfigPath(host, env, platform));
+    } catch {
+      failedHosts.push(host);
+      continue;
+    }
     const existing = await readExistingHostEntry(host, configFile);
     if (existing.present && !isOwnedEntry(existing.raw, undefined, launcherPath, endpoint, repoRoot)) {
       skippedConflictHosts.push(host);
