@@ -2,7 +2,6 @@ import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
 import RiFolderTransferLine from 'open-design-ui/icons/folder-transfer-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
-import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
@@ -200,7 +199,6 @@ export function PluginsView() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    icon={copiedId === skill.id ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
                     onClick={() => void copyPrompt(skill.id, promptText)}
                   >
                     <span>

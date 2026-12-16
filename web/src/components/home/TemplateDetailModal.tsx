@@ -4,13 +4,23 @@ import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFullscreenExitLine from 'open-design-ui/icons/fullscreen-exit-line';
+import RiFullscreenLine from 'open-design-ui/icons/fullscreen-line';
+import RiMore2Line from 'open-design-ui/icons/more-2-line';
+import RiPauseFill from 'open-design-ui/icons/pause-fill';
+import RiPictureInPicture2Line from 'open-design-ui/icons/picture-in-picture-2-line';
+import RiPlayFill from 'open-design-ui/icons/play-fill';
 import RiShareLine from 'open-design-ui/icons/share-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Slider } from 'open-design-ui/slider';
 import { useHref } from 'react-router';
 import type { CanvasNode, TemplateBeat } from '@shared/types';
 import { streamPreviews } from '@/data/examplePreviews';
+import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { productMediaUrl } from '../../api/transport';
 import type { FeaturedCanvasCase, FeaturedCategory } from '../../data/featuredCases';
 import { useAppStore } from '../../store/useAppStore';
@@ -82,82 +92,81 @@ function formatNodeTypeTag(type: string, zh: boolean): string {
   return found ? (zh ? found[0] : found[1]) : key.toUpperCase().slice(0, 12);
 }
 
-function formatAspectLabel(aspectRatio: string, zh: boolean): string {
-  if (!zh) return aspectRatio;
-  if (aspectRatio === '9:16') return '9:16 竖屏';
-  if (aspectRatio === '16:9') return '16:9 横屏';
-  if (aspectRatio === '1:1') return '1:1 方形';
-  if (aspectRatio === '3:4') return '3:4 竖版';
-  if (aspectRatio === '4:3') return '4:3 横版';
-  return aspectRatio;
-}
-
 function defaultBeatsForCategory(
   category: Exclude<FeaturedCategory, 'recommended'>,
   zh: boolean,
 ): TemplateBeat[] {
   if (!zh) {
     return [
-      { time: '00:00', title: '3-Second Hook', description: 'Open directly on the highest-tension frame or provocative line to stop the scroll.' },
-      { time: '00:05', title: 'Setup & Conflict', description: 'Establish character stakes, contrast, or core product problem in 1–2 crisp shots.' },
-      { time: '00:12', title: 'Twist / Payoff', description: 'Deliver the identity reveal, emotional turn, or visual transformation hero shot.' },
-      { time: '00:20', title: 'Cliffhanger / CTA', description: 'Hold on an expressive close-up with a next-episode hook or action prompt.' },
+      { title: '3-Second Hook', description: 'Open directly on the highest-tension frame or provocative line to stop the scroll.' },
+      { title: 'Setup & Conflict', description: 'Establish character stakes, contrast, or core product problem in 1–2 crisp shots.' },
+      { title: 'Twist / Payoff', description: 'Deliver the identity reveal, emotional turn, or visual transformation hero shot.' },
+      { title: 'Cliffhanger / CTA', description: 'Hold on an expressive close-up with a next-episode hook or action prompt.' },
     ];
   }
   switch (category) {
     case 'comic-drama':
       return [
-        { time: '00:00', title: '高燃开篇画格', description: '强构图全景或特写直出世界观压迫感，首句独白/音效立刻抓人。' },
-        { time: '00:06', title: '人物登场立设', description: '固定主角画风与服饰特征，用 2 个对切画格交代立场与敌我冲突。' },
-        { time: '00:14', title: '技能 / 反转爆发', description: '动态漫效叠加粒子与运镜推拉，引爆本段情绪与视觉峰值。' },
-        { time: '00:22', title: '留白与下集钩子', description: '定格主角眼神特写或悬念字幕，顺滑衔接下一话连载。' },
+        { title: '高燃开篇画格', description: '强构图全景或特写直出世界观压迫感，首句独白/音效立刻抓人。' },
+        { title: '人物登场立设', description: '固定主角画风与服饰特征，用 2 个对切画格交代立场与敌我冲突。' },
+        { title: '技能 / 反转爆发', description: '动态漫效叠加粒子与运镜推拉，引爆本段情绪与视觉峰值。' },
+        { title: '留白与下集钩子', description: '定格主角眼神特写或悬念字幕，顺滑衔接下一话连载。' },
       ];
     case 'pet-ip':
       return [
-        { time: '00:00', title: '萌宠反差定格', description: '固定 IP 主角正脸特写，用拟人化动作或夸张表情瞬间建立记忆点。' },
-        { time: '00:05', title: '日常小风波', description: '抛出生活化小任务或突发状况，保持统一场景光线与毛发一致性。' },
-        { time: '00:11', title: '神反转 / 暖心互动', description: '用俏皮配音或字幕放大情绪笑点，完成单集核心包袱。' },
-        { time: '00:18', title: '招牌收尾', description: '复用固定片尾动作或口头禅，强化系列日更账号的识别度。' },
+        { title: '萌宠反差定格', description: '固定 IP 主角正脸特写，用拟人化动作或夸张表情瞬间建立记忆点。' },
+        { title: '日常小风波', description: '抛出生活化小任务或突发状况，保持统一场景光线与毛发一致性。' },
+        { title: '神反转 / 暖心互动', description: '用俏皮配音或字幕放大情绪笑点，完成单集核心包袱。' },
+        { title: '招牌收尾', description: '复用固定片尾动作或口头禅，强化系列日更账号的识别度。' },
       ];
     case 'game-ad':
       return [
-        { time: '00:00', title: '吸睛失败 / 选择钩子', description: '前 3 秒抛出紧迫危机或直观二选一难题，激发玩家“我上我也行”的冲动。' },
-        { time: '00:05', title: '爽感升级演示', description: '快速切换角色成长、数值暴涨或连招清屏画面，节奏紧凑不拖沓。' },
-        { time: '00:12', title: '高阶 Boss / 反转', description: '呈现核心玩法卖点或稀有奖励掉落，强化转化期待。' },
-        { time: '00:18', title: '强引导落地页', description: '定格游戏标题与福利卖点，配合口播引导点击试玩。' },
+        { title: '吸睛失败 / 选择钩子', description: '前 3 秒抛出紧迫危机或直观二选一难题，激发玩家“我上我也行”的冲动。' },
+        { title: '爽感升级演示', description: '快速切换角色成长、数值暴涨或连招清屏画面，节奏紧凑不拖沓。' },
+        { title: '高阶 Boss / 反转', description: '呈现核心玩法卖点或稀有奖励掉落，强化转化期待。' },
+        { title: '强引导落地页', description: '定格游戏标题与福利卖点，配合口播引导点击试玩。' },
       ];
     case 'commercial':
       return [
-        { time: '00:00', title: '痛点 / 奇观开场', description: '用高质感微距镜头或反常识剧情切入，3 秒锁定目标人群注意力。' },
-        { time: '00:05', title: '主角产品亮相', description: '主视觉居中呈现核心外观与质感，突出 1 个最易懂的差异化卖点。' },
-        { time: '00:11', title: '场景对比实证', description: '放入真实使用前后的情绪与效果对比，增强信任与种草欲。' },
-        { time: '00:18', title: '品牌定版与口令', description: '干净收尾展示卖点标签与行动指引，方便批量替换不同 SKU。' },
+        { title: '痛点 / 奇观开场', description: '用高质感微距镜头或反常识剧情切入，3 秒锁定目标人群注意力。' },
+        { title: '主角产品亮相', description: '主视觉居中呈现核心外观与质感，突出 1 个最易懂的差异化卖点。' },
+        { title: '场景对比实证', description: '放入真实使用前后的情绪与效果对比，增强信任与种草欲。' },
+        { title: '品牌定版与口令', description: '干净收尾展示卖点标签与行动指引，方便批量替换不同 SKU。' },
       ];
     case 'mv':
       return [
-        { time: '00:00', title: '氛围建立前奏', description: '大景深空镜搭配光影呼吸感，跟随音乐前奏铺开情绪基调。' },
-        { time: '00:08', title: '主体入画踩点', description: '核心人物或意象在鼓点切入，镜头匀速推进强化沉浸感。' },
-        { time: '00:16', title: '副歌蒙太奇爆发', description: '高密度跨场景转场与视觉奇观呼应高潮旋律，拉满大片感。' },
-        { time: '00:26', title: '余韵淡出', description: '节奏放缓回到标志性构图，留出情绪回味空间。' },
+        { title: '氛围建立前奏', description: '大景深空镜搭配光影呼吸感，跟随音乐前奏铺开情绪基调。' },
+        { title: '主体入画踩点', description: '核心人物或意象在鼓点切入，镜头匀速推进强化沉浸感。' },
+        { title: '副歌蒙太奇爆发', description: '高密度跨场景转场与视觉奇观呼应高潮旋律，拉满大片感。' },
+        { title: '余韵淡出', description: '节奏放缓回到标志性构图，留出情绪回味空间。' },
       ];
     case 'workflow':
       return [
-        { time: '01', title: '输入脚本 / 素材', description: '填写主题梗概、台词文本或上传参考底图，定义输出画幅与风格。' },
-        { time: '02', title: '多路并行生成', description: '并行调用图像或视频模型生成候选镜头，支持同镜双模型对比。' },
-        { time: '03', title: '音画同步增强', description: '补充配音、口型同步或字幕轨道，校验节拍与情绪连贯性。' },
-        { time: '04', title: '合成导出成片', description: '汇总全部确认片段进入剪辑拼接节点，一键导出最终成片。' },
+        { title: '输入脚本 / 素材', description: '填写主题梗概、台词文本或上传参考底图，定义输出画幅与风格。' },
+        { title: '多路并行生成', description: '并行调用图像或视频模型生成候选镜头，支持同镜双模型对比。' },
+        { title: '音画同步增强', description: '补充配音、口型同步或字幕轨道，校验节拍与情绪连贯性。' },
+        { title: '合成导出成片', description: '汇总全部确认片段进入剪辑拼接节点，一键导出最终成片。' },
       ];
     case 'short-drama':
     default:
       return [
-        { time: '00:00', title: '黄金 3 秒冲突钩子', description: '直接切入压迫感最强的误解或危机瞬间，第一句台词即抛出核心矛盾。' },
-        { time: '00:06', title: '情绪铺垫与施压', description: '反派或环境持续加码，用近景微表情反打放大主角的隐忍与处境。' },
-        { time: '00:14', title: '身份揭晓 / 反转打脸', description: '关键信物或人物入场引爆局势翻转，切换节奏更快的特写连切。' },
-        { time: '00:22', title: '强钩子定格收尾', description: '留下一句悬念金句或新危机线索，自然衔接下一集连播。' },
+        { title: '黄金 3 秒冲突钩子', description: '直接切入压迫感最强的误解或危机瞬间，第一句台词即抛出核心矛盾。' },
+        { title: '情绪铺垫与施压', description: '反派或环境持续加码，用近景微表情反打放大主角的隐忍与处境。' },
+        { title: '身份揭晓 / 反转打脸', description: '关键信物或人物入场引爆局势翻转，切换节奏更快的特写连切。' },
+        { title: '强钩子定格收尾', description: '留下一句悬念金句或新危机线索，自然衔接下一集连播。' },
       ];
   }
 }
 
+const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const;
+
+function formatPlayerTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
 interface DetailVideoPlayerProps {
   video: string;
   poster?: string;
@@ -165,6 +174,7 @@ interface DetailVideoPlayerProps {
   sourceUrl?: string;
   title: string;
   zh: boolean;
+  stageRef: React.RefObject<HTMLDivElement | null>;
   onMediaDimensions: (width: number, height: number) => void;
   onError?: () => void;
 }
@@ -189,15 +199,31 @@ function DetailVideoPlayer({
   sourceUrl,
   title,
   zh,
+  stageRef,
   onMediaDimensions,
   onError,
 }: DetailVideoPlayerProps) {
   const shouldStream = streamPreviews || isCrossOriginMediaUrl(video);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [src, setSrc] = useState<string | undefined>(shouldStream ? video : undefined);
   const [failed, setFailed] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [muted, setMuted] = useState(true);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const activeSrc = shouldStream ? video : src;
+  const { playing, currentTime, scrubberStep, onSeekPreview, onSeekCommit, onSeekEnd } = useMediaScrubber({
+    mediaRef: videoRef,
+    mediaKey: activeSrc ?? video,
+    duration,
+  });
 
   useEffect(() => {
     setFailed(false);
+    setDuration(0);
+    setMuted(true);
+    setPlaybackRate(1);
     if (shouldStream) {
       setSrc(video);
       return;
@@ -229,6 +255,83 @@ function DetailVideoPlayer({
     };
   }, [shouldStream, video]);
 
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(stageRef.current && document.fullscreenElement === stageRef.current));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, [stageRef]);
+
+  const togglePlay = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused || el.ended) {
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  };
+
+  const toggleMute = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    const nextMuted = !el.muted;
+    el.muted = nextMuted;
+    if (!nextMuted && el.volume === 0) {
+      el.volume = 1;
+    }
+    setMuted(nextMuted);
+  };
+
+  const applyPlaybackRate = (rate: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.playbackRate = rate;
+    setPlaybackRate(rate);
+  };
+
+  const toggleFullscreen = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    if (document.fullscreenElement === stage) {
+      void document.exitFullscreen?.().catch(() => {});
+    } else {
+      void stage.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  const togglePip = () => {
+    const el = videoRef.current;
+    if (!el || !document.pictureInPictureEnabled) return;
+    if (document.pictureInPictureElement === el) {
+      void document.exitPictureInPicture?.().catch(() => {});
+    } else {
+      void el.requestPictureInPicture?.().catch(() => {});
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      onSeekCommit(Math.max(0, currentTime - 5));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      onSeekCommit(Math.min(duration || el.duration || 0, currentTime + 5));
+    } else if (e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      toggleMute();
+    } else if (e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      toggleFullscreen();
+    }
+  };
+
   if (failed) {
     return (
       <div className="otv-tpl-media-error">
@@ -251,30 +354,144 @@ function DetailVideoPlayer({
     );
   }
 
+  const maxDuration = duration > 0 ? duration : 1;
+  const canPip = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+
   return (
-    <>
+    <div
+      className="otv-tpl-player"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+    >
       {showBackdrop && poster && <img src={poster} alt="" aria-hidden="true" className="otv-tpl-media-blur" />}
       <video
+        ref={videoRef}
         className="otv-tpl-video"
-        src={shouldStream ? video : src}
+        src={activeSrc}
         poster={poster}
         aria-label={title}
         autoPlay
-        controls
+        muted
         playsInline
         preload="metadata"
+        onClick={togglePlay}
+        onDoubleClick={toggleFullscreen}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
+          if (Number.isFinite(el.duration) && el.duration > 0) {
+            setDuration(el.duration);
+          }
           if (el.videoWidth > 0 && el.videoHeight > 0) {
             onMediaDimensions(el.videoWidth, el.videoHeight);
           }
+        }}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onVolumeChange={(e) => {
+          const el = e.currentTarget;
+          setMuted(el.muted || el.volume === 0);
         }}
         onError={() => {
           setFailed(true);
           onError?.();
         }}
       />
-    </>
+
+      <div className="otv-tpl-player-hud" onClick={(e) => e.stopPropagation()}>
+        <div className="otv-tpl-player-bar">
+          <div className="otv-tpl-player-group">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-tpl-player-btn"
+              aria-label={playing ? (zh ? '暂停' : 'Pause') : (zh ? '播放' : 'Play')}
+              onClick={togglePlay}
+            >
+              {playing ? <RiPauseFill size={16} aria-hidden="true" /> : <RiPlayFill size={16} aria-hidden="true" />}
+            </Button>
+            <span className="otv-tpl-player-time">
+              {formatPlayerTime(currentTime)} / {formatPlayerTime(duration)}
+            </span>
+          </div>
+
+          <div className="otv-tpl-player-group">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-tpl-player-btn"
+              aria-label={muted ? (zh ? '取消静音' : 'Unmute') : (zh ? '静音' : 'Mute')}
+              onClick={toggleMute}
+            >
+              {muted ? <RiVolumeMuteLine size={16} aria-hidden="true" /> : <RiVolumeUpLine size={16} aria-hidden="true" />}
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-tpl-player-btn"
+              aria-label={isFullscreen ? (zh ? '退出全屏' : 'Exit fullscreen') : (zh ? '全屏' : 'Fullscreen')}
+              onClick={toggleFullscreen}
+            >
+              {isFullscreen ? <RiFullscreenExitLine size={16} aria-hidden="true" /> : <RiFullscreenLine size={16} aria-hidden="true" />}
+            </Button>
+
+            <Dropdown>
+              <DropdownTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-tpl-player-btn"
+                    aria-label={zh ? '更多播放选项' : 'More playback options'}
+                  >
+                    <RiMore2Line size={16} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <DropdownContent
+                container={stageRef.current ?? undefined}
+                placement="top-end"
+                sideOffset={8}
+                positionerClassName="otv-od-positioner"
+                className="otv-tpl-player-menu"
+              >
+                {PLAYBACK_RATES.map((rate) => (
+                  <DropdownItem key={rate} onClick={() => applyPlaybackRate(rate)}>
+                    <span className="otv-tpl-player-menu-row">
+                      <span>{rate === 1 ? (zh ? '正常速度 (1x)' : 'Normal (1x)') : `${rate}x`}</span>
+                      {playbackRate === rate && <RiCheckLine size={14} aria-hidden="true" />}
+                    </span>
+                  </DropdownItem>
+                ))}
+                {canPip && (
+                  <>
+                    <DropdownSeparator />
+                    <DropdownItem onClick={togglePip}>
+                      <RiPictureInPicture2Line size={14} aria-hidden="true" />
+                      <span>{zh ? '画中画' : 'Picture in Picture'}</span>
+                    </DropdownItem>
+                  </>
+                )}
+              </DropdownContent>
+            </Dropdown>
+          </div>
+        </div>
+
+        <Slider
+          label={zh ? '播放进度' : 'Seek timeline'}
+          className="otv-tpl-player-scrubber"
+          min={0}
+          max={maxDuration}
+          step={scrubberStep}
+          value={Math.min(currentTime, maxDuration)}
+          onPreview={onSeekPreview}
+          onCommit={onSeekCommit}
+          onTrack={onSeekEnd}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -310,6 +527,7 @@ export function TemplateDetailModal({
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const coverImgRef = useRef<HTMLImageElement>(null);
   const promptTimerRef = useRef<number | undefined>(undefined);
   const shareTimerRef = useRef<number | undefined>(undefined);
@@ -478,18 +696,6 @@ export function TemplateDetailModal({
     }
   };
 
-  const replaceableSlots = zh
-    ? [
-        { label: '剧情梗概与台词', hint: '可改写' },
-        { label: '主角参考图', hint: '支持上传' },
-        { label: '画风与配音声线', hint: '可切换' },
-      ]
-    : [
-        { label: 'Story & Dialogue', hint: 'Editable' },
-        { label: 'Character Reference', hint: 'Upload' },
-        { label: 'Visual Style & Voice', hint: 'Swappable' },
-      ];
-
   const isMultiEpisode = Boolean(
     item?.episodesLabel &&
     !/^(单集|第[一1][集话章])$/.test(item.episodesLabel.trim()) &&
@@ -519,24 +725,6 @@ export function TemplateDetailModal({
         <>
           <header className="otv-tpl-dialog-header">
             <div className="otv-tpl-breadcrumb">
-              <span>{t.home.featuredTemplates}</span>
-              <span className="otv-tpl-breadcrumb-sep" aria-hidden="true">/</span>
-              {categoryLabel && (
-                <>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-tpl-breadcrumb-link"
-                    onClick={() => {
-                      onSelectCategory(item.category);
-                      onClose();
-                    }}
-                  >
-                    {categoryLabel}
-                  </Button>
-                  <span className="otv-tpl-breadcrumb-sep" aria-hidden="true">/</span>
-                </>
-              )}
               <span className="otv-tpl-breadcrumb-current" title={title}>{title}</span>
             </div>
             <IconButton
@@ -553,6 +741,7 @@ export function TemplateDetailModal({
             <div className="otv-tpl-layout">
               <div className="otv-tpl-main">
                 <div
+                  ref={stageRef}
                   className="otv-tpl-media-stage"
                   data-portrait={isPortraitStage ? 'true' : 'false'}
                   style={{ background: item.posterGradient }}
@@ -566,6 +755,7 @@ export function TemplateDetailModal({
                       sourceUrl={item.sourceUrl}
                       title={title}
                       zh={zh}
+                      stageRef={stageRef}
                       onMediaDimensions={(w, h) => setMediaDims({ id: item.id, w, h })}
                       onError={() => setFailedVideoKey(`${item.id}:${item.sample?.video ?? ''}`)}
                     />
@@ -593,104 +783,11 @@ export function TemplateDetailModal({
                     <span className="otv-tpl-media-fallback">{title}</span>
                   )}
 
-                  {((item.sample?.video && failedVideoKey !== `${item.id}:${item.sample.video}`) || item.episodesLabel) && (
+                  {(!item.sample?.video || failedVideoKey === `${item.id}:${item.sample.video}`) && item.episodesLabel && (
                     <span className="otv-tpl-media-tag">
-                      {item.sample?.video && failedVideoKey !== `${item.id}:${item.sample.video}`
-                        ? (zh ? '成片样片预览 · 可播' : 'Playable Preview')
-                        : item.episodesLabel}
+                      {item.episodesLabel}
                     </span>
                   )}
-                </div>
-
-                <div className="otv-tpl-tabs-block">
-                  <div className="otv-tpl-tabs" role="tablist" aria-label={zh ? '模板详情切换' : 'Template details'}>
-                    <Button
-                      type="button"
-                      variant="plain"
-                      role="tab"
-                      aria-selected={activeTab === 'primary'}
-                      className={`otv-tpl-tab ${activeTab === 'primary' ? 'active' : ''}`}
-                      onClick={() => setActiveTab('primary')}
-                    >
-                      {showWorkflowNodes
-                        ? (zh ? `工作流节点 (${item.nodeCount})` : `Workflow Nodes (${item.nodeCount})`)
-                        : (zh ? '镜头骨架' : 'Shot Beats')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="plain"
-                      role="tab"
-                      aria-selected={activeTab === 'prompt'}
-                      className={`otv-tpl-tab ${activeTab === 'prompt' ? 'active' : ''}`}
-                      onClick={() => setActiveTab('prompt')}
-                    >
-                      {zh ? '参考提示词' : 'Reference Prompt'}
-                    </Button>
-                  </div>
-
-                  <div className="otv-tpl-tab-panel" role="tabpanel">
-                    {activeTab === 'primary' ? (
-                      showWorkflowNodes ? (
-                        <div className="otv-tpl-workflow-wrap">
-                          <div className="otv-tpl-node-grid">
-                            {previewNodes.map((node, idx) => {
-                              const data = node.data as { label?: string; nodeType?: string; model?: string } | undefined;
-                              const typeTag = formatNodeTypeTag(data?.nodeType || node.type || 'node', zh);
-                              const nodeLabel = data?.label || `${typeTag} ${idx + 1}`;
-                              const nodeModel = data?.model ? formatModelLabel(data.model) : undefined;
-                              return (
-                                <div key={node.id || idx} className="otv-tpl-node-card">
-                                  <span className="otv-tpl-node-type">{typeTag}</span>
-                                  <strong className="otv-tpl-node-label" title={nodeLabel}>{nodeLabel}</strong>
-                                  {nodeModel && (
-                                    <span className="otv-tpl-node-model" title={nodeModel}>{nodeModel}</span>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          <p className="otv-tpl-workflow-note">
-                            {zh
-                              ? `包含 ${item.nodeCount} 个可编辑工作流节点${item.hasBundle ? '（完整工程包）' : ''}，打开画布后可逐节点替换提示词、参考图与模型，不会自动扣费生成。`
-                              : `Includes ${item.nodeCount} editable workflow nodes. Opening creates a copy in your workspace without auto-generating.`}
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="otv-tpl-workflow-wrap">
-                          <div className="otv-tpl-beats-grid">
-                            {resolvedBeats.map((beat, idx) => (
-                              <div key={`${beat.title}-${idx}`} className="otv-tpl-beat-card">
-                                <div className="otv-tpl-beat-head">
-                                  <span className="otv-tpl-beat-index">{String(idx + 1).padStart(2, '0')}</span>
-                                  {beat.time && <span className="otv-tpl-beat-time">{beat.time}</span>}
-                                </div>
-                                <strong className="otv-tpl-beat-title">{beat.title}</strong>
-                                <p className="otv-tpl-beat-desc">{beat.description}</p>
-                              </div>
-                            ))}
-                          </div>
-                          {mode === 'reference' && item.nodeCount > 0 && (
-                            <p className="otv-tpl-workflow-note">
-                              {zh
-                                ? `参考画布原含 ${item.nodeCount} 个节点，点击「一键做同款」将创建项目并把参考提示词写入 AI 导演台。`
-                                : `Reference blueprint spans ${item.nodeCount} nodes. Remix creates a project with the reference prompt loaded into the AI Director node.`}
-                            </p>
-                          )}
-                        </div>
-                      )
-                    ) : (
-                      <div className="otv-tpl-prompt-box">
-                        <pre className="otv-tpl-prompt-text">{resolvedPrompt}</pre>
-                        <div className="otv-tpl-prompt-actions">
-                          <Button type="button" variant="secondary" size="sm" onClick={() => void handleCopyPrompt()}>
-                            {copiedPrompt ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
-                            {copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制提示词' : 'Copy prompt')}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
                 </div>
               </div>
 
@@ -708,21 +805,17 @@ export function TemplateDetailModal({
                 {subtitle && <p className="otv-tpl-desc">{subtitle}</p>}
 
                 <div className="otv-tpl-metrics">
-                  <div className="otv-tpl-metric">
-                    <span className="otv-tpl-metric-label">
-                      {hasWorkflow ? (zh ? '工作流节点' : 'Workflow Nodes') : (zh ? '创作模式' : 'Mode')}
-                    </span>
-                    <strong className="otv-tpl-metric-val">
-                      {hasWorkflow ? `${item.nodeCount} ${zh ? '个节点' : 'nodes'}` : (zh ? 'AI 0-1 复刻' : 'AI Remix')}
-                    </strong>
-                  </div>
+                  {hasWorkflow && (
+                    <div className="otv-tpl-metric">
+                      <span className="otv-tpl-metric-label">{zh ? '工作流节点' : 'Workflow Nodes'}</span>
+                      <strong className="otv-tpl-metric-val">
+                        {`${item.nodeCount} ${zh ? '个节点' : 'nodes'}`}
+                      </strong>
+                    </div>
+                  )}
                   <div className="otv-tpl-metric">
                     <span className="otv-tpl-metric-label">{zh ? '预估单次成本' : 'Est. Cost'}</span>
                     <strong className="otv-tpl-metric-val">{item.estCost || '~$0.25'}</strong>
-                  </div>
-                  <div className="otv-tpl-metric">
-                    <span className="otv-tpl-metric-label">{zh ? '输出画幅' : 'Aspect Ratio'}</span>
-                    <strong className="otv-tpl-metric-val">{formatAspectLabel(item.aspectRatio, zh)}</strong>
                   </div>
                   <div className="otv-tpl-metric">
                     <span className="otv-tpl-metric-label">{metric4Label}</span>
@@ -730,79 +823,93 @@ export function TemplateDetailModal({
                   </div>
                 </div>
 
-                <div className="otv-tpl-actions">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    className="otv-tpl-cta-primary"
-                    data-testid="use-preview-template"
-                    disabled={busy}
-                    loading={openingCaseId === item.id}
-                    onClick={() => {
-                      closingViaActionRef.current = true;
-                      onClose();
-                      onRemix(item);
-                    }}
-                  >
-                    <RiSparkling2Line size={15} aria-hidden="true" />
-                    {zh ? '一键做同款' : 'Remix Template'}
-                  </Button>
+                {resolvedModels.length > 0 && (
+                  <div className="otv-tpl-section">
+                    <span className="otv-tpl-section-label">{zh ? '使用模型' : 'Models'}</span>
+                    <div className="otv-tpl-chips">
+                      {resolvedModels.map((model) => (
+                        <span key={model} className="otv-tpl-chip">{model}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
+                <div className="otv-tpl-actions">
                   <div className="otv-tpl-actions-row">
-                    {canOpenCanvas ? (
-                      <Button
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      className="otv-tpl-cta-primary"
+                      data-testid="use-preview-template"
+                      disabled={busy}
+                      loading={openingCaseId === item.id}
+                      onClick={() => {
+                        closingViaActionRef.current = true;
+                        onClose();
+                        onRemix(item);
+                      }}
+                    >
+                      {zh ? '一键做同款' : 'Remix Template'}
+                    </Button>
+
+                    {!canOpenCanvas && (
+                      <IconButton
                         type="button"
                         variant="secondary"
-                        size="md"
-                        className="otv-tpl-cta-secondary"
-                        data-testid="open-template-canvas"
-                        disabled={busy}
-                        onClick={() => {
-                          closingViaActionRef.current = true;
-                          onClose();
-                          onOpenCanvas(item);
-                        }}
-                      >
-                        {zh ? '直接打开原画布' : 'Open Canvas'}
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        className="otv-tpl-cta-secondary"
+                        size="lg"
+                        aria-label={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
+                        title={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
+                        data-icon-tooltip={copiedPrompt ? (zh ? '已复制提示词' : 'Prompt copied') : (zh ? '复制提示词' : 'Copy Prompt')}
+                        icon={copiedPrompt ? <RiCheckLine size={16} /> : <RiFileCopyLine size={16} />}
                         onClick={() => void handleCopyPrompt()}
-                      >
-                        {copiedPrompt ? <RiCheckLine size={14} aria-hidden="true" /> : <RiFileCopyLine size={14} aria-hidden="true" />}
-                        {copiedPrompt ? (zh ? '已复制提示词' : 'Prompt Copied') : (zh ? '复制提示词' : 'Copy Prompt')}
-                      </Button>
+                      />
                     )}
 
                     {item.sourceUrl && (
                       <a
-                        className={`${buttonClasses('secondary', buttonSizes.md)} otv-tpl-icon-link`}
+                        className={`${buttonClasses('secondary', buttonSizes.lg)} otv-tpl-icon-link`}
                         href={item.sourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         title={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
                         aria-label={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
+                        data-icon-tooltip={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
                         data-testid="template-source-link"
                       >
-                        <RiExternalLinkLine size={14} aria-hidden="true" />
+                        <RiExternalLinkLine size={16} aria-hidden="true" />
                       </a>
                     )}
 
                     <IconButton
                       type="button"
                       variant="secondary"
-                      size="md"
+                      size="lg"
                       aria-label={zh ? '分享模板链接' : 'Share template'}
-                      title={zh ? '复制模板链接' : 'Copy template link'}
-                      icon={copiedShare ? <RiCheckLine size={14} /> : <RiShareLine size={14} />}
+                      title={copiedShare ? (zh ? '已复制链接' : 'Link copied') : (zh ? '复制模板链接' : 'Copy template link')}
+                      data-icon-tooltip={copiedShare ? (zh ? '已复制链接' : 'Link copied') : (zh ? '复制模板链接' : 'Copy template link')}
+                      icon={copiedShare ? <RiCheckLine size={16} /> : <RiShareLine size={16} />}
                       onClick={() => void handleShare()}
                     />
                   </div>
+
+                  {canOpenCanvas && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      className="otv-tpl-cta-secondary"
+                      data-testid="open-template-canvas"
+                      disabled={busy}
+                      onClick={() => {
+                        closingViaActionRef.current = true;
+                        onClose();
+                        onOpenCanvas(item);
+                      }}
+                    >
+                      {zh ? '直接打开原画布' : 'Open Canvas'}
+                    </Button>
+                  )}
 
                   {item.sourceUrl && isMultiEpisode && (
                     <a
@@ -817,35 +924,103 @@ export function TemplateDetailModal({
                   )}
                 </div>
 
-                {resolvedModels.length > 0 && (
-                  <div className="otv-tpl-section">
-                    <span className="otv-tpl-section-label">{zh ? '使用模型' : 'Models'}</span>
-                    <div className="otv-tpl-chips">
-                      {resolvedModels.map((model) => (
-                        <span key={model} className="otv-tpl-chip">{model}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="otv-tpl-section">
-                  <span className="otv-tpl-section-label">{zh ? '快速替换要素' : 'Quick Remix Slots'}</span>
-                  <div className="otv-tpl-slots">
-                    {replaceableSlots.map((slot) => (
-                      <div key={slot.label} className="otv-tpl-slot-row">
-                        <span>{slot.label}</span>
-                        <span className="otv-tpl-slot-hint">{slot.hint}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
                 {isMultiEpisode && (
                   <p className="otv-tpl-footnote">
                     {zh ? '连载剧集模板仅收录第 1 集（EP01）作为预览参考。' : 'Serialized templates include Episode 1 (EP01) only.'}
                   </p>
                 )}
               </aside>
+            </div>
+
+            <div className="otv-tpl-tabs-block">
+              <div className="otv-tpl-tabs" role="tablist" aria-label={zh ? '模板详情切换' : 'Template details'}>
+                <Button
+                  type="button"
+                  variant="plain"
+                  role="tab"
+                  aria-selected={activeTab === 'primary'}
+                  className={`otv-tpl-tab ${activeTab === 'primary' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('primary')}
+                >
+                  {showWorkflowNodes
+                    ? (zh ? `工作流节点 (${item.nodeCount})` : `Workflow Nodes (${item.nodeCount})`)
+                    : (zh ? '镜头骨架' : 'Shot Beats')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="plain"
+                  role="tab"
+                  aria-selected={activeTab === 'prompt'}
+                  className={`otv-tpl-tab ${activeTab === 'prompt' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('prompt')}
+                >
+                  {zh ? '参考提示词' : 'Reference Prompt'}
+                </Button>
+              </div>
+
+              <div className="otv-tpl-tab-panel" role="tabpanel">
+                {activeTab === 'primary' ? (
+                  showWorkflowNodes ? (
+                    <div className="otv-tpl-workflow-wrap">
+                      <div className="otv-tpl-node-grid">
+                        {previewNodes.map((node, idx) => {
+                          const data = node.data as { label?: string; nodeType?: string; model?: string } | undefined;
+                          const typeTag = formatNodeTypeTag(data?.nodeType || node.type || 'node', zh);
+                          const nodeLabel = data?.label || `${typeTag} ${idx + 1}`;
+                          const nodeModel = data?.model ? formatModelLabel(data.model) : undefined;
+                          return (
+                            <div key={node.id || idx} className="otv-tpl-node-card">
+                              <span className="otv-tpl-node-type">{typeTag}</span>
+                              <strong className="otv-tpl-node-label" title={nodeLabel}>{nodeLabel}</strong>
+                              {nodeModel && (
+                                <span className="otv-tpl-node-model" title={nodeModel}>{nodeModel}</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <p className="otv-tpl-workflow-note">
+                        {zh
+                          ? `包含 ${item.nodeCount} 个可编辑工作流节点${item.hasBundle ? '（完整工程包）' : ''}，打开画布后可逐节点替换提示词、参考图与模型，不会自动扣费生成。`
+                          : `Includes ${item.nodeCount} editable workflow nodes. Opening creates a copy in your workspace without auto-generating.`}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="otv-tpl-workflow-wrap">
+                      <div className="otv-tpl-beats-grid">
+                        {resolvedBeats.map((beat, idx) => (
+                          <div key={`${beat.title}-${idx}`} className="otv-tpl-beat-card">
+                            <div className="otv-tpl-beat-head">
+                              <span className="otv-tpl-beat-index">{String(idx + 1).padStart(2, '0')}</span>
+                              {beat.time && <span className="otv-tpl-beat-time">{beat.time}</span>}
+                            </div>
+                            <strong className="otv-tpl-beat-title">{beat.title}</strong>
+                            <p className="otv-tpl-beat-desc">{beat.description}</p>
+                          </div>
+                        ))}
+                      </div>
+                      {mode === 'reference' && item.nodeCount > 0 && (
+                        <p className="otv-tpl-workflow-note">
+                          {zh
+                            ? `参考画布原含 ${item.nodeCount} 个节点，点击「一键做同款」将创建项目并把参考提示词写入 AI 导演台。`
+                            : `Reference blueprint spans ${item.nodeCount} nodes. Remix creates a project with the reference prompt loaded into the AI Director node.`}
+                        </p>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div className="otv-tpl-prompt-box">
+                    <pre className="otv-tpl-prompt-text">{resolvedPrompt}</pre>
+                    <div className="otv-tpl-prompt-actions">
+                      <Button type="button" variant="secondary" size="sm" onClick={() => void handleCopyPrompt()}>
+                        {copiedPrompt ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
+                        {copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制提示词' : 'Copy prompt')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {relatedItems.length > 0 && (
