@@ -431,7 +431,44 @@ export function getTemplatesFilePath(): string {
   );
 }
 
+function buildRemixDirectorNode(template: WorkflowTemplate): CanvasNode {
+  const parts: string[] = [];
+  if (template.creationPrompt?.trim()) {
+    parts.push(template.creationPrompt.trim());
+  } else {
+    parts.push(`基于模板「${template.name}」复刻同款短片（画幅 ${template.aspectRatio ?? '9:16'}）。`);
+    if (template.description?.trim()) parts.push(template.description.trim());
+    if (template.beats?.length) {
+      parts.push(
+        '参考分镜节奏：\n' +
+          template.beats
+            .map((b, idx) => `${idx + 1}. ${b.title}${b.description ? `：${b.description}` : ''}`)
+            .join('\n'),
+      );
+    }
+  }
+  return {
+    id: `node-${randomUUID().slice(0, 8)}`,
+    type: 'director',
+    position: { x: 160, y: 160 },
+    data: {
+      label: `AI 导演台 · ${template.name}`.slice(0, 60),
+      nodeType: 'director',
+      status: 'idle',
+      prompt: parts.join('\n\n'),
+      aspectRatio: template.aspectRatio ?? '9:16',
+      autoCreateWorkflow: true,
+    },
+  };
+}
+
 async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
+  if (template.nodes.length === 0) {
+    const directorNode = buildRemixDirectorNode(template);
+    const routing = providers ? await loadGraphModels(providers, [{ ...directorNode.data, type: directorNode.type }]) : undefined;
+    routing?.bind(directorNode.type, directorNode.data, true, true);
+    return { nodes: [directorNode], edges: [] as CanvasEdge[], ...routing?.report([directorNode]) };
+  }
   const routing = template.builtin && providers
     ? await loadGraphModels(
         providers,
