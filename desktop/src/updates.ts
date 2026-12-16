@@ -90,11 +90,14 @@ function restrictDownloads(updater: Updater, platform: NodeJS.Platform) {
   updater.disableWebInstaller = true;
   updater.isUpdateSupported = info => {
     const { version, files } = info;
-    const prefix = `${version}/OpenDesign-TV-${version}-`;
+    // The updater calls this guard before comparing versions. A rollback can
+    // temporarily restore the original 0.1.0 feed while newer clients check.
+    const prefixes = [`${version}/OpenDesign-TV-${version}-`];
+    if (version === '0.1.0') prefixes.push('0.1.0/OpenTV-0.1.0-');
     const allowed = platform === 'win32' ? ['win-x64-setup.exe'] :
       ['mac-arm64.zip', 'mac-x64.zip', 'mac-arm64.dmg', 'mac-x64.dmg'];
     if (!displayVersion(version) || 'packages' in info || !Array.isArray(files) || !files.length ||
-        !files.every(file => allowed.some(name => file.url === prefix + name) &&
+        !files.every(file => prefixes.some(prefix => allowed.some(name => file.url === prefix + name)) &&
           typeof file.sha512 === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(file.sha512) &&
           !file.isAdminRightsRequired)) {
       throw new Error('Invalid desktop update metadata');

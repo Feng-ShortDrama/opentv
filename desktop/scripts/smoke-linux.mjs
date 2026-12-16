@@ -11,9 +11,9 @@ import puppeteer from 'puppeteer-core';
 
 const unpacked = fileURLToPath(new URL('../release/linux-unpacked/', import.meta.url));
 const home = await mkdtemp(path.join(os.tmpdir(), 'opentv smoke-'));
-const executable = path.join(home, 'OpenTV', 'opentv');
+const executable = path.join(home, 'OpenDesign TV', 'opentv');
 const projects = path.join(home, 'projects');
-const mediaDir = path.join(home, 'OpenTV', 'resources', 'app-server', 'media');
+const mediaDir = path.join(home, 'OpenDesign TV', 'resources', 'app-server', 'media');
 const media = !process.argv.includes('--missing');
 const override = process.argv.includes('--media');
 const candidate = process.env.OPENTV_API_ENV === 'test';

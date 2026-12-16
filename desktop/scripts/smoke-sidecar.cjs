@@ -1,7 +1,7 @@
 const { execFileSync } = require('node:child_process');
 const { cpSync, existsSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { basename, isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 // Serialized below to run inside the packaged Electron, including on Windows.
@@ -131,7 +131,8 @@ function smoke(executable, resources) {
 }
 
 function smokeMac(app) {
-  const product = basename(app, '.app');
+  // Squirrel may retain a renamed outer bundle. The binaries use the packaged name.
+  const product = require('../package.json').productName;
   const root = join(app, 'Contents');
   const helper = product + ' Helper';
   const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);

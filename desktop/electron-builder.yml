@@ -87,6 +87,7 @@ portable:
   artifactName: OpenDesign-TV-${version}-${os}-${arch}-portable.${ext}
 
 nsis:
+  include: build/installer.nsh
   artifactName: OpenDesign-TV-${version}-${os}-${arch}-setup.${ext}
   perMachine: false
   oneClick: false

@@ -113,6 +113,16 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   assert.deepEqual(calls, [[path.basename(url), ['--updated', '/S']]]);
 });
 
+test('NSIS treats a rollback to the original OpenTV feed as current without accepting other legacy names', async t => {
+  const { publish, sha512, updates, calls } = await nsisFixture(t);
+  publish({ url: '0.1.0/OpenTV-0.1.0-win-x64-setup.exe', sha512 }, '0.1.0');
+  await updates.check('manual');
+  assert.deepEqual(calls.splice(0), ['current']);
+  publish({ url: '1.2.3/OpenTV-1.2.3-win-x64-setup.exe', sha512 });
+  await updates.check('manual');
+  assert.deepEqual(calls, ['failed']);
+});
+
 test('NSIS retains the verified installer and its notification when a broken newer build appears', async t => {
   const fixture = await nsisFixture(t);
   const { updates, updater, url, calls, checks, publish } = fixture;
@@ -446,11 +456,24 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
     ipcRenderer.invoke = async channel => handlers.get(channel)(event);
     let bridge;
     let menu;
+    const paths = new Map([['appData', os.tmpdir()], ['home', os.homedir()]]);
+    const profile = path.join(os.tmpdir(), 'OpenTV');
+    const names = [];
     const electron = {
       app: Object.assign(new EventEmitter(), {
-        isPackaged: true, requestSingleInstanceLock: () => true,
+        isPackaged: true,
+        requestSingleInstanceLock() {
+          assert.equal(paths.get('userData'), profile);
+          assert.equal(paths.get('sessionData'), profile);
+          assert.equal(paths.get('crashDumps'), path.join(profile, 'Crashpad'));
+          assert.equal(paths.get('logs'), platform === 'darwin'
+            ? path.join(os.homedir(), 'Library', 'Logs', 'OpenTV') : path.join(profile, 'logs'));
+          return true;
+        },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
-        getPath: () => os.tmpdir(), setName() {}, setAppUserModelId() {}, whenReady: async () => {},
+        getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
+        setPath(key, value) { paths.set(key, value); },
+        setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
         webContents = sender;
@@ -493,6 +516,7 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
       });
     }
     await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     const handler = handlers.get('opentv:check-for-updates');
     assert.ok(handler);

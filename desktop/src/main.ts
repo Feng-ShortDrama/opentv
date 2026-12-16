@@ -22,8 +22,18 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
 
-// Keep the 0.1.0 userData directory independent of the display name.
-app.setName('OpenTV');
+// Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
+const profile = path.join(app.getPath('appData'), 'OpenTV');
+app.setPath('userData', profile);
+app.setPath('sessionData', profile);
+app.setPath('crashDumps', path.join(profile, 'Crashpad'));
+app.setPath('logs', platform === 'darwin'
+  ? path.join(app.getPath('home'), 'Library', 'Logs', 'OpenTV')
+  : path.join(profile, 'logs'));
+
+// Electron 43 takes the macOS Keychain service and Linux password store name
+// from app.name during PostCreateMainMessageLoop, before ready.
+if (platform !== 'win32') app.setName('OpenTV');
 if (platform === 'win32' && app.isPackaged) app.setAppUserModelId('io.opentv.desktop');
 
 function resolveAppRoot(): string {
@@ -626,6 +636,7 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
   installMenu();
