@@ -1396,9 +1396,11 @@
 .otv-popover.otv-dock-popover:not([data-odui-component]) {
   position: fixed;
   z-index: 90;
-  min-width: min(220px, calc(100vw - var(--od-space-24)));
-  max-width: calc(100vw - var(--od-space-24));
+  --otv-popover-max-width: calc(100vw - var(--od-space-24));
+  min-width: min(220px, var(--otv-popover-max-width));
+  max-width: var(--otv-popover-max-width);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   box-sizing: border-box;
 }
 
@@ -1425,12 +1427,16 @@
   overflow-y: auto;
 }
 
+.otv-dock-popover-presets .otv-dock-popover-scroll,
+.otv-dock-popover-scroll-tight {
+  max-height: none;
+  overflow: visible;
+}
+
 .otv-dock-popover-scroll-tight {
   display: flex;
   flex-direction: column;
   gap: var(--od-space-2);
-  max-height: 220px;
-  overflow-y: auto;
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-at-ref:not([data-odui-component]) {
@@ -1439,7 +1445,7 @@
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-more:not([data-odui-component]) {
-  min-width: min(230px, calc(100vw - var(--od-space-24)));
+  min-width: min(230px, var(--otv-popover-max-width));
   padding: var(--od-space-10);
 }
 
@@ -1449,16 +1455,12 @@
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-modes:not([data-odui-component]) {
-  min-width: min(168px, calc(100vw - var(--od-space-24)));
+  min-width: min(168px, var(--otv-popover-max-width));
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-params:not([data-odui-component]) {
   width: 280px;
   padding: var(--od-space-12);
-}
-
-.otv-popover.otv-dock-popover.otv-dock-popover-add-ref:not([data-odui-component]) {
-  min-width: min(220px, calc(100vw - var(--od-space-24)));
 }
 
 .otv-dock-popover-preset-chip {

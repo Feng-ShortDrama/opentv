@@ -952,6 +952,10 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.keyboard.press('Enter');
   assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');
 
+  const warning = '.otv-toast[data-variant="warning"]';
+  await page.locator(`${warning} [data-slot="alert-close"]`).click();
+  await page.waitForSelector(warning, { hidden: true });
+
   catalog = 'newer';
   await page.click('[data-testid="agent-composer-model-picker"]');
   await page.waitForSelector('.otv-picker-popover [data-picker-model="newer"]', { visible: true });
