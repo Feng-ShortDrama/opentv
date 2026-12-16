@@ -110,9 +110,9 @@ jobs:
         id: media_r2
         shell: bash
         env:
-          R2_CACHE_PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN }}
-          R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
-          R2_CACHE_ENDPOINT: ${{ vars.CLOUDFLARE_R2_CI_CACHE_URL }}
+          R2_CACHE_PUBLIC_ORIGIN: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN }}
+          R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
+          R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK || secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK || secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
           MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
@@ -173,8 +173,8 @@ jobs:
         if: steps.media_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
-          R2_CACHE_BUCKET: ${{ vars.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
-          R2_CACHE_ENDPOINT: ${{ vars.CLOUDFLARE_R2_CI_CACHE_URL }}
+          R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
+          R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK || secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK || secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
           MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
