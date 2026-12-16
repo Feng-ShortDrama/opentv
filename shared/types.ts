@@ -16,8 +16,10 @@ import type {
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
+import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export type { NodeStylePresets };
 
 export type NodeType =
   | 'text'
@@ -173,15 +175,6 @@ export interface AssetRef {
   durationSec?: number;
   sizeBytes?: number;
   createdAt: string;
-}
-
-export interface NodeStylePresets {
-  styleId?: string;
-  paletteId?: string;
-  compositionId?: string;
-  rhythmId?: string;
-  cameraId?: string;
-  characterIds?: string[];
 }
 
 export interface Stage3DCameraPin {

@@ -8,6 +8,7 @@ import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
+import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
 import {
   computeEstimatedCostUsd,
 } from '../../shared/model-presets.ts';
@@ -711,16 +712,7 @@ export class WorkflowExecutor {
   }
 
   private async resolvePresetSnippets(node: CanvasNode): Promise<string[]> {
-    const presets = node.data.presets;
-    if (!presets) return [];
-    const ids = [
-      presets.styleId,
-      presets.paletteId,
-      presets.compositionId,
-      presets.rhythmId,
-      presets.cameraId,
-      ...(presets.characterIds ?? []),
-    ].filter((id): id is string => Boolean(id));
+    const ids = getAllSelectedPresetIds(node.data.presets);
     if (ids.length === 0) return [];
     const materials = await this.store.listMaterials();
     const byId = new Map<string, MaterialPreset>(materials.map((m) => [m.id, m]));
@@ -1424,12 +1416,14 @@ export class WorkflowExecutor {
     // Visual style/palette/composition/camera presets must never pollute audio dialogue/SFX prompts.
     const presetSnippets =
       node.type === 'audio' ? [] : await this.resolvePresetSnippets(node);
-    const parts = [
-      node.data.prompt?.trim(),
-      ...upstreamPromptParts,
-      ...presetSnippets,
-    ].filter((p): p is string => Boolean(p && p.length > 0));
-    return parts.join('\n\n');
+    const existingBlocks = [node.data.prompt?.trim(), ...upstreamPromptParts].filter(
+      (p): p is string => Boolean(p && p.length > 0),
+    );
+    const missingPresetSnippets = presetSnippets.filter((snippet) => {
+      const trimmed = snippet.trim();
+      return Boolean(trimmed) && !existingBlocks.some((block) => hasDelimitedPresetSnippet(block, trimmed));
+    });
+    return [...existingBlocks, ...missingPresetSnippets].join('\n\n');
   }
 
   async runNode(

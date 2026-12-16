@@ -10,6 +10,7 @@ import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
+import { normalizeNodeStylePresets, STYLE_PRESETS_SCHEMA } from './preset-schema.ts';
 import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AspectRatio,
@@ -242,17 +243,6 @@ function normalizeTargetHandle(handle: string | null | undefined) {
   const parsed = TARGET_HANDLE_SCHEMA.parse(handle);
   return parsed == null ? parsed : TARGET_HANDLE_ALIASES.get(parsed) ?? parsed;
 }
-
-const STYLE_PRESETS_SCHEMA = z
-  .object({
-    styleId: z.string().optional(),
-    paletteId: z.string().optional(),
-    compositionId: z.string().optional(),
-    rhythmId: z.string().optional(),
-    cameraId: z.string().optional(),
-    characterIds: z.array(z.string()).optional(),
-  })
-  .optional();
 
 function rememberCurrent(deps: McpDeps, projectId: string, canvasId?: string): void {
   if (!deps.state) deps.state = {};
@@ -1341,6 +1331,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
+      if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
       const routing = await loadGraphModels(deps.providers, [{ ...dataPatch, type: nodeType }]);
       const binding = await deps.providers.resolveNodeModelBinding({
         graphMedia: routing?.select,
@@ -1608,6 +1599,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...(args.presets !== undefined ? { presets: args.presets } : {}),
             ...takePatch,
           };
+          if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
           if (resolvedBinding) {
             if (resolvedBinding.clearModel) {
               dataPatch.model = undefined;
@@ -1991,6 +1983,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
               ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
             };
+            if ('presets' in nodeData) nodeData.presets = normalizeNodeStylePresets(nodeData.presets);
             if (binding) {
               if (binding.clearModel) {
                 nodeData.model = undefined;
