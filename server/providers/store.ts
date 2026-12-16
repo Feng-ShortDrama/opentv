@@ -216,6 +216,7 @@ export interface ResolveModelContext {
   requireTextModel?: boolean;
   requireProvider?: boolean;
   imagePaths?: string[];
+  consistencyOnly?: boolean;
   missingImageInput?: boolean;
   aspectRatio?: AspectRatio;
   mode?: string;
@@ -416,7 +417,10 @@ class UnavailableSessionModelError extends ModelUnavailableError {
   }
 }
 
-function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string) {
+function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string, consistencyOnly = false) {
+  // Atlas maps optional canvas-wide character hints according to its schema.
+  // Explicit sources and planned image edges must always pass the input check.
+  if (provider.kind === 'atlascloud' && consistencyOnly) return;
   // Compatible endpoints have a stricter per-route check in compatibleImageSpec.
   if (provider.kind === 'openai-compatible') return;
   const error = imageReferenceModelError(model, mode);
@@ -2544,14 +2548,14 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" (${provider.kind}) does not support text generation.`);
   }
 
-  async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
+  async generateImage(req: ImageGenerationRequest, consistencyOnly = false): Promise<MediaGenerationResult> {
     const { model, provider } = await this.resolveModel(req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     checkProviderSupport(provider, 'image');
-    if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
+    if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode, consistencyOnly);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
 
@@ -3115,17 +3119,19 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const resolveBinding = async () => {
           const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
           if (type === 'image' && context.hasReferenceImages) {
-            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
+            assertImageReferenceSupport(binding.model, binding.provider, context.mode, context.consistencyOnly);
           }
           return binding;
         };
-        if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
-            (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
-              imageProviders.some(provider => provider.id === data.providerId))) {
-          const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages]);
+        const compatibleCandidate = imageProviders.length && !rawModel.startsWith('opendesign:') &&
+          (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
+            imageProviders.some(provider => provider.id === data.providerId));
+        if (type === 'image' && (context.hasReferenceImages || compatibleCandidate)) {
+          const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages,
+            context.consistencyOnly, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
+          imageBindings.set(key, binding);
           if (binding.provider.kind === 'openai-compatible') {
-            imageBindings.set(key, binding);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
             const { error } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, context.imagePaths?.length);
@@ -3230,6 +3236,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       resolution?: string;
       outscale?: number;
       imagePaths?: string[];
+      consistencyOnly?: boolean;
       seed?: number;
       mode?: string;
       idempotencyKey?: string;
@@ -3250,7 +3257,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
         idempotencyKey: input.idempotencyKey,
         signal: input.signal,
-      });
+      }, input.consistencyOnly);
       return {
         outputs: res.outputs.map((o) => ({
           buffer: o.buffer,

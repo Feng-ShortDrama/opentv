@@ -70,6 +70,7 @@ export interface GeneratedMediaOutput {
 export interface NodeModelValidationContext {
   requireProvider?: boolean;
   imagePaths?: string[];
+  consistencyOnly?: boolean;
   missingImageInput?: boolean;
   aspectRatio?: AspectRatio;
   mode?: string;
@@ -138,6 +139,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     resolution?: string;
     outscale?: number;
     imagePaths?: string[];
+    consistencyOnly?: boolean;
     seed?: number;
     mode?: string;
     idempotencyKey?: string;
@@ -1270,6 +1272,7 @@ export class WorkflowExecutor {
       return {
         mode: node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
+        consistencyOnly: imagePaths.length > 0 && !upstream.directImagePaths.length,
         imagePaths,
         missingImageInput: upstream.missingImageInput,
         aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
@@ -1416,6 +1419,7 @@ export class WorkflowExecutor {
     );
     await assertValidMediaInputs(mediaItems, { signal });
     const issue = validateResolvedNodeInputs({
+      deferImageBinding: Boolean(this.providers.validateMediaBindings),
       node: effectiveNode,
       videoMode,
       combinedPrompt,
@@ -1877,6 +1881,7 @@ export class WorkflowExecutor {
           resolution: effectiveNode.data.resolution,
           outscale: effectiveNode.data.outscale,
           imagePaths,
+          consistencyOnly: validationContext.consistencyOnly,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode || imageMode,
           idempotencyKey: executionIdempotencyKey,

@@ -332,7 +332,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
-  const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
@@ -433,7 +433,7 @@ const CanvasInner: React.FC = () => {
         ? nodes.filter((n) => targetIds.includes(n.id))
         : nodes;
       for (const target of targets) {
-        const availability = evaluateNodeAvailability(target);
+        const availability = evaluateNodeAvailability(target, 'workflow');
         if (!availability.ready) return availability.reason;
       }
       if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {

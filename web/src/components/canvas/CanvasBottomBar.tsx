@@ -67,7 +67,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
   const runStaleNodes = useAppStore((s) => s.runStaleNodes);
-  const evaluateAvailability = useNodeAvailabilityEvaluator(true);
+  const evaluateAvailability = useNodeAvailabilityEvaluator();
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -92,7 +92,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const hasMediaHealthIssues = Boolean(canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0);
   const workflowDisabledReason = (() => {
     for (const node of canvas?.nodes ?? []) {
-      const availability = evaluateAvailability(node);
+      const availability = evaluateAvailability(node, 'workflow');
       if (!availability.ready) return availability.reason;
     }
     if (canvas && hasMediaHealthIssues) {
@@ -105,7 +105,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     for (const id of staleIds) {
       const node = canvas?.nodes.find((item) => item.id === id);
       if (!node) continue;
-      const availability = evaluateAvailability(node);
+      const availability = evaluateAvailability(node, 'workflow');
       if (!availability.ready) return availability.reason;
     }
     if (canvas && hasMediaHealthIssues && staleIds.length > 0) {

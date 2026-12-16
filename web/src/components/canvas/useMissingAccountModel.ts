@@ -7,7 +7,7 @@ import {
   type NodeModelAvailability,
 } from './nodeModelAvailability';
 
-export function useNodeAvailabilityEvaluator(forExecution = false) {
+export function useNodeAvailabilityEvaluator() {
   const models = useAppStore(s => s.models);
   const providers = useAppStore(s => s.providers);
   const accountStatus = useAppStore(s => s.accountStatus);
@@ -29,9 +29,9 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
       undefined,
       { native: true, hostDefaults: standalone ? undefined : modelDefaults },
     );
-    return (node: CanvasNode): NodeModelAvailability =>
+    return (node: CanvasNode, scope: 'node' | 'workflow' = 'node'): NodeModelAvailability =>
       evaluateCanvasNodeAvailability({
-        forExecution,
+        forExecution: scope === 'workflow',
         node,
         models,
         textModels: textSelection.textModels,
@@ -45,7 +45,6 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
         isZh,
       });
   }, [
-    forExecution,
     models,
     providers,
     accountStatus,

@@ -134,7 +134,8 @@ export function nodeUsesOpenDesignAccount(
   if (!providers.some((p) => p.kind === 'opendesign-account' && p.enabled)) return false;
   const atlasHasApiKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   if (atlasHasApiKey && !node.data.model?.startsWith('opendesign:')) return false;
-  return Boolean(accountModality(node.type, node.data));
+  return Boolean(accountModality(node.type, node.data)) &&
+    !providerSatisfiesNodeWithoutAccount(node, node.data.model, undefined, providers);
 }
 
 function isPlainTextOrManualScript(node: CanvasNode): boolean {
@@ -152,32 +153,19 @@ function providerSatisfiesNodeWithoutAccount(
   currentModel: ModelDescriptor | undefined,
   providers: readonly ProviderConfig[],
 ): boolean {
-  if (!modelId) return false;
-  if (isLocalVideoModelId(modelId)) return true;
+  if (modelId?.startsWith('opendesign:') || node.data.providerId === 'opendesign-account') return false;
+  if (modelId && isLocalVideoModelId(modelId)) return true;
+  // A saved model ID can identify the provider even before the catalog resolves.
+  const target = resolveExplicitByokTarget({ node, nodeModality: getModalityForNode(node.type), modelId, providers });
+  if (isByokProviderConfigured(target?.provider)) return true;
+  if (!modelId || target?.strictProvider) return false;
   if (
     (node.type === 'text' || node.type === 'script' || node.type === 'director') &&
-    !modelId.startsWith('opendesign:') &&
     hasConfiguredCompatibleTextProvider(providers)
   ) {
     return true;
   }
-  if (currentModel && currentModel.providerKind !== 'opendesign-account' && isModelAvailable(currentModel)) {
-    const provider = providers.find((p) => p.id === currentModel.providerId);
-    if (provider?.enabled) return true;
-  }
-  const providerId = node.data.providerId || currentModel?.providerId;
-  const provider = providerId
-    ? providers.find((p) => p.id === providerId)
-    : undefined;
-  if (!provider?.enabled) return false;
-  if (provider.kind === 'local-video') return true;
-  if (provider.kind === 'opendesign-account') return false;
-  if (provider.kind === 'openai-compatible') {
-    if (!provider.baseUrl?.trim()) return false;
-    if (requiresCompatibleKey(provider.id, provider.baseUrl) && !provider.hasApiKey && !provider.apiKey?.trim()) return false;
-    return true;
-  }
-  return Boolean(provider.hasApiKey || provider.apiKey?.trim());
+  return isByokProviderConfigured(providers.find(p => p.id === currentModel?.providerId));
 }
 
 export function shouldShowCatalogErrorNotice(params: {
@@ -961,7 +949,8 @@ export function evaluateCanvasNodeAvailability(params: {
     textModels,
     selectedTextModelId,
   });
-  // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
+  // OPEND-7221 gates workflows, including selected and downstream runs. A direct
+  // single-node attempt can still use server validation on catalog errors (OPEND-7183).
   if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
       node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||
       providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)) return result;
