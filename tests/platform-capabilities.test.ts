@@ -169,7 +169,7 @@ async function storeFixture(t: TestContext) {
   const { AttributedOutboundLink } = await vite.ssrLoadModule('/src/components/common/AttributedOutboundLink.tsx');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink, planCheckout };
+  return { vite, store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink, planCheckout };
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
@@ -318,6 +318,33 @@ test('OPEND-7210: dashboard billing notices require the current verified workspa
   snapshot.sessionExpired = true;
   assert.doesNotMatch(upgrade(), /href=/);
   assert.doesNotMatch(notice(), /href=/);
+});
+
+test('OPEND-7358: explicit billing permission takes priority over workspace role and plan', async t => {
+  const { store, vite } = await storeFixture(t);
+  const { PricingModal } = await vite.ssrLoadModule('/src/components/modals/PricingModal.tsx');
+  const snapshot = store.useAppStore.getState();
+  snapshot.locale = 'en-US';
+  const render = (workspace: object) => {
+    snapshot.accountStatus = {
+      ...signedIn, activeWorkspace: { workspaceId: 'current', workspaceType: 'team', ...workspace },
+    };
+    return renderToStaticMarkup(React.createElement(PricingModal));
+  };
+  for (const workspace of [
+    { role: 'Member' }, { role: 'owner', permissions: { canManageBilling: false } },
+    { role: 'owner', canManageBilling: false }, {},
+  ]) {
+    const html = render(workspace);
+    assert.match(html, /Contact the workspace owner/);
+    assert.doesNotMatch(html, /before paying/);
+    assert.doesNotMatch(html, /href=/);
+  }
+  for (const workspace of [{ role: 'Owner' }, { role: 'member', permissions: { canManageBilling: true } }]) {
+    const html = render(workspace);
+    assert.match(html, /billing=plan.*workspaceId=current/);
+    assert.match(html, /billing=recharge.*workspaceId=current/);
+  }
 });
 
 test('OPEND-7211: a workspace failure refreshes the account without opening provider setup', async t => {

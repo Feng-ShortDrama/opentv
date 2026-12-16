@@ -66,6 +66,15 @@ export function formatWorkspaceScope(
   };
 }
 
+export function canManageWorkspaceBilling(account: AccountStatus): boolean {
+  const workspace = account.activeWorkspace;
+  if (!workspace || (account.workspaceId && account.workspaceId !== workspace.workspaceId)) return false;
+  const permission = workspace.permissions?.canManageBilling ?? workspace.canManageBilling;
+  // The standalone connector currently reports the selected role without permission flags.
+  if (permission !== undefined) return permission === true;
+  return (workspace.role ?? account.workspaceRole)?.trim().toLowerCase() === 'owner';
+}
+
 export function formatWorkspaceOptionLabel(
   workspace: OpenDesignWorkspaceSummary,
   isZh: boolean,
@@ -78,7 +87,11 @@ export function formatWorkspaceOptionLabel(
       : isZh
         ? '个人'
         : 'Personal';
-  const roleSuffix =
-    workspace.workspaceType === 'team' && workspace.role ? ` (${workspace.role})` : '';
-  return `${prefix} · ${workspace.workspaceName}${roleSuffix}`;
+  const role = workspace.role?.trim();
+  const roleLabel = role?.toLowerCase() === 'owner'
+    ? isZh ? '所有者' : 'Owner'
+    : role?.toLowerCase() === 'member'
+      ? isZh ? '成员' : 'Member'
+      : role;
+  return `${prefix} · ${workspace.workspaceName}${roleLabel ? ` (${roleLabel})` : ''}`;
 }
