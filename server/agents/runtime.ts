@@ -3464,6 +3464,7 @@ ${choiceHint}
             const name = 'opentv_' + normName;
             if (normName === 'run_workflow') {
               const issue = workflowPreflight(guard, content, parsedArgs);
+              if (typeof issue === 'object') throw new Error(issue.retry);
               if (issue) {
                 guard.blockReason = issue;
                 throw new Error(actionBlockMessage(issue));
@@ -4819,6 +4820,7 @@ ${choiceHint}
             askBeforeExecution: turn.permissionMode === 'on-request',
             workflowIssue: args => {
               const issue = workflowPreflight(context.guard, input.content, args);
+              if (typeof issue === 'object') return issue;
               if (issue) context.guard.blockReason = issue;
               return issue && actionBlockMessage(issue);
             },

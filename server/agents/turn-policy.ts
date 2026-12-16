@@ -79,12 +79,10 @@ const workflowRun = /^(?:(?:基于(?:新|更新后|修改后)?的?(?:剧本|剧�
 
 // A selection is a reference, never implicit permission to expand the run.
 export function workflowPreflight(guard: TurnGuard, text: string, args: Record<string, unknown>) {
-  const { selectedNodeIds, executionScope } = guard.binding;
   const command = currentCommand(text);
-  if (selectedRun.test(command) && (!selectedNodeIds.length || !Array.isArray(args.nodeIds) ||
-      args.nodeIds.some(id => !selectedNodeIds.includes(id)))) return 'selection';
-  if (workflowRun.test(command) && !executionScope) return 'scope';
-  return guard.workflowIssue(args);
+  const issue = guard.workflowIssue(args, selectedRun.test(command));
+  if (issue) return issue;
+  if (workflowRun.test(command) && !guard.binding.executionScope) return 'scope';
 }
 
 // Match a complete imperative, never a substring of a question, negative,

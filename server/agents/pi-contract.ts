@@ -17,7 +17,7 @@ export interface OpenTvToolContext {
   mode: AgentMode;
   signal?: AbortSignal;
   askBeforeExecution?: boolean;
-  workflowIssue?(args: Record<string, unknown>): string | undefined;
+  workflowIssue?(args: Record<string, unknown>): string | { retry: string } | undefined;
   blockMessage?(): string | undefined;
   authorized?(name: string, args: Record<string, unknown>): boolean;
   rememberDeletion?(before: CanvasDocument, nodeId: string): void;

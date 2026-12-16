@@ -76,6 +76,7 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
     }
     if (toolName === 'opentv_run_workflow') {
       const issue = ctx.workflowIssue?.(input);
+      if (typeof issue === 'object') return { block: true, reason: issue.retry };
       if (issue) return deny(issue);
     }
     if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) return deny();

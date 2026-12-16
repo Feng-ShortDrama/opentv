@@ -119,13 +119,29 @@ export class TurnGuard {
   blockReason?: ActionBlockReason;
 
   // Check before showing an approval, and again inside the serialized write.
-  workflowIssue(args: Record<string, unknown>): ActionBlockReason | undefined {
+  workflowIssue(args: Record<string, unknown>, selectedOnly = false): 'scope' | 'selection' | { retry: string } | undefined {
     const b = this.binding;
-    if (args.canvasId !== undefined && args.canvasId !== b.canvasId) return 'scope';
+    if (args.canvasId !== undefined && args.canvasId !== b.canvasId) {
+      return { retry: this.canvasGuidance ?? 'Use the canvas bound to this turn.' };
+    }
+    const restricted = selectedOnly || b.executionScope === 'selected';
+    const selectedTargets = () => ({
+      retry: `Workflow blocked. Omit all and pass non-empty, unique nodeIds from ${JSON.stringify(b.selectedNodeIds)} only.`,
+    });
     let scope;
-    try { scope = parseWorkflowScope(args); } catch { return 'scope'; }
+    try {
+      scope = parseWorkflowScope(args);
+    } catch {
+      if (restricted && b.selectedNodeIds.length) return selectedTargets();
+      return { retry: b.executionScope === 'all'
+        ? 'Pass non-empty, unique nodeIds or all:true, never both.'
+        : 'Pass non-empty, unique nodeIds for the requested nodes. Do not pass all.' };
+    }
+    if (restricted) {
+      if (!b.selectedNodeIds.length) return 'selection';
+      if ('all' in scope || scope.nodeIds.some(id => !b.selectedNodeIds.includes(id))) return selectedTargets();
+    }
     if ('all' in scope) return b.executionScope === 'all' ? undefined : 'scope';
-    if (b.executionScope === 'selected' && scope.nodeIds.some(id => !b.selectedNodeIds.includes(id))) return 'selection';
     const next = new Set([...this.executed, ...scope.nodeIds]);
     if (this.requiresWholeCanvas(next)) return 'scope';
   }
@@ -156,7 +172,7 @@ export class TurnGuard {
     }
     if (name === 'run_workflow') {
       const issue = this.workflowIssue(args);
-      if (issue) throw new Error(actionBlockMessage(issue));
+      if (issue) throw new Error(typeof issue === 'string' ? actionBlockMessage(issue) : issue.retry);
     }
     if (b.executionScope === 'selected' && name !== 'run_workflow' && name !== 'cancel_job') {
       const target = name === 'import_asset' && !args.createNode ? args.attachToNodeId : args.nodeId;
