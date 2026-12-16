@@ -15,7 +15,8 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
-  // Catalog prefixes and paths identify a model family, not a native Ark ID.
+  // A catalog prefix or a provider path identifies the family for canvas
+  // validation, but does not make that ID a native Ark model.
   return seedanceId.test(model) && isArkProvider(providerId, baseUrl);
 }
 

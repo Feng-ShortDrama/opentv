@@ -1185,16 +1185,11 @@ export class ProviderService {
     const requireProvider = context?.requireProvider;
     const providers = await this.loadInternalProviders();
     let rawId = modelIdOrAlias?.trim() || '';
-    const configured = providers.find(p => p.enabled && p.id === explicitProviderId);
-    if (!rawId && fallbackModality !== 'text' && configured?.kind === 'openai-compatible') {
-      const defaults = { image: configured.defaultImageModel, video: configured.defaultVideoModel, audio: configured.defaultAudioModel };
-      rawId = defaults[fallbackModality]?.trim() ?? '';
-      if (!rawId) throw new MissingProviderCredentialsError(missingMediaModel(configured.id, fallbackModality, rawId));
-    }
-    let resolvedId = rawId ? resolveModelAlias(rawId) : resolveDefaultAtlasModel(fallbackModality, context);
+    const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
+    const initialResolvedId = rawId ? resolveModelAlias(rawId) : defaultAtlasId;
 
     // local/ is an explicit route even without a separate GUI provider choice.
-    const localOnly = resolvedId.startsWith('local/');
+    const localOnly = initialResolvedId.startsWith('local/');
     // A confirmed billing choice is stronger than a stale provider hint on an old node.
     // Constrain discovery as well as dispatch, including explicit model prefix routes.
     const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId)
@@ -1223,17 +1218,26 @@ export class ProviderService {
     };
 
     let pinned = pickProvider(explicitProviderId);
+    if (!rawId && fallbackModality !== 'text' && pinned?.kind === 'openai-compatible') {
+      const defaults = { image: pinned.defaultImageModel, video: pinned.defaultVideoModel, audio: pinned.defaultAudioModel };
+      rawId = defaults[fallbackModality]?.trim() ?? '';
+      if (!rawId) throw new MissingProviderCredentialsError(missingMediaModel(pinned.id, fallbackModality, rawId));
+    }
     if (requireProvider && pinned) {
-      const prefixKind = resolvedId.startsWith('opendesign:') ? 'opendesign-account'
-        : resolvedId.startsWith('fal:') ? 'fal'
-        : resolvedId.startsWith('wavespeed:') ? 'wavespeed'
+      const preResolvedId = rawId ? resolveModelAlias(rawId) : defaultAtlasId;
+      const barePinnedId = rawId.startsWith(`${pinned.id}/`) ? rawId.slice(pinned.id.length + 1) : rawId;
+      // Before catalog discovery, a pinned Ark model may still be a local alias or provider-prefixed ID.
+      const alias = pinned.kind === 'openai-compatible'
+        ? pinned.customModels?.find(m => m.modality === fallbackModality
+          && m.aliases?.some(a => a.toLowerCase() === barePinnedId.toLowerCase()))
+        : undefined;
+      checkProviderSupport(pinned, fallbackModality, alias?.id ?? (barePinnedId ? resolveModelAlias(barePinnedId) : preResolvedId));
+      const prefixKind = preResolvedId.startsWith('opendesign:') ? 'opendesign-account'
+        : preResolvedId.startsWith('fal:') ? 'fal'
+        : preResolvedId.startsWith('wavespeed:') ? 'wavespeed'
         : undefined;
       if (providerNeedsApiKey(pinned) || (prefixKind && prefixKind !== pinned.kind)) {
         throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
-      }
-      // Ark aliases and prefixed IDs need the catalog's canonical model before validation.
-      if (fallbackModality !== 'video' || pinned.kind !== 'openai-compatible' || !isArkProvider(pinned.id, pinned.baseUrl ?? '')) {
-        checkProviderSupport(pinned, fallbackModality, resolvedId);
       }
     }
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
@@ -1251,12 +1255,14 @@ export class ProviderService {
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
       if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
       if (requireProvider) checkProviderSupport(provider, fallbackModality, model.id);
+      if (requireProvider) checkProviderSupport(provider, fallbackModality, model.id);
       if (provider.kind !== 'opendesign-account') return { model, provider };
       rawId = model.id;
       resolvedId = resolveModelAlias(rawId);
       pinned = provider;
       explicitProviderId = provider.id;
     }
+    const resolvedId = rawId ? resolveModelAlias(rawId) : defaultAtlasId;
 
     // Old canvases can pin both an AtlasCloud preset and its unconfigured provider.
     // Resolve account text lazily so BYOK turns never wait on Link or media discovery.
