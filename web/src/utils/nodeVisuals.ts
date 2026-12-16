@@ -2,6 +2,7 @@ import { useAppStore } from '@/store/useAppStore';
 import type { CanvasNodeData, ModelDescriptor } from '@shared/types';
 
 export {
+  getEmptyMediaNodeLayout,
   getMediaNodeDimensions,
   getNodeWidthForAspect,
   resolveMediaStageLayout,

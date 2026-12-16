@@ -34,6 +34,7 @@ import {
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
 import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
+import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
@@ -169,6 +170,7 @@ export interface ImageGenerationRequest {
   negativePrompt?: string;
   aspectRatio?: string;
   resolution?: string;
+  background?: 'auto' | 'opaque' | 'transparent';
   outscale?: number;
   mode?: string;
   referenceImages?: Array<string | Buffer>;
@@ -1186,73 +1188,162 @@ export class ProviderService {
     if (endpointChanged(provider, input)) {
       return { ok: false, message: 'Provider settings changed. Reload before testing. 供应商配置已变更，请刷新后重试。' };
     }
-    if (provider.kind === 'opendesign-account') {
-      const started = Date.now();
-      const status = await this.getAccountStatus(true);
-      if (!status.signedIn) {
+    const started = Date.now();
+    try {
+      if (provider.kind === 'opendesign-account') {
+        const status = await this.getAccountStatus(true);
+        if (!status.signedIn) {
+          return {
+            ok: false,
+            message: status.connectorInstalled
+              ? 'OpenDesign account is not signed in. Click Sign In to authenticate via Vela.'
+              : 'Vela CLI connector is not installed.',
+            latencyMs: Date.now() - started,
+          };
+        }
+        const scope = await this.getOpenDesignScopeOptions();
+        const { models, warnings } = await listOpenDesignModelsWithWarnings(true, undefined, scope);
+        const availableCount = models.filter(isModelAvailable).length;
+        const unavailableCount = models.length - availableCount;
+        const summaryParts = [`${availableCount} available`];
+        if (unavailableCount > 0) summaryParts.push(`${unavailableCount} unavailable`);
+        const warningSuffix = warnings.length > 0 ? ` · ${warnings[0].message}` : '';
         return {
-          ok: false,
-          message: status.connectorInstalled
-            ? 'OpenDesign account is not signed in. Click Sign In to authenticate via Vela.'
-            : 'Vela CLI connector is not installed.',
+          ok: true,
+          message: `Signed in as ${status.email || status.userId} (${summaryParts.join(', ')} OpenDesign models)${warningSuffix}.`,
+          modelCount: availableCount,
           latencyMs: Date.now() - started,
         };
       }
-      const scope = await this.getOpenDesignScopeOptions();
-      const { models, warnings } = await listOpenDesignModelsWithWarnings(true, undefined, scope);
-      const availableCount = models.filter(isModelAvailable).length;
-      const unavailableCount = models.length - availableCount;
-      const summaryParts = [`${availableCount} available`];
-      if (unavailableCount > 0) summaryParts.push(`${unavailableCount} unavailable`);
-      const warningSuffix = warnings.length > 0 ? ` · ${warnings[0].message}` : '';
+      const rawKey = (input.apiKey ?? provider.apiKey)?.trim();
+      if (rawKey && (/[\x00-\x1f\x7f]/.test(rawKey) || /[^\x00-\xff]/.test(rawKey))) {
+        return { ok: false, message: 'Invalid API key.' };
+      }
+      if (provider.kind === 'local-video') {
+        const draftBaseUrl = input.baseUrl?.trim();
+        const testBaseUrl = draftBaseUrl || provider.baseUrl;
+        const changed = Boolean(draftBaseUrl) && draftBaseUrl !== provider.baseUrl;
+        if (changed) {
+          let parsed: URL | null = null;
+          try {
+            parsed = new URL(draftBaseUrl!);
+          } catch {
+            parsed = null;
+          }
+          if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+            return buildProviderConnectionFailure(new TypeError('Invalid URL'), {
+              providerKind: 'local-video',
+              baseUrl: draftBaseUrl,
+              latencyMs: Date.now() - started,
+            });
+          }
+          if (provider.apiKey && !input.apiKey?.trim()) {
+            return { ok: false, message: 'Enter an API Key for the new Base URL.' };
+          }
+        }
+        const testApiKey = changed ? input.apiKey?.trim() : rawKey;
+        return testLocalVideoConnection({
+          ...provider,
+          ...(testBaseUrl ? { baseUrl: testBaseUrl } : {}),
+          ...(testApiKey !== undefined ? { apiKey: testApiKey } : {}),
+        });
+      }
+      const baseUrl = input.baseUrl?.trim() ?? provider.baseUrl;
+      const changed = provider.kind === 'fal' ? falCatalogUrl(baseUrl) !== falCatalogUrl(provider.baseUrl) : baseUrl !== provider.baseUrl;
+      if (changed && provider.apiKey && !input.apiKey?.trim()) {
+        return { ok: false, message: 'Enter an API Key for the new Base URL.' };
+      }
+      const apiKey = rawKey;
+      if (providerNeedsApiKey({ ...provider, baseUrl, apiKey })) {
+        return { ok: false, message: `${provider.name} API key is required.` };
+      }
+      let models: ModelDescriptor[];
+      let catalogError: unknown;
+      if (provider.kind === 'atlascloud') {
+        if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
+        try {
+          models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true });
+        } catch (error) {
+          if (classifyProviderConnectionError(error)) {
+            return buildProviderConnectionFailure(error, {
+              providerKind: 'atlascloud',
+              baseUrl,
+              apiKey,
+              latencyMs: Date.now() - started,
+            });
+          }
+          models = [];
+        }
+      } else if (provider.kind === 'openai-compatible') {
+        if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
+        if (!input.catalogOnly) return testCompatibleConnection({ baseUrl, apiKey });
+        let failed = false;
+        models = await listCompatibleModels({
+          providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
+          onCatalogFailure: (error) => {
+            failed = true;
+            if (error !== undefined) catalogError = error;
+          },
+        });
+        if (failed) {
+          if (catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
+            return buildProviderConnectionFailure(catalogError, {
+              providerKind: 'openai-compatible',
+              baseUrl,
+              apiKey,
+              latencyMs: Date.now() - started,
+            });
+          }
+          return { ok: false, message: 'Failed to fetch the model catalog.' };
+        }
+      } else if (provider.kind === 'fal') {
+        models = await listFalModels({
+          apiKey,
+          baseUrl,
+          preview: true,
+          onCatalogError: (error) => { catalogError = error; },
+        });
+        if (!models.length && catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
+          return buildProviderConnectionFailure(catalogError, {
+            providerKind: 'fal',
+            baseUrl: falCatalogUrl(baseUrl),
+            apiKey,
+            latencyMs: Date.now() - started,
+          });
+        }
+      } else if (provider.kind === 'wavespeed') {
+        models = await listWaveSpeedModels({
+          apiKey,
+          baseUrl,
+          preview: true,
+          onCatalogError: (error) => { catalogError = error; },
+        });
+        if (!models.length && catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
+          return buildProviderConnectionFailure(catalogError, {
+            providerKind: 'wavespeed',
+            baseUrl,
+            apiKey,
+            latencyMs: Date.now() - started,
+          });
+        }
+      } else {
+        return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
+      }
       return {
-        ok: true,
-        message: `Signed in as ${status.email || status.userId} (${summaryParts.join(', ')} OpenDesign models)${warningSuffix}.`,
-        modelCount: availableCount,
+        ok: models.length > 0,
+        message: models.length > 0 ? `Connected (${models.length} models).` : 'Catalog request failed or returned 0 models.',
+        models: models.map(model => ({ ...model, providerId: id })),
+        modelCount: models.length,
         latencyMs: Date.now() - started,
       };
-    }
-    if (provider.kind === 'local-video') {
-      return testLocalVideoConnection(provider);
-    }
-    const started = Date.now();
-    const baseUrl = input.baseUrl?.trim() ?? provider.baseUrl;
-    const changed = provider.kind === 'fal' ? falCatalogUrl(baseUrl) !== falCatalogUrl(provider.baseUrl) : baseUrl !== provider.baseUrl;
-    if (changed && provider.apiKey && !input.apiKey?.trim()) {
-      return { ok: false, message: 'Enter an API Key for the new Base URL.' };
-    }
-    const apiKey = (input.apiKey ?? provider.apiKey)?.trim();
-    if (providerNeedsApiKey({ ...provider, baseUrl, apiKey })) {
-      return { ok: false, message: `${provider.name} API key is required.` };
-    }
-    if (apiKey && /[\r\n]/.test(apiKey)) return { ok: false, message: 'Invalid API key.' };
-    let models: ModelDescriptor[];
-    if (provider.kind === 'atlascloud') {
-      if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
-      models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true }).catch(() => []);
-    } else if (provider.kind === 'openai-compatible') {
-      if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
-      if (!input.catalogOnly) return testCompatibleConnection({ baseUrl, apiKey });
-      let failed = false;
-      models = await listCompatibleModels({
-        providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
-        onCatalogFailure: () => { failed = true; },
+    } catch (error) {
+      return buildProviderConnectionFailure(error, {
+        providerKind: provider.kind,
+        baseUrl: input.baseUrl?.trim() || provider.baseUrl,
+        apiKey: (input.apiKey ?? provider.apiKey)?.trim(),
+        latencyMs: Date.now() - started,
       });
-      if (failed) return { ok: false, message: 'Failed to fetch the model catalog.' };
-    } else if (provider.kind === 'fal') {
-      models = await listFalModels({ apiKey, baseUrl, preview: true });
-    } else if (provider.kind === 'wavespeed') {
-      models = await listWaveSpeedModels({ apiKey, baseUrl, preview: true });
-    } else {
-      return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
     }
-    return {
-      ok: models.length > 0,
-      message: models.length > 0 ? `Connected (${models.length} models).` : 'Catalog request failed or returned 0 models.',
-      models: models.map(model => ({ ...model, providerId: id })),
-      modelCount: models.length,
-      latencyMs: Date.now() - started,
-    };
   }
 
   async estimateMediaCostUsd(body: unknown, scope?: string) {
@@ -2676,6 +2767,7 @@ export class ProviderService {
         prompt: req.prompt,
         aspectRatio: req.aspectRatio,
         resolution: req.resolution,
+        background: req.background,
         referenceImages: req.referenceImages,
         idempotencyKey: req.idempotencyKey,
         onProgress: req.onProgressUpdate,
@@ -3402,6 +3494,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       negativePrompt?: string;
       aspectRatio?: string;
       resolution?: string;
+      background?: 'auto' | 'opaque' | 'transparent';
       outscale?: number;
       imagePaths?: string[];
       consistencyImagePaths?: string[];
@@ -3423,6 +3516,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         negativePrompt: input.negativePrompt,
         aspectRatio: input.aspectRatio,
         resolution: input.resolution,
+        background: input.background,
         outscale: input.outscale,
         mode: input.mode,
         referenceImages: input.imagePaths,

@@ -12,6 +12,12 @@ export interface ActiveConnectState {
   channel: PortChannel;
 }
 
+export interface PendingConnectState {
+  nodeId: string;
+  handleId: string | null;
+  direction: 'downstream' | 'upstream';
+}
+
 export interface PortQuickAddPayload {
   nodeId: string;
   nodeType: NodeType;
@@ -26,11 +32,13 @@ export interface PortQuickAddPayload {
 export interface CanvasInteractionContextValue {
   directorBranches?: ReturnType<typeof getDirectorBranches>;
   activeConnect: ActiveConnectState | null;
+  pendingConnect: PendingConnectState | null;
   onPortQuickAdd: (payload: PortQuickAddPayload) => void;
 }
 
 const DEFAULT_VALUE: CanvasInteractionContextValue = {
   activeConnect: null,
+  pendingConnect: null,
   onPortQuickAdd: () => {},
 };
 
