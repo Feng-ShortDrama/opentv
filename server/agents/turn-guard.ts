@@ -47,6 +47,10 @@ export class TurnGuard {
     this.progress = new TurnProgress(turn);
   }
 
+  hasPendingWrite() {
+    return !!this.writing;
+  }
+
   // A queued dock send can arrive while a tool is building an asset against
   // a captured revision. Finish that write before consuming the seed, and
   // hold subsequent tools until this write has advanced the same chain.

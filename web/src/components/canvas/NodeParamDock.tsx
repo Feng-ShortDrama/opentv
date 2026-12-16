@@ -358,9 +358,14 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   const [uploadingGlb, setUploadingGlb] = useState(false);
   const consumeStagePrompt = useAppStore((s) => s.consumeStagePrompt);
   const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
+  // A queued acceptance can precede the canvas write. Hide only its original
+  // seed, including after a reload, without masking a newer local draft.
+  const queuedSeed = useAppStore(s => !!node.data.prompt && !!activeProjectId &&
+    s.sessions[activeProjectId]?.some(session => session.queuedMessages?.some(item =>
+      item.canvasId === activeCanvasId && item.selectedNodeIds?.[0] === node.id && item.stagePrompt === node.data.prompt)));
   const promptText = useSyncExternalStore(
     subscribeStage3dDrafts,
-    () => stage3dPromptDrafts.get(draftKey) ?? node.data.prompt ?? '',
+    () => stage3dPromptDrafts.get(draftKey) ?? (queuedSeed ? '' : node.data.prompt ?? ''),
     () => node.data.prompt ?? '',
   );
   const glbInputRef = useRef<HTMLInputElement>(null);
