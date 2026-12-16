@@ -63,7 +63,7 @@ export const MaterialSquareDrawer: React.FC = () => {
         presets: currentPresets,
         prompt: nextPrompt,
         ...(preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
-      });
+      }, true, true);
       pushToast(
         isZh
           ? `已将「${preset.name}」应用到 ${selectedNode.data.label}`

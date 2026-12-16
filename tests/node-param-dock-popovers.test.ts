@@ -163,6 +163,33 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.deepEqual(await readNode(), original);
     await page.locator('[data-testid="redo-btn"]').click();
     assert.deepEqual(await readNode(), styled);
+
+    // The material drawer also applies presets directly to the selected node.
+    await page.locator('[data-testid="undo-btn"]').click();
+    const materials = '.otv-rail-btn:is([aria-label="素材广场"],[aria-label="Materials"])';
+    await page.locator(materials).click();
+    await page.waitForSelector('[role="tab"]');
+    await page.$$eval('[role="tab"]', tabs => {
+      const tab = tabs.find(el => /^(风格|Styles)$/.test(el.textContent?.trim() ?? ''));
+      if (!(tab instanceof HTMLElement)) throw new Error('Missing style tab');
+      tab.click();
+    });
+    await page.waitForFunction(
+      names => Array.from(document.querySelectorAll('.otv-material-card'))
+        .some(item => names.some(name => item.textContent?.includes(name))),
+      {}, [style.name, style.nameEn],
+    );
+    await page.$$eval('.otv-material-card', (items, names) => {
+      const card = items.find(item => names.some(name => item.textContent?.includes(name)));
+      if (!(card instanceof HTMLElement)) throw new Error('Missing material card');
+      card.click();
+    }, [style.name, style.nameEn]);
+    await page.locator(materials).click();
+    assert.deepEqual(await readNode(), styled);
+    await page.locator('[data-testid="undo-btn"]').click();
+    assert.deepEqual(await readNode(), original);
+    await page.locator('[data-testid="redo-btn"]').click();
+    assert.deepEqual(await readNode(), styled);
   });
 
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
