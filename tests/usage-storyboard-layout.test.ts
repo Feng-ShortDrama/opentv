@@ -235,11 +235,56 @@ describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)'
               { timeout: 3_000 },
               beforeMember,
             );
-            await page.hover('[data-testid="usage-refresh-btn"]');
+            const refreshHoverClasses = await page.$eval(
+              '[data-testid="usage-refresh-btn"]',
+              (el) => ({
+                hover: el.classList.contains('enabled:hover:bg-(--od-chrome-active)'),
+                previewHover: el.classList.contains('data-[preview-state=hover]:bg-(--od-chrome-active)'),
+              }),
+            );
+            assert.ok(refreshHoverClasses.hover, 'refresh button missing enabled:hover active background class');
+            assert.ok(refreshHoverClasses.previewHover, 'refresh button missing data-preview-state hover active background class');
+
+            const supportsRealHover = await page.evaluate(() => window.matchMedia('(hover: hover)').matches);
+            if (supportsRealHover) {
+              await page.hover('[data-testid="usage-refresh-btn"]');
+              await page.waitForFunction(
+                (prevBg: string) => {
+                  const el = document.querySelector('[data-testid="usage-refresh-btn"]');
+                  return Boolean(el && getComputedStyle(el).backgroundColor !== prevBg);
+                },
+                { timeout: 3_000 },
+                beforeRefresh,
+              );
+              await page.mouse.move(1, 1);
+              await page.waitForFunction(
+                (prevBg: string) => {
+                  const el = document.querySelector('[data-testid="usage-refresh-btn"]');
+                  return Boolean(el && getComputedStyle(el).backgroundColor === prevBg);
+                },
+                { timeout: 3_000 },
+                beforeRefresh,
+              );
+            }
+
+            await page.$eval('[data-testid="usage-refresh-btn"]', (el) => {
+              (el as HTMLElement).dataset.previewState = 'hover';
+            });
             await page.waitForFunction(
               (prevBg: string) => {
                 const el = document.querySelector('[data-testid="usage-refresh-btn"]');
                 return Boolean(el && getComputedStyle(el).backgroundColor !== prevBg);
+              },
+              { timeout: 3_000 },
+              beforeRefresh,
+            );
+            await page.$eval('[data-testid="usage-refresh-btn"]', (el) => {
+              delete (el as HTMLElement).dataset.previewState;
+            });
+            await page.waitForFunction(
+              (prevBg: string) => {
+                const el = document.querySelector('[data-testid="usage-refresh-btn"]');
+                return Boolean(el && getComputedStyle(el).backgroundColor === prevBg);
               },
               { timeout: 3_000 },
               beforeRefresh,
