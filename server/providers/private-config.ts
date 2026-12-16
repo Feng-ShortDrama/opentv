@@ -33,13 +33,17 @@ export async function readConfigBytes(file: string) {
   return readBytes(file);
 }
 
-export async function writePrivateConfig(file: string, data: string, managed = true) {
+export async function prepareConfigDirectory(file: string, managed = managedConfigPath(file)) {
   const dir = path.dirname(file);
   // OPENTV_CONFIG_PATH can point into an existing project or even the user's home.
   // Never change permissions on those caller-owned directories.
-  if (managed || !(await checkDirectory(dir))) await preparePrivateDirectory(dir);
+  if (managed || !(await checkParents(dir))) await preparePrivateDirectory(dir);
+}
+
+export async function writePrivateConfig(file: string, data: string, managed = true, assertLocked?: () => void) {
+  await prepareConfigDirectory(file, managed);
   await readConfigBytes(file);
-  await atomicWrite(file, data, undefined, 'required');
+  await atomicWrite(file, data, assertLocked && (async () => assertLocked()), 'required');
 }
 
 export function managedConfigPath(file: string) {

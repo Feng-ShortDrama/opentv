@@ -17,8 +17,9 @@ import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.t
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
-import { managedConfigPath, readConfigBytes, writePrivateConfig } from './private-config.ts';
+import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
+import { withProviderConfigLock } from './config-lock.ts';
 import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
@@ -831,7 +832,7 @@ export class ProviderService {
   private async writeConfigFile(
     mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
-    const run = this.writeQueue.then(async () => {
+    const run = this.writeQueue.then(() => withProviderConfigLock(this.configPath, async (assertLocked) => {
       const { config: current, unreadable } = await this.readConfigFileState();
       const next = mutator(current, { unreadable });
       if (!next) return current;
@@ -841,10 +842,10 @@ export class ProviderService {
       const persisted = box && next.providers !== current.providers && Array.isArray(next.providers)
         ? { ...next, providers: await Promise.all(next.providers.map(provider => sealProvider(provider, box))) }
         : next;
-      await writePrivateConfig(this.configPath, JSON.stringify(persisted, null, 2), managedConfigPath(this.configPath));
+      await writePrivateConfig(this.configPath, JSON.stringify(persisted, null, 2), false, assertLocked);
       this.clearModelCatalogCache();
       return next;
-    });
+    }));
     this.writeQueue = run.then(
       () => undefined,
       () => undefined,
@@ -1101,7 +1102,8 @@ export class ProviderService {
     if (!id) throw new Error('Provider id is required');
 
     let updatedRecord: ProviderConfig | null = null;
-    await this.writeConfigFile((cfg) => {
+    await this.writeConfigFile((cfg, { unreadable }) => {
+      if (id === 'local-minimax-h3' && unreadable) throw new Error('Cannot register H3 in an unreadable configuration');
       const defaults = buildDefaultProviders();
       const fallback = defaults.find(provider => provider.id === id);
       const existingList = writableProviders(cfg, defaults);
