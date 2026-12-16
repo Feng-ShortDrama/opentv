@@ -630,7 +630,7 @@ select optgroup {
 /* Popover & Modals (Opaque, no backdrop-filter; guarded so open-design-ui Popover/Dropdown win) */
 .otv-popover:not([data-odui-component]) {
   background: var(--otv-elevated);
-  border: 1px solid var(--otv-border);
+  border: 1px solid var(--od-border-subtle);
   border-radius: var(--otv-radius-md);
   box-shadow: var(--otv-shadow-md);
   padding: 8px;
@@ -643,8 +643,8 @@ select optgroup {
 
 .otv-od-positioner [data-slot='popover'],
 .otv-od-positioner [data-slot='dropdown'] {
-  background: var(--od-card);
-  border: 1px solid var(--otv-border);
+  background: var(--otv-surface-1);
+  border: 1px solid var(--od-border-subtle);
 }
 
 .otv-od-positioner [data-slot='dropdown'],
@@ -660,7 +660,7 @@ select optgroup {
 }
 
 .otv-od-positioner [data-slot='popover-arrow'] {
-  background: var(--od-card);
+  background: var(--otv-surface-1);
 }
 
 .otv-od-tabs-wrap [data-slot='tabs-list'] {
@@ -878,7 +878,7 @@ select optgroup {
   max-width: 920px;
   max-height: 88vh;
   background: var(--otv-surface-1);
-  border: 1px solid var(--otv-border);
+  border: 1px solid var(--od-border-subtle);
   border-radius: var(--otv-radius-lg);
   box-shadow: var(--otv-shadow-lg);
   display: flex;
@@ -1093,6 +1093,11 @@ select optgroup {
 .otv-sidebar-avatar {
   grid-column: 1;
   grid-row: 1 / -1;
+}
+
+:root:not([data-theme='dark']) [data-slot='avatar'][data-variant='accent'] {
+  background: var(--od-brand-border);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--od-accent) 20%, transparent);
 }
 
 /* Bring the two text lines together without shrinking either click target. */

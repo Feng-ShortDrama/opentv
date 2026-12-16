@@ -7,7 +7,7 @@
   overflow: hidden;
   background: var(--otv-surface-1);
   color: var(--otv-text-1);
-  border: 1px solid var(--otv-border);
+  border: 1px solid var(--od-border-subtle);
   border-radius: var(--otv-radius-lg);
   box-shadow: var(--otv-shadow-lg);
 }
@@ -27,7 +27,6 @@
   justify-content: space-between;
   gap: var(--od-space-12);
   padding: var(--od-space-12) var(--od-space-20);
-  border-bottom: 1px solid var(--otv-border-subtle);
   background: var(--otv-surface-1);
   flex-shrink: 0;
 }
@@ -68,12 +67,12 @@
 }
 
 .otv-tpl-dialog-body {
-  padding: var(--od-space-20);
+  padding: var(--od-space-4) var(--od-space-20) var(--od-space-20);
   overflow-y: auto;
   scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-28);
+  gap: var(--od-space-24);
   min-height: 0;
 }
 
@@ -81,7 +80,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1.52fr) minmax(300px, 376px);
   gap: var(--od-space-20);
-  align-items: start;
+  align-items: stretch;
 }
 
 .otv-tpl-main {
@@ -131,6 +130,91 @@
 .otv-tpl-video {
   object-fit: contain;
   background: transparent;
+  cursor: pointer;
+}
+
+.otv-tpl-player {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.otv-tpl-player-hud {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  padding: var(--od-space-24) var(--od-space-14) var(--od-space-12);
+  background: var(--otv-media-hud-grad);
+  color: var(--od-neutral-n0);
+}
+
+.otv-tpl-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+}
+
+.otv-tpl-player-group {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-4);
+}
+
+.otv-tpl-player-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--otv-radius-pill);
+  color: var(--od-neutral-n0);
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.otv-tpl-player-btn:hover {
+  background: color-mix(in srgb, var(--od-neutral-n0) 15%, transparent);
+}
+
+.otv-tpl-player-time {
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--od-neutral-n0);
+  padding-inline: var(--od-space-4);
+  user-select: none;
+}
+
+.otv-tpl-player-scrubber {
+  width: 100%;
+}
+
+.otv-tpl-player-scrubber [data-slot='slider-track'] {
+  background: color-mix(in srgb, var(--od-neutral-n0) 20%, transparent);
+}
+
+.otv-tpl-player-scrubber [data-slot='slider-range'],
+.otv-tpl-player-scrubber [data-slot='slider-thumb'] {
+  background: var(--od-neutral-n0);
+}
+
+.otv-tpl-player-menu {
+  min-width: 152px;
+}
+
+.otv-tpl-player-menu-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-12);
+  width: 100%;
 }
 
 .otv-tpl-media-cover {
@@ -295,7 +379,7 @@
 
 .otv-tpl-beats-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--od-space-10);
 }
 
@@ -366,8 +450,6 @@
 }
 
 .otv-tpl-inspector {
-  position: sticky;
-  top: 0;
   display: flex;
   flex-direction: column;
   gap: var(--od-space-16);
@@ -445,7 +527,7 @@
 
 .otv-tpl-metrics {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   gap: var(--od-space-8);
 }
 
@@ -478,10 +560,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--od-space-8);
+  margin-top: auto;
 }
 
 .otv-tpl-cta-primary {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
   gap: var(--od-space-6);
 }
@@ -493,7 +577,7 @@
 }
 
 .otv-tpl-cta-secondary {
-  flex: 1 1 auto;
+  width: 100%;
   justify-content: center;
   gap: var(--od-space-6);
 }
@@ -526,8 +610,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--od-space-8);
-  padding-top: var(--od-space-12);
-  border-top: 1px solid var(--otv-border-subtle);
 }
 
 .otv-tpl-section-label {
@@ -586,8 +668,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--od-space-12);
-  padding-top: var(--od-space-16);
-  border-top: 1px solid var(--otv-border-subtle);
 }
 
 .otv-tpl-related-head {
@@ -697,7 +777,8 @@
     position: static;
   }
 
-  .otv-tpl-related-grid {
+  .otv-tpl-related-grid,
+  .otv-tpl-beats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

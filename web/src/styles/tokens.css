@@ -93,9 +93,9 @@
   --otv-cta-hover: var(--od-action-hover);
   --otv-cta-text: var(--od-on-action);
   --otv-brand-surface: var(--od-neutral-n0);
-  --otv-hero-tile-bg: var(--od-neutral-n0);
-  --otv-hero-tile-text: var(--od-neutral-n11);
-  --otv-hero-tile-border: color-mix(in srgb, var(--od-strong) 20%, transparent);
+  --otv-hero-tile-bg: var(--od-action);
+  --otv-hero-tile-text: var(--od-on-action);
+  --otv-hero-tile-border: color-mix(in srgb, var(--od-action) 16%, transparent);
 
   /* Brand & semantic accents (unified with open-design-ui --od-* tokens) */
   --otv-accent: var(--od-accent);
@@ -272,6 +272,7 @@
   --otv-canvas-bg: color-mix(in srgb, var(--od-bg) 72%, var(--od-card));
   --otv-surface-1: color-mix(in srgb, var(--od-bg) 56%, var(--od-card));
   --otv-surface-2: color-mix(in srgb, var(--od-card) 66%, var(--od-hover));
+  --otv-elevated: var(--otv-surface-1);
   --otv-composer-bg: color-mix(in srgb, var(--od-card) 86%, var(--od-bg));
   --otv-border-subtle: color-mix(in srgb, var(--od-neutral-n0) 7%, var(--od-bg));
   --otv-dot-color: color-mix(in srgb, var(--od-border) 42%, transparent);
