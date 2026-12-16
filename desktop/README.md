@@ -253,13 +253,25 @@ signing, configure these settings in order.
    missing configuration, login failures and verification errors now fail
    the Windows job. Signing runs are serialized.
 
-The hosted Windows runner checks the pinned ssign ZIP before use. This
-unofficial client derives codes locally and caches a reusable session in
-runner temp. The workflow removes the session even if packaging fails.
+Signing requires an ephemeral GitHub-hosted Windows runner. The workflow
+checks the pinned ssign ZIP and requires a valid Microsoft signature on
+the x64 SignTool from Windows SDK `10.0.26100.0`.
+
+**Session storage exception.** ssign v0.1.12 derives codes locally but has
+no switch to disable its disk cache or keep the session in memory only.
+It writes the account email, certificate details and a signing-capable
+bearer token in plaintext to `ssign/session.json`. The TOTP seed stays out
+of the file. Only ssign receives the fresh session path under `RUNNER_TEMP`.
+Its Windows ACL grants access only to the runner account. Other processes
+running as that account could still read it, so approve only trusted code.
+The directory is outside all caches and artifact uploads. An always-run step
+removes it and checks that it is gone, even after a packaging failure.
+
 Microsoft SignTool verifies the installer and every installed EXE and DLL.
 Trusted third-party files retain their signatures and must match their
 pre-install SHA-256 hashes. OpenTV, its bundled tools and the NSIS installer
-and uninstaller must have a timestamp and the same Certum signing certificate.
+and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
+and a timestamp issued under `Certum Timestamping 2021 CA`.
 Also check the UAC publisher on a clean Windows 11 VM.
 
 #### Manual fallback on Windows

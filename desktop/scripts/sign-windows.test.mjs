@@ -10,25 +10,30 @@ import { windowsSigning } from './sign-windows.mjs';
 function settings() {
   return {
     CERTUM_EMAIL: 'mock-account', CERTUM_OTP: 'mock-credential',
-    SSIGN_PATH: resolve('mock-ssign'), SIGNTOOL_PATH: resolve('mock-verifier'), XDG_RUNTIME_DIR: tmpdir(),
+    SSIGN_PATH: resolve('mock-ssign'), SIGNTOOL_PATH: resolve('mock-verifier'),
+    RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_OS: 'Windows', RUNNER_TEMP: tmpdir(),
+    SSIGN_SESSION: 'opentv-signing-' + 'a'.repeat(32),
   };
 }
 
 test('signed packaging requires credentials, a dedicated cache and both tools', () => {
   for (const key of Object.keys(settings())) {
-    assert.throws(() => windowsSigning({ ...settings(), [key]: '' }), /windows-signing|signing tools/);
+    assert.throws(() => windowsSigning({ ...settings(), [key]: '' }), /windows-signing|signing tools|GitHub-hosted/);
   }
   assert.throws(() => windowsSigning({ ...settings(), CERTUM_TOKEN: 'conflict' }), /CERTUM_TOKEN/);
+  assert.throws(() => windowsSigning({ ...settings(), RUNNER_ENVIRONMENT: 'self-hosted' }), /GitHub-hosted/);
+  assert.throws(() => windowsSigning({ ...settings(), SSIGN_SESSION: '../release' }), /private session/);
 });
 
 test('the signed config extends the desktop config and passes credentials only to ssign', async () => {
   const env = settings();
+  const session = join(env.RUNNER_TEMP, env.SSIGN_SESSION);
   const calls = [];
   const { config } = windowsSigning(env, (tool, args, options) => {
     calls.push({ tool, args, options });
     return { status: 0 };
   });
-  assert.ok(!env.CERTUM_EMAIL && !env.CERTUM_OTP);
+  assert.ok(!env.CERTUM_EMAIL && !env.CERTUM_OTP && !env.SSIGN_SESSION && !env.XDG_RUNTIME_DIR);
   const packager = new Packager({ projectDir: resolve(import.meta.dirname, '..'), config });
   await packager.validateConfig();
   assert.equal(packager.config.afterPack, 'scripts/smoke-sidecar.cjs');
@@ -46,6 +51,7 @@ test('the signed config extends the desktop config and passes credentials only t
     assert.equal(tool, env.SSIGN_PATH);
     assert.deepEqual(args, ['--timestamp-url', 'http://time.certum.pl', '--name', 'OpenTV', path]);
     assert.ok(options.env.CERTUM_EMAIL && options.env.CERTUM_OTP);
+    assert.equal(options.env.XDG_RUNTIME_DIR, session);
     assert.equal(options.stdio, 'ignore');
   }
   assert.equal(calls.length, files.length);

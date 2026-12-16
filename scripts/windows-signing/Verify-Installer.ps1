@@ -17,10 +17,15 @@ function Test-SignedFile([string]$Path, [string]$RelativePath) {
 
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     $cert = $signature.SignerCertificate
-    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+    if ($signature.Status -ne 'Valid' -or
         $cert.Issuer -notlike '*Certum*' -or $cert.Subject -notlike $env:WINDOWS_PUBLISHER -or
         ($script:thumbprint -and $cert.Thumbprint -ne $script:thumbprint)) {
-        throw "Missing timestamp or unexpected Certum publisher on $Path"
+        throw "Invalid signature or unexpected Certum publisher on $Path"
+    }
+    # SignTool validates trust. Bind the countersigner to Certum's TSA as well.
+    $tsa = $signature.TimeStamperCertificate
+    if (!$tsa -or $tsa.GetNameInfo('SimpleName', $true) -ne 'Certum Timestamping 2021 CA') {
+        throw "Missing or unexpected Certum timestamp authority on $Path"
     }
     $script:thumbprint = $cert.Thumbprint
     Write-Host "Verified Certum signature and timestamp on $Path"

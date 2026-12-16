@@ -4,14 +4,19 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export function windowsSigning(env, run = spawnSync) {
-  const { CERTUM_EMAIL, CERTUM_OTP, XDG_RUNTIME_DIR, SSIGN_PATH, SIGNTOOL_PATH } = env;
+  const { CERTUM_EMAIL, CERTUM_OTP, SSIGN_SESSION, SSIGN_PATH, SIGNTOOL_PATH } = env;
   // Read credentials before loading electron-builder. Only ssign should inherit them.
   delete env.CERTUM_EMAIL;
   delete env.CERTUM_OTP;
+  delete env.SSIGN_SESSION;
+  if (env.RUNNER_ENVIRONMENT !== 'github-hosted' || env.RUNNER_OS !== 'Windows') {
+    throw new Error('Certum signing requires an ephemeral GitHub-hosted Windows runner.');
+  }
   if (!CERTUM_EMAIL?.trim() || !CERTUM_OTP?.trim() || env.CERTUM_TOKEN) {
     throw new Error('Set CERTUM_EMAIL and CERTUM_OTP in windows-signing. Do not set CERTUM_TOKEN.');
   }
-  if (![SSIGN_PATH, SIGNTOOL_PATH, XDG_RUNTIME_DIR].every(path => path && isAbsolute(path))) {
+  if (![SSIGN_PATH, SIGNTOOL_PATH, env.RUNNER_TEMP].every(path => path && isAbsolute(path)) ||
+      !/^opentv-signing-[a-f0-9]{32}$/.test(SSIGN_SESSION)) {
     throw new Error('Missing Windows signing tools or private session directory.');
   }
 
@@ -32,7 +37,7 @@ export function windowsSigning(env, run = spawnSync) {
     // ssign signs in place with SHA-256. Its diagnostics can contain login URLs
     // or server responses, so never forward its output or exception details.
     const result = run(SSIGN_PATH, ['--timestamp-url', 'http://time.certum.pl', '--name', 'OpenTV', path], {
-      env: { ...env, CERTUM_EMAIL, CERTUM_OTP },
+      env: { ...env, CERTUM_EMAIL, CERTUM_OTP, XDG_RUNTIME_DIR: join(env.RUNNER_TEMP, SSIGN_SESSION) },
       stdio: 'ignore', timeout: 180_000,
     });
     if (result.status !== 0) {

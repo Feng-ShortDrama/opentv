@@ -115,6 +115,8 @@ jobs:
         run: |
           if ($env:SIGN_WINDOWS -ne 'true') {
             Write-Host '::warning::Windows candidate will be unsigned. Signing requires sign=true and WINDOWS_SIGNER=ssign.'
+          } elseif ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Certum signing requires an ephemeral GitHub-hosted Windows runner.'
           } elseif ($env:SIGNING_READY -ne 'true') {
             throw 'WINDOWS_SIGNER=ssign requires the windows-signing environment with CERTUM_EMAIL and CERTUM_OTP.'
           } elseif ($env:WINDOWS_PUBLISHER -notmatch '[\p{L}\p{N}]') {
@@ -298,14 +300,20 @@ jobs:
           CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
           SSIGN_PATH: ${{ steps.tools.outputs.ssign }}
           SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/opentv-signing-session
+          SSIGN_SESSION: ${{ steps.tools.outputs.session }}
         run: node scripts/sign-windows.mjs
       - name: Remove Certum session cache
-        if: always() && matrix.certum
+        if: always() && matrix.certum && steps.tools.outputs.session != ''
         shell: pwsh
+        env:
+          SSIGN_SESSION: ${{ steps.tools.outputs.session }}
         run: |
-          $session = Join-Path $env:RUNNER_TEMP 'opentv-signing-session'
+          if ($env:SSIGN_SESSION -notmatch '^opentv-signing-[a-f0-9]{32}$') {
+            throw 'Invalid signing session directory name.'
+          }
+          $session = Join-Path $env:RUNNER_TEMP $env:SSIGN_SESSION
           if (Test-Path -LiteralPath $session) { Remove-Item -LiteralPath $session -Recurse -Force }
+          if (Test-Path -LiteralPath $session) { throw 'Certum session cleanup failed.' }
       - name: Verify NSIS installer and every installed Windows executable and DLL
         if: matrix.certum
         shell: pwsh
