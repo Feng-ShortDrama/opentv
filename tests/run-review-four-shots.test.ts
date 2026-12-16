@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import type { ImageGenerationRequest, VideoGenerationRequest } from '../server/providers/store.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { RunReview } from '../shared/run-review.ts';

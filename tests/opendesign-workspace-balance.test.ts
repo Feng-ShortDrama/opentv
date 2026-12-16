@@ -1403,7 +1403,7 @@ test('account status syncs workspaces and balances, switches to team workspace, 
   for (const prefix of ['/api', '/api/opentv']) {
     for (const action of ['run', 'nodes/stale/run']) {
       const stale = await fetch(`${url}${prefix}/projects/stale/canvases/stale/${action}`, {
-        method: 'POST', headers: { 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
       });
       assert.equal(stale.status, 409);
       assert.equal((await stale.json()).code, 'account_changed');
@@ -1582,7 +1582,7 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
     await signInAs('bob', false);
     const response = await fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
       method: 'POST',
-      headers: { 'X-OpenTV-Account-Scope': status.accountScope! },
+      headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': status.accountScope! },
     });
     release.resolve();
     await assert.rejects(refreshing, /account changed/);

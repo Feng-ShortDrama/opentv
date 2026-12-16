@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './helpers/browser.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import type { ProviderTestResult } from '../shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);

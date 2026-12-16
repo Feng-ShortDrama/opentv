@@ -228,7 +228,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
 
 test('settings preserve valid permission defaults across patches', async t => {
   const home = await mkdtemp(path.join(tmpdir(), 'opentv-permission-'));
-  const { createServer } = await import('../server/index.ts');
+  const { createServer } = await import('./fixtures/server.ts');
   const handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,

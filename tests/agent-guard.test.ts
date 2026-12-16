@@ -10,7 +10,7 @@ import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
 import { workflowPreflight } from '../server/agents/turn-policy.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { eventBus } from '../server/events.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
@@ -514,7 +514,7 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
   const { url } = await server.listen(0, '127.0.0.1');
   const root = '/projects/' + projectId + '/agent/sessions/';
   const post = (path: string, content: string) => server.app.request(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', host: 'studio.example', 'x-forwarded-proto': 'https' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-forwarded-host': 'studio.example', 'x-forwarded-proto': 'https' },
     body: JSON.stringify({ canvasId, content, mcpUrl: 'http://localhost:1/mcp' }),
   });
   t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));

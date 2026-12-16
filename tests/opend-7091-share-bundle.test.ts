@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import { launchBrowser } from './helpers/browser.ts';
 import { type HTTPRequest } from 'puppeteer-core';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 

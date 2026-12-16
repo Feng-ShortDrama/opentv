@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, type TestContext } from 'node:test';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
 import { validateMediaFile, validateProviderMediaInput } from '../server/media/validate-media.ts';
@@ -367,7 +367,7 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
         const health = await handle.app.request(`${base}/media-health`);
         const { mediaHealth } = await health.json() as { mediaHealth: MediaHealthMap };
         assert.equal(mediaHealth[mediaHealthKey('video', vidAsset.relativePath)]?.reason, 'corrupt');
-        const response = await handle.app.request(`${base}/nodes/${sc.nodeId}/run?wait=1`, { method: 'POST' });
+        const response = await handle.app.request(`${base}/nodes/${sc.nodeId}/run?wait=1`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         assert.equal(response.status, 400);
         const problem = await response.json() as { reason: string; error: string };
         assert.equal(problem.reason, 'media_input_corrupt');

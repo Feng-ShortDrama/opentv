@@ -6,7 +6,7 @@ import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createServer as createStudio } from '../server/index.ts';
+import { createServer as createStudio } from './fixtures/server.ts';
 import { computeStructuralCanvasRevision, TurnGuard } from '../server/agents/turn-guard.ts';
 import { clearOpenDesignCaches, OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { getOpenDesignVideoQueue } from '../server/providers/opendesign-video-queue.ts';

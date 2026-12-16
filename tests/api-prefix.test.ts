@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getEventListeners } from 'node:events';
 import { test, type TestContext } from 'node:test';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 
 const origin = 'http://localhost';
 const release = 'sha256:' + 'a'.repeat(64);
