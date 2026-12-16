@@ -15,11 +15,10 @@ import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
+import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
   computeEstimatedCostUsd,
@@ -513,41 +512,29 @@ function buildMissingWorkspaceModelError(
 export type { ProviderTestResult } from '../../shared/types.ts';
 
 let envLoaded = false;
+let loadedEnvCwd: string | undefined;
 
 export function loadLocalEnvOnce(cwd = process.cwd()): void {
   if (envLoaded) return;
   envLoaded = true;
-  for (const filename of ['.env.local', '.env']) {
-    const filePath = path.join(cwd, filename);
-    if (!existsSync(filePath)) continue;
-    try {
-      const content = readFileSync(filePath, 'utf8');
-      for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const eq = line.indexOf('=');
-        if (eq <= 0) continue;
-        const key = line.slice(0, eq).trim();
-        let val = line.slice(eq + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (key && process.env[key] === undefined) {
-          process.env[key] = val;
-        }
-      }
-    } catch {
-      /* ignore unreadable env file */
+  loadedEnvCwd = cwd;
+  const values = readLocalEnvValues(cwd);
+  for (const [key, val] of Object.entries(values)) {
+    if (process.env[key] === undefined) {
+      process.env[key] = val;
     }
   }
 }
 
 export function getOpenTvConfigPath(): string {
   loadLocalEnvOnce();
-  const candidate = desktopEnvironment?.candidate;
-  if (candidate) return path.join(candidate.home, 'config.json');
-  const dir = path.join(os.homedir(), '.opentv');
-  return process.env.OPENTV_CONFIG_PATH?.trim() || path.join(API_ENV === 'test' ? path.join(dir, 'test') : dir, 'config.json');
+  return resolveOpenTvConfigPath({
+    candidateHome: desktopEnvironment?.candidate?.home,
+    apiEnv: API_ENV,
+    env: process.env,
+    appRoot: loadedEnvCwd,
+    cwd: process.cwd(),
+  });
 }
 
 function isConfigured(value: unknown): boolean {

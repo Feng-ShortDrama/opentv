@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import {
@@ -13,12 +13,15 @@ import {
 } from '../desktop/src/preferences.ts';
 import { createServer } from '../server/index.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { readLocalEnvValues, resolveOpenTvConfigPath } from '../server/config-path.ts';
+import type { UserSettingsConfig } from '../shared/types.ts';
 import {
   extractConfigUiPreferences,
   injectUiPreferencesIntoHtml,
   parseBootstrappedUiPreferences,
   resolveUiPreferenceValue,
   UI_PREFERENCES_BOOTSTRAP_ELEMENT_ID,
+  UI_PREFERENCES_SYNCED_STORAGE_KEY,
 } from '../shared/ui-preferences.ts';
 import { localPreferences, storagePrefix } from '../web/src/store/preferences.ts';
 
@@ -26,6 +29,56 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+
+async function waitForCondition(check: () => boolean, message: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail(message);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function createMemoryPreferences(initial: Record<string, string> = {}) {
+  const store = new Map(Object.entries(initial));
+  return {
+    store,
+    preferences: {
+      get(key: string) { return store.get(key) ?? null; },
+      set(key: string, value: string) { store.set(key, value); },
+    },
+  };
+}
+
+async function loadUiPreferencesSync(t: TestContext) {
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    configFile: 'web/vite.config.ts',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(async () => {
+    await server.close();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  Object.assign(globalThis, {
+    document: { documentElement: { setAttribute() {}, style: {} } },
+    window: { matchMedia: () => ({ matches: false }), setTimeout() {}, clearTimeout() {} },
+  });
+  const { createUiPreferencesSync } = await server.ssrLoadModule('/src/store/uiPreferencesSync.ts');
+  const { api } = await server.ssrLoadModule('/src/api/client.ts');
+  return { createUiPreferencesSync, api };
+}
+
+function bootstrapDocument(values: Record<string, unknown>, sources: Record<string, string> = {}) {
+  (globalThis as unknown as { document: unknown }).document = {
+    documentElement: { setAttribute() {}, style: {} },
+    getElementById(id: string) {
+      if (id !== UI_PREFERENCES_BOOTSTRAP_ELEMENT_ID) return null;
+      return { textContent: JSON.stringify({ values, sources }) };
+    },
+  };
+}
 
 function resolveChromeBinary(): string | null {
   const candidates = [
@@ -204,6 +257,203 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       assert.equal(store.has(`${legacyPrefix}theme`), false);
       assert.equal(store.has(`${legacyPrefix}locale`), false);
     }
+  });
+
+  it('schedules an explicit PATCH when a local preference wins over a migrated server value', async (t) => {
+    const { createUiPreferencesSync, api } = await loadUiPreferencesSync(t);
+    bootstrapDocument({ theme: 'light' }, { theme: 'migrated' });
+    const { preferences } = createMemoryPreferences({ theme: 'dark' });
+
+    const calls: Array<{ patch: Partial<UserSettingsConfig>; options: unknown }> = [];
+    let serverTheme = 'light';
+    const originalUpdateSettings = api.updateSettings;
+    api.updateSettings = async (patch: Partial<UserSettingsConfig>, options?: { keepalive?: boolean; uiPreferenceSource?: 'explicit' | 'migrated' }) => {
+      calls.push({ patch, options });
+      if (patch.theme) serverTheme = patch.theme;
+      return { theme: serverTheme } as UserSettingsConfig;
+    };
+    t.after(() => { api.updateSettings = originalUpdateSettings; });
+
+    const persisted: UserSettingsConfig[] = [];
+    const sync = createUiPreferencesSync({
+      preferences,
+      storageKeys: {
+        theme: 'theme',
+        locale: 'locale',
+        canvasInputMode: 'canvasInputMode',
+        canvasScrollbarMode: 'canvasScrollbarMode',
+        canvasMinimapVisible: 'canvasMinimapVisible',
+        drawerPinned: 'drawerPinned',
+      },
+      signal: new AbortController().signal,
+      onPersistedUiPrefs: (value: UserSettingsConfig) => persisted.push(value),
+    });
+
+    assert.equal(sync.initial.theme, 'dark');
+    sync.reconcileSettings({ theme: 'light' }, {
+      applyPatch() {},
+      applyTheme() {},
+      applyLocale() {},
+    });
+
+    await waitForCondition(() => calls.length === 1, 'expected explicit PATCH for winning local theme');
+    assert.deepEqual(calls[0].patch, { theme: 'dark' });
+    assert.deepEqual(calls[0].options, { keepalive: true, uiPreferenceSource: 'explicit' });
+    await waitForCondition(() => persisted.some((value) => value.theme === 'dark'), 'expected confirmed UI preference');
+    await waitForCondition(() => {
+      const raw = preferences.get(UI_PREFERENCES_SYNCED_STORAGE_KEY);
+      return raw !== null && JSON.parse(raw).theme === 'dark';
+    }, 'expected __syncedUiPrefs to record the explicit PATCH');
+  });
+
+  it('retries a divergent local preference after an unconfirmed PATCH during reconcileSettings', async (t) => {
+    const { createUiPreferencesSync, api } = await loadUiPreferencesSync(t);
+    bootstrapDocument({ theme: 'dark' }, { theme: 'explicit' });
+    const { preferences } = createMemoryPreferences({
+      theme: 'light',
+      [UI_PREFERENCES_SYNCED_STORAGE_KEY]: JSON.stringify({ theme: 'dark' }),
+    });
+
+    const calls: Array<{ patch: Partial<UserSettingsConfig>; options: unknown }> = [];
+    const originalUpdateSettings = api.updateSettings;
+    api.updateSettings = async (patch: Partial<UserSettingsConfig>, options?: { keepalive?: boolean; uiPreferenceSource?: 'explicit' | 'migrated' }) => {
+      calls.push({ patch, options });
+      return { ...patch } as UserSettingsConfig;
+    };
+    t.after(() => { api.updateSettings = originalUpdateSettings; });
+
+    const persisted: UserSettingsConfig[] = [];
+    const sync = createUiPreferencesSync({
+      preferences,
+      storageKeys: {
+        theme: 'theme',
+        locale: 'locale',
+        canvasInputMode: 'canvasInputMode',
+        canvasScrollbarMode: 'canvasScrollbarMode',
+        canvasMinimapVisible: 'canvasMinimapVisible',
+        drawerPinned: 'drawerPinned',
+      },
+      signal: new AbortController().signal,
+      onPersistedUiPrefs: (value: UserSettingsConfig) => persisted.push(value),
+    });
+
+    assert.equal(sync.initial.theme, 'light');
+    sync.reconcileSettings({ theme: 'dark' }, {
+      applyPatch() {},
+      applyTheme() {},
+      applyLocale() {},
+    });
+
+    await waitForCondition(() => calls.length === 1, 'expected explicit PATCH for divergent local theme');
+    assert.deepEqual(calls[0].patch, { theme: 'light' });
+    assert.deepEqual(calls[0].options, { keepalive: true, uiPreferenceSource: 'explicit' });
+    await waitForCondition(() => persisted.some((value) => value.theme === 'light'), 'expected confirmed local theme');
+    await waitForCondition(() => {
+      const raw = preferences.get(UI_PREFERENCES_SYNCED_STORAGE_KEY);
+      return raw !== null && JSON.parse(raw).theme === 'light';
+    }, 'expected __syncedUiPrefs to converge on the local theme');
+  });
+
+  it('handles unconfirmed local preference divergence without an SSR bootstrap payload (dev mode)', async (t) => {
+    const { createUiPreferencesSync, api } = await loadUiPreferencesSync(t);
+    const { preferences } = createMemoryPreferences({
+      theme: 'light',
+      [UI_PREFERENCES_SYNCED_STORAGE_KEY]: JSON.stringify({ theme: 'dark' }),
+    });
+
+    const calls: Array<{ patch: Partial<UserSettingsConfig>; options: unknown }> = [];
+    const originalUpdateSettings = api.updateSettings;
+    api.updateSettings = async (patch: Partial<UserSettingsConfig>, options?: { keepalive?: boolean; uiPreferenceSource?: 'explicit' | 'migrated' }) => {
+      calls.push({ patch, options });
+      return { ...patch } as UserSettingsConfig;
+    };
+    t.after(() => { api.updateSettings = originalUpdateSettings; });
+
+    const sync = createUiPreferencesSync({
+      preferences,
+      storageKeys: {
+        theme: 'theme',
+        locale: 'locale',
+        canvasInputMode: 'canvasInputMode',
+        canvasScrollbarMode: 'canvasScrollbarMode',
+        canvasMinimapVisible: 'canvasMinimapVisible',
+        drawerPinned: 'drawerPinned',
+      },
+      signal: new AbortController().signal,
+      onPersistedUiPrefs() {},
+    });
+
+    assert.equal(sync.initial.theme, 'light');
+    sync.reconcileSettings({ theme: 'dark' }, {
+      applyPatch() {},
+      applyTheme() {},
+      applyLocale() {},
+    });
+
+    await waitForCondition(() => calls.length === 1, 'expected explicit PATCH in dev-mode reconcile');
+    assert.deepEqual(calls[0].patch, { theme: 'light' });
+  });
+
+  it('resolves desktop and server config paths identically from env files', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-7406-env-path-'));
+    t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+    await writeFile(path.join(tmpDir, '.env'), 'OPENTV_CONFIG_PATH="./from-env.json"\n', 'utf8');
+    await writeFile(path.join(tmpDir, '.env.local'), [
+      '# comment',
+      'OPENTV_CONFIG_PATH = "./from-env-local.json"',
+      'OTHER="quoted value"',
+    ].join('\n'), 'utf8');
+
+    const localValues = readLocalEnvValues(tmpDir);
+    assert.equal(localValues.OPENTV_CONFIG_PATH, './from-env-local.json');
+    assert.equal(localValues.OTHER, 'quoted value');
+
+    const expectedLocal = path.resolve(tmpDir, 'from-env-local.json');
+    assert.equal(
+      resolveOpenTvConfigPath({ homedir: tmpDir, apiEnv: 'prod', env: {}, appRoot: tmpDir }),
+      expectedLocal,
+    );
+    assert.equal(
+      resolveDesktopConfigPath({ homedir: tmpDir, apiEnv: 'prod', env: {}, appRoot: tmpDir }),
+      expectedLocal,
+    );
+
+    const processOverride = path.join(tmpDir, 'from-process.json');
+    assert.equal(
+      resolveOpenTvConfigPath({ homedir: tmpDir, apiEnv: 'prod', env: { OPENTV_CONFIG_PATH: processOverride }, appRoot: tmpDir }),
+      processOverride,
+    );
+    assert.equal(
+      resolveDesktopConfigPath({ homedir: tmpDir, apiEnv: 'prod', env: { OPENTV_CONFIG_PATH: processOverride }, appRoot: tmpDir }),
+      processOverride,
+    );
+
+    assert.equal(
+      resolveDesktopConfigPath({ homedir: tmpDir, apiEnv: 'prod', env: { OPENTV_CONFIG_PATH: './relative.json' }, appRoot: tmpDir }),
+      path.resolve(tmpDir, 'relative.json'),
+    );
+    assert.equal(
+      resolveDesktopConfigPath({ candidateHome: path.join(tmpDir, 'cand'), env: { OPENTV_CONFIG_PATH: './ignored.json' }, appRoot: tmpDir }),
+      path.join(tmpDir, 'cand', 'config.json'),
+    );
+
+    const emptyDir = path.join(tmpDir, 'empty');
+    await mkdir(emptyDir, { recursive: true });
+    assert.equal(
+      resolveDesktopConfigPath({ homedir: emptyDir, apiEnv: 'prod', env: {}, appRoot: emptyDir }),
+      path.join(emptyDir, '.opentv', 'config.json'),
+    );
+    assert.equal(
+      resolveOpenTvConfigPath({ homedir: emptyDir, apiEnv: 'test', env: {}, appRoot: emptyDir }),
+      path.join(emptyDir, '.opentv', 'test', 'config.json'),
+    );
+
+    await writeFile(expectedLocal, JSON.stringify({ settings: { theme: 'light' } }), 'utf8');
+    assert.equal(
+      readPersistedDesktopTheme({ homedir: tmpDir, apiEnv: 'prod', env: {}, appRoot: tmpDir }),
+      'light',
+    );
   });
 
   it('persists UI preferences in ProviderService, migrates legacy config shapes, and preserves corrupt fail-closed behavior', async (t) => {

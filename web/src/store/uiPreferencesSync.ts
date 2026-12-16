@@ -129,6 +129,7 @@ export function createUiPreferencesSync(options: {
   const initialSynced = readSyncedMap(preferences);
   const initialSyncedUpdates: Record<string, string> = {};
   const initialLegacyBackfill: PersistedUiPreferences = {};
+  const initialExplicitSync: PersistedUiPreferences = {};
 
   function resolveInitial<K extends UiPreferenceKey>(
     key: K,
@@ -171,6 +172,8 @@ export function createUiPreferencesSync(options: {
     if (resolved.origin === 'local' && parsedLocal !== undefined) {
       if (serverVal === undefined) {
         (initialLegacyBackfill as Record<string, unknown>)[key] = parsedLocal;
+      } else if (localSerialized !== serverSerialized) {
+        (initialExplicitSync as Record<string, unknown>)[key] = parsedLocal;
       }
       return parsedLocal as NonNullable<PersistedUiPreferences[K]>;
     }
@@ -279,12 +282,23 @@ export function createUiPreferencesSync(options: {
       const syncedNow = readSyncedMap(preferences);
       const syncedPatch: Record<string, string> = {};
       const backfillPatch: Partial<UserSettingsConfig> = {};
+      const explicitSyncPatch: Partial<UserSettingsConfig> = {};
       const statePatch: UiPrefReconcilePatch = {};
 
       for (const key of UI_PREFERENCE_KEYS) {
         if (uiPrefVersions[key] > 0) continue;
         const serverVal = loadedSettings[key];
         const storageKey = storageKeys[key];
+        if (initialExplicitSync[key] !== undefined) {
+          const localSerialized = serializeUiPreferenceValue(key, initialExplicitSync[key]);
+          const serverSerialized = serverVal !== undefined ? serializeUiPreferenceValue(key, serverVal) : null;
+          if (serverVal !== undefined && localSerialized !== null && localSerialized === serverSerialized) {
+            syncedPatch[key] = serverSerialized;
+          } else {
+            (explicitSyncPatch as Record<string, unknown>)[key] = initialExplicitSync[key];
+          }
+          continue;
+        }
         if (serverVal !== undefined) {
           if (bootstrappedUi.values[key] !== undefined) continue;
           let localRaw: string | null = null;
@@ -334,6 +348,16 @@ export function createUiPreferencesSync(options: {
               statePatch.drawerPinned = Boolean(serverVal);
             }
           }
+          if (
+            bootstrappedUi.values[key] === undefined &&
+            localSerialized !== null &&
+            localSerialized !== serverSerialized &&
+            syncedNow[key] !== undefined &&
+            localSerialized !== syncedNow[key] &&
+            parsedLocal !== undefined
+          ) {
+            (explicitSyncPatch as Record<string, unknown>)[key] = parsedLocal;
+          }
         } else if (initialLegacyBackfill[key] !== undefined) {
           (backfillPatch as Record<string, unknown>)[key] = initialLegacyBackfill[key];
         }
@@ -347,6 +371,9 @@ export function createUiPreferencesSync(options: {
       }
       if (Object.keys(backfillPatch).length > 0) {
         schedulePersist(backfillPatch, 'migrated');
+      }
+      if (Object.keys(explicitSyncPatch).length > 0) {
+        schedulePersist(explicitSyncPatch, 'explicit');
       }
     },
   };

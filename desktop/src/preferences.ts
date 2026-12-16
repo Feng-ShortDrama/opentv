@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { API_ENV, type ApiEnvironment } from '../../shared/api-environment.ts';
+import { resolveOpenTvConfigPath } from '../../server/config-path.ts';
 import { extractConfigUiPreferences, type UiThemeMode } from '../../shared/ui-preferences.ts';
 
 export function resolveDesktopConfigPath(options: {
@@ -9,17 +8,9 @@ export function resolveDesktopConfigPath(options: {
   apiEnv?: ApiEnvironment;
   env?: NodeJS.ProcessEnv;
   homedir?: string;
+  appRoot?: string;
 } = {}): string {
-  if (options.candidateHome) {
-    return path.join(options.candidateHome, 'config.json');
-  }
-  const env = options.env ?? process.env;
-  const explicit = env.OPENTV_CONFIG_PATH?.trim();
-  if (explicit) return explicit;
-  const home = options.homedir ?? os.homedir();
-  const dir = path.join(home, '.opentv');
-  const apiEnv = options.apiEnv ?? API_ENV;
-  return path.join(apiEnv === 'test' ? path.join(dir, 'test') : dir, 'config.json');
+  return resolveOpenTvConfigPath({ ...options, cwd: options.appRoot });
 }
 
 export function readPersistedDesktopTheme(options: {
@@ -28,6 +19,7 @@ export function readPersistedDesktopTheme(options: {
   apiEnv?: ApiEnvironment;
   env?: NodeJS.ProcessEnv;
   homedir?: string;
+  appRoot?: string;
 } = {}): UiThemeMode | undefined {
   const target = options.configPath || resolveDesktopConfigPath(options);
   try {

@@ -444,7 +444,7 @@ async function openMainWindow(): Promise<void> {
   const started = await sidecar.start();
   sidecarAppUrl = started.appUrl;
 
-  const savedTheme = readPersistedDesktopTheme({ candidateHome: candidate?.home, apiEnv: API_ENV });
+  const savedTheme = readPersistedDesktopTheme({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot });
   if (savedTheme === 'system' || savedTheme === undefined) {
     // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
     nativeTheme.themeSource = 'system';
