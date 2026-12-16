@@ -94,9 +94,9 @@ npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for ho
 
 <a id="showcase"></a>
 
-## 🎬 Real Rendered Cases & Studio Preview
+## 🎬 Real Rendered Cases, Templates & Studio Preview
 
-End-to-end rendered films ([`examples/`](examples/)) and remixable templates ([`server/projects/templates.ts`](server/projects/templates.ts)) with editable DAGs, per-shot bills, and locally stitched `final.mp4` masters.
+End-to-end rendered films ([`examples/`](examples/)), 8 one-click remixable templates ([`featuredCases.ts`](web/src/data/featuredCases.ts)), 5 pure-Rust **Sculta** 3D sets ([`examples/sets/`](examples/sets/)), and 16 built-in Director Skills ([`skills/`](skills/)).
 
 ### Real Rendered Examples
 
@@ -117,13 +117,15 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 </tr>
 </table>
 
+> Plus **[Last Ferry](examples/last-ferry/README.md)** (importable 3D-assisted suspense `.opentv.zip` + `cassette.glb`) and **[5 Zero-GPU Rust Sculta 3D Sets](examples/sets/README.md)**.
+
 ### Studio Core Workspace
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
 <img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV Infinite Canvas DAG"><br>
-<strong>Infinite Canvas DAG</strong> · 7 node types, A/B branches, v1/v2 takes &amp; live per-node spend.
+<strong>Infinite Canvas DAG</strong> · 8 node types (incl. <code>stage3d</code>), A/B branches, v1/v2 takes &amp; live per-node spend.
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV Storyboard Mode"><br>
@@ -132,40 +134,35 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent Panel"><br>
-<strong>BYOA Agent Copilot</strong> · <code>@model / @node / @asset</code> mentions in docked or floating modes.
+<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D & Rust Sculta Blocking"><br>
+<strong>Stage3D · Rust Sculta Blocking</strong> · Zero-GPU 3D camera blocking (<code>A → B</code> moves) wired straight into keyframes &amp; video.
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV Floating Parameter Dock"><br>
-<strong>Floating Parameter Dock</strong> · Tune model, aspect, duration, lip-sync, Ref2V &amp; live cost.
+<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV Short Drama Remake Studio"><br>
+<strong>One-Click Drama Remake Studio</strong> · Drop a viral video or short story to break down beats, recast, adapt &amp; render.
 </td>
 </tr>
 </table>
 
 <details>
-<summary><strong>Expand 6 more workspace views &amp; built-in template table</strong></summary>
+<summary><strong>Expand 6 more workspace views &amp; template/skill catalog</strong></summary>
 
 <table width="100%">
 <tr>
+<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="Home Dashboard"><br><strong>Home &amp; Featured Templates</strong> · Mount folders, import <code>.opentv.zip</code>, or launch 8 built-in templates.</td>
+<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent Panel"><br><strong>BYOA Agent Copilot</strong> · <code>@model / @node / @asset</code> mentions in docked or floating modes.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV Floating Parameter Dock"><br><strong>Floating Parameter Dock</strong> · Tune model, aspect, duration, lip-sync, Ref2V &amp; live cost.</td>
 <td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="Usage Analytics"><br><strong>10× Spend Analytics</strong> · Real per-shot ledger vs. flagship baselines.</td>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="Home Dashboard"><br><strong>Home &amp; Local Library</strong> · Mount folders, import <code>.opentv.zip</code>, or remix templates.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="Model Settings"><br><strong>Dual-Mode Providers</strong> · OpenDesign Go login + AtlasCloud / Fal / WaveSpeed BYOK.</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="Local Agent Discovery"><br><strong>Auto Agent Discovery</strong> · Detects Codex, Claude Code, Antigravity, Cursor &amp; more.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="Floating Window"><br><strong>Floating Copilot</strong> · Detachable window for full-screen canvas focus.</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="Light Mode"><br><strong>Dark &amp; Light Themes</strong> · Full parity across Canvas, Storyboard, and Settings.</td>
+<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="Default Model Settings"><br><strong>Default Models &amp; Providers</strong> · OpenDesign Go login + AtlasCloud / Fal / WaveSpeed BYOK.</td>
+<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="Light Mode"><br><strong>Dark &amp; Light Themes</strong> · Full parity across Canvas, Storyboard, Remake &amp; Settings.</td>
 </tr>
 </table>
 
-| Template ID | Genre | Aspect | Pipeline |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | Urban Mystery Short Drama | `9:16` | Brief → Director → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | Cyber-Tang Motion Comic | `16:9` | Script → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` → FFmpeg |
-| `tpl-digital-human-lipsync` | AI Presenter & UGC Ad | `9:16` | Portrait → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | Video Arena A/B | `9:16` | Single keyframe split to `MiniMax H3 Dev ($0.015/s)` vs `HappyWan ($0.045/s)` |
+> Browse all 16 built-in Director Skills in [`skills/catalog.json`](skills/catalog.json) and workflow templates in [`server/projects/templates.ts`](server/projects/templates.ts).
 
 </details>
 

@@ -1775,6 +1775,8 @@ const CanvasInner: React.FC = () => {
       })
     : null;
 
+  const isPanMode = activeTool === 'pan';
+
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
       <RunReviewDialog />
@@ -1782,7 +1784,7 @@ const CanvasInner: React.FC = () => {
       <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
-        className={`otv-flow-wrap ${spacePanning ? 'otv-space-panning' : ''}`}
+        className={`otv-flow-wrap ${isPanMode ? 'otv-space-panning' : ''}`}
         onDragEnter={handleCanvasDragEnter}
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
@@ -1925,8 +1927,11 @@ const CanvasInner: React.FC = () => {
               edgeId: edge.id,
             });
           }}
-          panOnDrag={activeTool === 'pan' ? true : [1]}
+          panOnDrag={isPanMode ? true : [1]}
           selectionOnDrag={activeTool === 'select'}
+          nodesDraggable={!isPanMode}
+          nodesConnectable={!isPanMode}
+          elementsSelectable={!isPanMode}
           zoomOnScroll={false}
           panOnScroll={false}
           zoomOnPinch={false}

@@ -393,6 +393,27 @@ test('standalone account changes discard the previous cloud catalog even when th
   assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/agent/tasks'), apiUrl('/models?refresh=true')]);
 });
 
+test('OPEND-7354: the client never requests CLI credit for a non-default personal workspace', async t => {
+  const { store, apiUrl } = await storeFixture(t);
+  const calls: string[] = [];
+  const member = {
+    ...signedIn, plan: undefined, workspaceId: 'member', workspaceType: 'personal', accountScope: 'member',
+    activeWorkspace: { workspaceId: 'member', workspaceType: 'personal', workspaceName: 'Member' },
+    billingSyncWarning: 'Sync failed',
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    if (url === apiUrl('/account/status?refresh=true')) return Response.json({ account: member });
+    if (url === apiUrl('/account/balance')) return Response.json({ availableUsd: 90 });
+    return Response.json({ models: [], tasks: [] });
+  });
+  await store.useAppStore.getState().refreshAccount(true);
+  const state = store.useAppStore.getState();
+  assert.equal(state.accountStatus.billingSyncWarning, member.billingSyncWarning);
+  assert.equal(state.billing.balance, null);
+  assert.equal(calls.includes(apiUrl('/account/balance')), false);
+});
+
 test('account and catalog requests use the mounted product transport exactly once', async t => {
   const { store, mountApi } = await storeFixture(t);
   const calls: string[] = [];

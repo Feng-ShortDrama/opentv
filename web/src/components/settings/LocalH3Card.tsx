@@ -288,7 +288,13 @@ export function LocalH3Card() {
                   ? isZh
                     ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
                     : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
-                  : issue ? null : report?.summary}
+                  : issue
+                    ? null
+                    : report && !report.canRunLocally
+                      ? isZh
+                        ? '已检测本机硬件配置，当前推荐使用云端 MiniMax H3（免本地部署）。'
+                        : 'Hardware probe complete — cloud MiniMax H3 is recommended on this machine.'
+                      : report?.summary}
           </div>
         </div>
 

@@ -591,6 +591,8 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
     costUsd: number;
     count: number;
   }>;
+  /** Dominant canvas node modality observed per raw modelId (e.g. 'video', 'image', 'audio', 'text', '3d'). */
+  byModelModality?: Record<string, string>;
 }
 
 export type AssetRecoveryStatus =
@@ -775,6 +777,7 @@ export interface AccountStatus {
   personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
+  billingWorkspaceUnresolved?: boolean;
   accountScope?: string;
   billingSyncWarning?: string;
   connectorInstalled: boolean;

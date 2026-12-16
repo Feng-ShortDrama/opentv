@@ -83,7 +83,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
     });
     await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true, timeout: 10_000 });
 
-    // Collapse Agent sidebar so reopen-agent-btn is rendered in CanvasSubBar.
+    // A collapsed Agent reopens from the workspace, outside the subbar.
     const collapseSelector = 'button[aria-label="收起对话面板"]';
     if (await page.$(collapseSelector)) {
       await page.click(collapseSelector);
@@ -96,6 +96,19 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
       await page.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
       );
+
+      const launcher = await page.$eval('[data-testid="reopen-agent-btn"]', (button) => {
+        const rect = button.getBoundingClientRect();
+        const stage = button.closest('.otv-canvas-stage')?.getBoundingClientRect();
+        const bar = document.querySelector('.otv-canvas-bottom-bar')?.getBoundingClientRect();
+        return {
+          inCorner: stage && stage.right - rect.right <= 20 && stage.bottom - rect.bottom <= 20,
+          clear: !bar || bar.right <= rect.left,
+          reachable: button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+        };
+      });
+      assert.ok(launcher.inCorner && launcher.clear && launcher.reachable,
+        `Expected accessible Agent launcher clear of toolbar at ${width}px: ${JSON.stringify(launcher)}`);
 
       const exportAction = await page.$eval('[data-testid="export-settings-btn"]', el => ({
         visibleText: (el as HTMLElement).innerText.trim(),

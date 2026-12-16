@@ -375,7 +375,7 @@ export function SettingsCenter() {
                       setAccountBusy(true);
                       const updated = await refreshAccount(true);
                       setAccountBusy(false);
-                      if (updated?.signedIn) {
+                      if (updated?.signedIn && (updated.billing || !updated.billingSyncWarning)) {
                         const nextScope = formatWorkspaceScope(updated, isZh);
                         const balText = updated.billing
                           ? ` · ${formatUsd(updated.billing.balanceUsd)}`
