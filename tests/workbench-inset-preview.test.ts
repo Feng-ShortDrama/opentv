@@ -7,6 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { storedCanvas } from '../server/projects/asset-paths.ts';
 import {
   computeClipTargetTime,
   parseAspectNumeric,
@@ -56,6 +57,67 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     assert.equal(parseAspectNumeric('16:9'), 16 / 9);
     assert.equal(parseAspectNumeric('9:16'), 9 / 16);
     assert.equal(computeClipTargetTime({ startSec: 0, trimStartSec: 0, speed: 1 }, 6, 4.5), 4.48);
+  });
+
+  it('preserves cross-project clip sourceProjectId across canvas save and reload', async () => {
+    const persisted = storedCanvas({
+      id: 'canvas-1',
+      projectId: 'proj-target',
+      name: 'Main',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      nodes: [
+        {
+          id: 'ed-1',
+          type: 'editor',
+          position: { x: 0, y: 0 },
+          data: {
+            nodeType: 'editor',
+            status: 'idle',
+            label: 'Master',
+            editorTimeline: {
+              aspectRatio: '16:9',
+              fps: 24,
+              resolution: '1080p',
+              clips: [
+                {
+                  id: 'c-cross',
+                  label: 'Cross-project clip',
+                  track: 'video',
+                  kind: 'video',
+                  assetPath: 'assets/clip1.mp4',
+                  thumbnailUrl: '/api/projects/proj-source/assets/file?path=assets%2Fclip1.mp4',
+                  startSec: 0,
+                  durationSec: 5,
+                },
+                {
+                  id: 'c-same',
+                  label: 'Same-project clip',
+                  track: 'video',
+                  kind: 'video',
+                  assetPath: 'assets/clip2.mp4',
+                  thumbnailUrl: '/api/projects/proj-target/assets/file?path=assets%2Fclip2.mp4',
+                  startSec: 5,
+                  durationSec: 5,
+                },
+              ],
+              subtitles: [],
+            },
+          },
+        },
+      ],
+      edges: [],
+    });
+
+    const clips = persisted.nodes[0].data.editorTimeline?.clips ?? [];
+    assert.equal(clips[0].thumbnailUrl, undefined);
+    assert.equal(clips[0].sourceProjectId, 'proj-source');
+    assert.equal(clips[1].thumbnailUrl, undefined);
+    assert.equal(clips[1].sourceProjectId, undefined);
+
+    const resolvedCross = resolveTimelineClipMediaCandidates('proj-target', clips[0]);
+    assert.ok(resolvedCross[0].includes('/projects/proj-source/assets/file?path=assets%2Fclip1.mp4'));
+    assert.ok(resolvedCross[1].includes('/projects/proj-target/assets/file?path=assets%2Fclip1.mp4'));
   });
 
   it('applies macOS desktop header insets, exact aspect framing, and visible video playback in headless Chrome', async (t) => {

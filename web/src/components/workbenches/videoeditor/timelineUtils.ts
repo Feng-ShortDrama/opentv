@@ -245,6 +245,7 @@ export function buildInitialTimelineFromCanvas(
         transitionIn: 'none',
         transitionDurationSec: 0.5,
         sourceNodeId: node.id,
+        ...(asset.sourceProjectId ? { sourceProjectId: asset.sourceProjectId } : {}),
         ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
       });
       videoCursor = roundSec(videoCursor + durationSec);
@@ -289,6 +290,7 @@ export function buildInitialTimelineFromCanvas(
         volume: track === 'audio-bgm' ? 0.25 : track === 'audio-sfx' ? 0.8 : 1,
         muted: false,
         sourceNodeId: node.id,
+        ...(asset.sourceProjectId ? { sourceProjectId: asset.sourceProjectId } : {}),
       });
     }
   }
@@ -719,22 +721,36 @@ export function parseAspectNumeric(aspectRatio: string): number {
 
 export function resolveTimelineClipMediaCandidates(
   projectId: string | null | undefined,
-  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl'>,
-  resolveUrl: (projectId: string | null | undefined, ref: string) => string = (pid, ref) =>
-    buildAssetUrl(pid, ref),
+  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl' | 'sourceProjectId'>,
+  resolveUrl: (
+    projectId: string | null | undefined,
+    ref: string | Pick<AssetRef, 'relativePath' | 'url' | 'sourceProjectId'>,
+  ) => string = (pid, ref) => buildAssetUrl(pid, ref),
 ): string[] {
-  const assetUrl = clip.assetPath ? resolveUrl(projectId, clip.assetPath) : '';
+  const assetUrl = clip.assetPath
+    ? resolveUrl(projectId, {
+        relativePath: clip.assetPath,
+        ...(clip.sourceProjectId ? { sourceProjectId: clip.sourceProjectId } : {}),
+      })
+    : '';
+  const localFallbackUrl =
+    clip.assetPath && clip.sourceProjectId && clip.sourceProjectId !== projectId
+      ? resolveUrl(projectId, clip.assetPath)
+      : '';
   const thumbUrl = clip.thumbnailUrl ? resolveUrl(projectId, clip.thumbnailUrl) : '';
   const preferThumb = Boolean(
     thumbUrl &&
       clip.thumbnailUrl &&
       (isExternalAssetUrl(clip.thumbnailUrl) ||
-        (() => {
-          const loc = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl });
-          return Boolean(loc.sourceProjectId && loc.sourceProjectId !== projectId);
-        })()),
+        (!clip.sourceProjectId &&
+          (() => {
+            const loc = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl });
+            return Boolean(loc.sourceProjectId && loc.sourceProjectId !== projectId);
+          })())),
   );
-  const ordered = preferThumb ? [thumbUrl, assetUrl] : [assetUrl, thumbUrl];
+  const ordered = preferThumb
+    ? [thumbUrl, assetUrl, localFallbackUrl]
+    : [assetUrl, thumbUrl, localFallbackUrl];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const url of ordered) {

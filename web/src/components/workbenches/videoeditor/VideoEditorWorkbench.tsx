@@ -690,6 +690,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       transitionIn: 'none',
       transitionDurationSec: 0.5,
       ...(opts?.sourceNodeId ? { sourceNodeId: opts.sourceNodeId } : {}),
+      ...(asset.sourceProjectId ? { sourceProjectId: asset.sourceProjectId } : {}),
       ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
     };
 

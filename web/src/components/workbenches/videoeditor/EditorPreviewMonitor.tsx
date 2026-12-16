@@ -43,7 +43,7 @@ export interface EditorPreviewMonitorProps {
 
 function resolveMediaCandidates(
   projectId: string | null,
-  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl'>,
+  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl' | 'sourceProjectId'>,
 ): string[] {
   return resolveTimelineClipMediaCandidates(projectId, clip, (pid, ref) =>
     api.getAssetFileUrl(pid, ref),
@@ -106,6 +106,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   const audioRefsMap = useRef<Map<string, HTMLAudioElement>>(new Map());
   const playheadRef = useRef(playheadSec);
   const playingRef = useRef(playing);
+  const autoplayMutedRef = useRef(false);
   const onPlayheadRef = useRef(onPlayheadChange);
   const onPlayingRef = useRef(onPlayingChange);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -180,11 +181,16 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   );
   const outgoingUrl = outgoingClip ? resolveMediaSrc(projectId, outgoingClip) : '';
 
+  useEffect(() => {
+    autoplayMutedRef.current = false;
+  }, [activeUrl, muted]);
+
   const playVideoSafely = (el: HTMLVideoElement) => {
     const promise = el.play();
     if (promise && typeof promise.catch === 'function') {
       void promise.catch(() => {
         if (!el.muted) {
+          autoplayMutedRef.current = true;
           el.muted = true;
           void el.play().catch(() => {});
         }
@@ -198,7 +204,11 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
     const speed = clampNum(activeClip.speed ?? 1, 0.5, 2.0);
     const targetTime = computeClipTargetTime(activeClip, playheadSec, el.duration);
     el.playbackRate = speed;
-    el.muted = muted || Boolean(activeClip.muted) || timeline.keepClipAudio === false;
+    el.muted =
+      muted ||
+      autoplayMutedRef.current ||
+      Boolean(activeClip.muted) ||
+      timeline.keepClipAudio === false;
     el.volume = clampNum(activeClip.volume ?? 1, 0, 1);
 
     if (playing) {
