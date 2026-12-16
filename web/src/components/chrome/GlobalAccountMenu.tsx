@@ -38,7 +38,7 @@ export function GlobalAccountMenu() {
   const pricing = useAppStore(showPricing);
   const standalone = useAppStore((s) => s.standalone);
   const openPricingPage = useAppStore((s) => s.openPricingPage);
-  const showWallet = canOpenPricingPage(standalone);
+  const showWallet = pricing && canOpenPricingPage(standalone);
   const pricingLabel = showWallet ? pricingLabels[locale] : t.workspace.openMembership;
   const hostBalance = useAppStore((s) => (!s.standalone && s.billing.available ? s.billing.balance : null));
   const openModal = useAppStore((s) => s.openModal);
@@ -112,7 +112,7 @@ export function GlobalAccountMenu() {
 
   return (
     <div className="otv-row1-account-group" data-testid="global-account-menu">
-      <Button
+      {(!standalone || pricing) && <Button
         type="button"
         variant="ghost"
         size="xs"
@@ -125,7 +125,7 @@ export function GlobalAccountMenu() {
         data-testid="open-pricing-btn"
       >
         <span className="otv-row1-btn-label">{pricingLabel}</span>
-      </Button>
+      </Button>}
 
       {!accountStatus?.signedIn && (
         <Button

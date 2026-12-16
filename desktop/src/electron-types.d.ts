@@ -34,13 +34,14 @@ declare module 'electron' {
     constructor(options?: BrowserWindowConstructorOptions);
     static getFocusedWindow(): BrowserWindow | null;
     readonly webContents: {
-      mainFrame: unknown;
+      mainFrame: { url: string };
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
       focus?(): void;
       executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
+      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string }) => void): void;
       on(event: 'will-prevent-unload', listener: (event: { preventDefault(): void }) => void): void;
       on(event: 'will-navigate', listener: (event: { url: string; preventDefault(): void }) => void): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
@@ -119,7 +120,7 @@ declare module 'electron' {
   export const ipcMain: {
     handle(
       channel: string,
-      listener: (event: { sender: BrowserWindow['webContents']; senderFrame: unknown }, ...args: any[]) => unknown,
+      listener: (event: { sender: BrowserWindow['webContents']; senderFrame: { url: string } | null }, ...args: any[]) => unknown,
     ): void;
     on(
       channel: string,
@@ -155,7 +156,7 @@ declare module 'electron' {
   }
 
   export const powerMonitor: {
-    on(event: 'resume', listener: () => void): void;
+    on(event: 'resume' | 'shutdown', listener: () => void): void;
     removeListener(event: 'resume', listener: () => void): void;
   };
 
@@ -164,9 +165,12 @@ declare module 'electron' {
     themeSource: 'system' | 'light' | 'dark';
   };
 
+  export const session: {
+    defaultSession: { resolveProxy(url: string): Promise<string> };
+  };
+
   export const shell: {
     openExternal(url: string): Promise<void>;
-    openPath(path: string): Promise<string>;
   };
 
   export const Menu: {

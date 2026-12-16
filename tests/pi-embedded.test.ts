@@ -23,7 +23,7 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
     process.env = env;
     await rm(home, { recursive: true, force: true });
   });
-  const { createServer } = await import('../server/index.ts');
+  const { createServer } = await import('./fixtures/server.ts');
   const { eventBus } = await import('../server/events.ts');
   const { createVelaModelSource } = await import('../server/agents/pi-models.ts');
   const requests: Array<{

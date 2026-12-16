@@ -5,10 +5,7 @@ import type { Handler, Hono } from 'hono';
 import { hostedApiPrefix } from '../shared/api-prefix.ts';
 import { REPO_ROOT } from './paths.ts';
 
-const samples = [
-  ['short-drama-neon-rain', 'final-1797276721489.mp4'],
-  ['comic-drama-cyber-changan', 'final-1797277420113.mp4'],
-] as const;
+const samples = ['short-drama-neon-rain', 'comic-drama-cyber-changan'] as const;
 
 function bundledMedia(root: string, file: string): Handler {
   const filename = path.resolve(root, file);
@@ -25,8 +22,8 @@ function bundledMedia(root: string, file: string): Handler {
 
 // Only literal routes and bundled files. No project, path or filename from a request.
 export function registerExamplePreviews(app: Hono, root = path.join(REPO_ROOT, 'examples')) {
-  for (const [id, video] of samples) {
-    const files = { 'poster.png': 'thumb-2.png', 'preview.mp4': 'assets/videos/' + video };
+  for (const id of samples) {
+    const files = { 'poster.png': 'thumb-2.png', 'preview.mp4': 'final.mp4' };
     for (const [name, file] of Object.entries(files)) {
       app.get(`${hostedApiPrefix}/examples/${id}/${name}`, bundledMedia(root, path.join(id, file)));
     }

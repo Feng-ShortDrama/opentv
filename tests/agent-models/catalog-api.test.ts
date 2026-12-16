@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { enable, preview } from '../../server/agent-models/engine/index.ts';
 import { clearAgentDiscoveryCache } from '../../server/agents/discovery.ts';
-import { createServer } from '../../server/index.ts';
+import { createServer } from '../fixtures/server.ts';
 import type { LocalAgentInfo } from '../../shared/types.ts';
 
 test('list and inspect agree on switched CLI models and legacy DSH settings', async t => {
