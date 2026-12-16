@@ -1,37 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
-import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
-import { IconButton } from 'open-design-ui/icon-button';
 import { useI18n } from '../../store/useI18n';
 
-export function PillRail({ children, variant }: {
-  children: ReactNode;
-  variant: 'examples' | 'categories';
-}) {
+export function PillRail({ children }: { children: ReactNode }) {
   const t = useI18n();
-  const examples = variant === 'examples';
-  const rail = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [scroll, setScroll] = useState({ overflow: false, left: false, right: false });
+  const [scroll, setScroll] = useState({ left: false, right: false });
 
   useEffect(() => {
-    const outer = rail.current;
     const el = track.current;
     const row = content.current;
-    if (!outer || !el || !row) return;
+    if (!el || !row) return;
     const update = () => {
-      const overflow = row.scrollWidth > outer.clientWidth + 2;
-      const left = overflow && el.scrollLeft > 2;
-      const right = overflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-      setScroll((prev) => prev.overflow === overflow && prev.left === left && prev.right === right
-        ? prev : { overflow, left, right });
+      const left = el.scrollLeft > 2;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+      setScroll(prev => prev.left === left && prev.right === right ? prev : { left, right });
     };
     const observer = new ResizeObserver(update);
-    observer.observe(outer);
     observer.observe(el);
     observer.observe(row);
     const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
       const canMove = e.deltaY > 0
         ? el.scrollLeft + el.clientWidth < el.scrollWidth - 2
         : el.scrollLeft > 2;
@@ -49,43 +38,18 @@ export function PillRail({ children, variant }: {
     };
   }, []);
 
-  const arrow = (left: boolean) => {
-    const Icon = left ? RiArrowLeftSLine : RiArrowRightSLine;
-    const text = left ? t.home.scrollLeft : t.home.scrollRight;
-    return (
-      <IconButton
-        variant="plain"
-        type="button"
-        className="otv-composer-rail-arrow"
-        disabled={left ? !scroll.left : !scroll.right}
-        onClick={() => track.current?.scrollBy({ left: left ? -240 : 240 })}
-        title={text}
-        aria-label={text}
-        icon={<Icon size={14} aria-hidden="true" />}
-        data-testid={examples ? `home-query-rail-${left ? 'left' : 'right'}` : undefined}
-      />
-    );
-  };
-
   return (
     <div
-      ref={rail}
-      className="otv-composer-rail"
+      ref={track}
+      className="otv-composer-rail-track"
       role="group"
-      aria-label={examples ? t.home.examples : t.community.categories}
+      aria-label={t.home.examples}
+      data-fade-left={scroll.left || undefined}
+      data-fade-right={scroll.right || undefined}
     >
-      {scroll.overflow && arrow(true)}
-      <div
-        ref={track}
-        className="otv-composer-rail-track"
-        data-fade-left={scroll.left || undefined}
-        data-fade-right={scroll.right || undefined}
-      >
-        <div ref={content} className={examples ? 'otv-composer-rail-items' : 'otv-featured-tabs'}>
-          {children}
-        </div>
+      <div ref={content} className="otv-composer-rail-items">
+        {children}
       </div>
-      {scroll.overflow && arrow(false)}
     </div>
   );
 }

@@ -1,11 +1,14 @@
 export type DockPopoverAlign = 'start' | 'end';
 export type DockPopoverPlacement = 'top' | 'bottom';
 
-export interface DockPopoverRect {
+interface Bounds {
   top: number;
   bottom: number;
   left: number;
   right: number;
+}
+
+export interface DockPopoverRect extends Bounds {
   width: number;
   height: number;
 }
@@ -14,6 +17,8 @@ export interface DockPopoverLayoutInput {
   triggerRect: DockPopoverRect;
   popoverSize: { width: number; height: number };
   viewport: { width: number; height: number };
+  bounds?: Bounds;
+  nodeActions?: Bounds;
   align: DockPopoverAlign;
   preferredPlacement?: DockPopoverPlacement;
   gap?: number;
@@ -30,6 +35,16 @@ export interface DockPopoverLayoutResult {
   maxHeight: number;
 }
 
+function availableSpace(start: number, end: number, actions: Bounds | undefined, gap: number) {
+  if (actions && actions.top - gap < end && actions.bottom + gap > start) {
+    const before = Math.floor(actions.top - gap);
+    const after = Math.ceil(actions.bottom + gap);
+    if (before - start > end - after) end = before;
+    else start = after;
+  }
+  return { start, end, height: Math.max(0, end - start) };
+}
+
 /**
  * Computes fixed viewport coordinates for a NodeParamDock popover so it never
  * clips against ancestor overflow containers or any viewport edge.
@@ -42,10 +57,13 @@ export function computeDockPopoverLayout(
 ): DockPopoverLayoutResult {
   const gap = input.gap ?? 8;
   const margin = input.margin ?? 12;
-  const viewportWidth = Math.max(200, input.viewport.width);
-  const viewportHeight = Math.max(200, input.viewport.height);
-
-  const maxWidth = Math.max(160, Math.floor(viewportWidth - margin * 2));
+  const { width: viewportWidth, height: viewportHeight } = input.viewport;
+  const bounds = input.bounds ?? { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight };
+  const minLeft = Math.ceil(Math.max(0, bounds.left) + margin);
+  const maxRight = Math.floor(Math.min(viewportWidth, bounds.right) - margin);
+  const minTop = Math.ceil(Math.max(0, bounds.top) + margin);
+  const maxBottom = Math.floor(Math.min(viewportHeight, bounds.bottom) - margin);
+  const maxWidth = Math.max(0, maxRight - minLeft);
   const preferredMaxHeight =
     input.preferredMaxHeight ??
     Math.max(140, Math.min(360, Math.floor(viewportHeight * 0.54)));
@@ -55,14 +73,14 @@ export function computeDockPopoverLayout(
     input.align === 'end'
       ? input.triggerRect.right - effectiveWidth
       : input.triggerRect.left;
-  const maxLeft = Math.max(margin, viewportWidth - margin - effectiveWidth);
-  const left = Math.round(Math.max(margin, Math.min(rawLeft, maxLeft)));
-
-  const availAbove = Math.max(0, Math.floor(input.triggerRect.top - gap - margin));
-  const availBelow = Math.max(
-    0,
-    Math.floor(viewportHeight - input.triggerRect.bottom - gap - margin),
-  );
+  const left = Math.round(Math.max(minLeft, Math.min(rawLeft, maxRight - effectiveWidth)));
+  const actions = input.nodeActions;
+  const obstacle = actions && actions.right > left && actions.left < left + effectiveWidth
+    ? actions : undefined;
+  const aboveEnd = Math.min(maxBottom, Math.floor(input.triggerRect.top - gap));
+  const belowStart = Math.max(minTop, Math.ceil(input.triggerRect.bottom + gap));
+  const above = availableSpace(minTop, aboveEnd, obstacle, gap);
+  const below = availableSpace(belowStart, maxBottom, obstacle, gap);
   const desiredHeight = Math.min(
     Math.max(1, Math.ceil(input.popoverSize.height)),
     preferredMaxHeight,
@@ -72,34 +90,22 @@ export function computeDockPopoverLayout(
   // height changes (e.g. typing in model search) do not jump back and forth.
   const keepBottom =
     input.preferredPlacement === 'bottom' &&
-    (availBelow >= desiredHeight || availBelow >= availAbove);
+    (below.height >= desiredHeight || below.height >= above.height);
   const shouldFlipBottom =
-    keepBottom || (availAbove < desiredHeight && availBelow > availAbove);
+    keepBottom || (above.height < desiredHeight && below.height > above.height);
 
-  if (shouldFlipBottom) {
-    const clampedTop = Math.round(
-      Math.max(margin, Math.min(input.triggerRect.bottom + gap, viewportHeight - margin - 60)),
-    );
-    const remainingBelow = Math.max(60, Math.floor(viewportHeight - clampedTop - margin));
-    return {
-      placement: 'bottom',
-      left,
-      top: clampedTop,
-      maxWidth,
-      maxHeight: Math.min(preferredMaxHeight, remainingBelow),
-    };
-  }
-
-  const rawBottom = viewportHeight - (input.triggerRect.top - gap);
-  const clampedBottom = Math.round(
-    Math.max(margin, Math.min(rawBottom, viewportHeight - margin - 60)),
-  );
-  const remainingAbove = Math.max(60, Math.floor(viewportHeight - clampedBottom - margin));
+  const side = shouldFlipBottom ? below : above;
+  const minimumHeight = 60;
+  const cramped = side.height < minimumHeight;
+  const space = cramped ? availableSpace(minTop, maxBottom, obstacle, gap) : side;
+  const maxHeight = Math.min(preferredMaxHeight, space.height, cramped ? minimumHeight : side.height);
+  const top = Math.min(space.end - maxHeight, Math.max(space.start, belowStart));
+  const bottom = Math.max(space.start + maxHeight, Math.min(space.end, aboveEnd));
   return {
-    placement: 'top',
+    placement: shouldFlipBottom ? 'bottom' : 'top',
     left,
-    bottom: clampedBottom,
+    ...(shouldFlipBottom ? { top } : { bottom: viewportHeight - bottom }),
     maxWidth,
-    maxHeight: Math.min(preferredMaxHeight, remainingAbove),
+    maxHeight,
   };
 }
