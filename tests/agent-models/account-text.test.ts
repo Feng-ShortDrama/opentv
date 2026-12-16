@@ -1025,8 +1025,8 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector('[data-testid="home-composer-input"]');
   assert.equal(await page.$('.otv-row1-start button'), null);
   await page.hover('[data-testid="home-composer-launch"]:disabled');
-  await page.waitForSelector('[role="tooltip"]:popover-open');
-  assert.match(await page.$eval('[role="tooltip"]', el => el.textContent!), /立即创作|Start Creating/);
+  const launchTip = await page.waitForSelector('[role="tooltip"]:popover-open');
+  assert.match(await launchTip!.evaluate(el => el.textContent!), /立即创作|Start Creating/);
   await page.focus('[data-testid="home-composer-input"]');
   await page.keyboard.press('Tab');
   await page.waitForFunction(() => /导入本地文件|Import local files/.test(
