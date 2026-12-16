@@ -88,20 +88,24 @@ export function HomeView() {
 
   const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
 
-  const drafts = useAppStore((s) => (s.standalone ? undefined : s.preferences));
+  const drafts = useAppStore((s) => s.preferences);
   const scope = agentDraftScope(accountStatus);
   const storageKey = homeDraftKey(accountStatus);
   const [texts, updateTexts] = useState<Record<string, string>>({});
   // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
   const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
     ? s.modal.pendingAction.draft.content : undefined);
-  const prompt = texts[scope] ?? (storageKey && drafts?.get(storageKey)) ?? '';
+  const savedPrompt = useMemo(() => {
+    try { return storageKey && drafts.get(storageKey); }
+    catch { return null; }
+  }, [drafts, storageKey]);
+  const prompt = texts[scope] ?? savedPrompt ?? '';
   const setPrompt = useCallback((next: React.SetStateAction<string>) => {
-    updateTexts(prev => {
-      const value = typeof next === 'function' ? next(prev[scope] ?? prompt) : next;
-      if (storageKey) drafts?.set(storageKey, value);
-      return { ...prev, [scope]: value };
-    });
+    const value = typeof next === 'function' ? next(prompt) : next;
+    // Acceptance may arrive after navigation unmounted the composer.
+    try { if (storageKey) drafts.set(storageKey, value); }
+    catch { /* Keep editing in memory if storage is full or disabled. */ }
+    updateTexts(prev => ({ ...prev, [scope]: value }));
   }, [scope, storageKey, drafts, prompt]);
   const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
   const stagedFiles = files[scope] ?? [];

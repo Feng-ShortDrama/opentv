@@ -1111,7 +1111,8 @@ export function agentDraftScope(account: AccountStatus | null) {
 
 // The hosted shell stores these logical draft slots in one session-only record.
 export function homeDraftKey(account: AccountStatus | null) {
-  if (!account?.signedIn) return 'homeDraft';
+  if (!account) return;
+  if (!account.signedIn) return 'homeDraft';
   return account.userId || account.email ? 'homeDraft.' + agentDraftScope(account) : undefined;
 }
 

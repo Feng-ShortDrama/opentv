@@ -674,6 +674,34 @@ test('OPEND-7254: a late stop cannot repopulate the task list after switching wo
   assert.deepEqual(store.getState().sessions, {});
 });
 
+test('OPEND-7254: standalone home drafts survive reload only for their original account and workspace', async t => {
+  const { vite } = await loadUi(t);
+  const { homeDraftKey: key } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { localPreferences, storagePrefix } = await vite.ssrLoadModule('/src/store/preferences.ts');
+  const values = new Map([['opentv.homeDraft', 'legacy local']]);
+  const reopen = () => localPreferences({
+    getItem: (name: string) => values.get(name) ?? null,
+    setItem: (name: string, value: string) => values.set(name, value),
+    removeItem: (name: string) => values.delete(name),
+  });
+  const a = { signedIn: true, userId: 'A', workspaceId: 'one', accountScope: 'first' };
+  const second = key({ ...a, workspaceId: 'two' });
+  const b = key({ ...a, userId: 'B' });
+  assert.equal(reopen().get(key(a)), null);
+  reopen().set(key(a), 'original');
+  reopen().set(second, 'other');
+  assert.equal(reopen().get(key({ ...a, accountScope: 'rotated' })), 'original');
+  assert.equal(reopen().get(b), null);
+  assert.equal(reopen().get(key({ signedIn: false })), 'legacy local');
+  assert.equal(key(null), undefined);
+  assert.equal(key({ signedIn: true }), undefined);
+  assert.deepEqual([...values.keys()].sort(), [storagePrefix + 'homeDraft', storagePrefix + 'homeDrafts']);
+  reopen().set(key(a), '');
+  assert.equal(reopen().get(key(a)), null);
+  assert.equal(reopen().get(second), 'other');
+  assert.equal(reopen().get(key({ signedIn: false })), 'legacy local');
+});
+
 test('OPEND-7254: the hosted home draft survives remount and key rotation only for the original workspace', async t => {
   const { vite } = await loadUi(t);
   const { homeDraftKey: key } = await vite.ssrLoadModule('/src/store/useAppStore.ts');

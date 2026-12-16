@@ -88,7 +88,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
           if (target) return json({ target: targetFor(target[1]) });
           switch (url) {
             case '/api/settings': return json({ telemetryEnabled: false });
-            case '/api/account/status': return json({ signedIn: true });
+            case '/api/account/status': return json({ signedIn: true, userId: 'fixture-user', workspaceId: 'fixture-workspace' });
             case '/api/models': return json([...models, ...compatible]);
             case '/api/projects': return json(req.method === 'POST' ? { project, canvas } : stageMode ? [project] : []);
             case '/api/projects/' + projectId: return json({ project, activeCanvas: canvas });
@@ -222,7 +222,12 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   };
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:Second"]');
-  await page.type('[data-testid="home-composer-input"]', 'Create shots');
+  const homeInput = '[data-testid="home-composer-input"]';
+  await page.type(homeInput, 'Create shots');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:Second"]');
+  assert.equal(await page.$eval(homeInput, el => (el as HTMLTextAreaElement).value), 'Create shots');
+  await page.focus(homeInput);
   await page.keyboard.press('Enter');
   await until(() => accepts === 1 && !!stream);
   assert.equal(session.modelId, models[1].id);
