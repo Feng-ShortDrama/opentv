@@ -17,6 +17,7 @@ directories:
 
 files:
   - dist/**/*
+  - "!**/*.map"
   - package.json
 
 beforePack: scripts/check-media.cjs
@@ -32,6 +33,7 @@ extraResources:
     filter:
       - "**/*"
       - "!THIRD_PARTY_LICENSES"
+      - "!**/*.map"
     to: app-server
   - from: ../skills
     to: app-server/skills
@@ -40,7 +42,7 @@ extraResources:
     filter: [doctor-h3.mjs, fl2va.json, weights.mjs]
   - from: ../web/dist
     to: app-server/web/dist
-    filter: ["**/*", "!og-image*.png", "!robots.txt", "!sitemap.xml"]
+    filter: ["**/*", "!og-image*.png", "!robots.txt", "!sitemap.xml", "!**/*.map"]
   - from: ../examples
     to: app-server/examples
     filter:

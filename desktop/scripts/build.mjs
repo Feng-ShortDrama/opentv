@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { endpoints } from '../src/sentry.ts';
+import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
 import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
@@ -11,10 +13,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 await access('../web/dist/index.html');
-for (const dir of ['dist', '.stage']) {
+for (const dir of ['dist', '.stage', 'symbols']) {
   await rm(dir, { recursive: true, force: true });
 }
 
+// Never bake a private DSN (or unrelated secret pasted into the variable)
+// into a distributable. Empty and malformed values keep reporting off.
+const configuredDsn = process.env.OPENTV_SENTRY_DSN?.trim() || '';
+const publicDsn = endpoints(configuredDsn) ? configuredDsn : '';
 const apiEnv = process.env.OPENTV_API_ENV || 'prod';
 if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
 const candidate = apiEnv === 'test';
@@ -30,15 +36,19 @@ if (rootSpki !== null) {
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
-const common = { platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
-const desktopDefines = { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) };
+const common = { charset: 'utf8', sourcemap: 'external', platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
+const desktopDefines = {
+  ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+  __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
+  __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
+};
 const mainBuild = await build({
   ...common,
   minifyIdentifiers: true,
   keepNames: true,
   metafile: true,
   ...environment,
-  define: desktopDefines,
+  define: { ...desktopDefines, __OPENTV_SENTRY_DSN__: JSON.stringify(publicDsn) },
   entryPoints: { main: 'src/bootstrap.ts' },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
@@ -60,7 +70,7 @@ assert.throws(() => verifyUpdatePublisher('publisherName: []'), /signing publish
 
 await build({
   ...common,
-  define: desktopDefines,
+  define: { ...desktopDefines, __OPENTV_SENTRY_DSN__: JSON.stringify('') },
   entryPoints: ['src/preload.ts'],
   outfile: 'dist/preload.cjs',
   format: 'cjs',
@@ -141,3 +151,6 @@ await copyFile(vela, target);
 await chmod(target, 0o755);
 
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
+
+const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');
+await writeFile('dist/debug-ids.json', JSON.stringify(ids));

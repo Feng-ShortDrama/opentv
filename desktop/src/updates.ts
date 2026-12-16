@@ -194,6 +194,7 @@ async function verifyMacUpdate(native: UpdateOptions['nativeMacUpdater']) {
 type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
 
 interface UpdateOptions {
+  logger?: Logger;
   notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
   channel?: UpdateChannel;
@@ -217,7 +218,7 @@ interface UpdateOptions {
 
 export function createDesktopUpdates({
   packaged, channel = 'stable', currentVersion = '', invalidated, required, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
-  showReady, nativeMacUpdater, report,
+  showReady, nativeMacUpdater, report, logger,
   platform = process.platform, arch = process.arch, env = process.env, signed = hasDeveloperId,
   load = async () => {
     const { autoUpdater } = (await import('electron-updater')).default;
@@ -356,6 +357,7 @@ export function createDesktopUpdates({
     try {
       if (!updater) {
         updater = await load();
+        if (logger) updater.logger = logger;
         updater.on('error', () => {});
         updater.allowPrerelease = channel === 'test';
         updater.on('download-progress', progress => {

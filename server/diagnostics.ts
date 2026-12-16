@@ -229,7 +229,10 @@ export class DiagnosticsRecorder {
   private readonly maxEntries: number;
   private readonly entries: DiagnosticEvent[] = [];
 
-  constructor(maxEntries = 150) {
+  private readonly onRecord?: (entry: DiagnosticEvent) => void;
+
+  constructor(maxEntries = 150, onRecord?: (entry: DiagnosticEvent) => void) {
+    this.onRecord = onRecord;
     this.maxEntries = maxEntries;
   }
 
@@ -269,6 +272,7 @@ export class DiagnosticsRecorder {
     if (frame) entry.frame = frame;
 
     this.entries.push(entry);
+    this.onRecord?.(entry);
     if (this.entries.length > this.maxEntries) {
       this.entries.splice(0, this.entries.length - this.maxEntries);
     }

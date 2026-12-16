@@ -7,6 +7,7 @@ import { join } from 'node:path';
 // Evaluate the real bootstrap and its awaited main chunk in plain ESM. Keep
 // Electron pre-ready so the window and update callbacks never run.
 const electron = `
+  export const crashReporter = { start() {} };
   export const calls = [];
   export const app = new Proxy({
     isPackaged: true,

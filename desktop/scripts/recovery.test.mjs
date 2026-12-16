@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { gunzipSync } from 'node:zlib';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
-import { localDiagnostics, showRecoveryPage } from '../src/recoveryPage.ts';
+import { showRecoveryPage } from '../src/recoveryPage.ts';
 import { desktopRecovery } from '../src/desktopRecovery.ts';
 import { guardRenderer, RendererCrashLoopBreaker } from '../src/rendererGuard.ts';
 import { superviseSidecar } from '../src/sidecarSupervisor.ts';
@@ -243,7 +242,6 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
 
 test('early supervised boot shares one child and follows a restart during splash', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const app = Object.assign(new EventEmitter(), { getPath: () => os.tmpdir(), getVersion: () => '1.0.0' });
   const splash = Promise.withResolvers();
   const loads = [];
   let starts = 0;
@@ -254,7 +252,7 @@ test('early supervised boot shares one child and follows a restart during splash
     async stop() { stops++; },
   };
   const recovery = desktopRecovery({
-    app, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
+    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
     shuttingDown: () => false, publish() {}, ready() {},
   });
   const win = Object.assign(new EventEmitter(), {
@@ -282,7 +280,6 @@ test('early supervised boot shares one child and follows a restart during splash
 
 test('same-port recovery preserves the canvas, a moved origin uses the save guard and retains the route', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const app = Object.assign(new EventEmitter(), { getPath: () => os.tmpdir(), getVersion: () => '1.0.0' });
   const trace = [];
   let url = 'http://127.0.0.1:41730';
   const manager = {
@@ -290,7 +287,7 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
     async stop() {}, isRunning: () => true,
   };
   const recovery = desktopRecovery({
-    app, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
+    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
     shuttingDown: () => false, publish() {}, ready() {},
   });
   const webContents = Object.assign(new EventEmitter(), {
@@ -331,12 +328,17 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
 });
 
 async function recoveryFixture(t) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'opentv-recovery-'));
-  const app = Object.assign(new EventEmitter(), { getVersion: () => '1.0.0', getPath: () => directory });
+  const captured = [];
+  const diagnostics = {
+    incidentId: 'ABCD-EFGH',
+    rendererGone(reason, code) { captured.push([reason, code]); },
+    serviceUnhealthy() { captured.push(['health']); },
+    async exportArchive(client, parent) { captured.push(['export', client, parent]); },
+    async openLogs() { captured.push(['logs']); },
+  };
   const windows = [];
   const trace = [];
   const appUrl = 'http://127.0.0.1:41730';
-  let stopping = false;
   class Window extends EventEmitter {
     destroyed = false;
     constructor(options) { super(); this.options = options; windows.push(this); }
@@ -372,14 +374,13 @@ async function recoveryFixture(t) {
   const started = { appUrl, managed: true };
   const manager = { async start() { return started; }, async stop() {}, isRunning: () => true };
   const recovery = desktopRecovery({
-    app, Window, dialogs, manager, locale: () => 'en-US',
-    shuttingDown: () => stopping, publish() {}, ready() {},
+    diagnostics, Window, dialogs, manager, locale: () => 'en-US',
+    shuttingDown: () => false, publish() {}, ready() {},
   });
   t.after(async () => {
     await recovery.stop();
-    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   });
-  const save = guardCanvasLeave(win, () => stopping, async () => { trace.push('discard'); return false; }, { canFlush: recovery.canFlush });
+  const save = guardCanvasLeave(win, () => false, async () => { trace.push('discard'); return false; }, { canFlush: recovery.canFlush });
   await recovery.open(win, save);
   async function fail(service = false) {
     if (service) {
@@ -400,7 +401,7 @@ async function recoveryFixture(t) {
     assert.equal(windows.length, 2);
     return windows[1];
   }
-  return { Window, win, app, fail, save, trace, dialogs, manager, started, recovery, directory, stop() { stopping = true; } };
+  return { Window, win, diagnostics, captured, fail, save, trace, dialogs, manager, started, recovery };
 }
 
 for (const fallback of [false, true]) {
@@ -464,7 +465,7 @@ test('a cancelled export after the page closes cannot display a late error', asy
   const f = await recoveryFixture(t);
   const page = await f.fail(true);
   const save = Promise.withResolvers();
-  f.dialogs.showSaveDialog = () => save.promise;
+  f.diagnostics.exportArchive = () => save.promise;
   page.click('export');
   page.close();
   save.reject(new Error('window closed'));
@@ -472,69 +473,64 @@ test('a cancelled export after the page closes cannot display a late error', asy
   assert.ok(!f.trace.includes('error'));
 });
 
-test('child exits record only abnormal process metadata outside shutdown', async t => {
-  const warn = t.mock.method(console, 'warn', () => {});
+test('recoverable renderer failures go to the shared reporter once per crash', async t => {
   const f = await recoveryFixture(t);
-  const emit = reason => f.app.emit('child-process-gone', {}, { reason, type: 'GPU', exitCode: 9, name: 'private' });
-  for (const reason of ['clean-exit', 'killed', 'crashed']) emit(reason);
-  f.stop();
-  emit('oom');
-  const entries = warn.mock.calls.map(call => call.arguments[1]);
-  assert.equal(entries.length, 1);
-  const { id, time, ...metadata } = entries[0];
-  assert.deepEqual(metadata, { type: 'Child', processType: 'GPU', reason: 'crashed', exitCode: 9 });
-});
-
-test('only renderer failures update the marker and exports contain the latest 30 bounded entries', async t => {
-  t.mock.method(console, 'warn', () => {});
-  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-marker-'));
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
-  const diagnostics = localDiagnostics(root, '1.0.0');
-  const marker = path.join(root, 'crash-marker.json');
-  diagnostics.record({ type: 'Renderer', reason: 'unresponsive' });
-  diagnostics.record({ type: 'Sidecar', reason: 'exit' });
-  await diagnostics.flush();
-  await assert.rejects(readFile(marker), { code: 'ENOENT' });
-  diagnostics.record({ type: 'Renderer', reason: 'crashed' });
-  const last = diagnostics.record({ type: 'Renderer', reason: 'oom', prompt: 'private' });
-  for (let i = 0; i < 31; i++) {
-    diagnostics.record({ type: 'Child', reason: 'crashed', processType: 'GPU', exitCode: i, path: 'private' });
-  }
-  await diagnostics.flush();
-  const contents = await readFile(marker, 'utf8');
-  assert.equal(contents, JSON.stringify(last));
-  const archive = gunzipSync(diagnostics.archive()).toString();
-  assert.doesNotMatch(contents + archive, /private/);
-  const { recent } = JSON.parse(archive);
-  assert.equal(recent.length, 30);
-  assert.deepEqual([recent[0].exitCode, recent.at(-1).exitCode], [1, 30]);
-});
-
-test('the offline page escapes details and exports a readable archive without a sidecar', async t => {
-  const f = await recoveryFixture(t);
-  const diagnostics = localDiagnostics(f.directory, '1.0.0');
-  const entry = diagnostics.record({ type: 'Sidecar', reason: 'bad <tag> & example' });
-  const filePath = path.join(f.directory, 'export.json.gz');
-  const done = Promise.withResolvers();
-  f.dialogs.showSaveDialog = async (_parent, { defaultPath }) => {
-    done.resolve(defaultPath);
-    return { filePath };
-  };
-  const page = showRecoveryPage(f.Window, f.dialogs, f.win, diagnostics, entry, 'ja-JP', assert.fail, assert.fail);
-  assert.match(decodeURIComponent(page.url), /lang="ja-JP".*診断情報をエクスポート/s);
-  assert.match(decodeURIComponent(page.url), /bad &lt;tag&gt; &amp; example/);
-  page.click('other');
+  const page = await f.fail();
+  assert.deepEqual(f.captured, Array(3).fill(['oom', 7]));
+  assert.match(decodeURIComponent(page.url), /oom · ABCD-EFGH/);
   page.click('export');
-  assert.equal(await done.promise, 'opentv-' + entry.id + '.json.gz');
-  for (let i = 0; i < 100; i++) {
-    const archive = await readFile(filePath).catch(() => undefined);
-    if (archive?.length) {
-      assert.equal(JSON.parse(gunzipSync(archive)).recent[0].id, entry.id);
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 20));
+  await settle();
+  page.click('logs');
+  assert.deepEqual(f.captured.slice(3), [['export', undefined, page], ['logs']]);
+});
+
+test('three missed probes record one unhealthy service before restarting it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = await recoveryFixture(t);
+  f.manager.healthy = async () => false;
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(15_000);
+    await settle();
   }
-  assert.fail('no diagnostics written');
+  assert.deepEqual(f.captured, [['health']]);
+  t.mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(f.trace, ['opentv:service-recovered']);
+});
+
+test('failed sidecar retries and the native fallback keep the original incident', async t => {
+  const f = await recoveryFixture(t);
+  const page = await f.fail(true);
+  assert.deepEqual(f.captured, []);
+  assert.match(decodeURIComponent(page.url), /unavailable · ABCD-EFGH/);
+  f.dialogs.showMessageBox = async (parent, options) => {
+    assert.equal(parent, f.win);
+    assert.match(options.detail, /ABCD-EFGH/);
+    return { response: 2 };
+  };
+  page.webContents.emit('render-process-gone');
+  await settle();
+  assert.deepEqual(f.captured, [['export', undefined, f.win]]);
+});
+
+test('the offline page escapes details and only dispatches fixed actions', async t => {
+  const f = await recoveryFixture(t);
+  const entry = { type: 'Sidecar', reason: 'bad <tag> & example' };
+  const page = showRecoveryPage(f.Window, f.dialogs, f.win, f.diagnostics, entry, 'ja-JP', assert.fail, assert.fail);
+  assert.match(decodeURIComponent(page.url), /lang="ja-JP".*診断情報をエクスポート.*ログフォルダを開く/s);
+  assert.match(decodeURIComponent(page.url), /bad &lt;tag&gt; &amp; example/);
+  assert.match(decodeURIComponent(page.url), /default-src 'none'/);
+  assert.deepEqual(page.openWindow(), { action: 'deny' });
+  for (const event of ['will-redirect', 'will-attach-webview']) {
+    const block = t.mock.fn();
+    page.webContents.emit(event, { url: 'https://recovery.invalid/export', preventDefault: block });
+    assert.equal(block.mock.callCount(), 1);
+  }
+  page.click('other');
+  page.click('export?path=other');
+  assert.deepEqual(f.captured, []);
+  page.click('export');
+  assert.deepEqual(f.captured, [['export', undefined, page]]);
 });
 
 test('a fresh hang while the old prompt is open gets another prompt', async t => {

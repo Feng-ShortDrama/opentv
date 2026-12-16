@@ -1,7 +1,7 @@
 // Uncompressed totals, including split chunks. See desktop/README.md for
 // measurements and how to review a deliberate baseline change.
 const limits = {
-  entryJs: 1_140_000, entryCss: 255_000, mainStartup: 210_000, mainJs: 390_000,
+  entryJs: 1_140_000, entryCss: 255_000, mainStartup: 210_000, mainJs: 510_000,
   serverEntry: 1_270_000, serverStartup: 3_680_000, serverChunks: 15_450_000,
   sidecarMs: 5000, healthyMs: 6000, homeMs: 9000,
   sidecarMiB: 250, canvasSidecarMiB: 384, rendererMiB: 512,

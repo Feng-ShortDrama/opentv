@@ -1,3 +1,6 @@
+import { faultSummary } from '../../../shared/desktop-fault.ts';
+import { diagnostics, getHost } from '../host.ts';
+
 export type ClientDiagnosticErrorKind =
   | 'route_boundary'
   | 'window_error'
@@ -69,6 +72,14 @@ export function recordClientDiagnosticError(input: {
       : {}),
     ...(isChunkLoadError(input.error) ? { chunkFailed: true } : {}),
   };
+  if (input.kind !== 'api_error' && typeof window !== 'undefined') {
+    try {
+      const host = getHost();
+      if (host.surface === 'desktop' && host.available(diagnostics)) {
+        void host.invoke(diagnostics, 'error', { reason: input.kind, fault: faultSummary(input.error) }).catch(() => {});
+      }
+    } catch { /* The host may still be bootstrapping. */ }
+  }
   clientErrors.push(entry);
   if (clientErrors.length > MAX_CLIENT_ERRORS) {
     clientErrors.splice(0, clientErrors.length - MAX_CLIENT_ERRORS);

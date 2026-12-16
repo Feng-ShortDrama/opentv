@@ -1,50 +1,25 @@
 import { nativeStrings, type NativeLocale } from './i18n.ts';
-import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import type { BrowserWindow, dialog } from 'electron';
+import type { startDiagnostics } from './observability.ts';
 
-type Incident = {
-  type: 'Renderer' | 'Sidecar' | 'Child';
-  reason: string;
-  processType?: string;
-  exitCode?: number;
-};
-
-export function localDiagnostics(directory: string, version: string) {
-  let markerWrite = Promise.resolve();
-  const recent: Array<Incident & { id: string; time: string }> = [];
-  return {
-    record(incident: Incident) {
-      const { type, reason, processType, exitCode } = incident;
-      const entry = { type, reason, processType, exitCode, id: randomUUID(), time: new Date().toISOString() };
-      console.warn('[opentv-recovery]', entry);
-      recent.push(entry);
-      if (recent.length > 30) recent.shift();
-      if (incident.type === 'Renderer' && incident.reason !== 'unresponsive') {
-        markerWrite = markerWrite
-          .then(() => writeFile(path.join(directory, 'crash-marker.json'), JSON.stringify(entry), { mode: 0o600 }))
-          .catch(() => console.warn('[opentv-recovery] could not write crash marker'));
-      }
-      return entry;
-    },
-    flush: () => markerWrite,
-    archive() {
-      return gzipSync(JSON.stringify({ version, platform: process.platform, arch: process.arch, recent }));
-    },
-  };
+export type Incident = { type: 'Renderer' | 'Sidecar'; reason: string };
+type Diagnostics = Pick<ReturnType<typeof startDiagnostics>, 'incidentId' | 'exportArchive' | 'openLogs'>;
+// Electron also reports modal crashes on app. Keep the original workspace
+// failure available to the native fallback even after the modal is destroyed.
+const recoveryContents = new WeakSet<BrowserWindow['webContents']>();
+export function isRecoveryPage(contents: BrowserWindow['webContents']) {
+  return recoveryContents.has(contents);
 }
 
-type Diagnostics = ReturnType<typeof localDiagnostics>;
+const logsUrl = 'https://recovery.invalid/logs';
 const retryUrl = 'https://recovery.invalid/retry';
 const exportUrl = 'https://recovery.invalid/export';
 
 // A sandboxed child with no preload keeps unsaved canvas edits intact, even when
-// the service is offline. Neither button needs an IPC endpoint or a live server.
+// the service is offline. No action needs an IPC endpoint or a live server.
 export function showRecoveryPage(
   Window: typeof BrowserWindow, dialogs: typeof dialog, parent: BrowserWindow,
-  diagnostics: Diagnostics, incident: ReturnType<Diagnostics['record']>, locale: NativeLocale,
+  diagnostics: Diagnostics, incident: Incident, locale: NativeLocale,
   retry: () => Promise<void>, onDismiss: () => void,
 ) {
   const service = incident.type === 'Sidecar';
@@ -53,10 +28,12 @@ export function showRecoveryPage(
   const detail = incident.reason === 'oom' || incident.reason === 'memory-eviction' ? t.lowMemory : t.recoveryPaused;
   const button = service ? t.restartService : t.reloadWorkspace;
   const exportLabel = t.exportDiagnostics;
+  const logsLabel = t.openLogs;
   const page = new Window({
     parent, modal: true, width: 560, height: 360, title: 'OpenDesign TV', show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
+  recoveryContents.add(page.webContents);
   let busy = false;
   async function act(url: string) {
     if (busy || parent.isDestroyed() || page.isDestroyed()) return;
@@ -65,12 +42,9 @@ export function showRecoveryPage(
       if (url === retryUrl) {
         await retry();
       } else if (url === exportUrl) {
-        const result = await dialogs.showSaveDialog(page, {
-          defaultPath: `opentv-${incident.id}.json.gz`,
-        });
-        if (!result.canceled && result.filePath) {
-          await writeFile(result.filePath, diagnostics.archive(), { mode: 0o600 });
-        }
+        await diagnostics.exportArchive(undefined, page);
+      } else if (url === logsUrl) {
+        await diagnostics.openLogs();
       }
     } catch {
       if (!parent.isDestroyed() && !page.isDestroyed()) {
@@ -83,6 +57,8 @@ export function showRecoveryPage(
   // Programmatic destroy() on successful recovery does not emit close.
   page.once('close', () => page.once('closed', onDismiss));
   page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  page.webContents.on('will-redirect', event => event.preventDefault());
+  page.webContents.on('will-attach-webview', event => event.preventDefault());
   page.webContents.on('will-navigate', event => {
     event.preventDefault();
     void act(event.url);
@@ -92,11 +68,16 @@ export function showRecoveryPage(
     if (parent.isDestroyed() || page.isDestroyed()) return;
     page.destroy();
     const result = await dialogs.showMessageBox(parent, {
-      type: 'info', message: title, detail, buttons: [t.cancel, button], defaultId: 1, cancelId: 0,
+      type: 'info', message: title, detail: detail + '\n' + diagnostics.incidentId,
+      buttons: [t.cancel, button, exportLabel, logsLabel], defaultId: 1, cancelId: 0,
     }).catch(() => ({ response: 0 }));
     if (parent.isDestroyed()) return;
     if (result.response === 1) await retry();
-    else onDismiss();
+    else {
+      if (result.response === 2) await diagnostics.exportArchive(undefined, parent);
+      if (result.response === 3) await diagnostics.openLogs();
+      onDismiss();
+    }
   };
   page.webContents.on('render-process-gone', () => void fallback());
   const reason = incident.reason.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -105,10 +86,10 @@ export function showRecoveryPage(
     <title>OpenDesign TV</title><style>
     body{color-scheme:light dark;font:15px/1.5 system-ui;margin:32px;color:CanvasText;background:Canvas}
     h1{font-size:23px}code{display:block;font-size:12px;opacity:.75;margin:20px 0 30px}
-    a{display:inline-block;padding:9px 15px;text-decoration:none;border-radius:8px;color:inherit;border:1px solid GrayText}
-    a:first-of-type{background:CanvasText;color:Canvas;border-color:CanvasText;margin-right:8px}
-    </style><h1>${title}</h1><p>${detail}</p><code>${reason} · ${incident.id}</code>
-    <a href="${retryUrl}">${button}</a><a href="${exportUrl}">${exportLabel}</a></html>`;
+    a{display:inline-block;padding:8px 10px;margin:0 6px 6px 0;font-size:14px;text-decoration:none;border-radius:8px;color:inherit;border:1px solid GrayText}
+    a:first-of-type{background:CanvasText;color:Canvas;border-color:CanvasText}
+    </style><h1>${title}</h1><p>${detail}</p><code>${reason} · ${diagnostics.incidentId}</code>
+    <a href="${retryUrl}">${button}</a><a href="${exportUrl}">${exportLabel}</a><a href="${logsUrl}">${logsLabel}</a></html>`;
   if (!parent.isVisible()) parent.show();
   void page.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
     .then(() => { if (!page.isDestroyed()) page.show(); }, fallback);

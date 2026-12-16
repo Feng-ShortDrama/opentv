@@ -167,10 +167,10 @@ for (const prerelease of [false, true]) {
   });
 }
 
-test('skips screenshot and desktop E2E reports alongside OpenTV and OpenDesign-TV candidates', async t => {
+test('skips screenshots, private symbols and desktop E2E reports alongside OpenTV and OpenDesign-TV candidates', async t => {
   const { source, output, win, expected, build } = fixture(t);
   renameSync(win.path, join(source, 'OpenTV-windows-2025-x64'));
-  for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined']) {
+  for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined', 'desktop-symbols-Windows-x64']) {
     const dir = join(source, name);
     mkdirSync(dir);
     writeFileSync(join(dir, 'windows-home.png'), 'screenshot');

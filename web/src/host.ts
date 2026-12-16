@@ -17,6 +17,9 @@ interface Preload {
   storage?: StorageAction;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  openLogsDir?: () => Promise<void>;
+  exportDiagnostics?: (client?: unknown) => Promise<void>;
+  rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
@@ -44,6 +47,7 @@ export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const apiEnvironment = 'opentv.apiEnvironment@1';
+export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
 export const storage = 'opentv.storage@1';
 export const appInfo = 'opentv.appInfo@1';
@@ -105,6 +109,15 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
+  const { exportDiagnostics, rendererError, openLogsDir } = desktop ?? {};
+  if (exportDiagnostics && rendererError && openLogsDir) providers.push({
+    id: diagnostics,
+    methods: {
+      openLogs: async () => hostOk(await openLogsDir()),
+      export: async ({ client }) => hostOk(await exportDiagnostics(client)),
+      error: async ({ reason, fault }) => hostOk(await rendererError(reason, fault)),
+    },
+  });
   const manageStorage = desktop?.storage;
   if (manageStorage) {
     providers.push({

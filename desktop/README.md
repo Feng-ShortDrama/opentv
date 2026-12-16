@@ -233,21 +233,25 @@ node --experimental-strip-types desktop/scripts/check-budgets.mjs
 The budget script reports JSON in the job log and fails on missing or over-budget
 measurements. The table shows the larger of the production and candidate
 measurements on Linux x64 with desktop recovery, proxy support and native
-translations. The main build shortens local identifiers and preserves function
+translations and crash diagnostics. The build emits UTF-8 directly. The main
+build shortens local identifiers and preserves function
 and class names for diagnostics.
 The main startup budget counts the bootstrap, main module, update tracking and
-their static imports. The total also includes the lazy YAML parser used to
-verify the Windows installer publisher before checking for updates.
+their static imports. The total includes the lazy YAML parser used to verify
+the Windows installer publisher and the 135 KB JSZip module for diagnostics.
+The total limit allows about 10% over the new baseline. Exporting diagnostics
+works without a running sidecar, so the shell needs its own ZIP code. It loads
+only after the user chooses a destination, keeping the startup limit unchanged.
 
 | Uncompressed JavaScript or CSS | Baseline bytes | Limit |
 | --- | ---: | ---: |
-| Scripts and module preloads in index.html | 1,039,784 | 1,140,000 |
+| Scripts and module preloads in index.html | 1,041,121 | 1,140,000 |
 | Stylesheets in index.html | 230,510 | 255,000 |
-| Main process startup modules | 192,456 | 210,000 |
-| All main process modules | 312,155 | 390,000 |
-| Sidecar entry | 1,071,863 | 1,270,000 |
-| Sidecar entry and transitive static imports | 3,452,937 | 3,680,000 |
-| All shared and lazy sidecar chunks | 14,167,629 | 15,450,000 |
+| Main process startup modules | 206,001 | 210,000 |
+| All main process modules | 460,565 | 510,000 |
+| Sidecar entry | 994,254 | 1,270,000 |
+| Sidecar entry and transitive static imports | 3,282,008 | 3,680,000 |
+| All shared and lazy sidecar chunks | 13,927,593 | 15,450,000 |
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside

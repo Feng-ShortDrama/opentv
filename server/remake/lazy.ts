@@ -3,13 +3,13 @@ import { multipartRoutes } from '../request-guard.ts';
 import type { RegisterRemakeRoutesOptions } from './routes.ts';
 
 // One service pair per server, shared by Studio and MCP even on concurrent first requests.
-export function lazyRemake(options: RegisterRemakeRoutesOptions) {
+export function lazyRemake(options: RegisterRemakeRoutesOptions, onFailure: (error: unknown) => void) {
   async function create() {
     const [{ registerRemakeRoutes }, { RemakeService }, { AdaptService }] = await Promise.all([
       import('./routes.ts'), import('./service.ts'), import('./adapt.ts'),
     ]);
     const { store, providers, tracker } = options;
-    const remakeService = new RemakeService(store, providers, tracker);
+    const remakeService = new RemakeService(store, providers, tracker, onFailure);
     const adaptService = new AdaptService(store, providers, remakeService, { tracker });
     const app = new Hono();
     registerRemakeRoutes(app, { ...options, remakeService, adaptService });

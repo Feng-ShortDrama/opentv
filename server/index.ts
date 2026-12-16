@@ -7,6 +7,7 @@ import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
+import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
@@ -380,11 +381,15 @@ export async function createServer(
     }
   }
 
+  const diagnosticsRecorder = new DiagnosticsRecorder(150, desktopFailure);
+  const failure = (scope: 'job' | 'mcp' | 'template_sync' | 'pricing_sync' | 'remake') =>
+    (error: unknown) => diagnosticsRecorder.record({ scope, errorCategory: classifyDiagnosticError(error).category });
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
     options.jobLimits,
     tracker,
+    failure('job'),
   );
 
   const jobs = new HttpJobs(executor, options.jobLimits);
@@ -432,7 +437,6 @@ export async function createServer(
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
-  const diagnosticsRecorder = new DiagnosticsRecorder(150);
 
   // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
   api.use('*', async (c, next) => {
@@ -2337,6 +2341,7 @@ export async function createServer(
     const { templates, syncError } = await templateStore.captureListTemplatesSync(() =>
       templateStore.listTemplates(category, { locale, refresh }),
     );
+    if (syncError) failure('template_sync')(syncError);
     return c.json(
       refresh && syncError ? { templates, syncError } : { templates },
       200,
@@ -2351,6 +2356,7 @@ export async function createServer(
 
   api.post('/templates/refresh', async (c) => {
     const status = await templateStore.refreshCatalog();
+    if (status.lastError) failure('template_sync')(status.lastError);
     return c.json(status);
   });
 
@@ -2838,6 +2844,7 @@ export async function createServer(
     );
     if (body.telemetryEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
+      desktopConsentChanged();
     }
     if (body.customAgentModels) {
       clearAgentDiscoveryCache();
@@ -2871,7 +2878,7 @@ export async function createServer(
           }
         : {}),
       ...(process.platform === 'darwin'
-        ? { appTranslocated: process.execPath.includes('/AppTranslocation/') }
+        ? { appTranslocated: process.env.OPENTV_APP_TRANSLOCATED === '1' || process.execPath.includes('/AppTranslocation/') }
         : {}),
     };
     const buf = await createDiagnosticsZip(providers, media, agents, visible, {
@@ -3650,7 +3657,7 @@ export async function createServer(
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
     c.header('Cache-Control', 'no-store');
-    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale') }));
+    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale'), onFailure: failure('pricing_sync') }));
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
@@ -3662,11 +3669,12 @@ export async function createServer(
     }
   };
 
-  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject });
+  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject }, failure('remake'));
   app.all('/mcp', async (c) => {
     const { handleMcpHttp } = await import('./mcp/http.ts');
     const { adaptService } = await remake();
     return handleMcpHttp(c.req.raw, {
+      onFailure: failure('mcp'),
       peer: peerSocket(c),
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
@@ -3963,6 +3971,7 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
+  monitorDesktopFaults();
   const starting = startServer();
   const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'
     ? watchDesktopParent(async () => (await starting).close(), () => {
@@ -3978,11 +3987,15 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
         await handle.close();
         process.exit(0);
       });
+      if (desktopShutdown && process.connected) {
+        process.on('message', message => { void desktopRequest(handle.port, message); });
+      }
       if (desktopShutdown) announceDesktopReady(handle.url, desktopShutdown);
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })
-    .catch((err) => {
+    .catch(async (err) => {
+      await desktopFault('startup_failed', err);
       console.error('Failed to start OpenTV server:', err);
       process.exit(1);
     });
