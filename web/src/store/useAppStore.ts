@@ -20,6 +20,7 @@ import {
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { parseWorkflowScope, type WorkflowScope } from '@shared/workflow-scope';
+import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 import {
   readLastAgentSelection,
@@ -788,7 +789,6 @@ export interface AppState {
   modal: ModalState;
   toasts: ToastItem[];
   sessionExpired: boolean;
-  pendingCheckoutRefresh: boolean;
 
   defaultAspectRatio: AspectRatio;
   defaultResolution: '720p' | '1080p';
@@ -1075,7 +1075,7 @@ export interface AppState {
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
   dismissToast: (id: string) => void;
-  markCheckoutOutbound: () => void;
+  markCheckoutOutbound: (plan?: typeof planCheckout) => void;
   clearSessionExpired: () => void;
   syncAccountOnReturn: (fromOtherTab?: boolean) => Promise<void>;
 
@@ -1447,6 +1447,7 @@ function createAppStore(
     unsubscribe = [];
     stopLoginPoll?.();
     cancelCloudBalanceRefresh();
+    cancelCheckout();
     pendingAccountChange = undefined;
     capabilities = next;
     ++modelRequest;
@@ -1507,6 +1508,13 @@ function createAppStore(
       : settings;
   }
 
+  let pendingCheckout = false;
+  let checkout: ReturnType<typeof planCheckout> | undefined;
+  function cancelCheckout() {
+    checkout?.cancel();
+    checkout = undefined;
+    pendingCheckout = false;
+  }
   let accountRequest = 0;
   let loginAttempt = 0;
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
@@ -1567,6 +1575,7 @@ function createAppStore(
     modelRequest++;
     for (const off of unsubscribe.splice(0)) off();
     cancelCloudBalanceRefresh();
+    cancelCheckout();
     stopRefresh();
     observeJobs(undefined);
     for (const timer of toastTimers) window.clearTimeout(timer);
@@ -1666,7 +1675,6 @@ function createAppStore(
   modal: null,
   toasts: [],
   sessionExpired: false,
-  pendingCheckoutRefresh: false,
 
   defaultAspectRatio: '16:9',
   defaultResolution: '720p',
@@ -4068,6 +4076,7 @@ function createAppStore(
   },
 
   selectOpenDesignWorkspace: async (workspaceId) => {
+    cancelCheckout();
     cancelCloudBalanceRefresh();
     const reqId = ++accountRequest;
     if (!capabilities.auth?.selectWorkspace) return null;
@@ -4086,11 +4095,15 @@ function createAppStore(
     return snapshot.accountStatus;
   },
 
-  markCheckoutOutbound: () => set({ pendingCheckoutRefresh: true }),
+  markCheckoutOutbound: (plan) => {
+    cancelCheckout();
+    pendingCheckout = true;
+    checkout = plan?.(get);
+  },
   clearSessionExpired: () => set({ sessionExpired: false }),
   syncAccountOnReturn: async (fromOtherTab) => {
     // The shell owns account changes. Only a checkout return needs a host refresh.
-    if (!get().standalone && (fromOtherTab || !get().pendingCheckoutRefresh)) return;
+    if (!get().standalone && (fromOtherTab || !pendingCheckout)) return;
     if (fromOtherTab) {
       ++accountRequest;
       stopLoginPoll?.();
@@ -4098,17 +4111,10 @@ function createAppStore(
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return;
     if (stopLoginPoll?.isActive() && !get().accountStatus?.signedIn) return;
-    const { accountStatus: prev, pendingCheckoutRefresh: checkout } = get();
-    if (checkout) set({ pendingCheckoutRefresh: false });
-    const next = await get().refreshAccount(true, { skipModels: !checkout });
-    if (checkout && next?.signedIn && (!prev?.signedIn || prev.plan !== next.plan)) {
-      get().pushToast(
-        get().locale === 'zh-CN'
-          ? '已同步最新 OpenDesign 套餐权益，可继续生成'
-          : 'Synced your updated OpenDesign plan. Ready to continue.',
-        'success',
-      );
-    }
+    const returning = pendingCheckout;
+    pendingCheckout = false;
+    if (returning && checkout) await checkout.sync();
+    else await get().refreshAccount(true, { skipModels: !returning });
   },
 
   loginOpenDesign: async (opts) => {
@@ -4123,7 +4129,7 @@ function createAppStore(
     });
     cancelCloudBalanceRefresh();
     stopLoginPoll?.();
-    set({ pendingCheckoutRefresh: false });
+    cancelCheckout();
     const attempt = ++loginAttempt;
     const version = ++accountRequest;
     const result = await changingAccount(capabilities.auth.login(
@@ -4159,7 +4165,8 @@ function createAppStore(
     stopLoginPoll?.();
     ++loginAttempt;
     const version = ++accountRequest;
-    set({ pendingCheckoutRefresh: false, sessionExpired: false });
+    cancelCheckout();
+    set({ sessionExpired: false });
     trackUiClick('account', 'signout_click');
     const result = await changingAccount(capabilities.auth.logout());
     if (result.ok) notifyAccountChange();

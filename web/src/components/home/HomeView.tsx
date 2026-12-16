@@ -1,7 +1,6 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
-  Clapperboard,
   Compass,
   Cpu,
   FileArchive,
@@ -14,7 +13,6 @@ import {
   Plus,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Upload,
   Wand2,
   Workflow,
@@ -33,7 +31,6 @@ import {
   deriveImportProjectName,
   partitionHomeImportFiles,
 } from '@shared/asset-drop';
-import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
@@ -42,8 +39,8 @@ import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
+import { GenerationModelMentions } from '../agent/GenerationModelMentions';
 import { useProjectActions } from '../chrome/ProjectActions';
-import { ModelAvatar } from '../common/BrandIcons';
 import {
   ComposerAttachmentTray,
   type ComposerAttachmentItem,
@@ -57,6 +54,7 @@ import {
 } from '../../utils/composerFiles';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { PillRail } from './PillRail';
+import { RecentProjects } from './RecentProjects';
 
 interface StagedLocalFile extends ComposerAttachmentItem {
   file: File;
@@ -73,10 +71,9 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const defaultAspectRatio = useAppStore((s) => s.defaultAspectRatio);
-  const { busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
+  const { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
-  const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
@@ -230,24 +227,6 @@ export function HomeView() {
     };
   }, [mentionOpen, slashOpen, settingsOpen]);
 
-  const mentionModelItems = useMemo<MentionItem[]>(() => {
-    const signedIn = Boolean(accountStatus?.signedIn);
-    return models
-      .filter(
-        (m) =>
-          isModelAvailable(m) && (signedIn || m.providerKind !== 'opendesign-account'),
-      )
-      .slice(0, 24)
-      .map((m) => ({
-        kind: 'model',
-        id: m.id,
-        label: m.displayName || m.name,
-        sublabel: `${m.modality} · ${m.priceLabel || m.costTier}`,
-        value: `@model:${m.id}`,
-        modality: m.modality,
-      }));
-  }, [models, accountStatus?.signedIn]);
-
   const slashCommands = useMemo(
     () => [
       {
@@ -312,10 +291,8 @@ export function HomeView() {
     }
   };
 
-  const hasNonDefaultSettings =
-    executionMode !== 'auto' ||
-    permissionMode === 'on-request' ||
-    aspectRatio !== defaultAspectRatio;
+  const hasModeChip = executionMode !== 'auto' || permissionMode === 'on-request';
+  const hasNonDefaultSettings = hasModeChip || aspectRatio !== defaultAspectRatio;
 
   useEffect(() => {
     if (attachFolderInputRef.current) {
@@ -597,16 +574,16 @@ export function HomeView() {
   };
 
   const quickStarters = [
-    { id: 'short-drama', icon: Clapperboard, ...t.home.quickPills.shortDrama },
-    { id: 'comic-drama', icon: Sparkles, ...t.home.quickPills.comicDrama },
-    { id: 'product-promo', icon: Film, ...t.home.quickPills.productPromo },
-    { id: 'xianxia-opening', icon: Wand2, ...t.home.quickPills.xianxiaOpening },
-    { id: 'low-cost-video', icon: Layers, ...t.home.quickPills.lowCostVideo },
+    { id: 'short-drama', ...t.home.quickPills.shortDrama },
+    { id: 'comic-drama', ...t.home.quickPills.comicDrama },
+    { id: 'product-promo', ...t.home.quickPills.productPromo },
+    { id: 'xianxia-opening', ...t.home.quickPills.xianxiaOpening },
+    { id: 'low-cost-video', ...t.home.quickPills.lowCostVideo },
   ];
 
   return (
     <div className="otv-home-view" data-testid="home-view">
-      <section className="otv-home-hero-grid" aria-label={t.app.home}>
+      <section className="otv-home-hero-grid" data-projects={projects.length} aria-label={t.app.home}>
         <Button
           type="button"
           variant="plain"
@@ -653,18 +630,23 @@ export function HomeView() {
             className="otv-hero-card otv-hero-card--import"
             disabled={busy}
             onClick={() => filesInputRef.current?.click()}
+            title={t.home.importFilesHint}
             data-testid="import-files-card"
           >
             <Folder
-              size={36}
+              size={32}
               fill="currentColor"
               strokeWidth={1.4}
               className="otv-hero-folder-icon"
               aria-hidden="true"
             />
-            <span className="otv-hero-title">{t.home.importFilesTitle}</span>
-            <span className="otv-hero-hint">
-              {isImportDragOver ? t.home.importFilesDropHint : t.home.importFilesHint}
+            <span className="otv-hero-title">
+              {isImportDragOver ? t.home.importFilesDropHint : (
+                <>
+                  <span className="otv-hero-long-title">{t.home.importFilesTitle}</span>
+                  <span className="otv-hero-short-title">{isZh ? '导入文件' : 'Import'}</span>
+                </>
+              )}
             </span>
           </Button>
           <input
@@ -680,6 +662,7 @@ export function HomeView() {
             }}
           />
         </div>
+        {projects.length > 0 && <RecentProjects projects={projects} />}
       </section>
 
       <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
@@ -723,7 +706,7 @@ export function HomeView() {
               onRemove={removeStagedFile}
               onClear={clearStagedFiles}
             />
-            {(mentions.length > 0 || hasNonDefaultSettings) && (
+            {(mentions.length > 0 || hasModeChip) && (
               <div className="otv-agent-chips-row otv-home-chips-row">
                 {permissionMode === 'on-request' && (
                   <Button
@@ -762,21 +745,6 @@ export function HomeView() {
                           ? '仅搭画布'
                           : 'Canvas only'}
                     </span>
-                  </Button>
-                )}
-                {aspectRatio !== defaultAspectRatio && (
-                  <Button
-                    variant="plain"
-                    type="button"
-                    className="otv-mode-status-chip"
-                    onClick={() => {
-                      setSettingsOpen((v) => !v);
-                      setMentionOpen(false);
-                      setSlashOpen(false);
-                    }}
-                    title={isZh ? '点击切换画面比例' : 'Click to change aspect ratio'}
-                  >
-                    <span>{aspectRatio}</span>
                   </Button>
                 )}
                 {mentions.map((m) => (
@@ -935,8 +903,8 @@ export function HomeView() {
                     setSlashOpen(false);
                     setSettingsOpen(false);
                   }}
-                  title={isZh ? '引用模型或附加本地文件' : 'Reference model or attach file'}
-                  aria-label={isZh ? '引用模型或附加本地文件' : 'Reference model or attach file'}
+                  title={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
+                  aria-label={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
                   data-testid="home-mention-btn"
                   icon={<Workflow size={14} strokeWidth={1.75} />}
                 />
@@ -1013,7 +981,7 @@ export function HomeView() {
                     onClick={() => setMentionTab('model')}
                   >
                     <Cpu size={12} aria-hidden="true" />
-                    <span>{isZh ? '模型' : 'Models'}</span>
+                    <span>{isZh ? '生成模型' : 'Generation models'}</span>
                   </Button>
                   <Button
                     variant="plain"
@@ -1057,26 +1025,8 @@ export function HomeView() {
                         </span>
                       </Button>
                     </>
-                  ) : mentionModelItems.length === 0 ? (
-                    <div className="otv-mention-empty">{isZh ? '暂无可引用模型' : 'No models'}</div>
                   ) : (
-                    mentionModelItems.map((item) => (
-                      <Button
-                        variant="plain"
-                        key={`${item.kind}:${item.id}`}
-                        type="button"
-                        className="otv-picker-row"
-                        onClick={() => addMention(item)}
-                      >
-                        <span className="otv-home-mention-lead">
-                          <ModelAvatar modelId={item.id} size="xs" preferMark />
-                          <span className="otv-truncate">{item.label}</span>
-                        </span>
-                        {item.sublabel && (
-                          <span className="otv-mention-sublabel">{item.sublabel}</span>
-                        )}
-                      </Button>
-                    ))
+                    <GenerationModelMentions isZh={isZh} onSelect={addMention} />
                   )}
                 </div>
               </div>
@@ -1199,7 +1149,6 @@ export function HomeView() {
 
           <PillRail variant="examples">
             {quickStarters.map((item) => {
-              const Icon = item.icon;
               const isSelected = prompt.trim() === item.prompt.trim();
               return (
                 <Button
@@ -1213,12 +1162,6 @@ export function HomeView() {
                     composerInputRef.current?.focus();
                   }}
                 >
-                  <Icon
-                    size={13}
-                    strokeWidth={1.8}
-                    className="otv-composer-query-pill-icon"
-                    aria-hidden="true"
-                  />
                   <span>{item.label}</span>
                 </Button>
               );

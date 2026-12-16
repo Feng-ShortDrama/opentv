@@ -1081,7 +1081,7 @@ export function estimateModelGenerationCostUsd(
   model: PricedModel & Pick<ModelDescriptor, 'id' | 'providerKind'>,
   opts: GenerationQuantity & { actualCostUsd?: number } = {},
 ): number {
-  if (typeof opts.actualCostUsd === 'number' && Number.isFinite(opts.actualCostUsd) && opts.actualCostUsd > 0) {
+  if (typeof opts.actualCostUsd === 'number' && Number.isFinite(opts.actualCostUsd) && opts.actualCostUsd >= 0) {
     return Number(opts.actualCostUsd.toFixed(5));
   }
   if (model.modality === 'audio' || model.priceUsd !== undefined || model.priceUnit !== undefined || isLiteModelId(model.id)) {

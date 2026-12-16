@@ -3,7 +3,6 @@ import { computeEstimatedCostUsd, isLiteModelId, quoteModelGenerationCostUsd } f
 import { normalizeImageMode, resolveCanvasVideoMode } from '@shared/node-validation';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '@shared/types';
 import { apiFetch } from '@/api/transport';
-import { estimatePending } from '@/i18n/pricing';
 import { useAppStore } from '@/store/useAppStore';
 import { canQuoteAudioModel } from './nodeModelAvailability';
 
@@ -58,29 +57,27 @@ interface DockQuote {
   modelId?: string;
   model?: ModelDescriptor;
   promptLength: number;
-  locale: keyof typeof estimatePending;
   blocked: boolean;
   catalogReady: boolean;
   atlasHasApiKey: boolean;
 }
 
 export function useDockCostLabel({
-  node, canvas, models, modelId, model, promptLength, locale, blocked, catalogReady, atlasHasApiKey,
+  node, canvas, models, modelId, model, promptLength, blocked, catalogReady, atlasHasApiKey,
 }: DockQuote) {
   const cloud = model?.providerKind === 'opendesign-account' || (!model && modelId?.startsWith('opendesign:'));
   const lite = isLiteModelId(modelId ?? '');
   const media = node.type === 'image' || node.type === 'video';
   const online = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
   if (blocked || node.type === 'editor') return '';
-  const pending = ` · ${estimatePending[locale]}`;
   const audio = node.type === 'audio';
-  if (audio && (!promptLength || !model || !canQuoteAudioModel(node.data, model, models))) return pending;
-  if (media && !atlasHasApiKey && (!model || model.providerKind === 'atlascloud')) return pending;
-  if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return pending;
+  if (audio && (!promptLength || !model || !canQuoteAudioModel(node.data, model, models))) return '';
+  if (media && !atlasHasApiKey && (!model || model.providerKind === 'atlascloud')) return '';
+  if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
   const { durationSec, resolution } = node.data;
   const cost = model
     ? online ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
-  if (cost) return ` ~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
-  return audio || (media && (cloud || lite)) ? pending : '';
+  if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
+  return '';
 }

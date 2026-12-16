@@ -9,6 +9,7 @@ import {
 import { safeRechargeUrl } from '@shared/link-billing';
 import { isBillingDashboard, type OpenTvHookId, type OutboundConversionTarget } from '@shared/tracking-config';
 import { getTranslations } from '../../i18n';
+import { planCheckout } from '../../store/checkout-refresh';
 import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
@@ -125,7 +126,7 @@ export function AttributedOutboundLink({
   );
 
   const handleActivate = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (targetKind !== 'go') markCheckoutOutbound();
+    if (targetKind !== 'go') markCheckoutOutbound(targetKind === 'billing_plan' ? planCheckout : undefined);
     const freshLink = buildAttributedOutboundUrl({
       target: targetKind,
       billingUrl,

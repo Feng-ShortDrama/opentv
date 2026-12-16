@@ -1690,8 +1690,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
     [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
+  const costId = React.useId();
   const costLabel = useDockCostLabel({
-    node, canvas, models, modelId, model: effectiveModel, promptLength, locale, atlasHasApiKey,
+    node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
     blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
@@ -3382,8 +3383,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               (invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined)
             }
           >
+            {costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
             <Button
               type="button"
+              aria-describedby={costLabel ? costId : undefined}
               variant={isRunBlocked ? 'secondary' : 'primary'}
               size="xs"
               className="otv-dock-run-btn"
@@ -3413,18 +3416,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     : isZh
                       ? '当前不可用'
                       : 'Unavailable'
-                  : (
-                      <>
-                        {embedded && (node.data.outputAssets?.length ?? 0) > 0
-                          ? isZh
-                            ? '更新生成'
-                            : 'Update'
-                          : isZh
-                            ? '生成'
-                            : 'Generate'}
-                        {costLabel}
-                      </>
-                    )}
+                  : embedded && (node.data.outputAssets?.length ?? 0) > 0
+                    ? isZh
+                      ? '更新生成'
+                      : 'Update'
+                    : isZh
+                      ? '生成'
+                      : 'Generate'}
               </span>
             </Button>
           </span>

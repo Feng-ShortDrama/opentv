@@ -154,6 +154,7 @@ export type AgentApproval = {
   tool?: string;
   stepIndex?: number;
   stepTotal?: number;
+  charge?: { workspace?: string; changed: boolean; settings?: string; localOnly?: boolean; videoAudio?: { id: string; enabled: boolean }[] };
 };
 
 export type AgentTurnFeedback = {
