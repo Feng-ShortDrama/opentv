@@ -150,6 +150,42 @@ async function addDirectoryToZip(
   }
 }
 
+// These two editable workflow records share a parent directory with legacy chats.
+// Never walk sessions/ for a shared bundle or follow a link into another project.
+async function addWorkflowRecords(
+  zip: JSZip, project: ProjectMetadata, serialize: (value: unknown) => string,
+) {
+  const root = await realpath(project.rootDir);
+  const privateFields = new Set(['messages', 'accountOwner', 'queuedMessages', 'localDraft', 'billing', 'turnError', 'textTarget']);
+  for (const rel of ['sessions/adapt/snapshot.json', 'sessions/remake/remake.json']) {
+    const file = path.join(root, rel);
+    if (await realpath(file).catch(() => null) !== file || !(await stat(file)).isFile()) continue;
+    const raw = await readFile(file, 'utf8');
+    let record;
+    try {
+      record = JSON.parse(raw, (key, value) => {
+        if (privateFields.has(key)) {
+          throw new SyntaxError('Not a portable workflow record');
+        }
+        return key === 'libraryItemId' ? undefined : value;
+      });
+    } catch (error) {
+      if (error instanceof SyntaxError) continue;
+      throw error;
+    }
+    if (!record || !project.canvases?.some(canvas => canvas.id === record.canvasId)) continue;
+    if (rel === 'sessions/adapt/snapshot.json') {
+      const meta = project.adaptationMeta;
+      if (!meta || record.runId !== meta.runId || record.sourceAnalysisId !== meta.sourceAnalysisId ||
+          record.draft?.runId !== meta.runId || !Array.isArray(record.production?.shots)) continue;
+    } else if (record.schemaVersion !== 2 || record.projectId !== project.id ||
+        !Array.isArray(record.shots) || !Array.isArray(record.cast)) {
+      continue;
+    }
+    zip.file(rel, serialize(record));
+  }
+}
+
 type ArchiveMode = 'share' | 'backup-with-sessions';
 
 async function projectArchive(store: ProjectStore, projectId: string, mode: ArchiveMode) {
@@ -204,6 +240,8 @@ async function projectArchive(store: ProjectStore, projectId: string, mode: Arch
         }
       }
     }
+  } else {
+    await addWorkflowRecords(rootFolder, project, serialize);
   }
 
   return { zip, filename: `${slug}.opentv.zip` };

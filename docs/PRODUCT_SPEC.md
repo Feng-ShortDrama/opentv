@@ -35,11 +35,11 @@
 │   ├── videos/                   # Generated shot clips & final stitched MP4s
 │   ├── audio/                    # TTS dialogue, SFX, BGM stems
 │   └── scripts/                  # Scripts, shotlists, SRT subtitles
-├── sessions/                     # Imported legacy conversations
+├── sessions/                     # Legacy conversations and adaptation or remake data
 └── agent/sessions/               # New and continued conversations
 ```
 
-Project downloads and MCP exports omit both session directories. OpenTV can still import conversations from older ZIPs. Opening a legacy conversation leaves the original file unchanged. When both copies exist, the runtime and explicit local backups prefer the current copy in `agent/sessions/`.
+Project downloads and MCP exports exclude Agent conversations from both directories. They retain the adaptation snapshot and editable remake storyboard when present. OpenTV can still import conversations from older ZIPs. Opening a legacy conversation leaves the original file unchanged. When both copies exist, the runtime and explicit local backups prefer the current copy in `agent/sessions/`.
 
 ---
 
