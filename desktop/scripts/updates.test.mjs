@@ -556,7 +556,7 @@ test('later checks retain a staged Mac or NSIS update while AppImage still annou
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}) {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system') {
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
@@ -573,11 +573,14 @@ describe('desktop update entry points', () => {
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
     });
     const event = { sender, senderFrame: sender.mainFrame };
-    ipcRenderer.invoke = async channel => handlers.get(channel)(event);
+    ipcRenderer.invoke = async (channel, ...args) => handlers.get(channel)(event, ...args);
     let bridge;
     let menu;
     const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
     t.after(() => rm(home, { recursive: true, force: true }));
+    const config = path.join(home, 'config.json');
+    await writeFile(config, JSON.stringify({ settings: { locale } }));
+    env = { ...env, OPENTV_CONFIG_PATH: config };
     const appData = path.join(home, 'appData');
     const paths = new Map([['appData', appData], ['home', home]]);
     const profile = path.join(appData, 'OpenTV');
@@ -607,6 +610,7 @@ describe('desktop update entry points', () => {
         setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
+        static getFocusedWindow() { return null; }
         webContents = sender;
         hide() {}
         isDestroyed() { return false; }
@@ -628,7 +632,10 @@ describe('desktop update entry points', () => {
       },
       nativeTheme: {}, powerMonitor: new EventEmitter(),
       Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
-      dialog: { async showMessageBox(_win, options) { dialogs.push(options); } },
+      dialog: {
+        async showMessageBox(_win, options) { dialogs.push(options); return { response: 1 }; },
+        async showOpenDialog(_win, options) { dialogs.push(options); return { canceled: true }; },
+      },
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
       ipcRenderer,
       contextBridge: { exposeInMainWorld(name, value) { if (name === '__OPENTV_DESKTOP__') bridge = value; } },
@@ -709,6 +716,91 @@ describe('desktop update entry points', () => {
       assert.equal(dialogs.length, 1);
       assert.equal(dialogs[0].message, zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date');
       assert.equal(dialogs[0].detail, zh ? '当前版本 0.1.0' : 'Current version: 0.1.0');
+    }
+  });
+
+  test('the first menu and update dialog use the saved language on every platform', async t => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      for (const [locale, systemZh, zh] of [
+        ['zh-CN', false, true], ['en-US', true, false],
+        ['system', true, true], ['system', false, false],
+        [null, false, true], // first run matches the renderer default
+      ]) {
+        const fixture = await desktopFixture(t, platform, systemZh, 'show', {}, locale);
+        const { menu, bridge, dialogs, result } = fixture;
+        const edit = menu.find(item => item.label === (zh ? '编辑' : 'Edit'));
+        assert.equal(edit.submenu.find(item => item.role === 'undo').label, zh ? '撤销' : 'Undo');
+        const file = menu.find(item => item.label === (zh ? '文件' : 'File'));
+        assert.equal(file.submenu[0].label, zh ? '新建项目' : 'New Project');
+        if (platform === 'darwin') {
+          assert.equal(menu[0].submenu[0].label, zh ? '关于 OpenDesign TV' : 'About OpenDesign TV');
+          assert.equal(menu.find(item => item.role === 'windowMenu').label, zh ? '窗口' : 'Window');
+        }
+        if (platform !== 'win32') {
+          const check = platform === 'darwin' ? menu[0].submenu[1] : menu.at(-1).submenu[0];
+          assert.equal(check.label, zh ? '检查更新…' : 'Check for Updates…');
+        }
+        const pending = bridge.checkForUpdates();
+        result.resolve({ isUpdateAvailable: false });
+        await pending;
+        assert.equal(dialogs[0].message, zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date');
+        assert.equal(dialogs[0].detail, zh ? '当前版本 0.1.0' : 'Current version: 0.1.0');
+        assert.equal(dialogs[0].buttons[0], zh ? '好' : 'OK');
+        assert.equal(await bridge.selectFolder(), null);
+        assert.equal(dialogs[1].buttonLabel, zh ? '选择文件夹' : 'Select Folder');
+      }
+    }
+  });
+
+  test('only the main frame can switch menus and an in-flight check uses the latest language', async t => {
+    const fixture = await desktopFixture(t, 'darwin', false);
+    const { handlers, event, bridge, dialogs, result } = fixture;
+    const setLocale = handlers.get('opentv:set-locale');
+    setLocale({ ...event, sender: {} }, 'zh-CN');
+    setLocale({ ...event, senderFrame: {} }, 'zh-CN');
+    await bridge.setLocale('zh-bogus');
+    await bridge.setLocale('en-US');
+    assert.equal(fixture.menuCount, 1);
+    const pending = bridge.checkForUpdates();
+    await bridge.setLocale('zh-CN');
+    await bridge.setLocale('zh-CN');
+    assert.equal(fixture.menuCount, 2);
+    assert.equal(fixture.menu[0].submenu[1].label, '检查更新…');
+    result.reject(new Error('offline'));
+    await pending;
+    assert.equal(dialogs[0].message, 'OpenDesign TV 检查更新失败');
+    await bridge.setLocale('system');
+    assert.equal(fixture.menuCount, 3);
+    assert.equal(fixture.menu[0].submenu[1].label, 'Check for Updates…');
+    await bridge.checkForUpdates();
+    assert.equal(dialogs[1].message, 'OpenDesign TV could not check for updates');
+  });
+
+  test('release prompts, notifications and restart confirmations read the current language', async t => {
+    for (const platform of ['linux', 'win32', 'darwin']) {
+      const fixture = await desktopFixture(t, platform, false, 'show');
+      const { bridge, result, dialogs, updater, native, updates } = fixture;
+      await bridge.setLocale('zh-CN');
+      if (platform === 'darwin') updater.emit('update-downloaded');
+      result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
+      if (platform === 'darwin') native.emit('update-downloaded');
+      await updates.check('startup');
+      if (platform === 'linux') {
+        assert.equal(dialogs[0].message, '发现新版本 OpenDesign TV 0.1.1');
+        assert.equal(dialogs[0].buttons[0], '下载新版本');
+        continue;
+      }
+      assert.equal(fixture.toast.title, 'OpenDesign TV 0.1.1 已准备好');
+      if (platform === 'darwin') assert.equal(fixture.toast.actions[0].text, '立即重启');
+      else assert.match(fixture.toast.toastXml, /点击此通知立即重启/);
+      await bridge.checkForUpdates();
+      assert.equal(dialogs[0].buttons[0], '立即重启');
+      await bridge.setLocale('en-US');
+      await bridge.checkForUpdates();
+      assert.equal(dialogs[1].message, 'Restart to install OpenDesign TV 0.1.1?');
+      if (platform === 'darwin') {
+        assert.equal(fixture.menu[0].submenu[2].label, 'Restart to Install 0.1.1');
+      }
     }
   });
 

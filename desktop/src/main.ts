@@ -6,11 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
+import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
-import { readPersistedDesktopTheme, resolveDesktopStartupTheme } from './preferences.ts';
+import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -71,6 +72,18 @@ const sidecar = new DesktopSidecarManager({
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
 });
+
+function readDesktopPreferences() {
+  return readPersistedDesktopPreferences({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env });
+}
+
+// Match the renderer's first-run default before its preference sync is available.
+const startupPreferences = readDesktopPreferences();
+let languagePreference: UiLocale = startupPreferences.locale ?? 'zh-CN';
+
+function usesChinese(): boolean {
+  return languagePreference === 'system' ? app.getLocale().startsWith('zh') : languagePreference === 'zh-CN';
+}
 
 let mainWindow: BrowserWindow | null = null;
 let currentTheme: 'light' | 'dark' = 'dark';
@@ -139,7 +152,7 @@ async function drainPendingBundleImports(): Promise<void> {
           }
         }
       } catch (err) {
-        const zh = app.getLocale().startsWith('zh');
+        const zh = usesChinese();
         dialog.showErrorBox(
           'OpenDesign TV',
           zh
@@ -159,7 +172,7 @@ const updateTracking = app.isPackaged && !candidate
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
-  () => dialog.showErrorBox('OpenDesign TV', app.getLocale().startsWith('zh')
+  () => dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
     : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
   updateTracking && { ...updateTracking, staged: () => updates?.staged },
@@ -168,7 +181,7 @@ const shutdown = createShutdown(
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 
 async function confirmDiscard(win: BrowserWindow) {
-  const zh = app.getLocale().startsWith('zh');
+  const zh = usesChinese();
   const result = await dialog.showMessageBox(win, {
     title: 'OpenDesign TV',
     type: 'info',
@@ -276,7 +289,7 @@ function registerIpc(): void {
       const win = mainWindow;
       if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
           (next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
-      const zh = app.getLocale().startsWith('zh');
+      const zh = usesChinese();
       const { response } = await dialog.showMessageBox(win, {
         title: 'OpenDesign TV',
         type: 'info',
@@ -298,8 +311,10 @@ function registerIpc(): void {
 
   ipcMain.handle('opentv:select-folder', async () => {
     const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    const zh = usesChinese();
     const options = {
-      title: '连接本地 OpenDesign TV 文件夹 / Connect Local OpenDesign TV Folder',
+      title: zh ? '连接本地 OpenDesign TV 文件夹' : 'Connect Local OpenDesign TV Folder',
+      buttonLabel: zh ? '选择文件夹' : 'Select Folder',
       defaultPath: projectsDir,
       properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
     };
@@ -321,6 +336,17 @@ function registerIpc(): void {
     isPackaged: app.isPackaged,
     projectsDir,
   }));
+
+  ipcMain.handle('opentv:set-locale', (event, value: unknown) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame) return;
+    const next = parseUiLocale(value);
+    if (!next || next !== value || next === languagePreference) return;
+    const wasChinese = usesChinese();
+    languagePreference = next;
+    if (usesChinese() !== wasChinese) installMenu();
+  });
 
   ipcMain.handle(
     'opentv:set-theme',
@@ -388,8 +414,11 @@ function registerIpc(): void {
   });
 }
 
-function installMenu(readyVersion?: string): void {
-  const zh = app.getLocale().startsWith('zh');
+// Preserve the passive restart command across locale changes, including with no open window.
+let menuUpdateVersion: string | undefined;
+function installMenu(): void {
+  const readyVersion = menuUpdateVersion;
+  const zh = usesChinese();
   const checkItem = {
     label: zh ? '检查更新…' : 'Check for Updates…',
     enabled: app.isPackaged && !candidate,
@@ -410,69 +439,81 @@ function installMenu(readyVersion?: string): void {
               },
             }] : []),
             { type: 'separator' },
-            { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
+            { label: zh ? '设置…' : 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
             { type: 'separator' },
             { role: 'hide', label: zh ? '隐藏 OpenDesign TV' : 'Hide OpenDesign TV' },
-            { role: 'hideOthers' },
-            { role: 'unhide' },
+            { role: 'hideOthers', label: zh ? '隐藏其他应用' : 'Hide Others' },
+            { role: 'unhide', label: zh ? '全部显示' : 'Show All' },
             { type: 'separator' },
             { role: 'quit', label: zh ? '退出 OpenDesign TV' : 'Quit OpenDesign TV' },
           ],
         }]
       : []),
     {
-      label: 'File',
+      label: zh ? '文件' : 'File',
       submenu: [
         // On Windows/Linux the renderer checks focus and dialogs before handling these shortcuts.
         {
-          label: 'New Project',
+          label: zh ? '新建项目' : 'New Project',
           accelerator: 'CmdOrCtrl+N',
           registerAccelerator: platform === 'darwin',
           click: () => dispatchMenuAction('new-project'),
         },
         {
-          label: 'Connect Local Folder…',
+          label: zh ? '连接本地文件夹…' : 'Connect Local Folder…',
           accelerator: 'CmdOrCtrl+O',
           registerAccelerator: platform === 'darwin',
           click: () => dispatchMenuAction('link-folder'),
         },
         { type: 'separator' },
-        ...(platform === 'darwin' ? [{ role: 'close' }] : [{ role: 'quit' }]),
+        ...(platform === 'darwin'
+          ? [{ role: 'close', label: zh ? '关闭窗口' : 'Close Window' }]
+          : [{ role: 'quit', label: zh ? '退出' : 'Quit' }]),
       ],
     },
     {
-      label: 'Edit',
+      label: zh ? '编辑' : 'Edit',
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        { role: 'undo', label: zh ? '撤销' : 'Undo' },
+        { role: 'redo', label: zh ? '重做' : 'Redo' },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
+        { role: 'cut', label: zh ? '剪切' : 'Cut' },
+        { role: 'copy', label: zh ? '复制' : 'Copy' },
+        { role: 'paste', label: zh ? '粘贴' : 'Paste' },
+        { role: 'selectAll', label: zh ? '全选' : 'Select All' },
       ],
     },
     {
-      label: 'View',
+      label: zh ? '显示' : 'View',
       submenu: [
-        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => dispatchMenuAction('reload-app') },
-        { role: 'toggleDevTools' },
+        { label: zh ? '重新加载' : 'Reload', accelerator: 'CmdOrCtrl+R', click: () => dispatchMenuAction('reload-app') },
+        { role: 'toggleDevTools', label: zh ? '切换开发者工具' : 'Toggle Developer Tools' },
         { type: 'separator' },
-        { role: 'togglefullscreen' },
+        { role: 'togglefullscreen', label: zh ? '切换全屏' : 'Toggle Full Screen' },
       ],
     },
+    ...(platform === 'darwin' ? [{
+      role: 'windowMenu',
+      label: zh ? '窗口' : 'Window',
+      submenu: [
+        { role: 'minimize', label: zh ? '最小化' : 'Minimize' },
+        { role: 'zoom', label: zh ? '缩放' : 'Zoom' },
+        { type: 'separator' },
+        { role: 'front', label: zh ? '前置全部窗口' : 'Bring All to Front' },
+      ],
+    }] : []),
     // Windows uses a hidden title bar with an overlay. Settings exposes About & Updates.
     ...(platform === 'linux' ? [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function openMainWindow(): Promise<void> {
+async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
   const started = await sidecar.start();
   sidecarAppUrl = started.appUrl;
 
-  const savedTheme = readPersistedDesktopTheme({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot });
+  const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
     // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
     nativeTheme.themeSource = 'system';
@@ -605,7 +646,6 @@ const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, ver
 };
 
 function createUpdates() {
-  const zh = app.getLocale().startsWith('zh');
   // The macOS application menu remains available after closing the last window.
   function show(options: MessageBoxOptions) {
     options.title = 'OpenDesign TV';
@@ -621,6 +661,7 @@ function createUpdates() {
     candidate: Boolean(candidate),
     async notify(notice) {
       if (shutdown.active) return;
+      const zh = usesChinese();
       const details = {
         current: zh ? `当前版本 ${app.getVersion()}` : `Current version: ${app.getVersion()}`,
         development: zh ? '开发版不支持检查更新。' : 'Development builds cannot check for updates.',
@@ -644,6 +685,7 @@ function createUpdates() {
     openExternal: url => shell.openExternal(url),
     async promptRelease(version, shown) {
       if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
+      const zh = usesChinese();
       const dialog = show({
         type: 'info',
         message: zh ? `发现新版本 OpenDesign TV ${version}` : `OpenDesign TV ${version} is available`,
@@ -662,8 +704,12 @@ function createUpdates() {
       if (shutdown.active) return;
       // On macOS isSupported() can be true even when the user hasn't granted
       // permission. Keep a passive command available even with no window open.
-      if (platform === 'darwin') installMenu(version);
+      if (platform === 'darwin') {
+        menuUpdateVersion = version;
+        installMenu();
+      }
       if (!Notification.isSupported()) return;
+      const zh = usesChinese();
       const notification = new Notification({
         title: zh ? `OpenDesign TV ${version} 已准备好` : `OpenDesign TV ${version} is ready`,
         body: zh ? '退出时将自动更新。点击此通知立即重启。' : 'Updates automatically when you quit. Click to restart now.',
@@ -692,6 +738,7 @@ function createUpdates() {
     },
     async confirmRestart(version, shown) {
       if (shutdown.active) return;
+      const zh = usesChinese();
       const dialog = show({
         type: 'info',
         message: zh ? `OpenDesign TV ${version} 已下载，是否重启安装？` : `Restart to install OpenDesign TV ${version}?`,
@@ -713,10 +760,12 @@ void app.whenReady().then(async () => {
   updates = createUpdates();
   registerIpc();
   installMenu();
-  await openMainWindow();
+  await openMainWindow(startupPreferences);
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
 }).catch(error => {
-  dialog.showErrorBox('OpenDesign TV', String(error));
+  dialog.showErrorBox('OpenDesign TV', usesChinese()
+    ? `无法启动 OpenDesign TV：${String(error)}`
+    : `Unable to start OpenDesign TV: ${String(error)}`);
   app.quit();
 });

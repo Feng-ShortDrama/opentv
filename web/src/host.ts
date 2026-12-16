@@ -1,6 +1,7 @@
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
+import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import type { ShellSdk } from '@opendesignai/shell-sdk';
 
 export type ClientPlatform = 'darwin' | 'win32' | 'linux';
@@ -21,6 +22,7 @@ interface Preload {
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
   windowClose?: () => Promise<void>;
+  setLocale?: (locale: UiLocale) => Promise<void>;
   setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
@@ -35,6 +37,7 @@ interface HostWindow {
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.
 export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
+export const nativeLocale = 'opentv.locale@1';
 export const nativeTheme = 'opentv.theme@1';
 export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
@@ -85,7 +88,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   if (desktop?.platform === 'win32' || desktop?.platform === 'linux') {
     providers.push({ id: projectShortcuts, methods: {} });
   }
-  const { getAppInfo, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
+  const { getAppInfo, setLocale, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
   const switchEnvironment = desktop?.switchApiEnvironment;
@@ -110,6 +113,19 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     });
   }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
+  if (typeof setLocale === 'function') {
+    providers.push({
+      id: nativeLocale,
+      methods: {
+        async setLocale({ locale }) {
+          const preference = parseUiLocale(locale);
+          if (!preference || preference !== locale) return invalid;
+          await setLocale(preference);
+          return hostOk(null);
+        },
+      },
+    });
+  }
   if (typeof setTheme === 'function') {
     providers.push({
       id: nativeTheme,
