@@ -1,4 +1,5 @@
 .otv-quick-edit {
+  anchor-name: --otv-quick-edit;
   position: absolute;
   inset-block-start: var(--od-space-12);
   left: 50%;
@@ -34,10 +35,4 @@
   .otv-quick-edit-title {
     display: none;
   }
-}
-
-/* Keep the remix notification clear of the first editing actions. */
-.otv-app:has(.otv-quick-edit) > .otv-toast-stack {
-  top: auto;
-  bottom: calc(var(--od-space-64) + var(--od-space-12));
 }

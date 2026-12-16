@@ -206,7 +206,7 @@ export const AllToolsDrawer: React.FC = () => {
     const existingVideos = (canvas?.nodes ?? []).filter((n) => n.type === 'video');
     const existingAudios = (canvas?.nodes ?? []).filter((n) => n.type === 'audio');
     const editor = addNode('editor', {
-      data: { label: isZh ? 'FFmpeg 视频拼接导出' : 'FFmpeg Stitcher', aspectRatio: '9:16' },
+      data: { label: isZh ? '视频拼接导出' : 'Video Stitcher', aspectRatio: '9:16' },
     });
     if (editor) {
       for (const v of existingVideos) connectNodes(v.id, editor.id);
@@ -416,8 +416,8 @@ export const AllToolsDrawer: React.FC = () => {
         },
         {
           id: 'stitch',
-          title: isZh ? '视频快速拼接' : 'Quick FFmpeg Stitch',
-          desc: isZh ? '一键创建 FFmpeg 节点汇总画布视频与音轨' : 'Wire all canvas clips & audio into FFmpeg',
+          title: isZh ? '视频快速拼接' : 'Quick Video Stitch',
+          desc: isZh ? '将画布中的视频和音轨合成为成片' : 'Combine canvas clips and audio into one video',
           badgeClass: 'otv-node-badge-editor',
           icon: <RiClapperboardLine size={16} aria-hidden="true" />,
           keywords: 'stitch ffmpeg concat 拼接 合成',
@@ -442,10 +442,10 @@ export const AllToolsDrawer: React.FC = () => {
         },
         {
           id: 'sculta-3d',
-          title: isZh ? 'Sculta 参数化 3D 代码工作室' : 'Sculta 3D Code Studio',
+          title: isZh ? '3D 建模工作室' : '3D Modeling Studio',
           desc: isZh
-            ? '编写/微调纯 Rust Sculta-Pipe 代码并导出 GLB + 4 视角图'
-            : 'Edit Sculta-Pipe 3D scripts & export GLB + 4 camera angles',
+            ? '编辑建模代码，导出 GLB 模型和四视图'
+            : 'Edit modeling code and export a GLB model and four views',
           badgeClass: 'otv-node-badge-stage3d',
           icon: <RiCodeSSlashLine size={16} aria-hidden="true" />,
           keywords: 'sculta 3d rust glb code 参数化 建模',

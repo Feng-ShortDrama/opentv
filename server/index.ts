@@ -1873,7 +1873,7 @@ export async function createServer(
         cancellable: false, startedAt,
       };
       if (!submittedId) {
-        const job = { ...stitchJob, status: 'running', progress: 30, message: 'FFmpeg 正在合成最终成片...' };
+        const job = { ...stitchJob, status: 'running', progress: 30, message: '正在合成视频…' };
         emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job } });
       }
 
@@ -1883,7 +1883,7 @@ export async function createServer(
       try {
         stitched = await ffmpegMedia.stitchClips({
           signal,
-          onProgress: percent => progress(percent, 'FFmpeg 正在合成最终成片...', percent < 95),
+          onProgress: percent => progress(percent, '正在合成视频…', percent < 95),
           clips: absClips,
           audioTracks: absAudios,
           outputPath: absOutputPath,
