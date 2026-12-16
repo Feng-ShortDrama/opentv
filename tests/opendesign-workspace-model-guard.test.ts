@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
@@ -1360,7 +1361,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
 });
 
 async function videoOrderFixture(t: TestContext) {
-  const { studio, url, state } = await createTv104Fixture(t);
+  const { studio, runtime, url, state } = await createTv104Fixture(t);
   state.videoCost = 1;
   await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
   const { project, canvas } = await studio.store.createProject({ name: 'Video orders' });
@@ -1379,7 +1380,7 @@ async function videoOrderFixture(t: TestContext) {
   const recover = async () => post(base + '/video-orders/' + (await read()).videoOrders?.[0].id + '/recover');
   const cancel = (id: string) => post(`${url}/api/jobs/${id}/cancel?projectId=${project.id}`);
   const pageUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
-  return { studio, run, read, takes, usage, recover, cancel, state, pageUrl };
+  return { studio, runtime, run, read, takes, usage, recover, cancel, state, pageUrl };
 }
 
 test('OPEND-7232: settle before download and recover the original video once', async t => {
@@ -1470,9 +1471,8 @@ test('OPEND-7234: only one concurrent video run submits an order', async t => {
 test('OPEND-7232: Jobs can recover a settled order after reopening the canvas', async t => {
   const executablePath = resolveChromePath();
   if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
-  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(() => browser.close());
-  const { run, state, pageUrl, takes } = await videoOrderFixture(t);
+  const { runtime, run, state, pageUrl, takes } = await videoOrderFixture(t);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   state.contentStatus = 503;
   assert.equal((await run()).ok, false);
   state.contentStatus = undefined;
@@ -1486,4 +1486,27 @@ test('OPEND-7232: Jobs can recover a settled order after reopening the canvas', 
   await page.click('[data-testid="recover-video-order"]');
   await t.waitFor(async () => assert.equal((await takes()).length, 1), { timeout: 10000 });
   assert.equal(state.videoSubmissions.length, 1);
+});
+
+test('OPEND-7232: recovering a guarded run completes only its matching execution receipt', async t => {
+  const { studio, state, read, recover, takes } = await videoOrderFixture(t);
+  const { id, rootDir, activeCanvasId } = await read();
+  const run = (idempotencyKey: string) => studio.executor.runNode(id, activeCanvasId, 'video', {
+    guarded: true, requiredProviderId: 'opendesign-account', idempotencyKey,
+  });
+  state.contentStatus = 503;
+  await assert.rejects(run('first-operation'), /download HTTP 503/);
+  await assert.rejects(run('next-operation'), /result is unknown/);
+  state.contentStatus = undefined;
+  assert.equal((await recover()).status, 200);
+  await assert.rejects(run('first-operation'), /already completed/);
+  assert.equal(state.videoSubmissions.length, 1);
+  await run('next-operation');
+  assert.equal((await takes()).length, 2);
+
+  const newer = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'newer-operation');
+  await newer.claim('job-newer');
+  const original = (await read()).videoOrders![0];
+  await newer.finishRecovered(original.id, original.completionDigest);
+  assert.equal(await newer.pendingJob(), 'job-newer');
 });

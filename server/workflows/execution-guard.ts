@@ -79,6 +79,19 @@ export class ExecutionReceipt {
     if (key) this.completed = path.join(dir, fingerprint(canvasId, nodeId, key) + '.done');
   }
 
+  // Persist only the digest so a recovered task can complete the original
+  // logical operation without storing its caller-supplied idempotency key.
+  get completionDigest() {
+    return this.completed && path.basename(this.completed, '.done');
+  }
+
+  async finishRecovered(jobId: string, digest?: string) {
+    if (await this.pendingJob() !== jobId) return;
+    if (!digest) return this.release();
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid execution receipt');
+    await rename(this.pending, path.join(path.dirname(this.pending), digest + '.done'));
+  }
+
   pendingJob() {
     return readJob(this.pending);
   }

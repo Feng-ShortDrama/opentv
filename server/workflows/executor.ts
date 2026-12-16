@@ -1529,6 +1529,8 @@ export class WorkflowExecutor {
         canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新')).canvas;
         emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
       }
+      const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
+      await receipt.finishRecovered(order.id, order.completionDigest);
       await this.recordVideoOrder(projectId, { ...order, status: 'saved' });
       return { status: 'saved', canvas };
     } finally {
@@ -1890,7 +1892,10 @@ export class WorkflowExecutor {
               costUsd: actualCostUsd ?? estimatedCostUsd,
             };
             job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
-            await setVideoOrder({ ...task, id: jobId, canvasId: canvas.id, nodeId, take });
+            await setVideoOrder({
+              ...task, id: jobId, canvasId: canvas.id, nodeId, take,
+              completionDigest: guarded ? receipt.completionDigest : undefined,
+            });
           },
           model: requestedModel,
           ...mediaRoute,
