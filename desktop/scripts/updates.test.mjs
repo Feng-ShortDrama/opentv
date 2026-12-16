@@ -576,7 +576,7 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', readiness = [], responses = [], channel = 'stable') {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', readiness = [], responses = [], channel = 'stable', testApi = false) {
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
@@ -603,7 +603,7 @@ describe('desktop update entry points', () => {
     env = { ...env, OPENTV_CONFIG_PATH: config };
     const appData = path.join(home, 'appData');
     const paths = new Map([['appData', appData], ['home', home]]);
-    const profileName = channel === 'test' ? 'OpenTV Test' : 'OpenTV';
+    const profileName = channel === 'test' || testApi ? 'OpenTV Test' : 'OpenTV';
     const profile = path.join(appData, profileName);
     // Exercise both a fresh profile and an upgrade missing Crashpad and logs.
     if (platform === 'win32') {
@@ -682,6 +682,9 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       electron,
+      ...(testApi && { '../../shared/api-environment.ts': {
+        API_ENV: 'test', desktopEnvironment: { candidate: { home, velaHome: home } },
+      } }),
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
@@ -719,6 +722,11 @@ describe('desktop update entry points', () => {
       native: electron.autoUpdater, get checks() { return checks; },
     };
   }
+
+  test('a test API package still isolates its profile and logs with updates disabled', async t => {
+    const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', [], [], 'none', true);
+    assert.equal(fixture.checks, 0);
+  });
 
   const requiredOffer = {
     isUpdateAvailable: true, updateInfo: { version: '0.1.1', minVersion: '0.1.1' }, downloadPromise: Promise.resolve(),

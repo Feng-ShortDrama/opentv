@@ -29,7 +29,7 @@ declare const __OPENTV_UPDATE_CHANNEL__: UpdateChannel;
 const updateChannel = typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined' ? 'none' : __OPENTV_UPDATE_CHANNEL__;
 
 // Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
-const profileName = updateChannel === 'test' ? 'OpenTV Test' : 'OpenTV';
+const profileName = updateChannel === 'test' || candidate ? 'OpenTV Test' : 'OpenTV';
 const profile = path.join(app.getPath('appData'), profileName);
 const crashDumps = path.join(profile, 'Crashpad');
 const logs = platform === 'darwin'
