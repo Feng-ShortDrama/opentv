@@ -135,6 +135,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
       // Keep server-generated unique paths. The editable name belongs to the download only.
       const asset = await stitchCanvas({
         aspectRatio: ratio, clipPaths: sources.map(a => a.relativePath), nodeId: editor?.id,
+        // Rendering to an editor still uses the size and frame rate shown in this dialog.
+        ...(editor ? { resolution: ratio === '16:9' ? '720p' : '1080p', fps: 24 } : {}),
       });
       if (!asset) {
         setFailed(true);
@@ -428,9 +430,13 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 <p className="otv-export-bundle-note">
                   <RiShieldCheckLine size={14} aria-hidden="true" />
                   <span>
-                    {zh
-                      ? '打包全部画布、项目配置与媒体素材为单个 .opentv.zip 文件，自动移除本机路径。'
-                      : 'Packages all canvases, project config, and media assets into one .opentv.zip file. Local paths are automatically stripped.'}
+                    {includeSessions
+                      ? zh
+                        ? '包含全部画布（含提示词）、项目配置、媒体素材与对话记录。自动移除本机路径。'
+                        : 'Includes all canvases, prompts, project settings, media, and chat history. Local paths are automatically stripped.'
+                      : zh
+                        ? '包含全部画布（含提示词）、项目配置和媒体素材。自动移除本机路径，不包含 Agent 历史对话。'
+                        : 'Includes all canvases, prompts, project settings and media. Local paths are automatically stripped. Agent conversations are excluded.'}
                   </span>
                 </p>
                 <p className="otv-export-bundle-note">

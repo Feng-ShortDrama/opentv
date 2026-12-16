@@ -692,23 +692,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadGlb(e.target.files)}
         />
 
-        <div className={cn('otv-dock-composer-box', promptExpanded && 'is-expanded')}>
-          <div className="otv-dock-top-strip">
-            <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-              {isZh ? '3D 场景建模指令' : '3D Scene Brief'}
-            </span>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-dock-ghost-pill', promptExpanded && 'active')}
-              data-testid="dock-expand-prompt-btn"
-              aria-label={promptExpanded ? (isZh ? '收起输入框' : 'Collapse editor') : (isZh ? '展开输入框' : 'Expand editor')}
-              title={promptExpanded ? (isZh ? '收起输入框' : 'Collapse editor') : (isZh ? '展开输入框' : 'Expand editor')}
-              onClick={() => setPromptExpanded((v) => !v)}
-            >
-              {promptExpanded ? <RiCollapseDiagonalLine size={12} aria-hidden="true" /> : <RiExpandDiagonalLine size={12} aria-hidden="true" />}
-            </Button>
-          </div>
+        <div className="otv-dock-body">
           <textarea
             className="otv-dock-textarea"
             data-expanded={promptExpanded ? 'true' : undefined}
@@ -801,6 +785,20 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
             >
               <RiCodeSSlashLine size={12} aria-hidden="true" />
               <span>{isZh ? '建模代码' : 'Code'}</span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className={cn('otv-dock-ghost-pill', promptExpanded && 'active')}
+              data-testid="dock-expand-prompt-btn"
+              aria-label={promptExpanded ? (isZh ? '收起输入框' : 'Collapse editor') : (isZh ? '展开输入框' : 'Expand editor')}
+              title={promptExpanded ? (isZh ? '收起输入框' : 'Collapse editor') : (isZh ? '展开输入框' : 'Expand editor')}
+              onClick={() => setPromptExpanded((v) => !v)}
+            >
+              {promptExpanded ? <RiCollapseDiagonalLine size={12} aria-hidden="true" /> : <RiExpandDiagonalLine size={12} aria-hidden="true" />}
             </Button>
           </div>
 
@@ -1453,7 +1451,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
-        ? stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' })
+        ? stitchCanvas({ nodeId: node.id })
         : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;

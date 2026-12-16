@@ -208,9 +208,54 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
   }
 }
 
-async function projectArchive(store: ProjectStore, projectId: string, opts: ProjectExportOptions = {}) {
+// These two editable workflow records share a parent directory with legacy chats.
+// Never walk sessions/ for a shared bundle or follow a link into another project.
+async function addWorkflowRecords(
+  zip: JSZip, project: ProjectMetadata, serialize: (value: unknown) => string,
+) {
+  const root = await realpath(project.rootDir);
+  const privateFields = new Set(['messages', 'accountOwner', 'queuedMessages', 'localDraft', 'billing', 'turnError', 'textTarget']);
+  for (const rel of ['sessions/adapt/snapshot.json', 'sessions/remake/remake.json']) {
+    const file = path.join(root, rel);
+    if (await realpath(file).catch(() => null) !== file || !(await stat(file)).isFile()) continue;
+    const raw = await readFile(file, 'utf8');
+    let record;
+    try {
+      record = JSON.parse(raw, (key, value) => {
+        if (privateFields.has(key)) {
+          throw new SyntaxError('Not a portable workflow record');
+        }
+        return key === 'libraryItemId' ? undefined : value;
+      });
+    } catch (error) {
+      if (error instanceof SyntaxError) continue;
+      throw error;
+    }
+    if (!record || !project.canvases?.some(canvas => canvas.id === record.canvasId)) continue;
+    if (rel === 'sessions/adapt/snapshot.json') {
+      const meta = project.adaptationMeta;
+      if (!meta || record.runId !== meta.runId || record.sourceAnalysisId !== meta.sourceAnalysisId ||
+          record.draft?.runId !== meta.runId || !Array.isArray(record.production?.shots)) continue;
+    } else if (record.schemaVersion !== 2 || record.projectId !== project.id ||
+        !Array.isArray(record.shots) || !Array.isArray(record.cast)) {
+      continue;
+    }
+    zip.file(rel, serialize(record));
+  }
+}
+
+export type ArchiveMode = 'share' | 'backup-with-sessions';
+
+async function projectArchive(
+  store: ProjectStore,
+  projectId: string,
+  optsOrMode: ProjectExportOptions | ArchiveMode = {},
+) {
+  const opts: ProjectExportOptions = typeof optsOrMode === 'string'
+    ? { includeSessions: optsOrMode === 'backup-with-sessions' }
+    : optsOrMode;
   const mode: ProjectArchiveMode = opts.mode === 'lightweight' ? 'lightweight' : 'full';
-  const includeSessions = opts.includeSessions !== false;
+  const includeSessions = opts.includeSessions === true;
   const project = await store.getProject(projectId);
   const slug =
     Array.from(
@@ -368,6 +413,7 @@ async function projectArchive(store: ProjectStore, projectId: string, opts: Proj
     );
   }
 
+  // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
   if (includeSessions) {
     await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
     // Overlay current sessions by filename in the existing portable layout.
@@ -382,6 +428,8 @@ async function projectArchive(store: ProjectStore, projectId: string, opts: Proj
         }
       }
     }
+  } else {
+    await addWorkflowRecords(rootFolder, project, serialize);
   }
 
   return { zip, filename: `${slug}.opentv.zip` };
@@ -389,8 +437,12 @@ async function projectArchive(store: ProjectStore, projectId: string, opts: Proj
 
 const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
 
-export async function exportProjectZip(store: ProjectStore, projectId: string, opts?: ProjectExportOptions) {
-  const { zip, filename } = await projectArchive(store, projectId, opts);
+export async function exportProjectZip(
+  store: ProjectStore,
+  projectId: string,
+  optsOrMode?: ProjectExportOptions | ArchiveMode,
+) {
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode);
   return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
 }
 
@@ -398,9 +450,9 @@ export async function streamProjectZip(
   store: ProjectStore,
   projectId: string,
   progress: (percent: number) => void,
-  opts?: ProjectExportOptions,
+  optsOrMode?: ProjectExportOptions | ArchiveMode,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, opts);
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode);
   let last = 0;
   const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
     const step = Math.min(95, Math.floor(percent / 5) * 5);

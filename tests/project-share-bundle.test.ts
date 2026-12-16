@@ -24,7 +24,7 @@ async function serverFixture(t: TestContext) {
   return { root, server };
 }
 
-test('includeSessions: false omits both portable and runtime sessions while default keeps them', async (t) => {
+test('excludes portable and runtime sessions by default unless includeSessions or backup-with-sessions is requested', async (t) => {
   const { server } = await serverFixture(t);
   const { store, agentRuntime } = server;
   const { project } = await store.createProject({ name: 'Privacy Test' });
@@ -45,12 +45,22 @@ test('includeSessions: false omits both portable and runtime sessions while defa
   const defaultExport = await exportProjectZip(store, project.id);
   const defaultZip = await JSZip.loadAsync(defaultExport.buffer);
   const defaultSessionEntries = Object.keys(defaultZip.files).filter((f) => f.includes('/sessions/'));
-  assert.ok(defaultSessionEntries.length >= 2, 'Default export should keep sessions for backup compatibility');
+  assert.deepEqual(defaultSessionEntries, []);
 
-  const shareExport = await exportProjectZip(store, project.id, { includeSessions: false });
-  const shareZip = await JSZip.loadAsync(shareExport.buffer);
-  const shareSessionEntries = Object.keys(shareZip.files).filter((f) => f.includes('/sessions/'));
-  assert.deepEqual(shareSessionEntries, []);
+  const explicitlyExcludedExport = await exportProjectZip(store, project.id, { includeSessions: false });
+  const explicitlyExcludedZip = await JSZip.loadAsync(explicitlyExcludedExport.buffer);
+  const explicitlyExcludedEntries = Object.keys(explicitlyExcludedZip.files).filter((f) => f.includes('/sessions/'));
+  assert.deepEqual(explicitlyExcludedEntries, []);
+
+  const explicitlyIncludedExport = await exportProjectZip(store, project.id, { includeSessions: true });
+  const explicitlyIncludedZip = await JSZip.loadAsync(explicitlyIncludedExport.buffer);
+  const explicitlyIncludedEntries = Object.keys(explicitlyIncludedZip.files).filter((f) => f.includes('/sessions/'));
+  assert.ok(explicitlyIncludedEntries.length >= 2, 'Explicit includeSessions: true should pack both sessions');
+
+  const backupExport = await exportProjectZip(store, project.id, 'backup-with-sessions');
+  const backupZip = await JSZip.loadAsync(backupExport.buffer);
+  const backupSessionEntries = Object.keys(backupZip.files).filter((f) => f.includes('/sessions/'));
+  assert.ok(backupSessionEntries.length >= 2, 'Explicit backup-with-sessions mode should keep sessions for local migration');
 });
 
 test('lightweight mode packs only active referenced assets, strips takeHistory, and trims assets-index', async (t) => {

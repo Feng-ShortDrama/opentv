@@ -71,6 +71,7 @@ export interface AgentTurnInput {
   permissionMode?: AgentPermissionMode;
   followUpMode?: AgentFollowUpMode;
   mentions?: MentionItem[];
+  skillIds?: string[];
   attachments?: AssetRef[];
   selectedNodeIds?: string[];
   choiceCardResponse?: AgentChoiceCardResponse;
@@ -243,6 +244,10 @@ export interface McpSyncResponse {
     updatedSkills: string[];
     skippedSkills: string[];
   };
+}
+
+export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  return request<T>(path, init);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

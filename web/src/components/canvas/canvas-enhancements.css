@@ -1504,6 +1504,11 @@
   flex-direction: column;
 }
 
+.otv-dock-prompt-stage.is-expanded .otv-dock-prompt-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .otv-dock-prompt-rich[data-expanded="true"] {
   flex: 1 1 auto;
   min-height: 280px;

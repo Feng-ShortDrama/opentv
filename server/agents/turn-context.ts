@@ -60,6 +60,7 @@ export function buildTurnContext(input: {
   summary?: string;
   recentHistory?: string;
   choiceCardResponse?: AgentMessage['choiceCardResponse'];
+  skills?: string;
   references: string[];
   query: string;
 }): string {
@@ -99,6 +100,7 @@ export function buildTurnContext(input: {
       rows.push(element('stage_context', 'For requested 3D builds, opentv_build_3d_sculta produces a GLB and opentv_stage_update attaches it and configures cameras in Three.js Y-up coordinates.'));
     }
   }
+  if (input.skills) rows.push(element('mounted_skills', input.skills));
   rows.push('<user_request>');
   if (input.explicitSettings && Object.keys(input.explicitSettings).length) {
     rows.push(element('explicit_settings', JSON.stringify(input.explicitSettings)));
