@@ -432,7 +432,12 @@ export function getTemplatesFilePath(): string {
 }
 
 async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
-  const routing = template.builtin && providers ? await loadGraphModels(providers) : undefined;
+  const routing = template.builtin && providers
+    ? await loadGraphModels(
+        providers,
+        template.nodes.map((node) => ({ ...node.data, type: node.type })),
+      )
+    : undefined;
   const idMap = new Map<string, string>();
   const nodes: CanvasNode[] = template.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;

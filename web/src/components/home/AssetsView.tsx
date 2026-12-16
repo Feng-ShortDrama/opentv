@@ -31,6 +31,7 @@ export function AssetsView() {
   }, [refreshAllAssets]);
 
   const visibleAssets = allAssets.filter((a) => {
+    if (a.kind === 'script' && a.source === 'local' && /^readme(\.(md|markdown|txt))?$/i.test(a.name)) return false;
     const base = a.name.toLowerCase();
     // Hide intermediate remake pipeline artifacts (raw shot cuts, intermediate keyframes/clips).
     if (
