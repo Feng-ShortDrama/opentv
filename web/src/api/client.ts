@@ -114,6 +114,8 @@ export interface McpHostStatusSummary {
   availableSkills: string[];
   skillsUpToDate: boolean;
   launcherUpToDate: boolean;
+  autoConnected?: boolean;
+  dismissed?: boolean;
   updatedAt?: string;
   reason?: string;
 }
@@ -174,6 +176,9 @@ export interface McpConfigResponse {
   appVersion?: string;
   availableSkills?: string[];
   lastSyncedAt?: string;
+  lastAutoConnectAt?: string;
+  autoConnectedHosts?: string[];
+  dismissedHosts?: string[];
   hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
   tools?: McpToolCatalogItem[];

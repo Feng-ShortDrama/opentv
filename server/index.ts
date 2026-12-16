@@ -59,11 +59,13 @@ import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
+  bootstrapDetectedMcpHosts,
   inspectMcpHostStatuses,
   McpSetupError,
   OPENTV_INSTALLER_APP_VERSION,
   resolveExternalNodeRuntime,
   setupMcpHost,
+  shouldAutoConnectMcpOnStartup,
   syncInstalledMcpHosts,
   uninstallMcpHost,
 } from './mcp/hosts.ts';
@@ -444,6 +446,19 @@ export async function createServer(
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
+  let startupMcpReady: Promise<void> = Promise.resolve();
+  const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      startupMcpReady,
+      new Promise<void>((resolve) => {
+        waitTimer = setTimeout(resolve, timeoutMs);
+        waitTimer.unref?.();
+      }),
+    ]).finally(() => {
+      if (waitTimer) clearTimeout(waitTimer);
+    });
+  };
   const agentRuntime = new AgentRuntime({
     projectStore: store,
     providers,
@@ -3389,6 +3404,7 @@ export async function createServer(
   });
 
   api.get('/mcp/config', async (c) => {
+    await waitForStartupMcpReady();
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const resources = await listMcpResourceCatalogAsync(skillStore);
     const baseConfig = getClientConfigs(origin, REPO_ROOT, resources);
@@ -3404,6 +3420,9 @@ export async function createServer(
       availableSkills: statusReport.availableSkills,
       appVersion: statusReport.appVersion,
       lastSyncedAt: statusReport.lastSyncedAt,
+      lastAutoConnectAt: statusReport.lastAutoConnectAt,
+      autoConnectedHosts: statusReport.autoConnectedHosts,
+      dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
       clients: baseConfig.clients.map((client) => ({
         ...client,
@@ -3739,17 +3758,37 @@ export async function createServer(
         },
         runtimeStatePath,
       ).catch(() => undefined);
-      void syncInstalledMcpHosts({
+      const mcpStartupOptions = {
         repoRoot: REPO_ROOT,
         projectsDir: store.projectsRoot,
         appVersion: OPENTV_INSTALLER_APP_VERSION,
-      }).catch(() => undefined);
+      };
+      startupMcpReady = (async () => {
+        if (shouldAutoConnectMcpOnStartup()) {
+          await bootstrapDetectedMcpHosts({
+            ...mcpStartupOptions,
+            endpoint: localMcpUrl(targetHost, actualPort),
+          }).catch((error) => {
+            console.warn(
+              '[opentv-mcp] Startup auto-connect skipped:',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
+        await syncInstalledMcpHosts(mcpStartupOptions).catch((error) => {
+          console.warn(
+            '[opentv-mcp] Startup host sync skipped:',
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+      })();
     }
     return { port: actualPort, url: currentBaseUrl };
   };
 
   const close = async (): Promise<void> => {
     eventsShutdown.abort();
+    await waitForStartupMcpReady();
     await agentRuntime.close();
     cancelPendingLogin();
     watcher.closeAll();
