@@ -3279,6 +3279,7 @@ function createAppStore(
       );
       const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
       const availability = evaluateCanvasNodeAvailability({
+        forExecution: true,
         node: requestedNode,
         models,
         textModels: textSelection.textModels,
@@ -3461,6 +3462,7 @@ function createAppStore(
       const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
       for (const targetNode of targetNodes) {
         const availability = evaluateCanvasNodeAvailability({
+          forExecution: true,
           node: targetNode,
           models,
           textModels: textSelection.textModels,

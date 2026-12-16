@@ -59,6 +59,7 @@ export type NodeValidationReasonCode =
   | 'script_missing_input'
   | 'director_missing_input'
   | 'image_t2i_missing_prompt'
+  | 'image_reference_model_conflict'
   | 'image_i2i_missing_source'
   | 'image_upscale_missing_source'
   | 'upscale_invalid_spec'
@@ -136,6 +137,10 @@ const VALIDATION_MESSAGES: Record<
   image_t2i_missing_prompt: {
     zh: '文生图模式缺少有效提示词，请输入画面描述或连接上游文本节点。',
     en: 'Text-to-image requires a prompt or an upstream text node.',
+  },
+  image_reference_model_conflict: {
+    zh: '当前模型只支持文生图。请改用支持图生图的模型，或移除参考图。',
+    en: 'This model only accepts text. Choose an image editing model or remove the reference image.',
   },
   image_i2i_missing_source: {
     zh: '图生图需要连接上游图片节点或上传原图。',
@@ -744,6 +749,16 @@ export function validateResolvedNodeInputs(
     }
     case 'image': {
       const imageMode = normalizeImageMode(node.data.mode, node.data.model);
+      if (input.directImageCount > 0 && imageMode !== 'upscale' && node.data.model) {
+        const model = input.models?.find(m => m.modality === 'image' && m.id === node.data.model &&
+          (!node.data.providerId || m.providerId === node.data.providerId)) ??
+          findCuratedModel(resolveModelAlias(node.data.model));
+        if (model?.modality === 'image' && (!node.data.providerId || model.providerId === node.data.providerId) &&
+            model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' &&
+            !model.supportsReferenceImages) {
+          return makeIssue('image_reference_model_conflict', imageMode);
+        }
+      }
       if (imageMode === 'text-to-image') {
         if (!trimmedPrompt) {
           return makeIssue('image_t2i_missing_prompt', imageMode);

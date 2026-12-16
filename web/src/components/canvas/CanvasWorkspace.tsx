@@ -329,7 +329,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
-  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
