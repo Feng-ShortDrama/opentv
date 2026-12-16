@@ -4,13 +4,41 @@ import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
 import { normalizeAudioMode, normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
 import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
 
-export function missingAccountModelMessage(modality: ModelModality | 'specialized', zh: boolean): string {
+export function missingAccountModelMessage(
+  modality: ModelModality | 'specialized',
+  zh: boolean,
+  missingProvider?: string | { name: string; disabled?: boolean },
+): string {
+  const provider =
+    typeof missingProvider === 'string'
+      ? { name: missingProvider, disabled: false }
+      : missingProvider;
   if (modality === 'specialized') {
+    if (provider?.name) {
+      if (provider.disabled) {
+        return zh
+          ? `当前 OpenDesign 账号没有与此模式匹配的模型，且 ${provider.name} 渠道已停用。可以换一个可用模型，或在设置里启用 ${provider.name}。`
+          : `No OpenDesign model matches this mode and ${provider.name} is disabled. Switch to an available model or re-enable ${provider.name} in Settings.`;
+      }
+      return zh
+        ? `当前 OpenDesign 账号没有与此模式匹配的模型，且尚未配置 ${provider.name} API Key。可以换一个可用模型，或在设置里配置 ${provider.name} API Key。`
+        : `No OpenDesign model matches this mode and ${provider.name} has no API key configured. Switch to an available model or configure a ${provider.name} API key in Settings.`;
+    }
     return zh
       ? '当前 OpenDesign 账号没有与此模式匹配的模型。可以换一个可用模型，或在设置里配置自带 Key。'
       : 'No OpenDesign model matches this mode. Switch to an available model or configure your own API key in Settings.';
   }
   const label = { text: '文本', image: '图片', video: '视频', audio: '音频' }[modality];
+  if (provider?.name) {
+    if (provider.disabled) {
+      return zh
+        ? `当前 OpenDesign 账号没有可用的${label}模型，且 ${provider.name} 渠道已停用。可以换一个可用模型，或在设置里启用 ${provider.name}。`
+        : `Your OpenDesign account has no available ${modality} models and ${provider.name} is disabled. Switch to an available model or re-enable ${provider.name} in Settings.`;
+    }
+    return zh
+      ? `当前 OpenDesign 账号没有可用的${label}模型，且尚未配置 ${provider.name} API Key。可以换一个可用模型，或在设置里配置 ${provider.name} API Key。`
+      : `Your OpenDesign account has no available ${modality} models and ${provider.name} has no API key configured. Switch to an available model or configure a ${provider.name} API key in Settings.`;
+  }
   return zh
     ? `当前 OpenDesign 账号没有可用的${label}模型。可以换一个可用模型，或在设置里配置自带 Key。`
     : `Your OpenDesign account has no available ${modality} models. Switch to an available model or configure your own API key in Settings.`;

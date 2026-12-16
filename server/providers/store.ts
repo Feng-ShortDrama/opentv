@@ -369,11 +369,19 @@ function modalityForNodeType(nodeType: NodeType): ModelModality | null {
 
 export class NoAccountModelError extends Error {
   readonly modality: ModelModality;
+  readonly providerId?: string;
+  readonly providerName?: string;
+  readonly providerDisabled?: boolean;
 
-  constructor(modality: ModelModality) {
-    super(`${missingAccountModelMessage(modality, false)} ${missingAccountModelMessage(modality, true)}`);
+  constructor(modality: ModelModality, missingProvider?: { id: string; name: string; disabled?: boolean }) {
+    super(
+      `${missingAccountModelMessage(modality, false, missingProvider)} ${missingAccountModelMessage(modality, true, missingProvider)}`,
+    );
     this.name = 'NoAccountModelError';
     this.modality = modality;
+    this.providerId = missingProvider?.id;
+    this.providerName = missingProvider?.name;
+    this.providerDisabled = missingProvider?.disabled;
   }
 }
 
@@ -1494,21 +1502,34 @@ export class ProviderService {
         }
       }
     }
-    if (!text && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
-      throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
-    }
-    if (fallbackModality === 'audio' && pinned && pinned.kind !== 'atlascloud' && providerNeedsApiKey(pinned)) {
-      throw new MissingProviderCredentialsError(`${pinned.name} API key is missing.`);
+    if (!localOnly && explicitProviderId && !requestedOpenDesign && explicitProviderId !== 'atlascloud') {
+      if (!pinned) {
+        if (storedPinned && isArkProvider(storedPinned.id, storedPinned.baseUrl ?? '')) {
+          if (storedPinned.apiKey?.trim()) {
+            throw new MissingArkCredentialsError(`Provider "${storedPinned.id}" is disabled. 请启用火山方舟（Volcengine Ark）。`);
+          }
+          throw new MissingArkCredentialsError();
+        }
+        if (isArkProvider(explicitProviderId, '')) {
+          throw new MissingArkCredentialsError();
+        }
+        throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
+      }
+      if (providerNeedsApiKey(pinned)) {
+        if (isArkProvider(pinned.id, pinned.baseUrl ?? '')) {
+          throw new MissingArkCredentialsError();
+        }
+        throw new MissingProviderCredentialsError(
+          `${pinned.name} API key is missing. 请在模型供应商设置中配置 ${pinned.name} API Key。`,
+        );
+      }
     }
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
     if (
-      explicitProviderId &&
-      ((pinned && providerNeedsApiKey(pinned)) ||
-        (!pinned &&
-          (localOnly || (storedPinned && storedPinned.kind !== 'opendesign-account') ||
-            explicitProviderId === 'atlascloud')))
+      (localOnly && explicitProviderId && !pinned) ||
+      (explicitProviderId === 'atlascloud' && ((pinned && providerNeedsApiKey(pinned)) || !pinned))
     ) {
       explicitProviderId = undefined;
     }
@@ -1521,10 +1542,17 @@ export class ProviderService {
       ? []
       : await this.collectModels(candidates, { modality: fallbackModality });
 
+    const matchesExplicitScope = (m: ModelDescriptor): boolean => {
+      if (explicitProviderId) return m.providerId === explicitProviderId;
+      if (!localOnly && originalExplicitProviderId === 'atlascloud') {
+        return m.providerId === 'atlascloud' || m.providerKind === 'opendesign-account';
+      }
+      return true;
+    };
     const exact =
-      allModels.find((m) => m.id === resolvedId && (!explicitProviderId || m.providerId === explicitProviderId)) ??
-      allModels.find((m) => m.id === rawId && (!explicitProviderId || m.providerId === explicitProviderId)) ??
-      allModels.find((m) => m.aliases?.some((a) => a.toLowerCase() === rawId.toLowerCase()));
+      allModels.find((m) => m.id === resolvedId && matchesExplicitScope(m)) ??
+      allModels.find((m) => m.id === rawId && matchesExplicitScope(m)) ??
+      allModels.find((m) => matchesExplicitScope(m) && m.aliases?.some((a) => a.toLowerCase() === rawId.toLowerCase()));
 
     if (exact) {
       if (!isModelAvailable(exact)) {
@@ -1948,13 +1976,38 @@ export class ProviderService {
             throw buildUnavailableModelError(originalDisabled);
           }
         }
-        compat = compatibleMediaFallback(enabled, fallbackModality, resolvedId, explicitProviderId);
-        if (!compat) throw new NoAccountModelError(fallbackModality);
+        compat = text
+          ? (!originalExplicitProviderId || originalExplicitProviderId === 'atlascloud')
+            ? enabled.find((p) => p.kind === 'openai-compatible' && Boolean(p.baseUrl?.trim()) && !providerNeedsApiKey(p))
+            : undefined
+          : compatibleMediaFallback(
+              enabled,
+              fallbackModality,
+              rawId || undefined,
+              originalExplicitProviderId,
+            );
+        if (!compat) {
+          const missingProvider =
+            originalExplicitProviderId &&
+            storedPinned &&
+            storedPinned.kind !== 'opendesign-account' &&
+            (!storedPinned.enabled || providerNeedsApiKey(storedPinned))
+              ? {
+                  id: storedPinned.id,
+                  name: storedPinned.name,
+                  disabled: !storedPinned.enabled && !providerNeedsApiKey(storedPinned),
+                }
+              : undefined;
+          throw new NoAccountModelError(fallbackModality, missingProvider);
+        }
       }
     }
 
+    const allowCompatFallback =
+      !originalExplicitProviderId ||
+      (originalExplicitProviderId === 'atlascloud' && (!rawId || text));
     compat ??=
-      fallbackModality !== 'video'
+      allowCompatFallback && fallbackModality !== 'video'
         ? enabled.find((p) => {
             if (p.kind !== 'openai-compatible' || !p.baseUrl?.trim() || providerNeedsApiKey(p)) {
               return false;
@@ -1997,6 +2050,14 @@ export class ProviderService {
         },
         provider: compat,
       };
+    }
+
+    if (originalExplicitProviderId === 'atlascloud' && storedPinned && !storedPinned.enabled) {
+      throw new MissingProviderCredentialsError(
+        storedPinned.apiKey?.trim()
+          ? 'AtlasCloud is disabled. 请在「设置 → 模型供应商」启用 AtlasCloud。'
+          : 'AtlasCloud is disabled and API key is missing. 请在「设置 → 模型供应商」启用 AtlasCloud 并配置 API Key。',
+      );
     }
 
     if (atlas && (!originalExplicitProviderId || originalExplicitProviderId === atlas.id)) {
