@@ -164,14 +164,14 @@ a tolerance of four levels for H.264 compression.
 ## Updates
 
 After the first window loads, installed NSIS, AppImage and Developer ID
-Mac builds check the public GitHub Releases feed for nexu-io/opentv once
+Mac builds check the public GitHub Releases feed for nexu-io/opendesign-tv once
 per launch. No repository token is bundled. Missing access, missing
 metadata and failed downloads are silent. Portable Windows and unpacked
 Linux skip checks.
 
 - Windows NSIS and Linux AppImage only announce new versions. They never
   download or install updates. Users can open the fixed
-  [Releases page](https://github.com/nexu-io/opentv/releases) in their
+  [Releases page](https://github.com/nexu-io/opendesign-tv/releases) in their
   browser, defer, or skip this version across launches. A newer version
   prompts again. Automatic installation requires a future trusted publisher
   or signed manifest verification.

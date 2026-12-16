@@ -176,7 +176,7 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
     // Keep the settings and metadata checks independent of GitHub availability.
     await page.setRequestInterception(true);
     page.on('request', (request) => {
-      if (request.url() === 'https://api.github.com/repos/nexu-io/opentv') {
+      if (request.url() === 'https://api.github.com/repos/nexu-io/opendesign-tv') {
         void request.respond({
           contentType: 'application/json',
           headers: { 'Access-Control-Allow-Origin': '*' },

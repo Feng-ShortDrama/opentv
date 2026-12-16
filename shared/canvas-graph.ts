@@ -26,13 +26,15 @@ export function getDefaultNodeDimensions(
     return { width: 500, height: 282 };
   }
   const width =
-    nodeType === 'stage3d'
-      ? 424
-      : nodeType === 'director' || nodeType === 'script'
+    nodeType === 'director'
+      ? 480
+      : nodeType === 'script'
         ? 440
-        : nodeType === 'audio'
-          ? 400
-          : 380;
+        : nodeType === 'stage3d'
+          ? 424
+          : nodeType === 'audio'
+            ? 400
+            : 380;
   return { width, height: 248 };
 }
 
@@ -55,6 +57,49 @@ function getNodeDimensions(
         ? node.height
         : fallback.height;
   return { width, height };
+}
+
+export function computeNonOverlappingPosition(
+  nodes: CanvasNode[],
+  preferred: { x: number; y: number },
+  nodeType: NodeType,
+  measured: Record<string, { width?: number; height?: number }> = {},
+  aspectRatio?: AspectRatio,
+  opts: { gapX?: number; gapY?: number } = {},
+): { x: number; y: number } {
+  let candidateX = Math.round(preferred.x);
+  const candidateY = Math.round(preferred.y);
+  if (nodes.length === 0) {
+    return { x: candidateX, y: candidateY };
+  }
+
+  const newDim = getDefaultNodeDimensions(nodeType, aspectRatio);
+  const gapX = opts.gapX ?? 64;
+  const gapY = opts.gapY ?? LAYOUT_ROW_GAP;
+  const maxIterations = nodes.length + 2;
+
+  for (let iter = 0; iter < maxIterations; iter += 1) {
+    let nextX: number | null = null;
+    for (const node of nodes) {
+      const dim = getNodeDimensions(node, measured);
+      const overlapX =
+        candidateX < node.position.x + dim.width + gapX &&
+        node.position.x < candidateX + newDim.width + gapX;
+      if (!overlapX) continue;
+      const overlapY =
+        candidateY < node.position.y + dim.height + gapY &&
+        node.position.y < candidateY + newDim.height + gapY;
+      if (!overlapY) continue;
+      const pushX = Math.round(node.position.x + dim.width + gapX);
+      if (nextX === null || pushX > nextX) {
+        nextX = pushX;
+      }
+    }
+    if (nextX === null) break;
+    candidateX = Math.max(candidateX + 1, nextX);
+  }
+
+  return { x: candidateX, y: candidateY };
 }
 
 export function computeQuickSpawnPosition(
@@ -462,8 +507,66 @@ export function ensureNonOverlappingLayout(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
   measured: Record<string, { width?: number; height?: number }> = {},
-  opts: { gapX?: number; gapY?: number } = {},
+  opts: { gapX?: number; gapY?: number; newNodeIds?: ReadonlySet<string> } = {},
 ): { nodes: CanvasNode[]; relaidOut: boolean } {
+  const newNodeIds = opts.newNodeIds;
+  if (newNodeIds && newNodeIds.size > 0) {
+    const existingNodes = nodes.filter((n) => !newNodeIds.has(n.id));
+    const newNodes = nodes.filter((n) => newNodeIds.has(n.id));
+    if (existingNodes.length > 0 && newNodes.length > 0) {
+      const gapX = opts.gapX ?? OVERLAP_MIN_GAP_X;
+      const gapY = opts.gapY ?? OVERLAP_MIN_GAP_Y;
+      const toBox = (node: CanvasNode) => {
+        const dim = getNodeDimensions(node, measured);
+        return { x: node.position.x, y: node.position.y, width: dim.width, height: dim.height };
+      };
+      const boxesOverlap = (
+        a: { x: number; y: number; width: number; height: number },
+        b: { x: number; y: number; width: number; height: number },
+      ) => a.x < b.x + b.width + gapX && b.x < a.x + a.width + gapX && a.y < b.y + b.height + gapY && b.y < a.y + a.height + gapY;
+
+      const existingBoxes = existingNodes.map(toBox);
+      const newBoxes = newNodes.map(toBox);
+      let newHasOverlap = false;
+      for (let i = 0; i < newBoxes.length && !newHasOverlap; i += 1) {
+        for (let j = i + 1; j < newBoxes.length; j += 1) {
+          if (boxesOverlap(newBoxes[i], newBoxes[j])) {
+            newHasOverlap = true;
+            break;
+          }
+        }
+        for (let k = 0; k < existingBoxes.length && !newHasOverlap; k += 1) {
+          if (boxesOverlap(newBoxes[i], existingBoxes[k])) {
+            newHasOverlap = true;
+            break;
+          }
+        }
+      }
+      if (!newHasOverlap) {
+        return { nodes, relaidOut: false };
+      }
+
+      const internalEdges = edges.filter((e) => newNodeIds.has(e.source) && newNodeIds.has(e.target));
+      const laidOutNew = computeCompactAutoLayout(newNodes, internalEdges, measured);
+      const maxExistingRight = Math.max(...existingBoxes.map((b) => b.x + b.width));
+      const minExistingTop = Math.min(...existingBoxes.map((b) => b.y));
+      const minNewLeft = Math.min(...laidOutNew.map((n) => n.position.x));
+      const minNewTop = Math.min(...laidOutNew.map((n) => n.position.y));
+      const shiftX = maxExistingRight + Math.max(gapX, 80) - minNewLeft;
+      const shiftY = minExistingTop - minNewTop;
+      const shiftedNewById = new Map(
+        laidOutNew.map((n) => [
+          n.id,
+          { ...n, position: { x: Math.round(n.position.x + shiftX), y: Math.round(n.position.y + shiftY) } },
+        ]),
+      );
+      return {
+        nodes: nodes.map((n) => shiftedNewById.get(n.id) ?? n),
+        relaidOut: true,
+      };
+    }
+  }
+
   if (nodes.length < 2 || !hasOverlappingNodes(nodes, measured, opts)) {
     return { nodes, relaidOut: false };
   }

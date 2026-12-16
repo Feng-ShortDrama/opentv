@@ -1492,20 +1492,20 @@ export function formatWorkflowValidationIssue(
   };
 }
 
-export function validateCanvasWorkflowInputs(
+export function* workflowInputIssues(
   canvas: CanvasDocument | undefined,
   nodeIds?: readonly string[],
   locale: NodeValidationLocale = 'zh-CN',
   entities?: readonly StoryEntity[],
   models?: readonly ModelDescriptor[],
   mediaHealth?: MediaHealthMap,
-): NodeValidationIssue | null {
-  if (!canvas) return null;
+) {
+  if (!canvas) return;
   const targetSet = nodeIds && nodeIds.length > 0 ? new Set(nodeIds) : undefined;
   const nodes = targetSet
     ? canvas.nodes.filter((n) => targetSet.has(n.id))
     : canvas.nodes;
-  if (nodes.length === 0) return null;
+  if (nodes.length === 0) return;
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const inDegree = new Map<string, number>();
@@ -1542,7 +1542,7 @@ export function validateCanvasWorkflowInputs(
 
   if (visited < nodes.length) {
     // Let backend cycle check report the graph cycle error.
-    return null;
+    return;
   }
 
   const completedInEarlierLevels = new Set<string>();
@@ -1555,13 +1555,17 @@ export function validateCanvasWorkflowInputs(
         models,
         mediaHealth,
       });
-      if (issue) {
-        return formatWorkflowValidationIssue(issue, node, nodes.length, locale);
-      }
+      if (issue) yield { issue, node, totalNodes: nodes.length, locale };
     }
     for (const node of level) {
       completedInEarlierLevels.add(node.id);
     }
+  }
+}
+
+export function validateCanvasWorkflowInputs(...args: Parameters<typeof workflowInputIssues>): NodeValidationIssue | null {
+  for (const { issue, node, totalNodes, locale } of workflowInputIssues(...args)) {
+    return formatWorkflowValidationIssue(issue, node, totalNodes, locale);
   }
   return null;
 }
