@@ -1,4 +1,11 @@
+import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
+import { ChildProcessRegistry } from './child-processes.ts';
+import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
+import { fileValidator } from './file-cache.ts';
+import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
+import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
+import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -66,7 +73,8 @@ import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
-import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
+import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
+import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
   inspectMcpHostStatuses,
@@ -78,8 +86,7 @@ import {
   syncInstalledMcpHosts,
   uninstallMcpHost,
 } from './mcp/hosts.ts';
-import { startupMaintenance, attachDesktopChannel } from './desktop-startup.ts';
-import { assetValidators } from './asset-cache.ts';
+import { startupMaintenance, announceDesktopReady } from './desktop-startup.ts';
 import {
   clearRuntimeStateIfOwned,
   DEFAULT_OPENTV_PORT,
@@ -118,10 +125,9 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
   runLocalH3Doctor,
   verifyLocalH3Engine,
 } from './providers/local-video.ts';
@@ -206,6 +212,7 @@ export interface ServerOptions {
   enableWatcher?: boolean;
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
+  runtimeConfig?: RuntimeConfigStore;
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
@@ -325,10 +332,13 @@ export async function createServer(
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
   const desktop = process.env.OPENTV_DESKTOP_APP === '1';
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
+  const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
+  const config = () => runtime?.current() ?? defaultRuntimeConfig;
   const skillStore =
     options.skillStore ??
     new SkillStore({
       ...options.skills,
+      ...(runtime && { hostedCatalogEnabled: () => runtime.current().featureFlags.hostedSkillsCatalogEnabled }),
       ...(options.canAccessProject ? { includeCustom: false } : {}),
     });
 
@@ -385,6 +395,8 @@ export async function createServer(
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   let startupMcpReady: Promise<void> = Promise.resolve();
+  let failedMcpHosts: string[] = [];
+  let newMcpHosts: string[] = [];
   const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -409,6 +421,8 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const children = new ChildProcessRegistry();
+  app.use('*', (_, next) => children.run(next));
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
@@ -517,11 +531,16 @@ export async function createServer(
 
   // ==================== HEALTH & SSE ====================
 
+  api.get('/update-readiness', (c) => c.json({
+    idle: jobs.idleForUpdate && !agentRuntime.hasActiveTurns,
+  }, 200, { 'Cache-Control': 'no-store' }));
+
   api.get('/health', async (c) => {
     const media = c.req.query('media') === '0' ? {} : await getMediaToolStatus();
     return c.json({
       ok: true,
       version: healthVersion(),
+      ...(process.env.OPENTV_DESKTOP_APP === '1' ? { pid: process.pid } : {}),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -626,7 +645,7 @@ export async function createServer(
           } catch {
             cleanup();
           }
-        }, 15_000);
+        }, process.env.OPENTV_DESKTOP_APP === '1' ? 60_000 : 15_000);
 
         closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
@@ -752,35 +771,19 @@ export async function createServer(
     return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
-  api.post('/projects/import', (c, next) => bodyLimit({
-    maxSize: MAX_ARCHIVE_BYTES + (mediaType(c.req.raw) === 'multipart/form-data' ? 1024 * 1024 : 0),
-    onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
-  })(c, next), async (c) => {
-    let buffer: Buffer;
-    let customName: string | undefined;
-
-    if (mediaType(c.req.raw) === 'multipart/form-data') {
-      const form = await c.req.formData();
-      const fileEntry = form.get('file');
-      if (!fileEntry || typeof fileEntry === 'string') {
-        return c.json({ error: 'Missing ZIP file field "file"' }, 400);
-      }
-      if (fileEntry.size > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
-      buffer = Buffer.from(await fileEntry.arrayBuffer());
-      const nameEntry = form.get('name');
-      if (typeof nameEntry === 'string' && nameEntry.trim()) {
-        customName = nameEntry.trim();
-      }
-    } else {
-      buffer = Buffer.from(await c.req.arrayBuffer());
-      customName = c.req.query('name') || undefined;
+  api.post('/projects/import', async (c) => {
+    let upload;
+    try {
+      const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
+      upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
+    } catch (error) {
+      if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
+      return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
-
-    if (buffer.length > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
-      const result = await store.withProjectCreation(() => importProjectZip(store, buffer, {
-        name: customName,
+    return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
+      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
+        name: upload.name, signal,
         onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
       }));
       progress(90, '正在注册项目');
@@ -818,15 +821,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
     await store.readAssetIndex(project.rootDir);
-    const canvasRefs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of canvasRefs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
     return c.json({ project: clientProject(project), canvases, activeCanvas });
@@ -1028,15 +1023,7 @@ export async function createServer(
 
   api.get('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
-    const refs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of refs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(await store.getProject(projectId), true);
     return c.json({ canvases });
   });
 
@@ -1288,7 +1275,7 @@ export async function createServer(
       if (transcodeField === '1' || transcodeField === 'true') {
         const extension = /\.(webm|mp4|mov)$/i.exec(filename)?.[0].toLowerCase();
         if (extension || mimeType?.startsWith('video/')) {
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension);
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension, c.req.raw.signal);
           if (mp4Buf) {
             buffer = mp4Buf;
             filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
@@ -1345,8 +1332,9 @@ export async function createServer(
       return c.json({ error: 'Uploaded file exceeds 50 MB limit' }, 413);
     }
 
-    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async () => {
+    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async ({ signal }) => {
       let asset = await store.saveAssetBuffer(projectId, {
+        signal,
         buffer,
         filename,
         kind: kind ?? inferAssetKindFromFilename(filename),
@@ -1362,7 +1350,7 @@ export async function createServer(
       if ((asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'image') && !isSvg) {
         try {
           const absPath = await store.resolveAssetAbsolutePath(projectId, asset.relativePath);
-          const probe = await ffmpegMedia.probeMedia(absPath);
+          const probe = await ffmpegMedia.probeMedia(absPath, signal);
           if (probe.width > 0 || probe.height > 0 || probe.durationSec > 0) {
             asset = await store.registerExistingAsset(projectId, asset.relativePath, {
               ...asset,
@@ -1439,13 +1427,13 @@ export async function createServer(
       return c.json({ error: 'Not a regular file' }, 404);
     }
 
-    const { headers, unchanged, rangeAllowed } = assetValidators(info, c.req.raw.headers);
-    if (unchanged) return new Response(null, { status: 304, headers });
+    const validator = fileValidator(c.req.raw, info, 'private, no-cache');
+    if (validator.response) return validator.response;
     const fileSize = info.size;
     const contentType = mimeTypeFromFilename(absPath);
     const rangeHeader = c.req.header('range');
 
-    if (c.req.method === 'GET' && rangeAllowed && rangeHeader?.startsWith('bytes=')) {
+    if (c.req.method === 'GET' && validator.rangeAllowed && rangeHeader?.startsWith('bytes=')) {
       const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
       let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
       let end = endRaw ? Number.parseInt(endRaw, 10) : fileSize - 1;
@@ -1469,8 +1457,7 @@ export async function createServer(
       }
       end = Math.min(end, fileSize - 1);
       const chunkSize = end - start + 1;
-      const nodeStream = createReadStream(absPath, { start, end });
-      const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+      const webStream = Readable.toWeb(createReadStream(absPath, { start, end }), { strategy: { highWaterMark: 2 } }) as ReadableStream;
       return new Response(webStream, {
         status: 206,
         headers: {
@@ -1478,7 +1465,7 @@ export async function createServer(
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Content-Length': String(chunkSize),
           'Accept-Ranges': 'bytes',
-          ...headers,
+          ...validator.headers,
         },
       });
     }
@@ -1486,14 +1473,14 @@ export async function createServer(
     // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
     const webStream = c.req.method === 'HEAD'
       ? null
-      : Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>;
+      : Readable.toWeb(createReadStream(absPath), { strategy: { highWaterMark: 2 } }) as ReadableStream;
     return new Response(webStream, {
       status: 200,
       headers: {
         'Content-Type': contentType,
         'Content-Length': String(fileSize),
         'Accept-Ranges': 'bytes',
-        ...headers,
+        ...validator.headers,
       },
     });
   });
@@ -2741,8 +2728,6 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-      h3cBin?: string;
-      h3cModelDir?: string;
     };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     const engine =
@@ -2754,15 +2739,9 @@ export async function createServer(
     if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
       return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
     }
-    const baseUrl =
-      body.baseUrl?.trim() ||
-      report.activeEndpoint ||
-      (engine === 'h3c'
-        ? `h3c://${body.h3cBin || 'h3'}`
-        : DEFAULT_LOCAL_H3_URL);
-    const noteParts = [`engine=${engine}`];
-    if (body.h3cBin?.trim()) noteParts.push(`h3cBin=${body.h3cBin.trim()}`);
-    if (body.h3cModelDir?.trim()) noteParts.push(`h3cModelDir=${body.h3cModelDir.trim()}`);
+    const baseUrl = engine === 'h3c'
+      ? report.services.find((item) => item.engine === 'h3c')?.endpoint
+      : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
 
     const provider = await providers.upsertProvider({
       id: 'local-minimax-h3',
@@ -2772,23 +2751,25 @@ export async function createServer(
       baseUrl,
       defaultVideoModel: 'local/minimax-h3-fl2va',
       defaultImageModel: 'local/minimax-h3-image',
-      notes: noteParts.join('; '),
+      notes: `engine=${engine}`,
     });
     return c.json({ provider, report });
   });
 
   api.post('/local-h3/start', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      mirror?: 'default' | 'cn';
-      engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-      port?: number;
-    };
-    const result = await launchLocalH3StartScript(REPO_ROOT, body);
-    return c.json(result);
+    try {
+      const raw = await c.req.text();
+      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
+    } catch {
+      return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
+    }
   });
 
+  api.post('/local-h3/stop', async c => c.json({ stopped: await stopLocalH3(providers) }));
+  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3(providers) }));
+
   api.get('/local-h3/logs', async (c) => {
-    const status = await getLocalH3LaunchStatus();
+    const status = getLocalH3LaunchStatus(providers);
     return c.json(status);
   });
 
@@ -3496,12 +3477,28 @@ export async function createServer(
       autoConnectedHosts: statusReport.autoConnectedHosts,
       dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
+      failedHosts: failedMcpHosts,
+      newHosts: newMcpHosts.splice(0),
       clients: baseConfig.clients.map((client) => ({
         ...client,
         connection: statusReport.hosts[client.hostId],
       })),
     });
   });
+
+  // Only our own MCP probes need desktop catalog verification. Keep these
+  // settings out of external agent environments and persisted host entries.
+  const probeStdio = (transport: StdioMcpTransportConfig) => {
+    const packaged = process.env.OPENTV_DESKTOP_APP === '1' && process.env.OPENTV_DESKTOP_PACKAGED === '1';
+    const env = {
+      ...(packaged && { OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' }),
+      ...(process.env.OPENTV_SKILLS_SOURCE && { OPENTV_SKILLS_SOURCE: process.env.OPENTV_SKILLS_SOURCE }),
+      ...transport.env,
+    };
+    return checkStdioMcpTransport({ ...transport, env }, {
+      hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled,
+    });
+  };
 
   api.post('/mcp/check', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
@@ -3522,7 +3519,7 @@ export async function createServer(
       mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
       mode === 'http'
         ? Promise.resolve(null)
-        : checkStdioMcpTransport({
+        : probeStdio({
             type: 'stdio',
             command: nodeRuntime.command,
             args: mcpArgs(),
@@ -3556,7 +3553,7 @@ export async function createServer(
       verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
@@ -3577,7 +3574,7 @@ export async function createServer(
       verification =
         result.transport === 'http'
           ? await checkHttpMcpEndpoint(result.endpoint)
-          : await checkStdioMcpTransport(result.transportConfig as any);
+          : await probeStdio(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
   });
@@ -3589,15 +3586,29 @@ export async function createServer(
       force?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
+    await startupMcpReady;
     const uninstall = await uninstallMcpHost({
       host: body.host,
       repoRoot: REPO_ROOT,
       removeSkills: body.removeSkills ?? true,
       force: body.force ?? false,
     });
+    failedMcpHosts = failedMcpHosts.filter(host => host !== uninstall.host);
+    newMcpHosts = newMcpHosts.filter(host => host !== uninstall.host);
     return c.json({ ok: true, uninstall });
+  });
+
+  api.post('/mcp/cleanup', async (c) => {
+    if (process.env.OPENTV_DESKTOP_APP !== '1' || (await c.req.json<{ confirm?: boolean }>().catch(() => null))?.confirm !== true) {
+      return c.json({ error: 'Desktop cleanup confirmation required.' }, 403);
+    }
+    await startupMcpReady;
+    const result = await cleanupLocalIntegrations();
+    failedMcpHosts = result.failedHosts;
+    newMcpHosts = [];
+    return c.json(result);
   });
 
   api.post('/mcp/sync', async (c) => {
@@ -3606,10 +3617,23 @@ export async function createServer(
       projectsDir: store.projectsRoot,
       appVersion: OPENTV_INSTALLER_APP_VERSION,
     });
+    failedMcpHosts = sync.failedHosts ?? [];
     return c.json({ ok: true, sync });
   });
 
   registerProductCovers(api, webDistDir);
+  app.get(standaloneApiPrefix + '/runtime-config', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (c.req.query('wake') === '1') await runtime?.refresh();
+    return c.json(config());
+  });
+  app.use(standaloneApiPrefix + '/billing/*', async (c, next) => {
+    const unavailable = () => c.json({ error: 'wallet_unavailable' }, 503, { 'Cache-Control': 'no-store' });
+    if (!config().featureFlags.pricingPageEnabled) return unavailable();
+    await next();
+    // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
+    if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
+  });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
@@ -3696,18 +3720,13 @@ export async function createServer(
                   },
                 });
               }
-              const stream = c.req.method === 'HEAD'
-                ? null
-                : Readable.toWeb(createReadStream(candidate)) as ReadableStream<Uint8Array>;
+              const validator = fileValidator(c.req.raw, info, safeRel.startsWith('assets/')
+                ? 'public, max-age=31536000, immutable' : 'no-cache');
+              if (validator.response) return validator.response;
+              const stream = c.req.method === 'HEAD' ? null
+                : Readable.toWeb(createReadStream(candidate), { strategy: { highWaterMark: 2 } }) as ReadableStream;
               return new Response(stream, {
-                status: 200,
-                headers: {
-                  'Content-Type': mime,
-                  'Content-Length': String(info.size),
-                  'Cache-Control': safeRel.startsWith('assets/')
-                    ? 'public, max-age=31536000, immutable'
-                    : 'no-cache',
-                },
+                headers: { ...validator.headers, 'Content-Type': mime, 'Content-Length': String(info.size) },
               });
             }
           } catch (err) {
@@ -3768,6 +3787,8 @@ export async function createServer(
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    // Bootstrap the same public snapshot before the first route or promo can mount.
+    if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
@@ -3806,7 +3827,9 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    runtime?.start();
     if (shouldWriteRuntimeState) {
+      const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
         {
           pid: process.pid,
@@ -3818,6 +3841,7 @@ export async function createServer(
           version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
+          ...(desktopAppPath ? { desktopAppPath } : {}),
         },
         runtimeStatePath,
       ).catch(() => undefined);
@@ -3831,6 +3855,9 @@ export async function createServer(
           await bootstrapDetectedMcpHosts({
             ...mcpStartupOptions,
             endpoint: localMcpUrl(targetHost, actualPort),
+          }).then(result => {
+            newMcpHosts = result.connectedHosts;
+            failedMcpHosts = result.failedHosts ?? [];
           }).catch((error) => {
             console.warn(
               '[opentv-mcp] Startup auto-connect skipped:',
@@ -3838,26 +3865,40 @@ export async function createServer(
             );
           });
         }
-        await syncInstalledMcpHosts(mcpStartupOptions).catch((error) => {
+        await syncInstalledMcpHosts(mcpStartupOptions).then(result => {
+          failedMcpHosts.push(...result.failedHosts ?? []);
+        }).catch((error) => {
           console.warn(
             '[opentv-mcp] Startup host sync skipped:',
             error instanceof Error ? error.message : String(error),
           );
         });
+        if (shouldSyncCliShimOnStartup({ repoRoot: REPO_ROOT })) {
+          await installManagedCliShim({
+            repoRoot: REPO_ROOT,
+            projectsDir: store.projectsRoot,
+            desktopAppPath,
+          }).catch((error) => {
+            console.warn(
+              '[opentv-cli] Startup CLI shim sync skipped:',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
       })();
     }
     if (desktop) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
     return { port: actualPort, url: currentBaseUrl };
   };
 
+  const stopMonitor = process.env.OPENTV_DESKTOP_APP === '1' ? monitorDesktopStalls(diagnosticsRecorder) : undefined;
   const close = async (): Promise<void> => {
+    stopMonitor?.();
     eventsShutdown.abort();
-    await waitForStartupMcpReady();
-    await agentRuntime.close();
+    const closeWatcher = maintenance.drain().then(() => watcher.closeAll());
+    cancelLocalH3(providers);
     cancelPendingLogin();
-    await maintenance.drain();
-    watcher.closeAll();
-    await jobs.close();
+    await Promise.all([closeWatcher, runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }
@@ -3905,17 +3946,22 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
-  startServer()
+  const starting = startServer();
+  const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'
+    ? watchDesktopParent(async () => (await starting).close(), () => {
+      void starting.then(handle => handle.watcher.refresh(), () => {});
+    }) : undefined;
+  starting
     .then((handle) => {
       console.log(`OpenTV server listening on ${handle.url}`);
       let closing = false;
-      const shutdown = async () => {
+      const shutdown = desktopShutdown ?? (async () => {
         if (closing) return;
         closing = true;
         await handle.close();
         process.exit(0);
-      };
-      if (process.env.OPENTV_DESKTOP_APP === '1') attachDesktopChannel(handle.url, shutdown);
+      });
+      if (desktopShutdown) announceDesktopReady(handle.url, desktopShutdown);
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })

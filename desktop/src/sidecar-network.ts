@@ -59,16 +59,46 @@ export async function sidecarNetworkEnv(
 
 // The parent may itself have started with NODE_USE_ENV_PROXY and no bypass.
 // A one-off agent keeps managed health checks off its global proxy dispatcher.
-export async function checkServerHealth(origin: string): Promise<boolean> {
-  const url = new URL(`${origin}/api/health?media=0`);
-  const signal = AbortSignal.timeout(2500);
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-    return (await fetch(url, { signal })).ok;
+export async function checkServerHealth(origin: string, pid?: number): Promise<boolean> {
+  try {
+    const url = new URL(`${origin}/api/health?media=0`);
+    const signal = AbortSignal.timeout(2500);
+    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+      // Only an unmanaged development API can be remote.
+      if (pid !== undefined) return false;
+      const response = await fetch(url, { signal, cache: 'no-store' });
+      await response.body?.cancel();
+      return response.ok;
+    }
+    return await new Promise<boolean>((resolve, reject) => {
+      http.get(url, { agent: false, signal }, response => {
+        response.on('error', reject);
+        const ok = response.statusCode !== undefined && response.statusCode >= 200 && response.statusCode < 300;
+        if (!ok || pid === undefined) {
+          response.resume();
+          return resolve(ok);
+        }
+        // A different process may have claimed the port between bind and spawn.
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => {
+          body += chunk;
+          if (body.length > 64 * 1024) {
+            resolve(false);
+            response.destroy();
+          }
+        });
+        response.on('end', () => {
+          try {
+            const status = JSON.parse(body);
+            resolve(status?.ok === true && status.pid === pid);
+          } catch {
+            resolve(false);
+          }
+        });
+      }).on('error', reject);
+    });
+  } catch {
+    return false;
   }
-  return new Promise((resolve, reject) => {
-    http.get(url, { agent: false, signal }, response => {
-      response.resume();
-      resolve(response.statusCode !== undefined && response.statusCode >= 200 && response.statusCode < 300);
-    }).on('error', reject);
-  });
 }

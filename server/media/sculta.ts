@@ -1,10 +1,11 @@
-import { execFile, spawn } from 'node:child_process';
+import { agentInvocation } from '../agents/invocation.ts';
+import { buildExternalAgentEnv } from '../agents/environment.ts';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type {
   AssetItem,
   ScultaBuildResult,
@@ -14,7 +15,6 @@ import type {
 import { emitEvent } from '../events.ts';
 import { ProjectStore, sanitizeFilename } from '../projects/store.ts';
 
-const execFileAsync = promisify(execFile);
 
 export type ScultaViewMode =
   | 'quad'
@@ -238,7 +238,7 @@ async function findNativeScultaBinary(): Promise<string | undefined> {
 async function findNpxCommand(): Promise<string | undefined> {
   const npxName = isWindows() ? 'npx.cmd' : 'npx';
   const resolved = await resolveBinaryOnPath(npxName);
-  if (resolved) return resolved;
+  if (resolved || isWindows()) return resolved;
   try {
     await execFileAsync(npxName, ['--version'], { timeout: 4000 });
     return npxName;
@@ -269,7 +269,7 @@ async function resolveScultaCommand(): Promise<ScultaCommandSpec | null> {
   return null;
 }
 
-function runSubprocess(
+async function runSubprocess(
   command: string,
   args: string[],
   opts: {
@@ -279,13 +279,15 @@ function runSubprocess(
     signal?: AbortSignal;
   } = {},
 ): Promise<ExecResult> {
+  const invocation = await agentInvocation(command, args);
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) {
       reject(new Error('Sculta execution aborted'));
       return;
     }
 
-    const child = spawn(command, args, {
+    const child = spawn(invocation.bin, invocation.args, {
+      env: buildExternalAgentEnv(process.env, undefined, invocation.spawnOptions?.env),
       cwd: opts.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -307,7 +309,7 @@ function runSubprocess(
     };
 
     const onAbort = () => {
-      child.kill('SIGTERM');
+      void stopChild(child);
       finish(new Error('Sculta execution cancelled'));
     };
 
@@ -317,7 +319,7 @@ function runSubprocess(
 
     const timeoutMs = opts.timeoutMs ?? 120_000;
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      void stopChild(child);
       finish(new Error(`Sculta timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
 
@@ -407,7 +409,11 @@ export async function getScultaStatus(): Promise<ScultaStatus> {
   if (nativeBin) {
     let version: string | undefined;
     try {
-      const { stdout } = await execFileAsync(nativeBin, ['--version'], { timeout: 5000 });
+      const invocation = await agentInvocation(nativeBin, ['--version']);
+      const { stdout } = await execFileAsync(invocation.bin, invocation.args, {
+        timeout: 5000, windowsHide: true,
+        env: buildExternalAgentEnv(process.env, undefined, invocation.spawnOptions?.env),
+      });
       version = stdout.trim() || undefined;
     } catch {
       version = undefined;

@@ -14,6 +14,9 @@ const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 async function main(): Promise<void> {
+  if (process.execPath.endsWith('/OpenTV Helper.app/Contents/MacOS/OpenTV Helper')) {
+    process.stderr.write('[opentv-mcp] Legacy Helper in use. Sync local integrations.\n');
+  }
   const endpoint = studioTurnEndpoint(process.env.OPENTV_MCP_URL);
   if (endpoint) return startTurnBridge(endpoint);
 

@@ -1,7 +1,7 @@
+import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,13 +9,17 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
+import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
-import type { createUpdateTracking } from './updateTracking.ts';
+import { createDesktopTracker } from './desktopTracking.ts';
+import { createSessionHealth } from './sessionHealth.ts';
 import { observeHome, splashUrl, startupTiming } from './startup.ts';
 import { startMemorySampler } from './memory-sampler.ts';
 import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
+import type { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
+import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,12 +32,15 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
+declare const __OPENTV_UPDATE_CHANNEL__: UpdateChannel;
+const updateChannel = typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined' ? 'none' : __OPENTV_UPDATE_CHANNEL__;
 
 // Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
-const profile = path.join(app.getPath('appData'), 'OpenTV');
+const profileName = updateChannel === 'test' || candidate ? 'OpenTV Test' : 'OpenTV';
+const profile = path.join(app.getPath('appData'), profileName);
 const crashDumps = path.join(profile, 'Crashpad');
 const logs = platform === 'darwin'
-  ? path.join(app.getPath('home'), 'Library', 'Logs', 'OpenTV')
+  ? path.join(app.getPath('home'), 'Library', 'Logs', profileName)
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
 mkdirSync(crashDumps, { recursive: true });
@@ -71,6 +78,78 @@ if (!singleLock) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
+
+interface DesktopOpenTarget {
+  projectId?: string;
+  canvasId?: string;
+  view?: string;
+}
+
+function parseOpenTargetArgs(argv: readonly string[]): DesktopOpenTarget | null {
+  let projectId: string | undefined;
+  let canvasId: string | undefined;
+  let view: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--open-project' && argv[i + 1]) {
+      projectId = argv[++i];
+    } else if (token?.startsWith('--open-project=')) {
+      projectId = token.slice('--open-project='.length);
+    } else if (token === '--open-canvas' && argv[i + 1]) {
+      canvasId = argv[++i];
+    } else if (token?.startsWith('--open-canvas=')) {
+      canvasId = token.slice('--open-canvas='.length);
+    } else if (token === '--open-view' && argv[i + 1]) {
+      view = argv[++i];
+    } else if (token?.startsWith('--open-view=')) {
+      view = token.slice('--open-view='.length);
+    }
+  }
+  if (!projectId && !view) return null;
+  return {
+    ...(projectId ? { projectId } : {}),
+    ...(canvasId ? { canvasId } : {}),
+    ...(view ? { view } : {}),
+  };
+}
+
+function buildDesktopTargetUrl(baseUrl: string, target: DesktopOpenTarget): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  if (target.projectId) {
+    const base = `${origin}/projects/${encodeURIComponent(target.projectId)}/canvas`;
+    return target.canvasId ? `${base}/${encodeURIComponent(target.canvasId)}` : base;
+  }
+  const viewPaths: Record<string, string> = {
+    home: '/',
+    projects: '/projects',
+    assets: '/assets',
+    plugins: '/plugins',
+    featured: '/featured',
+    settings: '/settings/providers',
+    canvas: '/',
+  };
+  return `${origin}${viewPaths[target.view ?? 'home'] ?? '/'}`;
+}
+
+let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(process.argv.slice(1));
+
+function navigateToOpenTarget(target: DesktopOpenTarget): void {
+  if (!sidecarAppUrl || !mainWindow || mainWindow.isDestroyed()) {
+    pendingOpenTarget = target;
+    return;
+  }
+  const win = mainWindow;
+  const targetUrl = buildDesktopTargetUrl(sidecarAppUrl, target);
+  focusMainWindow(win);
+  if (afterCanvasSave) {
+    void afterCanvasSave('reload', () => {
+      if (!win.isDestroyed()) void win.loadURL(targetUrl);
+    });
+  } else {
+    void win.loadURL(targetUrl);
+  }
+}
+
 const timing = startupTiming();
 const cacheDir = cacheDirectory(profile, app.getVersion());
 const warmProfile = existsSync(path.join(profile, 'Preferences'));
@@ -87,21 +166,30 @@ const sidecar = new DesktopSidecarManager({
   projectsDir,
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
+  onFocusStudio: (payload) => {
+    if (shutdown.active) return;
+    const target: DesktopOpenTarget | null =
+      payload.projectId || payload.view
+        ? {
+            ...(payload.projectId ? { projectId: payload.projectId } : {}),
+            ...(payload.canvasId ? { canvasId: payload.canvasId } : {}),
+            ...(payload.view ? { view: payload.view } : {}),
+          }
+        : null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      focusMainWindow(mainWindow);
+      // If SSE was paused/disconnected (e.g. hidden tab), navigate directly.
+      if (target && payload.activeClients === 0) {
+        navigateToOpenTarget(target);
+      }
+    } else if (app.isReady()) {
+      if (target) {
+        pendingOpenTarget = target;
+      }
+      void openMainWindow();
+    }
+  },
 });
-
-let starting = false;
-function startBackend() {
-  starting = true;
-  const result = sidecar.start().then(started => {
-    timing.mark('sidecar_ready');
-    return started;
-  }).finally(() => { starting = false; });
-  // The process can fail before Electron is ready to display an error.
-  void result.catch(() => {});
-  return result;
-}
-let backend = startBackend();
-let opened = false;
 
 function readDesktopPreferences() {
   return readPersistedDesktopPreferences({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env });
@@ -116,6 +204,7 @@ function usesChinese(): boolean {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let startupFailed = false;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 let drainingBundles = false;
@@ -150,16 +239,7 @@ async function drainPendingBundleImports(): Promise<void> {
     while (pendingBundlePaths.length > 0 && sidecarAppUrl && mainWindow && !mainWindow.isDestroyed()) {
       const filePath = pendingBundlePaths.shift()!;
       try {
-        const bytes = await readFile(filePath);
-        const res = await fetch(`${sidecarAppUrl}/api/projects/import?wait=1`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/zip' },
-          body: new Uint8Array(bytes),
-        });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const payload = (await res.json()) as {
+        const payload = await uploadBundle(sidecarAppUrl, filePath) as {
           project?: { id?: string; activeCanvasId?: string };
           canvas?: { id?: string };
         };
@@ -196,37 +276,69 @@ async function drainPendingBundleImports(): Promise<void> {
   }
 }
 // Installation errors can arrive after the sidecar has exited.
+const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
+const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), candidate || updateChannel !== 'stable' ? 'candidate' : 'stable');
+app.on('quit', () => health?.end());
+// Launch health and performance share one tracker. Neither depends on the
+// lazy updater module being ready when the renderer first paints.
+const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
 let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
-let trackingReady: Promise<void>;
-async function initializeTracking() {
-  if (!app.isPackaged || candidate) return;
+async function initializeUpdates() {
+  if (!performanceTracker) return;
   const { createUpdateTracking } = await import('./updateTracking.ts');
-  updateTracking = createUpdateTracking(appRoot, profile, app.getVersion());
-  app.on('will-quit', startMemorySampler(updateTracking.tracker, () => app.getAppMetrics(), () => sidecar.readRss()));
+  updateTracking = createUpdateTracking(appRoot, profile, app.getVersion(), performanceTracker);
 }
 
+let observedHome = false;
 async function reportHome(win: BrowserWindow) {
-  if (!app.isPackaged || candidate || win.isDestroyed() || shutdown.active) return;
-  // Preserve the actual frame time even if the tracker chunk loads late.
-  if (!await observeHome(win) || win.isDestroyed() || shutdown.active) return;
-  timing.mark('home_interactive');
-  await trackingReady;
-  const tracker = updateTracking?.tracker;
-  if (!shutdown.active && tracker?.isActive()) timing.home(tracker, warmProfile);
+  if (observedHome || !performanceTracker?.isActive()) return;
+  if (!await observeHome(win) || win.isDestroyed() || shutdown.active || startupFailed) return;
+  observedHome = true;
+  if (performanceTracker.isActive()) timing.home(performanceTracker, warmProfile);
 }
 
+const recovery = desktopRecovery({
+  app, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
+  chinese: usesChinese, shuttingDown: () => startupFailed || shutdown.active,
+  rendererGone: reason => { health?.rendererGone(reason); },
+  publish: url => { sidecarAppUrl = url; },
+  ready: () => {
+    if (mainWindow) void reportHome(mainWindow).catch(() => {});
+    void drainPendingBundleImports();
+  },
+});
 const shutdown = createShutdown(
-  () => sidecar.stop(),
+  () => {
+    // Shutdown has been approved. Stopping the sidecar can reject startup
+    // before Electron emits quit, while the final telemetry flush is pending.
+    health?.cancelLaunch();
+    return recovery.stop();
+  },
   () => app.quit(),
-  () => dialog.showErrorBox('OpenDesign TV', usesChinese()
-    ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
-    : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
+  reason => {
+    const zh = usesChinese();
+    const detail = reason === 'withdrawn'
+      ? (zh ? '此更新已撤回或已更换。请重新检查更新。' : 'This update was withdrawn or replaced. Check for updates again.')
+      : reason === 'offline'
+        ? (zh ? '无法联网确认更新。请连接网络后重试。' : 'Could not verify the update online. Reconnect and try again.')
+        : reason === 'failed'
+          ? (zh ? '无法验证安装包。请重新检查更新或手动下载。' : 'Could not verify the installer. Check again or download it manually.')
+          : (zh ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
+            : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.');
+    dialog.showErrorBox('OpenDesign TV', detail);
+  },
   {
     report: event => updateTracking?.report(event),
     flush: () => updateTracking?.flush(),
     staged: () => updates?.staged,
   },
+  async mode => updates ? updates.prepareInstall(mode) : { status: 'withdrawn' },
 );
+
+// open() joins this supervised launch and handles any failure with the window.
+void recovery.start().then(started => {
+  if (started) timing.mark('sidecar_ready');
+}, () => {});
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 
@@ -265,6 +377,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
     webPreferences: {
+      backgroundThrottling: true,
       preload: preloadPath,
       ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
       contextIsolation: true,
@@ -300,8 +413,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
-    const win = mainWindow;
-    void afterCanvasSave('reload', () => win.webContents.reload());
+    recovery.reload();
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -459,7 +571,7 @@ function installMenu(): void {
   const zh = usesChinese();
   const checkItem = {
     label: zh ? '检查更新…' : 'Check for Updates…',
-    enabled: app.isPackaged && !candidate,
+    enabled: app.isPackaged && updateChannel !== 'none',
     click: () => { void checkForUpdates()?.catch(() => {}); },
   };
   const template: Array<Record<string, unknown>> = [
@@ -547,12 +659,9 @@ function installMenu(): void {
   menuUsesChinese = zh;
 }
 
-async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
+async function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
+  if (mainWindow || startupFailed || shutdown.active) return;
   const preloadPath = path.join(srcDir, 'preload.cjs');
-  if (mainWindow || shutdown.active) return;
-  if (opened && !starting && !sidecar.isRunning()) backend = startBackend();
-  opened = true;
-  sidecarAppUrl = null;
 
   const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
@@ -568,15 +677,15 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   timing.mark('window_shown');
-  let uiOrigin: string | undefined;
-  win.webContents.on('will-navigate', event => {
-    if (new URL(event.url).origin !== uiOrigin) event.preventDefault();
-  });
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
+  let closing = false;
+  win.on('session-end', () => health?.end());
   win.once('ready-to-show', () => {
+    if (closing || startupFailed || shutdown.active) return;
+    health?.windowRevealed();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
@@ -586,10 +695,21 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     }
   });
 
-  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win));
+  // On macOS closing a window can abort navigation before 'closed' without
+  // quitting the app. A cancelled save prompt must leave startup untouched.
+  afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win), {
+    canFlush: recovery.canFlush,
+    onCloseApproved() {
+      closing = true;
+      health?.cancelLaunch();
+    },
+  });
 
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      health?.cancelLaunch();
+    }
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -599,19 +719,20 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     return { action: 'deny' };
   });
 
-  try {
-    await win.loadURL(splashUrl(currentTheme === 'light', usesChinese()));
-    const started = await backend;
-    if (win.isDestroyed() || shutdown.active) return;
-    uiOrigin = new URL(started.appUrl).origin;
-    sidecarAppUrl = started.appUrl;
-    await win.loadURL(started.appUrl);
-    if (win.isDestroyed() || shutdown.active) return;
-    void reportHome(win).catch(() => {});
-    void drainPendingBundleImports();
-  } catch (error) {
-    if (!win.isDestroyed() && !shutdown.active) startupFailed(error);
-  }
+  await recovery.open(win, afterCanvasSave, {
+    splash: splashUrl(currentTheme === 'light', usesChinese()),
+    closing: () => closing,
+    initialUrl(origin) {
+      const target = pendingOpenTarget;
+      pendingOpenTarget = null;
+      return target ? buildDesktopTargetUrl(origin, target) : origin;
+    },
+    launch: initial ? {
+      sidecarReady: () => health?.sidecarReady(),
+      loaded: () => health?.loaded(),
+      failed: failStartup,
+    } : undefined,
+  });
 }
 
 app.on('open-file', (event, filePath) => {
@@ -653,8 +774,19 @@ function focusMainWindow(win: BrowserWindow): void {
 }
 
 app.on('second-instance', (_event, argv) => {
+  const openTarget = parseOpenTargetArgs(argv);
   if (mainWindow && !mainWindow.isDestroyed()) {
     focusMainWindow(mainWindow);
+    if (openTarget) {
+      navigateToOpenTarget(openTarget);
+    }
+  } else {
+    if (openTarget) {
+      pendingOpenTarget = openTarget;
+    }
+    if (app.isReady() && !shutdown.active) {
+      void openMainWindow();
+    }
   }
   const bundleArg = findBundleArg(argv);
   if (bundleArg) {
@@ -679,25 +811,48 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', event => {
-  if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
+  if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
-  void afterCanvasSave('quit', () => {
+  void afterCanvasSave('quit', async () => {
+    if (updates?.mandatory && await updateReadiness(sidecar.origin) === 'busy') {
+      const zh = usesChinese();
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning', message: zh ? '仍有任务在运行，确定中断并退出？' : 'Stop running tasks and quit?',
+        buttons: zh ? ['继续等待', '中断并退出'] : ['Keep waiting', 'Stop and quit'],
+        defaultId: 0, cancelId: 0,
+      });
+      if (response !== 1) return false as const;
+    }
     win.hide();
     shutdown.beforeQuit(event);
   });
 });
 
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
+  if (updates.staged?.target !== version) return;
+  if (await updateReadiness(sidecar.origin) !== 'idle') {
+    if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', usesChinese()
+      ? '仍有任务在运行或无法确认任务状态。请在任务完成后重试更新。'
+      : 'Wait for generation to finish and the local service to respond, then retry the update.');
+    return;
+  }
   const win = mainWindow;
   if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
-  await afterCanvasSave('quit', () => {
-    win.hide();
-    void shutdown.restartAndInstall(updater, version);
+  await afterCanvasSave('quit', async () => {
+    // Never hide the window or stop the service until the final check succeeds.
+    win.setEnabled(false);
+    try {
+      await shutdown.restartAndInstall(updater, version);
+      if (!shutdown.active) return false as const;
+    } finally {
+      if (!shutdown.active && !win.isDestroyed()) win.setEnabled(true);
+    }
   });
 };
 
 function createUpdates() {
+  let waitingForJobs: string | undefined;
   // The macOS application menu remains available after closing the last window.
   function show(options: MessageBoxOptions) {
     options.title = 'OpenDesign TV';
@@ -707,10 +862,65 @@ function createUpdates() {
   }
 
   return createDesktopUpdates({
-    // A release update would replace a candidate with a production-only app.
     report: event => updateTracking?.report(event),
     packaged: app.isPackaged,
-    candidate: Boolean(candidate),
+    channel: updateChannel,
+    currentVersion: app.getVersion(),
+    invalidated() {
+      if (menuUpdateVersion) {
+        menuUpdateVersion = undefined;
+        installMenu();
+      }
+    },
+    async required(version, ready, url) {
+      const zh = usesChinese();
+      const state = await updateReadiness(sidecar.origin);
+      if (shutdown.active) return;
+      const message = zh ? '请更新到 OpenDesign TV ' + version : 'Update to OpenDesign TV ' + version;
+      if (state === 'busy') {
+        // Leave the canvas usable so the user can inspect or cancel stuck work.
+        if (waitingForJobs !== version && Notification.isSupported()) {
+          waitingForJobs = version;
+          const notice = new Notification({
+            title: message, silent: true,
+            body: zh ? '正在等待任务完成。你可以在画布中查看或取消任务。'
+              : 'Waiting for work to finish. You can review or cancel tasks on the canvas.',
+          });
+          notice.show();
+        }
+        return 'wait';
+      }
+      waitingForJobs = undefined;
+      const install = state === 'idle' && ready;
+      const { response } = await show({
+        type: 'warning', message,
+        detail: state === 'unavailable'
+          ? (zh ? '本地服务暂时无法响应，已暂停重启。你可以重试或退出。'
+            : 'The local service is unavailable. Restart is paused. You can retry or quit.')
+          : install
+            ? (zh ? '当前版本已停止支持。应用会先保存画布，再重启安装更新。' : 'This version is no longer supported. Your canvas will be saved before restarting.')
+            : (zh ? '当前版本已停止支持。请重试更新或手动下载安装。' : 'This version is no longer supported. Retry the update or download the installer manually.'),
+        buttons: [
+          install ? (zh ? '保存并重启' : 'Save and restart') : (zh ? '重新检查' : 'Check again'),
+          zh ? '手动下载' : 'Download manually',
+          zh ? '退出…' : 'Quit…',
+        ],
+        defaultId: 0, cancelId: 2,
+      });
+      if (shutdown.active) return;
+      if (response === 0) return install ? 'restart' : 'retry';
+      if (response === 1) {
+        await shell.openExternal(url).catch(() => dialog.showErrorBox('OpenDesign TV', url));
+      } else {
+        // Escape also reaches this path. Never exit or launch a browser implicitly.
+        const confirm = await show({
+          type: 'question', message: zh ? '退出 OpenDesign TV？' : 'Quit OpenDesign TV?',
+          buttons: zh ? ['取消', '退出'] : ['Cancel', 'Quit'], defaultId: 0, cancelId: 0,
+        });
+        if (confirm.response === 1) app.quit();
+      }
+      return 'wait';
+    },
     async notify(notice) {
       if (shutdown.active) return;
       const zh = usesChinese();
@@ -809,24 +1019,36 @@ function createUpdates() {
 
 void app.whenReady().then(async () => {
   timing.mark('electron_ready');
+  health?.electronReady();
+  if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
   installMenu();
-  trackingReady = initializeTracking();
-  await Promise.all([openMainWindow(startupPreferences), trackingReady]);
-  if (shutdown.active) return;
+  if (performanceTracker) {
+    app.on('will-quit', startMemorySampler(performanceTracker, () => app.getAppMetrics(), () => sidecar.readRss()));
+  }
+  await Promise.all([openMainWindow(startupPreferences, true), initializeUpdates()]);
+  if (startupFailed || shutdown.active) return;
   if (cacheDir) {
     flushCompileCache();
     void pruneOldCaches(cacheDir).catch(() => {});
   }
+  app.on('browser-window-focus', () => sidecar.refreshProjects());
+  powerMonitor.on('resume', () => sidecar.refreshProjects());
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
-}).catch(startupFailed);
+}).catch(failStartup);
 
-function startupFailed(error: unknown) {
+// A renderer crash can also reject loadURL, or arrive after it resolves but
+// before the first paint. Report and shut down once for either ordering.
+async function failStartup(error: unknown) {
+  if (startupFailed || shutdown.active) return;
+  startupFailed = true;
+  await health?.failed(error);
   dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? `无法启动 OpenDesign TV：${String(error)}`
     : `Unable to start OpenDesign TV: ${String(error)}`);
-  app.quit();
+  // The failed window cannot service a canvas save request.
+  await shutdown.quit();
 }

@@ -1,14 +1,15 @@
+import { agentInvocation } from '../agents/invocation.ts';
+import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
-import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { emitEvent } from '../events.ts';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
@@ -74,7 +75,19 @@ import {
   type VideoQueuePermit,
 } from './opendesign-video-queue.ts';
 
-const execFileAsync = promisify(execFile);
+// Source installations can resolve to npm's vela.cmd instead of the packaged
+// native executable. Preserve Vela's explicitly scoped account environment.
+async function velaInvocation(bin: string, args: string[], base: NodeJS.ProcessEnv) {
+  const command = await agentInvocation(bin, args);
+  const env = { ...base };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return { ...command, env: { ...env, ...command.spawnOptions?.env } };
+}
+
+async function execVela(bin: string, args: string[], options: { timeout: number; windowsHide: boolean; env?: NodeJS.ProcessEnv }) {
+  const command = await velaInvocation(bin, args, options.env ?? process.env);
+  return execFileAsync(command.bin, command.args, { ...options, env: command.env });
+}
 
 export const OPENDESIGN_API_URL: string = endpoints.api;
 
@@ -979,7 +992,7 @@ async function runVelaWhoami(
 ): Promise<{ ok: boolean; email?: string; userId?: string; failed?: boolean }> {
   try {
     const env = buildVelaEnv(amrHome);
-    const { stdout } = await execFileAsync(bin, ['whoami'], {
+    const { stdout } = await execVela(bin, ['whoami'], {
       env,
       timeout: 5_000,
       windowsHide: true,
@@ -1007,7 +1020,7 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
       return identity.ok && identity.userId === account.userId && identity.email === account.email;
     };
     if (!(await matchesCli())) return null;
-    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
+    const { stdout } = await execVela(bin, ['billing', 'summary', '--format', 'json'], {
       env: buildVelaEnv(amrHome),
       timeout: 5_000,
       windowsHide: true,
@@ -1055,7 +1068,7 @@ export async function getAccountBalanceUsd(
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(bin, ['--version'], {
+    const { stdout } = await execVela(bin, ['--version'], {
       timeout: 3_000,
       windowsHide: true,
     });
@@ -1367,11 +1380,12 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
+  const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
   if (generation !== loginGeneration) {
     finishOnce('cancelled');
     return current;
   }
-  if (!bin) {
+  if (!command) {
     const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
     finishOnce('failure', errorMsg);
     return {
@@ -1389,12 +1403,12 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   }
 
   const env: NodeJS.ProcessEnv = {
-    ...buildVelaEnv(),
+    ...command.env,
     OPENTV_TRACKING_HOOK_ID: hookId,
     OPENTV_TRACKING_ENTRY_ID: entryId,
     OPENTV_TRACKING_ENTRY_AT: entryOccurredAt,
   };
-  const child = spawn(bin, ['login'], {
+  const child = spawn(command.bin, command.args, {
     env,
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -1501,7 +1515,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
   const bin = await resolveVelaBinary();
   if (bin) {
     const { amrHome } = await resolveActiveCredentials();
-    await execFileAsync(bin, ['logout'], {
+    await execVela(bin, ['logout'], {
       env: buildVelaEnv(amrHome),
       timeout: 10_000,
       windowsHide: true,

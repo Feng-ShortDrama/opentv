@@ -8,6 +8,8 @@ declare global {
 
 declare module 'electron' {
   export interface BrowserWindowConstructorOptions {
+    parent?: BrowserWindow;
+    modal?: boolean;
     width?: number;
     height?: number;
     minWidth?: number;
@@ -28,6 +30,7 @@ declare module 'electron' {
       sandbox?: boolean;
       spellcheck?: boolean;
       v8CacheOptions?: 'bypassHeatCheck';
+      backgroundThrottling?: boolean;
     };
   }
 
@@ -38,6 +41,9 @@ declare module 'electron' {
       mainFrame: { url: string };
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
+      getURL(): string;
+      forcefullyCrashRenderer(): void;
+      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string; exitCode: number }) => void): void;
       focus?(): void;
       executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
@@ -90,6 +96,7 @@ declare module 'electron' {
     exit(exitCode?: number): void;
     hide(): void;
     focus?(options?: { steal?: boolean }): void;
+    on(event: 'child-process-gone', listener: (event: unknown, details: { type: string; reason: string; exitCode: number }) => void): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
     on(event: 'open-file', listener: (event: { preventDefault(): void }, path: string) => void): void;
     on(event: 'second-instance', listener: (event: unknown, argv: string[]) => void): void;
@@ -103,6 +110,7 @@ declare module 'electron' {
   export const dialog: {
     showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>;
     showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
+    showSaveDialog(window: BrowserWindow, options: { defaultPath: string }): Promise<{ canceled: boolean; filePath?: string }>;
     showErrorBox(title: string, content: string): void;
     showOpenDialog(
       window: BrowserWindow,
@@ -158,7 +166,7 @@ declare module 'electron' {
   }
 
   export const powerMonitor: {
-    on(event: 'resume', listener: () => void): void;
+    on(event: 'resume' | 'shutdown', listener: () => void): void;
     removeListener(event: 'resume', listener: () => void): void;
   };
 

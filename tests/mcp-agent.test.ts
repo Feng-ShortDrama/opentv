@@ -830,6 +830,8 @@ esac
     const { url } = await handle.listen(0);
     try {
       assert.equal(existsSync(stale), false);
+      const readiness = async () => (await fetch(url + '/api/update-readiness')).json();
+      assert.deepEqual(await readiness(), { idle: true });
       const { project, canvas } = await handle.store.createProject({ name: 'Limits' });
       const base = `/api/projects/${project.id}`;
       const post = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
@@ -853,6 +855,7 @@ esac
       });
       const { job } = await run.json() as { job: WorkflowJob };
       const signal = await signalSeen.promise;
+      assert.deepEqual(await readiness(), { idle: false });
       assert.equal((await fetch(url + base + '/export', post)).status, 429);
       assert.equal(handle.executor.cancelJob(job.id), true);
       assert.equal(signal.aborted, true);
@@ -876,6 +879,7 @@ esac
       assert.equal(handle.executor.getJob(first.id), undefined);
       await new Promise(resolve => setTimeout(resolve, 850));
       assert.equal(handle.executor.listJobs().length, 0);
+      assert.deepEqual(await readiness(), { idle: true });
       assert.equal((await readdir(root)).some(name => name.startsWith('opentv-export-')), false);
     } finally {
       await handle.close();
@@ -3929,7 +3933,12 @@ describe('Desktop first-launch MCP auto-connect', () => {
       CLAUDE_DESKTOP_CONFIG_FILE: undefined,
       AGY_CONFIG_DIR: undefined,
       CURSOR_CONFIG_DIR: undefined,
+      // The runner may set an XDG directory independent of this fixture's HOME.
+      XDG_CONFIG_HOME: undefined,
+      OPENCODE_CONFIG: undefined,
       OPENCODE_CONFIG_DIR: undefined,
+      HERMES_HOME: undefined,
+      HERMES_DATA_DIR_SUFFIX: undefined,
     };
 
     // Empty home detects zero hosts (especially verifying claude does NOT falsely match $HOME)
@@ -4132,6 +4141,7 @@ describe('Desktop first-launch MCP auto-connect', () => {
 
     // 6. Day-2 new host installed (opencode): connects ONLY opencode and respects agy opt-out
     await mkdir(path.join(fakeUserHome, '.config', 'opencode'), { recursive: true });
+    await writeFile(path.join(fakeUserHome, '.config', 'opencode', 'opencode.json'), '{}');
     const day2Boot = await bootstrapDetectedMcpHosts({
       home,
       projectsDir,

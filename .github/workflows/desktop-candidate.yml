@@ -2,6 +2,49 @@ name: Desktop candidates
 run-name: Desktop candidates · ${{ inputs.profile }} · ${{ inputs.api_env }}
 
 on:
+  # Callers pass only the selected platform, immutable checkout and artifact identity.
+  workflow_call:
+    inputs:
+      preview_sha:
+        type: string
+        required: true
+      preview_id:
+        type: string
+        required: true
+      test_platform:
+        type: string
+        required: true
+      profile:
+        type: string
+        default: test
+      api_env:
+        type: string
+        default: test
+      mac_arm64_runner:
+        type: string
+        default: macos-15
+      sign:
+        type: boolean
+        default: true
+    secrets:
+      APPLE_SIGNING_CERTIFICATE_BASE64:
+        required: false
+      APPLE_SIGNING_CERTIFICATE_PASSWORD:
+        required: false
+      CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN:
+        required: false
+      # Used by manual dispatch only. Preview callers do not forward these.
+      APPLE_APP_SPECIFIC_PASSWORD: { required: false }
+      APPLE_ID: { required: false }
+      APPLE_TEAM_ID: { required: false }
+      CERTUM_EMAIL: { required: false }
+      CERTUM_OTP: { required: false }
+      CLOUDFLARE_R2_CI_CACHE_BUCKET: { required: false }
+      CLOUDFLARE_R2_CI_CACHE_READ_AK: { required: false }
+      CLOUDFLARE_R2_CI_CACHE_READ_SK: { required: false }
+      CLOUDFLARE_R2_CI_CACHE_URL: { required: false }
+      CLOUDFLARE_R2_CI_CACHE_WRITE_AK: { required: false }
+      CLOUDFLARE_R2_CI_CACHE_WRITE_SK: { required: false }
   workflow_dispatch:
     inputs:
       profile:
@@ -19,6 +62,11 @@ on:
         type: choice
         default: prod
         options: [prod, test]
+      update_channel:
+        description: Update feed for signed release builds (auto follows the initial API environment)
+        type: choice
+        default: auto
+        options: [auto, stable, test, none]
       mac_arm64_runner:
         description: Apple silicon runner (opentv-macos-arm64 uses self-hosted Mac minis; select macos-15 or macos-26 for GitHub-hosted)
         type: choice
@@ -50,7 +98,7 @@ permissions:
 
 # A shared main group would still evict pending runs, even with cancellation disabled.
 concurrency:
-  group: desktop-candidate-${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  group: desktop-candidate-${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' && github.ref || inputs.preview_sha && format('{0}-{1}', github.run_id, inputs.test_platform) || github.run_id }}
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' }}
 
 env:
@@ -63,6 +111,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      update_channel: ${{ steps.channel.outputs.channel }}
       signing_ready: ${{ steps.signing.outputs.ready }}
     steps:
       # GitHub would silently create an unprotected environment if it did not exist.
@@ -76,9 +125,25 @@ jobs:
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/windows-signing"; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Resolve and validate the update channel
+        id: channel
+        env:
+          API_ENV: ${{ inputs.api_env }}
+          UPDATE_CHANNEL: ${{ inputs.update_channel }}
+        run: |
+          case "$API_ENV/$UPDATE_CHANNEL" in
+            prod/auto|prod/stable) channel=stable ;;
+            test/auto|test/test|prod/test) channel=test ;;
+            test/none|prod/none) channel=none ;;
+            *) echo "::error::Invalid API environment and update channel combination"; exit 1 ;;
+          esac
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - name: Check signing options and build matrix
         id: plan
         env:
+          PREVIEW_SHA: ${{ inputs.preview_sha }}
+          PREVIEW_ID: ${{ inputs.preview_id }}
+          PREVIEW_ENV: ${{ inputs.api_env }}
           PROFILE: ${{ inputs.profile }}
           TEST_PLATFORM: ${{ inputs.test_platform }}
           SIGN: ${{ inputs.sign }}
@@ -87,6 +152,10 @@ jobs:
           INCLUDE_LINUX: ${{ inputs.include_linux }}
           INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
         run: |
+          if [[ -n "$PREVIEW_SHA" || -n "$PREVIEW_ID" ]]; then
+            [[ "$PREVIEW_ID" =~ ^(nightly|pr-[1-9][0-9]*)$ ]]
+            [[ "$PREVIEW_SHA" =~ ^[0-9a-f]{40}$ && "$PROFILE" == test && "$PREVIEW_ENV" == test && "$MAC_ARM64_RUNNER" == macos-15 ]]
+          fi
           if [[ "$NOTARIZE" == "true" && "$SIGN" != "true" ]]; then
             echo "::error::Notarization requires sign=true."
             exit 1
@@ -146,6 +215,7 @@ jobs:
     timeout-minutes: 90
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
+      OPENTV_UPDATE_CHANNEL: ${{ inputs.profile == 'release' && inputs.sign && (matrix.certum || !startsWith(matrix.runner, 'windows')) && needs.validate.outputs.update_channel || 'none' }}
     steps:
       - name: Check Windows signing configuration
         if: runner.os == 'Windows'
@@ -166,12 +236,13 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.preview_sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
-          cache: ${{ (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
+          cache: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
@@ -216,7 +287,7 @@ jobs:
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
-          cache: ${{ !matrix.certum }}
+          cache: ${{ !inputs.preview_sha && !matrix.certum }}
           install: >-
             make diffutils patch tar gzip xz curl perl
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
@@ -281,7 +352,7 @@ jobs:
             --path desktop/.media \
             --path desktop/media.sha256
       - name: Cache verified media before packaging (GHA fallback)
-        if: (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
+        if: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -310,6 +381,8 @@ jobs:
             --namespace electron \
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
+      - name: Configure isolated test update cache and provider
+        run: node desktop/scripts/update-channel.mjs
       - name: Build application
         run: npm --prefix desktop run build
       - name: Check desktop startup and size budgets
@@ -319,7 +392,12 @@ jobs:
         working-directory: desktop
         run: |
           ./node_modules/.bin/electron-builder --linux AppImage --x64 --publish never
-          npm run smoke:linux -- --no-sandbox
+          OPENTV_E2E_REPORTS="$RUNNER_TEMP/desktop-e2e/bundled" npm run smoke:linux -- --no-sandbox
+          if [[ -x /usr/bin/ffmpeg || -x /usr/local/bin/ffmpeg || -x /opt/homebrew/bin/ffmpeg ]]; then
+            echo "::warning::System FFmpeg fallback present, skipping missing-media scenario"
+          else
+            OPENTV_E2E_REPORTS="$RUNNER_TEMP/desktop-e2e/missing" npm run smoke:linux -- --no-sandbox --missing
+          fi
       - name: Package unsigned NSIS
         shell: pwsh
         if: runner.os == 'Windows' && !matrix.certum
@@ -368,26 +446,25 @@ jobs:
       - name: Smoke test the installed Windows UI
         id: windows_ui
         if: runner.os == 'Windows'
-        timeout-minutes: 10
+        timeout-minutes: 18
         shell: pwsh
         env:
           SIGNED: ${{ matrix.certum }}
+          OPENTV_DISPOSABLE_USER: '1'
+          OPENTV_REQUIRE_NSIS_LOG: '1'
+          OPENTV_E2E_REPORTS: ${{ runner.temp }}/desktop-e2e
+          OPENTV_E2E_SCREENSHOTS: ${{ runner.temp }}/ui-screenshots
         run: |
-          # Verify-Installer.ps1 already installed and verified the signed build here.
-          $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
-          if ($env:SIGNED -ne 'true') {
-            $installer = @(Get-ChildItem -File desktop/release/*-setup.exe)
-            if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }
-            $install = Start-Process $installer[0].FullName -ArgumentList "/S /currentuser /D=$root" -Wait -PassThru
-            if ($install.ExitCode -ne 0) { throw "NSIS installation failed (exit $($install.ExitCode))." }
+          # Remove the verification install through its signed uninstaller.
+          if ($env:SIGNED -eq 'true') {
+            $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
+            New-Item -ItemType Directory -Force -Path $env:OPENTV_E2E_REPORTS | Out-Null
+            pwsh -NoProfile -File desktop/e2e/windows.ps1 Uninstall -Root $root -Report $env:OPENTV_E2E_REPORTS
+            if ($LASTEXITCODE -ne 0) { throw 'Could not uninstall the verified build' }
           }
-          node desktop/e2e/smoke.mjs "$root/OpenTV.exe" "$env:RUNNER_TEMP/ui-screenshots"
-      - name: Clean up temporary Windows installation
-        if: always() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
-          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          $installer = @(Get-ChildItem -File desktop/release/*-setup.exe)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }
+          node desktop/e2e/install.mjs $installer[0].FullName
       - name: Package unsigned macOS app
         if: runner.os == 'macOS' && !inputs.sign
         working-directory: desktop
@@ -525,13 +602,25 @@ jobs:
       - name: Smoke test the packaged macOS UI
         id: mac_ui
         if: runner.os == 'macOS'
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: bash
+        env:
+          OPENTV_DISPOSABLE_USER: '1'
+          OPENTV_E2E_REPORTS: ${{ runner.temp }}/desktop-e2e
+          OPENTV_E2E_SCREENSHOTS: ${{ runner.temp }}/ui-screenshots
         run: |
           shopt -s nullglob
-          apps=(desktop/release/mac*/"OpenDesign TV.app/Contents/MacOS/OpenTV")
-          [[ ${#apps[@]} -eq 1 && -x "${apps[0]}" ]]
-          node desktop/e2e/smoke.mjs "${apps[0]}" "$RUNNER_TEMP/ui-screenshots"
+          images=(desktop/release/*.dmg)
+          [[ ${#images[@]} -eq 1 ]]
+          node desktop/e2e/install.mjs "${images[0]}"
+      - name: Collect Playwright and NSIS evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-e2e-${{ runner.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/desktop-e2e
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Stage UI screenshots even on smoke failure
         if: always() && (steps.windows_ui.outcome != 'skipped' || steps.mac_ui.outcome != 'skipped')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -541,7 +630,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 1
+          retention-days: ${{ inputs.preview_sha && 7 || 1 }}
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release
@@ -578,14 +667,18 @@ jobs:
           esac
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
+          printf '%s\n' "$OPENTV_UPDATE_CHANNEL" > candidate-update-channel.txt
       - name: Upload candidates and update metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
+          retention-days: ${{ inputs.preview_sha && 7 || 0 }}
+          overwrite: ${{ inputs.preview_sha != '' }}
+          name: ${{ inputs.preview_sha && format('test-{0}-{1}-', inputs.preview_id, inputs.preview_sha) || inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
           if-no-files-found: error
           compression-level: 0
           path: |
             desktop/release/candidate-api-env.txt
+            desktop/release/candidate-update-channel.txt
             desktop/release/OpenDesign-TV-*.AppImage
             desktop/release/OpenDesign-TV-*.dmg
             desktop/release/OpenDesign-TV-*.zip
@@ -637,7 +730,7 @@ jobs:
 
   screenshots:
     needs: package
-    if: ${{ !cancelled() && needs.package.result != 'skipped' && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
+    if: ${{ !cancelled() && !inputs.preview_sha && needs.package.result != 'skipped' && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Collect UI screenshots from the package matrix

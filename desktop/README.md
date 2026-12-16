@@ -52,8 +52,11 @@ payments. **Settings → General → API environment** lets you switch after
 confirmation. **Prod can incur real charges.** Switching saves the canvas,
 interrupts active tasks and restarts the app. The candidate remembers your
 selection, requires a new login on every switch, and keeps its Vela session,
-settings and browser storage separate from release builds. Auto-update is
-disabled for these candidates to prevent replacement by a production build.
+settings and browser storage separate from release builds. Signed release builds default to
+`update_channel=auto`, selecting test for the test API and stable for prod.
+You can also select test with prod. The test API cannot select stable.
+The test feed uses its own Electron profile, logs and updater cache.
+Use a separate machine or VM because the installer identity is shared.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
@@ -134,6 +137,8 @@ The OpenH264 video bitrate is limited to 0.5–50 Mbps.
 
 ## Headless verification
 
+See [installed desktop checks](e2e/README.md) for the shared Playwright suite, NSIS and DMG lifecycle, and controlled upgrades.
+
 Use a Linux host with Electron's shared libraries (including GTK 3, NSS
 and ALSA). The smoke test uses Chromium's headless Ozone backend, a
 temporary home and an empty PATH. It checks the packaged renderer, folder
@@ -207,7 +212,7 @@ sidecar announces its bound origin over IPC. Use `/api/health?media=0`
 to skip discovery of media tools during diagnostics. A Linux AppImage
 on FUSE warms the static server imports and skips the path-dependent
 Node cache. Other installations use a per-version profile directory.
-See [desktop telemetry](../docs/TRACKING.md#47-桌面启动与内存) for the
+See [desktop telemetry](../docs/TRACKING.md#48-桌面启动与内存) for the
 runtime sampling boundaries.
 
 ## Other platforms still to verify
@@ -223,19 +228,19 @@ runtime sampling boundaries.
 
 Production builds check the stable R2 feed 12 seconds after the first window loads,
 every four hours and 30 seconds after waking from sleep. Background failures
-are silent. Development and test-environment builds never check the feed.
+are silent. Development builds and packages with `update_channel=none` skip checks.
 
 - Developer ID signed Macs and installed Windows NSIS builds download
   updates in the background. A silent notification appears once per
-  version when ready. Later checks leave the staged version in place
-  until exit. Quit normally to install the update, or click the
+  version when ready. A changed or withdrawn offer invalidates the download.
+  Installation requires a fresh online check. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Once a background update is verified,
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
 - OpenDesign TV checks the running Mac app once per process with `codesign` and waits for Squirrel
-  to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+  to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
   then updates an original `OpenTV.app` in place and treats a fresh
   `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
@@ -256,6 +261,12 @@ You can also search Settings for “updates”. The custom Windows title bar
 has no visible native Help menu. On macOS and Linux, use **Settings → About**
 or select **Check for Updates…** in the macOS application menu or Linux Help
 menu. About shows the running desktop version until you restart.
+
+Below the minimum supported version, the app waits for generation and agent
+turns to finish, leaving the canvas available to review or cancel work. Once
+idle it prompts for a save and restart, manual download or quit. A withdrawn
+offer, offline check or failed verification cancels a requested restart and
+leaves the window and local service running.
 
 A manual check shares any pending background request,
 reports the current version or a brief failure reason, and offers **Restart

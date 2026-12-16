@@ -1,3 +1,5 @@
+import { buildExternalAgentEnv } from './environment.ts';
+import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
@@ -6,8 +8,6 @@ import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConf
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -1039,8 +1039,7 @@ export async function readSwitchedAgentModel(
 async function oneShotInvocation(bin: string, args: string[]) {
   // One-shot prompts are multiline user input. Resolve known Windows shims
   // directly and never fall back to passing the prompt through cmd.exe.
-  if (process.platform === 'win32') return agentInvocation(bin, args);
-  return { bin, args };
+  return agentInvocation(bin, args);
 }
 
 function missingDshProvider() {
@@ -1068,8 +1067,8 @@ async function writeDshModelPatch(
       // Cordis replaces the whole config. Ask DSH to compose bundle, profile
       // and home layers without booting the agent or passing the user prompt.
       const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
-      const { stdout } = await promisify(execFile)(command.bin, command.args, {
-        cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
+      const { stdout } = await runCommand(command.bin, command.args, {
+        cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
       if (profile.errors.length) throw new Error();
@@ -1132,10 +1131,7 @@ export function buildLocalCliInvocation(options: {
   // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
     !options.switchedModel && modelId && modelId !== 'default' ? modelId : undefined;
-  const env: NodeJS.ProcessEnv = {
-    ...(options.baseEnv ?? process.env),
-    ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
-  };
+  const env = buildExternalAgentEnv(options.baseEnv, mcpUrl);
 
   const mountSessionMcp = Boolean(mcpUrl && mode !== 'plan');
 
@@ -1257,7 +1253,7 @@ export function buildLocalCliInvocation(options: {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
-        env,
+        env: options.baseEnv ?? process.env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -1405,6 +1401,11 @@ export class AgentRuntime {
     pending?.delete(queueId);
     if (!pending?.size) this.queuedReports.delete(key);
     return report;
+  }
+
+  // activeTurns only tracks MCP access. Native and Pi turns also hold an active run.
+  get hasActiveTurns() {
+    return this.starting.size > 0 || this.preparing.size > 0 || this.activeRuns.size > 0 || this.activeTurns.size > 0;
   }
 
   getMcpTurn(key: string) {
@@ -4148,7 +4149,7 @@ ${choiceHint}
           try {
             child = spawn(command.bin, command.args, {
               cwd: projectDir,
-              env,
+              env: { ...env, ...command.spawnOptions?.env },
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             });
@@ -4165,14 +4166,14 @@ ${choiceHint}
           const timeout = setTimeout(() => {
             if (settled) return;
             settled = true;
-            child.kill('SIGTERM');
+            void stopChild(child);
             reject(new Error(`No progress for ${idleSeconds}s. Check job status before retrying.`));
           }, idleSeconds * 1000);
           timeout.unref();
           const onAbort = () => {
             clearTimeout(timeout);
             try {
-              child.kill('SIGTERM');
+              void stopChild(child);
             } catch {
               // ignore
             }

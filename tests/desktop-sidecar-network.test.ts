@@ -10,7 +10,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { endpoints } from '../shared/api-environment.ts';
 import { mergeProxyAwareEnv, parseMacosScutilProxyOutput, parseWindowsInternetSettingsProxyOutput } from '../desktop/src/proxy-env.ts';
-import { sidecarNetworkEnv } from '../desktop/src/sidecar-network.ts';
+import { checkServerHealth, sidecarNetworkEnv } from '../desktop/src/sidecar-network.ts';
 import { DesktopSidecarManager } from '../desktop/src/sidecar.ts';
 
 const run = promisify(execFile);
@@ -37,7 +37,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     import http from 'node:http';
     const { HOST, PORT, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
     http.createServer((req, res) => res.end(JSON.stringify({
-      NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
+      ok: true, pid: process.pid, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
     }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
     process.on('message', () => process.exit(0));
   `);
@@ -50,6 +50,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   });
   t.after(() => manager.stop());
   const { apiOrigin } = await manager.start();
+  assert.equal(await manager.healthy(), true);
   const env = await (await fetch(apiOrigin)).json();
   assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890');
   assert.equal(env.NODE_USE_ENV_PROXY, '1');
@@ -57,6 +58,22 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   for (const host of ['internal.test', 'localhost', '127.0.0.1', '[::1]']) {
     assert.ok(env.NO_PROXY.split(',').includes(host));
   }
+});
+
+test('managed probes reject a bad identity, malformed body or failed response on the preferred port', async t => {
+  let body = 'other process';
+  let status = 200;
+  const address = await listen(t, http.createServer((_req, res) => res.writeHead(status).end(body)));
+  const origin = 'http://' + address;
+  assert.equal(await checkServerHealth(origin), true);
+  for (body of ['not JSON', '{}', '{"ok":false,"pid":123}', '{"ok":true,"pid":456}', ' '.repeat(65536) + '{"ok":true,"pid":123}']) {
+    assert.equal(await checkServerHealth(origin, 123), false);
+  }
+  body = '{"ok":true,"pid":123}';
+  status = 503;
+  assert.equal(await checkServerHealth(origin, 123), false);
+  status = 200;
+  assert.equal(await checkServerHealth(origin, 123), true);
 });
 
 test('fixed proxy fallback preserves system exceptions and explicit shell overrides', async () => {
@@ -135,7 +152,9 @@ test('Node sends external fetch through the proxy while loopback and parent heal
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
   });
   const address = await listen(t, proxy);
-  const local = await listen(t, http.createServer((_req, res) => res.end('local')));
+  const local = await listen(t, http.createServer((req, res) => {
+    res.end(req.url === '/api/health?media=0' ? JSON.stringify({ ok: true, pid: 123 }) : 'local');
+  }));
   const env = await sidecarNetworkEnv(cleanEnv, async () => 'PROXY ' + address, noSettings);
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
     await fetch('https://proxy-check.invalid/').catch(() => {});
@@ -145,9 +164,10 @@ test('Node sends external fetch through the proxy while loopback and parent heal
   const module = new URL('../desktop/src/sidecar-network.ts', import.meta.url);
   const health = await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import { checkServerHealth } from '${module.href}';
-    console.log(await checkServerHealth('http://${local}'));
+    const origin = 'http://${local}';
+    console.log(await checkServerHealth(origin), await checkServerHealth(origin, 123), await checkServerHealth(origin, 456));
   `], { env: { ...env, NO_PROXY: '', no_proxy: '' }, timeout: 10000 });
-  assert.equal(health.stdout.trim(), 'true');
+  assert.equal(health.stdout.trim(), 'true true false');
   assert.deepEqual(connections, ['proxy-check.invalid:443']);
 });
 

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Arch, MacPackager, Packager, WinPackager } from 'electron-builder';
 import { getWindowsInstallationDirName } from 'app-builder-lib/out/targets/targetUtil.js';
+import { stageH3, useBundledEncoder } from './build-h3.mjs';
 import { generateLicenses } from './licenses.mjs';
 
 test('builder keeps the NSIS install identity and expands the renamed artifacts', async () => {
@@ -36,6 +38,37 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('desktop keeps the supported locales and excludes site metadata from the web bundle', async () => {
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  const { electronLanguages, extraResources, mac, linux, win } = packager.config;
+  assert.deepEqual(electronLanguages, ['en', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(mac.extendInfo.CFBundleLocalizations, electronLanguages);
+  assert.deepEqual(win.electronLanguages, ['en-US', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(linux.electronLanguages, win.electronLanguages);
+  const web = extraResources.find(entry => entry.to === 'app-server/web/dist');
+  assert.ok(web.filter.includes('!og-image*.png'));
+});
+
+test('Electron keeps en.lproj and drops en_GB.lproj from both macOS resource directories', async t => {
+  const { removeUnusedLanguagesIfNeeded } = require('app-builder-lib/out/electron/ElectronFramework.js');
+  const appOutDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-locales-'));
+  t.after(() => rm(appOutDir, { recursive: true, force: true }));
+  const builder = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await builder.validateConfig();
+  Object.defineProperty(builder, 'framework', { value: { distMacOsAppName: 'Electron.app' } });
+  const packager = new MacPackager(builder);
+  const dirs = [packager.getResourcesDir(appOutDir), packager.getMacOsElectronFrameworkResourcesDir(appOutDir)];
+  const keep = ['en.lproj', 'ja.lproj', 'ko.lproj', 'zh_CN.lproj'];
+  for (const dir of dirs) {
+    for (const file of [...keep, 'en_GB.lproj', 'zh_TW.lproj', 'fr.lproj']) {
+      await mkdir(path.join(dir, file), { recursive: true });
+    }
+  }
+  await removeUnusedLanguagesIfNeeded({ packager, appOutDir });
+  for (const dir of dirs) assert.deepEqual((await readdir(dir)).sort(), keep);
+});
+
 test('Mac DMG and updater preserve both installed paths and the pre-launch MCP command', async t => {
   const { createMacApp } = require('app-builder-lib/out/electron/electronMac.js');
   const { parsePlistFile, savePlistFile } = require('app-builder-lib/out/util/plist.js');
@@ -60,6 +93,7 @@ test('Mac DMG and updater preserve both installed paths and the pre-launch MCP c
   assert.equal(info.CFBundleName, 'OpenDesign TV');
   assert.equal(info.CFBundleDisplayName, 'OpenDesign TV');
   assert.equal(info.CFBundleExecutable, 'OpenTV');
+  assert.deepEqual(info.CFBundleLocalizations, ['en', 'zh_CN', 'ja', 'ko']);
   assert.equal(await readFile(path.join(contents, 'MacOS', 'OpenTV'), 'utf8'), 'Electron');
 
   // SQRLUpdater only permits renaming when the installed filename matches its
@@ -195,3 +229,77 @@ test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /server imported.*mcp imported.*probe called/s);
   });
+
+test('NSIS cleanup targets the packaged entry only for actual uninstalls and has a deadline', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const macro = hook.split('!macro customUnInstall')[1]?.split('!macroend')[0];
+  assert.match(macro, /\$\{IfNot\} \$\{isUpdated\}[\s\S]+nsExec::Exec \/TIMEOUT=30000/);
+  assert.ok(macro.includes('ELECTRON_RUN_AS_NODE'));
+  assert.ok(macro.includes('resources\\app-server\\server\\mcp\\cleanup-cli.mjs'));
+  const build = await readFile(new URL('build.mjs', import.meta.url), 'utf8');
+  assert.ok(build.includes('../server/mcp/cleanup-cli.ts'));
+});
+
+test('H3 uses the packaged OpenH264 encoder for both video and audiovisual output', () => {
+  const patched = useBundledEncoder('"libx264", "-preset", "fast", "-crf", "18",\n"libx264",\n "-preset", "fast", "-crf", "18"');
+  assert.equal(patched.match(/libopenh264/g)?.length, 2);
+  assert.doesNotMatch(patched, /libx264|-preset|-crf/);
+  assert.throws(() => useBundledEncoder('"libx264", "-new-option"'), /Unexpected/);
+});
+
+test('H3 packaging checks the native architecture and macOS 15 target on fresh builds and cache hits', async t => {
+  const desktop = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3-stage-'));
+  t.after(() => rm(desktop, { recursive: true, force: true }));
+  const sourceDigest = createHash('sha256').update('archive').digest('hex');
+  const calls = [];
+  let minOS = '15.0';
+  let payload = 'damaged';
+  const run = (bin, args, opts) => {
+    calls.push(bin);
+    switch (bin) {
+      case '/usr/bin/curl':
+        return writeFileSync(args[args.indexOf('-o') + 1], payload);
+      case '/usr/bin/tar':
+        return writeFileSync(path.join(opts.cwd, 'h3_ffmpeg.c'), '"libx264", "-preset", "fast", "-crf", "18"');
+      case '/usr/bin/make':
+        assert.equal(opts.env.MACOSX_DEPLOYMENT_TARGET, '15.0');
+        for (const name of ['h3', 'h3_shaders.metal', 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+          writeFileSync(path.join(opts.cwd, name), name);
+        }
+        return;
+      case '/usr/bin/lipo':
+        assert.deepEqual(args, ['./h3', '-verify_arch', process.arch === 'x64' ? 'x86_64' : 'arm64']);
+        return;
+      case '/usr/bin/xcrun':
+        assert.deepEqual(args, ['vtool', '-show-build', './h3']);
+        return ' platform MACOS\n    minos ' + minOS + '\n      sdk 27.3\n';
+      case './h3':
+        assert.deepEqual(args, ['--help']);
+        return;
+      default: assert.fail(bin);
+    }
+  };
+  const build = (arch = process.arch) => stageH3(arch, { desktop, run, sourceDigest });
+  await assert.rejects(build(process.arch === 'x64' ? 'arm64' : 'x64'), /native Mac/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(build(), /digest mismatch/);
+  assert.deepEqual(calls, ['/usr/bin/curl']);
+  payload = 'archive';
+  await build();
+  assert.equal(await readFile(path.join(desktop, '.stage', 'h3', 'h3'), 'utf8'), 'h3');
+  calls.length = 0;
+  await rm(path.join(desktop, '.stage'), { recursive: true });
+  await build();
+  assert.deepEqual(calls, ['/usr/bin/lipo', '/usr/bin/xcrun']);
+  minOS = '27.2';
+  await assert.rejects(build(), /deployment target/);
+  // A changed binary forces a rebuild from the verified local source archive.
+  const cache = path.join(desktop, '.h3-cache');
+  const { readdir } = await import('node:fs/promises');
+  const dir = (await readdir(cache)).find(name => name.includes('-15.0-'));
+  await writeFile(path.join(cache, dir, 'h3'), 'bad');
+  await assert.rejects(build(), /deployment target/);
+  assert.ok(calls.includes('/usr/bin/make'));
+  assert.ok(!calls.includes('/usr/bin/curl'));
+  assert.ok(!calls.includes('./h3'));
+});

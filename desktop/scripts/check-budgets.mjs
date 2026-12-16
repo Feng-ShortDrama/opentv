@@ -19,6 +19,7 @@ async function modules(dir) {
 checkBudgets('desktop-bytes', {
   entryJs: await total(web, assets.filter(file => file.endsWith('.js'))),
   entryCss: await total(web, assets.filter(file => file.endsWith('.css'))),
+  mainStartup: await total(join(desktop, 'dist'), JSON.parse(await readFile(join(desktop, 'dist/startup-files.json'), 'utf8'))),
   mainJs: await modules(join(desktop, 'dist')),
   serverEntry: await total(stage, ['server/index.mjs']),
   serverStartup: await total(stage, startup),

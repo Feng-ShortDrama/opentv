@@ -1,7 +1,10 @@
+import type { ZipFile } from 'yauzl';
+import { archiveEntries, extractFile, readDocument, withArchive } from './archive-reader.ts';
+export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { constants, createReadStream, existsSync } from 'node:fs';
+import { copyFile, link, mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type JSZip from 'jszip';
@@ -33,8 +36,6 @@ import {
   PROJECT_SCHEMA_VERSION,
   readProjectFile,
 } from './schema.ts';
-
-export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
 
 function isSafeArchiveRelativePath(rel: string): boolean {
   if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
@@ -568,87 +569,38 @@ export async function streamProjectZip(
   return { filename, stream };
 }
 
-async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number) => void): Promise<{
-  fileMap: Map<string, Buffer>;
-  parsedMeta: ProjectMetadata;
-  parsedIndex: Record<string, AssetItem> | undefined;
-  canvases: Map<string, CanvasDocument>;
-}> {
-  if (!zipBuffer || zipBuffer.length === 0) {
-    throw new Error('Archive buffer is empty');
-  }
-  if (zipBuffer.length > MAX_ARCHIVE_BYTES) {
-    throw new Error('Archive exceeds maximum allowed size');
-  }
-
-  const { default: JSZip } = await import('jszip');
-  const zip = await JSZip.loadAsync(zipBuffer);
-  const rawEntries = Object.entries(zip.files).filter(([name, entry]) => {
-    if (entry.dir) return false;
-    const parts = name.split('/');
-    if (parts.some((p) => p === '__MACOSX' || p === '.DS_Store')) return false;
-    return true;
-  });
-
-  if (rawEntries.length === 0) {
-    throw new Error('Invalid OpenDesign TV archive: no files found');
-  }
-
-  let prefix = '';
-  const hasRootProjectJson = rawEntries.some(([name]) => name === 'project.json');
-  if (!hasRootProjectJson) {
-    const firstDirs = new Set(rawEntries.map(([name]) => name.split('/')[0]));
-    if (firstDirs.size !== 1) {
-      throw new Error('Invalid OpenDesign TV archive: missing project.json');
-    }
-    const candidatePrefix = `${[...firstDirs][0]}/`;
-    const hasNestedProjectJson = rawEntries.some(
-      ([name]) => name === `${candidatePrefix}project.json`,
-    );
-    if (!hasNestedProjectJson) {
-      throw new Error('Invalid OpenDesign TV archive: missing project.json');
-    }
-    prefix = candidatePrefix;
-  }
-
-  const fileMap = new Map<string, Buffer>();
-  let reported = 0;
-  for (const [rawName, entry] of rawEntries) {
-    const relName = prefix ? rawName.slice(prefix.length) : rawName;
-    if (!isSafeArchiveRelativePath(relName)) {
-      throw new Error(`Unsafe path in archive: ${rawName}`);
-    }
-    const data = await entry.async('nodebuffer');
-    fileMap.set(relName, data);
-    const step = Math.floor(12 * fileMap.size / rawEntries.length) * 5;
-    if (step > reported) {
-      reported = step;
-      onProgress?.(step);
-    }
-  }
-
-  const projectJsonBuf = fileMap.get('project.json');
-  if (!projectJsonBuf) {
-    throw new Error('Invalid OpenDesign TV archive: missing project.json');
-  }
-
-  // Validate the entire archive before creating or writing the destination.
-  const parsedMeta = parseProjectFile('project', projectJsonBuf.toString('utf8'));
+async function parseArchiveZip(zip: ZipFile) {
+  const fileMap = await archiveEntries(zip);
+  const meta = fileMap.get('project.json');
+  if (!meta) throw new Error('Invalid OpenDesign TV archive: missing project.json');
+  const parsedMeta = parseProjectFile('project', (await readDocument(zip, meta)).toString('utf8'));
   // Legacy bundles may carry tasks belonging to the exporting account.
   delete parsedMeta.videoOrders;
   const assetsIndexBuf = fileMap.get('assets-index.json');
   const parsedIndex = assetsIndexBuf
-    ? storedAssetIndex(parseProjectFile('assets', assetsIndexBuf.toString('utf8')))
+    ? storedAssetIndex(parseProjectFile('assets', (await readDocument(zip, assetsIndexBuf)).toString('utf8')))
     : undefined;
   const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
   const canvases = new Map<string, CanvasDocument>();
   const localPaths = new Set<string>();
-  for (const [name, data] of fileMap) {
+  for (const name of canvasFiles) {
+    if (!isSafeArchiveRelativePath(name)) throw new Error('Invalid canvas path in archive');
+  }
+  let metadataBytes = meta.uncompressedSize + (assetsIndexBuf?.uncompressedSize ?? 0);
+  for (const [name, entry] of fileMap) {
     if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
-      const canvas = storedCanvas(parseProjectFile('canvas', data.toString('utf8')));
+      metadataBytes += entry.uncompressedSize;
+      if (metadataBytes > 64 * 1024 * 1024) throw new Error('Archive metadata exceeds maximum allowed size');
+      const canvas = storedCanvas(parseProjectFile('canvas', (await readDocument(zip, entry)).toString('utf8')));
       collectCanvasReferencedPaths(canvas, localPaths);
       canvases.set(name, canvas);
+    } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&
+        !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {
+      throw new Error('Unsupported path in archive: ' + name);
     }
+  }
+  for (const name of canvasFiles) {
+    if (!canvases.has(name)) throw new Error('Missing canvas in archive');
   }
   // An unbundled clip owner belongs to the exporting machine. Never reconnect it to
   // a same-named project or local file on import. Keep a missing path for recovery.
@@ -725,99 +677,116 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
 
 export async function importProjectZip(
   store: ProjectStore,
-  zipBuffer: Buffer,
-  opts: { name?: string; onProgress?: (percent: number) => void } = {},
+  zipBuffer: Buffer | string,
+  opts: { name?: string; onProgress?: (percent: number) => void; signal?: AbortSignal } = {},
 ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument; missingAssets?: MissingArchiveAsset[] }> {
-  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer, opts.onProgress);
+  return withArchive(zipBuffer, zip => importProject(store, zip, opts));
+}
+
+async function importProject(
+  store: ProjectStore, zip: ZipFile, opts: { name?: string; onProgress?: (percent: number) => void; signal?: AbortSignal },
+) {
+  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zip);
   const missingAssets: MissingArchiveAsset[] = [];
   for (const canvas of canvases.values()) {
     checkCanvasAssets(canvas, name => fileMap.has(name), missingAssets, true);
   }
   const { id: newProjectId, rootDir: destRoot } = await store.reserveImportRoot(parsedMeta.id);
-  opts.onProgress?.(70);
-  await store.ensureProjectLayout(destRoot);
+  // Keep the exclusive mkdir reservation across platforms. Only project.json
+  // publishes a project to readers, so atomically install that file last.
+  try {
+    await store.ensureProjectLayout(destRoot);
 
-  const now = new Date().toISOString();
+    const now = new Date().toISOString();
 
-  for (const [relName, data] of fileMap.entries()) {
-    if (relName === 'project.json' || relName === 'assets-index.json') {
-      continue;
+    let extracted = 0;
+    let reported = 0;
+    for (const [relName, data] of fileMap.entries()) {
+      opts.signal?.throwIfAborted();
+      const progress = 10 + Math.floor(15 * ++extracted / fileMap.size) * 5;
+      if (progress > reported) {
+        reported = progress;
+        opts.onProgress?.(progress);
+      }
+      if (relName === 'project.json' || relName === 'assets-index.json') {
+        continue;
+      }
+      const targetPath = path.join(destRoot, relName);
+      await mkdir(path.dirname(targetPath), { recursive: true });
+
+      const canvasDoc = canvases.get(relName);
+      if (canvasDoc) {
+        const sanitized = sanitizeImportedCanvasNodes({ ...canvasDoc, projectId: newProjectId });
+        await writeJsonAtomic(targetPath, sanitized);
+        continue;
+      }
+
+      if (SESSION_DIRECTORIES.some((dir) => relName.startsWith(`${dir}/`)) && relName.endsWith('.json')) {
+        const session = sessionDocument(await readDocument(zip, data), newProjectId);
+        if (session !== undefined) await writeJsonAtomic(targetPath, session);
+        continue;
+      }
+      await extractFile(zip, data, targetPath, opts.signal);
     }
-    const targetPath = path.join(destRoot, relName);
-    await mkdir(path.dirname(targetPath), { recursive: true });
 
-    const canvasDoc = canvases.get(relName);
-    if (canvasDoc) {
-      const sanitized = sanitizeImportedCanvasNodes({ ...canvasDoc, projectId: newProjectId });
-      await writeJsonAtomic(targetPath, sanitized);
-      continue;
+    if (parsedIndex) {
+      const rewritten: Record<string, AssetItem> = {};
+      for (const [key, item] of Object.entries(parsedIndex)) {
+        rewritten[key] = {
+          ...item,
+          projectId: newProjectId,
+          projectName: opts.name?.trim() || parsedMeta.name,
+        };
+      }
+      await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), assetIndexDocument(rewritten));
     }
 
-    if (SESSION_DIRECTORIES.some((dir) => relName.startsWith(`${dir}/`)) && relName.endsWith('.json')) {
-      const session = sessionDocument(data, newProjectId);
-      if (session !== undefined) await writeJsonAtomic(targetPath, session);
-      continue;
-    }
-    await writeFile(targetPath, data);
-  }
-
-  if (parsedIndex) {
-    const rewritten: Record<string, AssetItem> = {};
-    for (const [key, item] of Object.entries(parsedIndex)) {
-      rewritten[key] = {
-        ...item,
-        projectId: newProjectId,
-        projectName: opts.name?.trim() || parsedMeta.name,
-      };
-    }
-    await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), assetIndexDocument(rewritten));
-  }
-
-  const importedMeta: ProjectMetadata = {
-    ...parsedMeta,
-    id: newProjectId,
-    name: opts.name?.trim() || parsedMeta.name || '导入的项目',
-    rootDir: destRoot,
-    linkedExternal: false,
-    updatedAt: now,
-  };
-
-  if (!importedMeta.canvases || importedMeta.canvases.length === 0) {
-    const fallbackCanvas: CanvasDocument = {
-      schemaVersion: PROJECT_SCHEMA_VERSION,
-      id: 'canvas-1',
-      projectId: newProjectId,
-      name: '画布 1',
-      nodes: [],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-      createdAt: now,
+    const importedMeta: ProjectMetadata = {
+      ...parsedMeta,
+      id: newProjectId,
+      name: opts.name?.trim() || parsedMeta.name || '导入的项目',
+      rootDir: destRoot,
+      linkedExternal: false,
       updatedAt: now,
     };
-    await writeJsonAtomic(
-      path.join(destRoot, 'canvases/canvas-1.canvas.json'),
-      fallbackCanvas,
-    );
-    importedMeta.activeCanvasId = 'canvas-1';
-    importedMeta.canvases = [
-      {
-        id: 'canvas-1',
-        name: '画布 1',
-        file: 'canvases/canvas-1.canvas.json',
-        order: 0,
-        nodeCount: 0,
-        updatedAt: now,
-      },
-    ];
-  }
 
-  await writeJsonAtomic(path.join(destRoot, 'project.json'), importedMeta);
-  const canvas = await store.getCanvas(newProjectId, importedMeta.activeCanvasId);
-  const info = await stat(path.join(destRoot, 'project.json'));
-  if (!info.isFile()) {
-    throw new Error('Failed to finalize imported project');
+    if (!importedMeta.canvases || importedMeta.canvases.length === 0) {
+      const fallbackCanvas: CanvasDocument = {
+        schemaVersion: PROJECT_SCHEMA_VERSION,
+        id: 'canvas-1',
+        projectId: newProjectId,
+        name: '画布 1',
+        nodes: [],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+        createdAt: now,
+        updatedAt: now,
+      };
+      await writeJsonAtomic(
+        path.join(destRoot, 'canvases/canvas-1.canvas.json'),
+        fallbackCanvas,
+      );
+      importedMeta.activeCanvasId = 'canvas-1';
+      importedMeta.canvases = [
+        {
+          id: 'canvas-1',
+          name: '画布 1',
+          file: 'canvases/canvas-1.canvas.json',
+          order: 0,
+          nodeCount: 0,
+          updatedAt: now,
+        },
+      ];
+    }
+
+    const canvas = await store.readCanvas(importedMeta, importedMeta.activeCanvasId);
+    opts.signal?.throwIfAborted();
+    await writeJsonAtomic(path.join(destRoot, 'project.json'), importedMeta);
+    return { project: importedMeta, canvas, ...(missingAssets.length > 0 && { missingAssets }) };
+  } catch (error) {
+    await rm(destRoot, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
   }
-  return { project: importedMeta, canvas, ...(missingAssets.length > 0 && { missingAssets }) };
 }
 
 export async function importCanvasFromZip(
@@ -826,8 +795,32 @@ export async function importCanvasFromZip(
   zipBuffer: Buffer,
   opts: { name?: string; agentSource?: { canvasId: string; revision: string } } = {},
 ): Promise<CanvasDocument> {
+  return withArchive(zipBuffer, zip => importCanvas(store, projectId, zip, opts));
+}
+
+async function publishCanvasAsset(temporary: string, target: string) {
+  try {
+    await link(temporary, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return;
+    if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) throw error;
+    // External volumes may lack hard links. An exclusive copy of the verified
+    // file cannot overwrite another import that won the race to this name.
+    try {
+      await copyFile(temporary, target, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') throw copyError;
+    }
+  }
+}
+
+async function importCanvas(
+  store: ProjectStore, projectId: string, zip: ZipFile,
+  opts: { name?: string; agentSource?: { canvasId: string; revision: string } },
+) {
   const project = await store.getProject(projectId);
-  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
+  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zip);
 
   // Pick the active canvas from the bundle, falling back to the first available canvas.
   const activeRef = parsedMeta.canvases?.find((c) => c.id === parsedMeta.activeCanvasId);
@@ -844,7 +837,13 @@ export async function importCanvasFromZip(
     const targetPath = path.join(project.rootDir, relName);
     if (existsSync(targetPath)) continue;
     await mkdir(path.dirname(targetPath), { recursive: true });
-    await writeFile(targetPath, data);
+    const temporary = targetPath + '.tmp-' + randomUUID();
+    try {
+      await extractFile(zip, data, temporary);
+      await publishCanvasAsset(temporary, targetPath);
+    } finally {
+      await rm(temporary, { force: true });
+    }
   }
 
   if (parsedIndex && Object.keys(parsedIndex).length > 0) {

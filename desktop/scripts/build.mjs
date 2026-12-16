@@ -1,4 +1,7 @@
 import { generateLicenses } from './licenses.mjs';
+import { updateChannel } from './update-channel.mjs';
+import { createPublicKey } from 'node:crypto';
+import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -14,13 +17,25 @@ for (const dir of ['dist', '.stage']) {
 const apiEnv = process.env.OPENTV_API_ENV || 'prod';
 if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
 const candidate = apiEnv === 'test';
+// A switchable test binary stays on test even after switching its account to prod.
+const channel = candidate ? 'test' : 'stable';
+const rootSpki = roots[channel];
+if (rootSpki !== null) {
+  const key = createPublicKey({ key: Buffer.from(rootSpki, 'base64'), format: 'der', type: 'spki' });
+  if (key.asymmetricKeyType !== 'ed25519' || key.export({ format: 'der', type: 'spki' }).toString('base64') !== rootSpki) {
+    throw new Error('Expected Ed25519 SPKI for ' + channel);
+  }
+}
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
 const common = { platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
-await build({
+const desktopDefines = { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) };
+const mainBuild = await build({
   ...common,
+  metafile: true,
   ...environment,
+  define: desktopDefines,
   entryPoints: { main: 'src/bootstrap.ts' },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
@@ -30,7 +45,7 @@ await build({
 });
 await build({
   ...common,
-  define: { __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+  define: desktopDefines,
   entryPoints: ['src/preload.ts'],
   outfile: 'dist/preload.cjs',
   format: 'cjs',
@@ -42,7 +57,7 @@ await build({
 const { metafile } = await build({
   ...common,
   metafile: true,
-  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../server/agents/pi-smoke.ts'],
+  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../cli/index.ts', '../server/agents/pi-smoke.ts', '../server/mcp/cleanup-cli.ts'],
   outbase: '..',
   outdir: '.stage',
   outExtension: { '.js': '.mjs' },
@@ -53,7 +68,10 @@ const { metafile } = await build({
   // Use pi's embedded module loader and jiti/static, which bundles Babel
   // instead of requiring ../dist/babel.cjs relative to a generated chunk.
   ...environment,
-  define: { ...environment.define, PI_BUNDLED_NODE: 'true' },
+  define: {
+    ...environment.define, PI_BUNDLED_NODE: 'true',
+    __OPENTV_SIGNED_CONFIG__: JSON.stringify(rootSpki ? { channel, rootSpki } : null),
+  },
   // Photon reads its WASM relative to its CommonJS __dirname.
   external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',
@@ -62,13 +80,22 @@ const { metafile } = await build({
 });
 
 // Keep AppImage read-ahead aligned with esbuild's static server graph.
-const startup = new Set(['.stage/server/index.mjs']);
-for (const file of startup) {
-  for (const dependency of metafile.outputs[file].imports) {
-    if (!dependency.external && dependency.kind === 'import-statement') startup.add(dependency.path);
+function startupFiles(graph, dir, entries) {
+  const files = new Set(entries.map(entry => dir + '/' + entry));
+  for (const file of files) {
+    for (const dependency of graph.outputs[file].imports) {
+      if (!dependency.external && dependency.kind === 'import-statement') files.add(dependency.path);
+    }
   }
+  return [...files].map(file => file.slice(dir.length + 1));
 }
-await writeFile('.stage/startup-files.json', JSON.stringify([...startup].map(file => file.slice('.stage/'.length))));
+await writeFile('.stage/startup-files.json', JSON.stringify(startupFiles(metafile, '.stage', ['server/index.mjs'])));
+// The bootstrap dynamically imports main, which loads update tracking on stable builds.
+const mainEntries = Object.entries(mainBuild.metafile.outputs)
+  .filter(([, output]) => /^src\/(bootstrap|main|updateTracking)\.ts$/.test(output.entryPoint ?? ''))
+  .map(([name]) => name.slice('dist/'.length));
+if (mainEntries.length < 2) throw new Error('Missing main startup modules');
+await writeFile('dist/startup-files.json', JSON.stringify(startupFiles(mainBuild.metafile, 'dist', mainEntries)));
 
 // Pi walks up from config.js's import.meta.url to find its version. Follow
 // the emitted code even if esbuild moves it out of the shared chunks.

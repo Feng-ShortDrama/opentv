@@ -28,17 +28,9 @@ export function startupMaintenance(store: ProjectStore, watcher: ProjectWatcher 
   };
 }
 
-export function attachDesktopChannel(url: string, shutdown: () => Promise<void>) {
+export function announceDesktopReady(url: string, shutdown: () => void) {
   if (!process.send) return;
-  if (!process.connected) return void shutdown();
-  const send = (message: object) => {
-    if (process.connected) process.send?.(message, error => { if (error) void shutdown(); });
-  };
-  process.once('disconnect', shutdown);
-  process.on('message', message => {
-    if (message === 'opentv:shutdown') void shutdown();
-    if (message === 'opentv:rss') send({ type: 'opentv:rss', rss: process.memoryUsage.rss() });
-  });
-  send({ type: 'opentv:ready', url });
+  if (!process.connected) return shutdown();
+  process.send({ type: 'opentv:ready', url }, error => { if (error) shutdown(); });
   setImmediate(() => flushCompileCache());
 }

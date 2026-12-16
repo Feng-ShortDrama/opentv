@@ -33,7 +33,10 @@ async function checkServer(check, limits) {
     for (const sample of samples) {
       const cover = await fetch(server.url + sample.coverUrl);
       strictEqual(cover.status, 200, sample.coverUrl);
-      strictEqual(Buffer.from(await cover.arrayBuffer()).toString('hex', 0, 8), '89504e470d0a1a0a', sample.coverUrl);
+      strictEqual(cover.headers.get('content-type'), 'image/webp', sample.coverUrl);
+      const bytes = Buffer.from(await cover.arrayBuffer());
+      strictEqual(bytes.toString('ascii', 0, 4), 'RIFF', sample.coverUrl);
+      strictEqual(bytes.toString('ascii', 8, 12), 'WEBP', sample.coverUrl);
       const video = await fetch(server.url + sample.videoUrl);
       strictEqual(video.status, 200, sample.videoUrl);
       const file = join(process.cwd(), 'remake-sample.mp4');
