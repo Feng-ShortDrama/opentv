@@ -68,6 +68,7 @@ a[data-odui-component],
   inset: auto;
   margin: 0;
   pointer-events: none;
+  width: max-content;
   max-width: min(320px, calc(100vw - 12px));
   padding: var(--od-space-5) var(--od-space-8);
   border: 1px solid var(--otv-border-subtle);
@@ -338,6 +339,13 @@ select option {
   .otv-row1 {
     padding: 0 var(--od-space-8);
     gap: var(--od-space-6);
+  }
+}
+
+/* The brand block already includes the sidebar's left inset. */
+@media (720px < width <= 960px) {
+  .otv-row1-with-sidebar {
+    padding-left: 0;
   }
 }
 
@@ -1001,8 +1009,8 @@ select optgroup {
 .otv-nav-section-label {
   padding: 14px 10px 4px;
   font-size: var(--od-text-xs);
-  font-weight: 600;
-  color: var(--otv-text-3);
+  font-weight: 500;
+  color: var(--od-neutral-n7);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -1047,9 +1055,12 @@ select optgroup {
   grid-row: 1 / -1;
 }
 
+/* Bring the two text lines together without shrinking either click target. */
 .otv-sidebar-identity {
   display: flex;
+  align-self: end;
   align-items: baseline;
+  padding-bottom: var(--od-space-2);
   min-width: 0;
   gap: var(--od-space-6);
 }
@@ -1078,7 +1089,7 @@ select optgroup {
   grid-area: 2 / 2 / 3 / -1;
   z-index: 1;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--od-space-4);
   overflow: hidden;
   white-space: nowrap;
@@ -1245,9 +1256,10 @@ select optgroup {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 32px;
-  border-radius: var(--otv-radius-md);
+  width: var(--od-space-28);
+  height: var(--od-space-28);
+  margin-block: var(--od-space-2);
+  border-radius: var(--otv-radius-sm);
   background: var(--otv-hero-tile-bg);
   color: var(--otv-hero-tile-text);
   border: 1px solid var(--otv-hero-tile-border);
@@ -1256,14 +1268,8 @@ select optgroup {
 }
 
 .otv-hero-folder-icon {
-  color: var(--otv-text-2);
-  flex-shrink: 0;
-  transition: color 140ms ease;
-}
-
-.otv-hero-card:hover:not(:disabled) .otv-hero-folder-icon,
-.otv-hero-drop-wrap[data-drag-over='true'] .otv-hero-folder-icon {
   color: var(--otv-text-1);
+  flex-shrink: 0;
 }
 
 .otv-hero-title {
@@ -1688,16 +1694,8 @@ select optgroup {
   display: none;
 }
 
-.otv-composer-rail {
-  display: flex;
-  align-items: center;
-  gap: var(--od-space-6);
-  width: 100%;
-  min-width: 0;
-}
-
 .otv-composer-rail-track {
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -1754,31 +1752,6 @@ select optgroup {
   .otv-composer-rail-track {
     scroll-behavior: auto;
   }
-}
-
-.otv-composer-rail-arrow {
-  position: static;
-  flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--otv-radius-pill);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--otv-surface-2);
-  color: var(--otv-text-2);
-  border: 0;
-  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
-}
-
-.otv-composer-rail-arrow:hover:not(:disabled) {
-  background: var(--otv-hover);
-  color: var(--otv-text-1);
-}
-
-.otv-composer-rail-arrow:disabled {
-  opacity: 0.35;
-  cursor: default;
 }
 
 .otv-composer-query-pill {
@@ -2034,6 +2007,17 @@ select optgroup {
   overflow: hidden;
   min-width: 0;
   transition: border-color 140ms ease, background 140ms ease;
+}
+
+.otv-project-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  flex-wrap: wrap;
+}
+
+.otv-project-header-actions > button {
+  gap: var(--od-space-4);
 }
 
 .otv-project-card {
@@ -3545,10 +3529,6 @@ svg.otv-subtle {
 @container home-main (max-width: 550px) {
   .otv-featured-header {
     grid-template-columns: 1fr auto;
-  }
-
-  .otv-featured-header .otv-composer-rail {
-    grid-area: 2 / 1 / 3 / -1;
   }
 }
 

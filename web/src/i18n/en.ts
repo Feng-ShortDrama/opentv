@@ -141,6 +141,12 @@ export const en = {
     comicDrama: 'Comics',
     video: 'Video',
     linkFolder: 'Link Local Folder',
+    projectActions: {
+      linkFolder: 'Link Folder',
+      importBundle: 'Import',
+      newProject: 'New',
+      importHint: 'Import a project from an .opentv.zip file',
+    },
     importZip: 'Import Bundle (.opentv.zip)',
     exportProject: 'Export project',
     defaultModel: 'Default',
