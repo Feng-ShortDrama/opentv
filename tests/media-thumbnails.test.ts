@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { makeValidJpeg, VALID_MP4_BUFFER } from './fixtures/media.ts';
 
@@ -95,7 +95,13 @@ test('a large gallery and canvas allocate players only on demand and cull offscr
   const { store, project, canvas, listen } = await fixture(t);
   const assets = await Promise.all(Array.from({ length: 30 }, async (_, i) => {
     const relativePath = 'assets/videos/shot-' + i + '.mp4';
-    await copyFile('examples/comic-drama-cyber-changan/assets/videos/changan-vid-1-1-246b88.mp4', path.join(project.rootDir, relativePath));
+    const file = path.join(project.rootDir, relativePath);
+    if (i === 14) {
+      // Exercise playback with a multi-frame clip. The other cards only need posters.
+      await copyFile('examples/comic-drama-cyber-changan/assets/videos/changan-vid-1-1-246b88.mp4', file);
+    } else {
+      await writeFile(file, VALID_MP4_BUFFER);
+    }
     return { id: 'a' + i, name: 'Shot ' + i, relativePath, createdAt: '', kind: 'video' as const };
   }));
   await store.updateCanvas(project.id, canvas.id, {
@@ -139,7 +145,11 @@ test('a large gallery and canvas allocate players only on demand and cull offscr
       && count > 0 && count < 30;
   });
   // A node visible halfway through the zoom can be culled before playback starts.
-  await page.locator('[data-id="n14"] .otv-video-stage img').click();
+  const stage = '[data-id="n14"] .otv-original-preview:not([inert]) .otv-video-stage';
+  await page.waitForSelector(stage + ' img', { visible: true });
+  await page.hover(stage);
+  await page.locator(stage + ' .otv-video-hud-btn').click();
+  await page.waitForSelector(stage + ' video');
   await page.waitForFunction(() => {
     const video = document.querySelector<HTMLVideoElement>('.otv-video-stage video');
     return video && !video.paused && video.readyState >= 2;
