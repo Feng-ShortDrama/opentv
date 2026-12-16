@@ -315,6 +315,7 @@ async function installerState(file: string) {
 export function buildManagedLauncherSource(options: {
   repoRoot: string;
   projectsDir: string;
+  desktopAppVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
   const projectsDir = path.resolve(options.projectsDir);
@@ -330,6 +331,11 @@ export function buildManagedLauncherSource(options: {
     '',
     'const env = {',
     '  ...process.env,',
+    // External hosts don't inherit the running Electron sidecar's environment.
+    ...(options.desktopAppVersion ? [
+      "  OPENTV_DESKTOP_APP: '1',",
+      `  OPENTV_APP_VERSION: ${JSON.stringify(options.desktopAppVersion)},`,
+    ] : []),
     '  OPENTV_PROJECTS_DIR: process.env.OPENTV_PROJECTS_DIR || DEFAULT_PROJECTS_DIR,',
     '};',
     '',
@@ -367,7 +373,17 @@ export function buildManagedLauncherSource(options: {
 // Source and packaged installations use different mcpArgs. Compare the
 // recorded content hash, falling back to exact generation for legacy states.
 function matchesLauncher(state: OpenTvInstallState, text: string) {
-  return state.launcherHash ? hash(text) === state.launcherHash : text === buildManagedLauncherSource(state);
+  if (state.launcherHash) return hash(text) === state.launcherHash;
+  return [undefined, state.appVersion].some(desktopAppVersion =>
+    text === buildManagedLauncherSource({ ...state, desktopAppVersion }));
+}
+
+function managedLauncherForRuntime(
+  repoRoot: string, projectsDir: string, env: NodeJS.ProcessEnv, appVersion: string,
+): string {
+  return buildManagedLauncherSource({
+    repoRoot, projectsDir, desktopAppVersion: env.OPENTV_DESKTOP_APP === '1' ? appVersion : undefined,
+  });
 }
 
 export function defaultHostConfigPath(
@@ -715,7 +731,7 @@ async function setupMcpHostUnlocked(
   const tx = new InstallTransaction(home);
   const { before: stateBytes, state } = await installerState(statePath);
   const saved = state?.hosts[host];
-  const launcher = buildManagedLauncherSource({ repoRoot, projectsDir });
+  const launcher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
   const skillsDirectory = options.installSkills
     ? path.resolve(options.skillsDirectory ?? defaultHostSkillsDir(host, env))
     : saved?.skillsDirectory;
@@ -946,7 +962,7 @@ export async function inspectMcpHostStatuses(options: {
 
   const translocated = isMacAppTranslocated({ platform, execPath, repoRoot, env });
   const availableSkills = await listBundledSkills(repoRoot);
-  const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
+  const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
   const launcherExists = existsSync(launcherPath);
   const launcherContent = launcherExists ? await readFile(launcherPath, 'utf8').catch(() => '') : '';
   const launcherUpToDate = launcherExists && launcherContent === expectedLauncher;
@@ -1446,9 +1462,14 @@ async function syncInstalledMcpHostsUnlocked(options: {
   const currentLauncher = existsSync(launcherPath)
     ? await readFile(launcherPath, 'utf8').catch(() => '')
     : '';
+  // Only refresh exact installer output, including launchers from before version forwarding.
+  const previousRoot = rawState?.repoRoot;
+  const previousProjects = rawState?.projectsDir;
   const launcherOnly = hostEntries.length === 0 && rawState?.launcherPath === launcherPath &&
-    typeof rawState.repoRoot === 'string' && typeof rawState.projectsDir === 'string' &&
-    currentLauncher === buildManagedLauncherSource({ repoRoot: rawState.repoRoot, projectsDir: rawState.projectsDir });
+    typeof previousRoot === 'string' && typeof previousProjects === 'string' &&
+    [undefined, rawState.appVersion].some(desktopAppVersion => currentLauncher === buildManagedLauncherSource({
+      repoRoot: previousRoot, projectsDir: previousProjects, desktopAppVersion,
+    }));
   if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !launcherOnly)) {
     return {
       synced: false,
@@ -1461,7 +1482,7 @@ async function syncInstalledMcpHostsUnlocked(options: {
   }
 
   const tx = new InstallTransaction(home);
-  const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
+  const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
   let launcherUpdated = false;
   if (currentLauncher !== expectedLauncher) {
     await tx.apply([await change(launcherPath, expectedLauncher)]);
