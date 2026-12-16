@@ -1734,7 +1734,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         };
       });
 
-    // ---- 1. Catalog LOADING state must NEVER falsely lock ----
+    // ---- 1. Catalog refresh blocks dispatch without marking the model unavailable ----
     holdModelsRequest = true;
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
     await selectNode('node-audio-od');
@@ -1743,9 +1743,9 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const loadingState = await readDockRun();
     assert.equal(loadingState.catalogState, 'loading');
-    assert.equal(loadingState.text, '生成');
+    assert.equal(loadingState.text, '正在检查模型');
     assert.equal(loadingState.cost, undefined);
-    assert.equal(loadingState.disabled, false, 'loading state must not disable run button');
+    assert.equal(loadingState.disabled, true, 'loading must block account dispatch');
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     holdModelsRequest = false;
     while (pendingModelsResolvers.length > 0) {
@@ -1936,7 +1936,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const recoveredVideo = await readDockRun();
     assert.equal(recoveredVideo.disabled, false);
 
-    // ---- 4. Upstream media_catalog_failed (HTTP 503) & local /api/models HTTP 500 must NOT lock ----
+    // ---- 4. Upstream media_catalog_failed (HTTP 503) & local /api/models HTTP 500 block dispatch but allow retry ----
     mediaCatalogStatus = 503;
     clearOpenDesignCaches();
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
@@ -1944,20 +1944,22 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await page.waitForSelector('[data-testid="dock-catalog-error-notice"]', { visible: true });
     const upstreamErrDock = await readDockRun();
     assert.equal(upstreamErrDock.catalogState, 'error');
-    assert.equal(upstreamErrDock.disabled, false, 'media_catalog_failed must not lock dock run button');
-    assert.equal(upstreamErrDock.text, '生成');
+    assert.equal(upstreamErrDock.disabled, true);
+    assert.equal(upstreamErrDock.text, '目录加载失败');
     assert.equal(upstreamErrDock.cost, undefined);
+    assert.equal(await page.$eval('.otv-node-actions button[aria-label="运行此节点"]',
+      (el) => (el as HTMLButtonElement).disabled), true);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
-    await capture('03-catalog-error-not-locked');
+    await capture('03-catalog-error-retry');
 
-    // Local /api/models HTTP 500 also stays non-blocking.
+    // Local /api/models HTTP 500 leaves catalog retry available.
     forceModelsHttp500 = true;
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
     await selectNode('node-audio-od');
     await page.waitForSelector('[data-testid="dock-catalog-error-notice"]', { visible: true });
     const http500Dock = await readDockRun();
     assert.equal(http500Dock.catalogState, 'error');
-    assert.equal(http500Dock.disabled, false, 'local /api/models 500 must not lock dock run button');
+    assert.equal(http500Dock.disabled, true);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
 
     // Retry catalog after upstream recovers to HTTP 200 -> transitions cleanly back to ready+blocked.
@@ -2103,3 +2105,32 @@ it('OPEND-7221 waits for the account catalog only at dispatch, and OPEND-7196 ch
   assert.equal(missing.ready, false);
   assert.equal(missing.kind, 'account_model_not_in_catalog');
 });
+
+for (const [model, providerId] of [
+  ['fal:magi-2', 'fal'], ['fal:magi-2'], ['wavespeed:magi-2', 'wavespeed'], ['wavespeed:magi-2'],
+  ['doubao-seedance-1-5-pro', 'volcengine-ark'], ['volcengine-ark/doubao-seedance-1-5-pro'], ['doubao-seedance-1-5-pro'],
+  ['doubao-seedream-4-5'], ['volcengine-ark/doubao-seedream-4-5'],
+]) {
+  it(`#223 configured BYOK runs without the account catalog: ${providerId ?? 'inferred'} ${model}`, () => {
+    const providers: ProviderConfig[] = [
+      OD_PROVIDER, ATLAS_NO_KEY,
+      { id: 'fal', name: 'Fal', kind: 'fal', enabled: true, hasApiKey: true },
+      { id: 'wavespeed', name: 'WaveSpeed', kind: 'wavespeed', enabled: true, hasApiKey: true },
+      { id: 'volcengine-ark', name: 'Ark', kind: 'openai-compatible', enabled: true,
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', hasApiKey: true },
+    ];
+    for (const modelsStatus of ['loading', 'error'] as const) {
+      const node: CanvasNode = model.includes('seedream')
+        ? { id: 'image', type: 'image', position: { x: 0, y: 0 },
+            data: { label: 'Image', nodeType: 'image', status: 'idle', model, providerId, mode: 'text-to-image' } }
+        : makeVideoNode({ model, providerId, mode: 'text-to-video' });
+      const params = {
+        node, models: [], providers,
+        modelsStatus, modelsLoaded: false, modelWarnings: [], isZh: false, accountStatus: SIGNED_IN_MULTI_WS,
+      };
+      const result = evaluateCanvasNodeAvailability({ ...params, forExecution: true });
+      assert.equal(result.ready, true, `${modelsStatus}: ${result.ready ? 'ready' : result.kind}`);
+      assert.equal(shouldShowCatalogErrorNotice({ ...params, availability: result }), false);
+    }
+  });
+}

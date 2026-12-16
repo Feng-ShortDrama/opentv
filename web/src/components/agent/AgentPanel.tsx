@@ -45,6 +45,7 @@ import {
   summarizeAgentSession,
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
+import { hasTextHistory } from '@shared/agent-session-utils';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable } from '@shared/model-capabilities';
@@ -84,6 +85,7 @@ import {
   type AgentAuthRecoveryInfo,
   type AgentChoiceCardDraft,
 } from './ExecutionTimeline';
+import { TextService, textServiceId, useTextTarget } from './TextService';
 import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
@@ -181,12 +183,19 @@ export const AgentPanel: React.FC = () => {
 
   const { markRead, isUnread } = useReadTaskResults();
 
-  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined);
-  const [input, setInput] = useCanvasDraftField<string>(composerKey, '');
+  // A setup retry can create a session before the server accepts the turn.
+  // Keep the originating composer until confirmation, so rejection and acceptance use one draft.
+  const setup = useAppStore(s => {
+    const pending = s.modal?.kind === 'provider-setup' ? s.modal.pendingAction : undefined;
+    return pending?.kind === 'agent-message' && pending.delivery === 'turn' &&
+      pending.projectId === activeProjectId && pending.canvasId === activeCanvasId ? pending : undefined;
+  });
+  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
+  const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
-  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, []);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
+  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
@@ -249,6 +258,16 @@ export const AgentPanel: React.FC = () => {
     'session',
   );
   const currentModelId = selection.selectedModelId;
+  const [serviceChoice, setServiceChoice] = useState<{ sessionId: string; modelId: string }>();
+  const setActiveSession = useAppStore(s => s.setActiveSession);
+  const bound = currentAgentId === 'opentv-native' ? activeSession?.textTarget : undefined;
+  const liveTarget = useTextTarget(bound?.providerId);
+  const paused = currentAgentId === 'opentv-native' && !!activeSession && (
+    bound ? liveTarget !== undefined && liveTarget?.id !== bound.id
+      : !!(activeSession.textOnly || activeSession.state !== 'running' && hasTextHistory(activeSession))
+  );
+  const switching = !!serviceChoice && serviceChoice.sessionId === activeSession?.id;
+  const isolated = !!activeSession?.textOnly || paused || switching;
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
   const previewModelId =
@@ -657,6 +676,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    isolated,
     isZh,
   });
   latestCtxRef.current = {
@@ -685,6 +705,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    isolated,
     isZh,
   };
 
@@ -699,6 +720,13 @@ export const AgentPanel: React.FC = () => {
       }
       const ctx = latestCtxRef.current;
       const switchingEngine = next.agentId !== ctx.currentAgentId;
+      if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
+          ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
+        // Enter can arrive before React commits the service-switch confirmation.
+        latestCtxRef.current = { ...ctx, isolated: true };
+        setServiceChoice({ sessionId: ctx.activeSession.id, modelId: next.modelId });
+        return;
+      }
       const nextAgentLabel =
         next.agentId === 'opentv-native'
           ? ctx.isZh
@@ -898,12 +926,14 @@ export const AgentPanel: React.FC = () => {
       textToSend: string,
       extra?: {
         clearInput?: boolean;
+        retry?: AgentSession['messages'][number];
         choiceCardResponse?: AgentChoiceCardResponse;
       },
     ): Promise<boolean> => {
       const ctx = latestCtxRef.current;
+      if (ctx.isolated) return false;
       const trimmed = textToSend.trim();
-      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : [];
+      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : extra.retry?.attachments ?? [];
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
@@ -979,7 +1009,7 @@ export const AgentPanel: React.FC = () => {
         setAttachOpen(false);
       };
 
-      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
+      const currentMentions = extra?.clearInput !== false ? ctx.mentions : extra.retry?.mentions ?? [];
       const explicitSettings = Object.values(turnChoices).some(Boolean) ? turnChoices : undefined;
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
@@ -1036,7 +1066,9 @@ export const AgentPanel: React.FC = () => {
 
   const handleContinueTurn = useCallback(
     (promptText: string) => {
-      void handleSendText(promptText, { clearInput: false });
+      const last = latestCtxRef.current.activeSession?.messages.at(-1);
+      const retry = last?.role === 'user' && last.omitFromContext ? last : undefined;
+      void handleSendText(retry?.content ?? promptText, { clearInput: false, retry });
     },
     [handleSendText],
   );
@@ -1275,7 +1307,9 @@ export const AgentPanel: React.FC = () => {
               variant="plain"
               className="otv-icon-action"
               onClick={() =>
-                selection.canUseModel() && void createSession(activeProjectId, {
+                isolated && activeSession
+                  ? setServiceChoice({ sessionId: activeSession.id, modelId: activeSession.modelId })
+                  : selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,
@@ -1369,7 +1403,11 @@ export const AgentPanel: React.FC = () => {
         data-scroll-reveal
         onScroll={handleStreamScroll}
       >
-        {!activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
+        {isolated && activeSession && activeSession.messages.length === 0 ? (
+          <div className="otv-agent-empty">
+            {isZh ? '空白对话，不会自动读取项目资料。' : 'Blank chat. Project content stays private.'}
+          </div>
+        ) : !activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
           <div className="otv-agent-empty" data-testid="agent-empty-state">
             <div className="otv-agent-hero-icon" aria-hidden="true">
               <Sparkles size={18} strokeWidth={1.8} />
@@ -1432,6 +1470,14 @@ export const AgentPanel: React.FC = () => {
       )}
 
       {/* Composer */}
+      {isolated && activeSession && activeCanvasId ? (
+        <TextService key={activeSession.id} session={activeSession} canvasId={activeCanvasId} isZh={isZh}
+          paused={paused} switchTo={switching ? serviceChoice.modelId : undefined}
+          onSwitch={modelId => setServiceChoice(modelId === undefined ? undefined : { sessionId: activeSession.id, modelId })}
+          models={selection.textModels} nodes={canvas?.nodes ?? []} draft={{ content: input, mentions, attachments }}
+          setInput={setInput} onReturn={activeSession.returnSessionId && canvasSessions.some(s => s.id === activeSession.returnSessionId)
+            ? () => setActiveSession(activeProjectId, activeSession.returnSessionId!, activeCanvasId) : undefined} />
+      ) : (
       <div ref={composerRef} className="otv-agent-composer">
         {canvas && (
           <CanvasContinuation
@@ -2171,6 +2217,7 @@ export const AgentPanel: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       <FilePreviewModal isZh={isZh} />
     </aside>

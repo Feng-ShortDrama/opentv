@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getSpeechVoices } from '../../shared/model-capabilities.ts';
 import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
@@ -655,6 +656,7 @@ export interface ChatMessage {
 }
 
 export interface AtlasTextOptions {
+  redirect?: RequestRedirect;
   baseUrl?: string;
   apiKey: string;
   model: string;
@@ -683,7 +685,7 @@ export interface AtlasTextResponse {
 }
 
 export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTextResponse> {
-  const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
+  const url = appendTextPath(new URL(opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1/chat/completions');
   const model = resolveModelAlias(opts.model);
   const useStream = Boolean(opts.stream || opts.onDelta || opts.onReasoningDelta);
 
@@ -697,7 +699,8 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
     ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
   };
 
-  const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+  const response = await fetch(url.href, {
+    redirect: opts.redirect,
     method: 'POST',
     headers: atlasHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),

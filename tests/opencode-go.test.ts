@@ -126,9 +126,11 @@ test('only the exact HTTPS Go chat endpoint gets the reserved header and it cann
   };
   await testCompatibleConnection({ baseUrl: endpoint });
   assert.equal(new Headers(requests.pop()?.headers).has(header), false);
+  await assert.rejects(generateCompatibleText({ ...options, baseUrl: `${endpoint}#fragment` }), /Invalid text service/);
+  assert.equal(requests.length, 0);
   for (const baseUrl of [
     'https://api.openai.com/v1', 'https://opencode.ai/zen/v1', `${endpoint}/extra`, `${endpoint}?query`,
-    `${endpoint}#fragment`, endpoint.replace('https:', 'http:'), endpoint.replace('.ai', '.ai:8443'),
+    endpoint.replace('https:', 'http:'), endpoint.replace('.ai', '.ai:8443'),
     endpoint.replace('opencode.ai', 'sub.opencode.ai'), endpoint.replace('.ai', '.ai.example.org'),
     endpoint.replace('.ai', '.ai@example.org'), endpoint.replace('opencode.ai', 'user@opencode.ai'),
   ]) {

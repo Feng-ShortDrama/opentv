@@ -165,19 +165,12 @@ function providerSatisfiesNodeWithoutAccount(
     const provider = providers.find((p) => p.id === currentModel.providerId);
     if (provider?.enabled) return true;
   }
+  // During a refresh the model list may be empty. Use the same prefix and bare
+  // Ark model routing as the credential check, even on canvases without a pin.
+  const target = resolveExplicitByokTarget({ node, nodeModality: getModalityForNode(node.type), modelId, providers });
+  if (target) return isByokProviderConfigured(target.provider);
   const providerId = node.data.providerId || currentModel?.providerId;
-  const provider = providerId
-    ? providers.find((p) => p.id === providerId)
-    : undefined;
-  if (!provider?.enabled) return false;
-  if (provider.kind === 'local-video') return true;
-  if (provider.kind === 'opendesign-account') return false;
-  if (provider.kind === 'openai-compatible') {
-    if (!provider.baseUrl?.trim()) return false;
-    if (requiresCompatibleKey(provider.id, provider.baseUrl) && !provider.hasApiKey && !provider.apiKey?.trim()) return false;
-    return true;
-  }
-  return Boolean(provider.hasApiKey || provider.apiKey?.trim());
+  return isByokProviderConfigured(providers.find(p => p.id === providerId));
 }
 
 export function shouldShowCatalogErrorNotice(params: {
@@ -190,17 +183,15 @@ export function shouldShowCatalogErrorNotice(params: {
   modelsStatus?: CatalogLoadStatus;
 }): boolean {
   const { node, availability, accountStatus, providers, modelId, currentModel, modelsStatus } = params;
-  if (!availability.ready || availability.catalogState !== 'error') return false;
+  if (availability.catalogState !== 'error') return false;
+  if (!availability.ready) return availability.kind === 'catalog_pending';
   if (node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node)) {
     return false;
   }
-  if (nodeUsesOpenDesignAccount(node, accountStatus, providers)) return true;
   const effectiveModelId = modelId ?? node.data.model;
   if (effectiveModelId?.startsWith('opendesign:')) return true;
-  if (modelsStatus === 'error') {
-    return !providerSatisfiesNodeWithoutAccount(node, effectiveModelId, currentModel, providers);
-  }
-  return false;
+  if (providerSatisfiesNodeWithoutAccount(node, effectiveModelId, currentModel, providers)) return false;
+  return modelsStatus === 'error' || nodeUsesOpenDesignAccount(node, accountStatus, providers);
 }
 
 function isLocalVideoModelId(modelId: string): boolean {
