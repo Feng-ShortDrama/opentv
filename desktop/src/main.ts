@@ -358,7 +358,7 @@ function registerIpc(): void {
   });
 }
 
-function installMenu(): void {
+function installMenu(readyVersion?: string): void {
   const zh = app.getLocale().startsWith('zh');
   const checkItem = {
     label: zh ? '检查更新…' : 'Check for Updates…',
@@ -372,6 +372,13 @@ function installMenu(): void {
           submenu: [
             { role: 'about', label: zh ? '关于 OpenDesign TV' : 'About OpenDesign TV' },
             checkItem,
+            ...(readyVersion ? [{
+              label: zh ? `重启以安装 ${readyVersion}` : `Restart to Install ${readyVersion}`,
+              click: () => {
+                const staged = updates.staged;
+                if (staged?.target === readyVersion) void restartAndInstall(staged.updater, readyVersion);
+              },
+            }] : []),
             { type: 'separator' },
             { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
             { type: 'separator' },
@@ -424,7 +431,8 @@ function installMenu(): void {
         { role: 'togglefullscreen' },
       ],
     },
-    ...(platform === 'darwin' ? [] : [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }]),
+    // Windows uses a hidden title bar with an overlay. Settings exposes About & Updates.
+    ...(platform === 'linux' ? [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -545,6 +553,15 @@ app.on('before-quit', event => {
   });
 });
 
+const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
+  await afterCanvasSave('quit', () => {
+    win.hide();
+    void shutdown.restartAndInstall(updater, version);
+  });
+};
+
 function createUpdates() {
   const zh = app.getLocale().startsWith('zh');
   // The macOS application menu remains available after closing the last window.
@@ -600,13 +617,31 @@ function createUpdates() {
     },
     nativeMacUpdater: autoUpdater,
     showReady(version, restart, shown, failed) {
-      if (shutdown.active || !Notification.isSupported()) return;
+      if (shutdown.active) return;
+      // On macOS isSupported() can be true even when the user hasn't granted
+      // permission. Keep a passive command available even with no window open.
+      if (platform === 'darwin') installMenu(version);
+      if (!Notification.isSupported()) return;
       const notification = new Notification({
         title: zh ? `OpenDesign TV ${version} 已准备好` : `OpenDesign TV ${version} is ready`,
         body: zh ? '退出时将自动更新。点击此通知立即重启。' : 'Updates automatically when you quit. Click to restart now.',
         silent: true,
         ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: zh ? '立即重启' : 'Restart now' }] } : {}),
       });
+      if (platform === 'win32') {
+        // Electron 43's default toast has no launch arguments. A click in
+        // Action Center can arrive via COM after the live banner times out.
+        const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        notification.toastXml = `<toast launch="type=click&amp;tag=${notification.id}">` +
+          `<visual><binding template="ToastGeneric"><text>${xml(notification.title)}</text>` +
+          `<text>${xml(notification.body)}</text></binding></visual><audio silent="true"/></toast>`;
+        // Keep this notification alive and ignore other or stale activations.
+        // The live click and COM callback share the same one-shot restart.
+        Notification.handleActivation(details => {
+          if (details.type === 'click' && details.arguments === `type=click&tag=${notification.id}` &&
+              !shutdown.active && updates.staged?.target === version) restart();
+        });
+      }
       notification.once('show', shown);
       notification.once('failed', failed);
       notification.once('click', restart);
@@ -627,14 +662,7 @@ function createUpdates() {
       const result = await dialog;
       if (!shutdown.active) return result.response === 0;
     },
-    async restartAndInstall(updater, version) {
-      const win = mainWindow;
-      if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
-      await afterCanvasSave('quit', () => {
-        win.hide();
-        void shutdown.restartAndInstall(updater, version);
-      });
-    },
+    restartAndInstall,
   });
 }
 

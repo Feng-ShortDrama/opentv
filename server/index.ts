@@ -17,7 +17,7 @@ import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
-import { createDiagnosticsZip } from './diagnostics.ts';
+import { createDiagnosticsZip, healthVersion } from './diagnostics.ts';
 import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
 import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
@@ -509,7 +509,7 @@ export async function createServer(
     const media = await getMediaToolStatus();
     return c.json({
       ok: true,
-      version: '0.1.1',
+      version: healthVersion(),
       projectsDir: store.projectsRoot,
       ...media,
     });
