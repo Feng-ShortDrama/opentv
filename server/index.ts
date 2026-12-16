@@ -1332,6 +1332,11 @@ export async function createServer(
     await next();
   });
 
+  api.post('/projects/:id/video-orders/:orderId/recover', async c => {
+    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'));
+    return assetResponse(c, result);
+  });
+
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');

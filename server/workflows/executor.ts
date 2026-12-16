@@ -39,8 +39,9 @@ import type {
   ProjectMetadata,
   ScriptShot,
   WorkflowJob,
+  VideoOrder,
 } from '../../shared/types.ts';
-import { OpenDesignMediaError } from '../providers/opendesign.ts';
+import { OpenDesignMediaError, type VideoReceipt } from '../providers/opendesign.ts';
 import { emitEvent } from '../events.ts';
 import {
   buildSrtFromShots,
@@ -143,9 +144,11 @@ export interface ProviderGatewayLike extends AudioModelSource {
     costUsd?: number;
   }>;
 
+  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
   generateVideo(input: {
     beforeDispatch?: () => Promise<void>;
     requiredProviderId?: string;
+    onReceipt?: (receipt: VideoReceipt) => Promise<void>;
     model?: string;
     providerId?: string;
     prompt: string;
@@ -422,7 +425,9 @@ export class WorkflowExecutor {
       ...job,
       status: 'cancelled',
       finishedAt: new Date().toISOString(),
-      message: '已取消',
+      message: job.videoTask
+        ? '仅停止本地等待，仍可能扣费 / Stopped locally. Charges may still apply.'
+        : '已取消',
     };
     this.jobs.set(jobId, updated);
     emitEvent({
@@ -1432,6 +1437,105 @@ export class WorkflowExecutor {
     return parts.join('\n\n');
   }
 
+  private async saveVideoOutputs(
+    projectId: string, canvasId: string, nodeId: string,
+    take: Pick<NodeTake, 'modelId' | 'prompt' | 'durationSec'>, outputs: GeneratedMediaOutput[],
+  ) {
+    const savedRefs: AssetRef[] = [];
+    for (let i = 0; i < outputs.length; i++) {
+      const out = outputs[i];
+      const ext = extFromMime(out.mimeType, '.mp4');
+      const saved = await this.store.saveAssetBuffer(projectId, {
+        buffer: out.buffer,
+        filename: out.filename || `${nodeId}-${i + 1}${ext}`,
+        kind: 'video',
+        category: 'video',
+        role: 'clip',
+        mimeType: out.mimeType,
+        canvasId,
+        nodeId,
+        model: take.modelId,
+        prompt: take.prompt,
+        source: 'generated',
+        durationSec: take.durationSec,
+      });
+      let emittedAsset = saved;
+      try {
+        const abs = await this.store.resolveAssetAbsolutePath(
+          projectId,
+          saved.relativePath,
+        );
+        const probe = await ffmpegMedia.probeMedia(abs);
+        const enriched = await this.store.registerExistingAsset(
+          projectId,
+          saved.relativePath,
+          {
+            ...saved,
+            durationSec: probe.durationSec || take.durationSec,
+            width: probe.width || undefined,
+            height: probe.height || undefined,
+          },
+        );
+        emittedAsset = enriched;
+        savedRefs.push(toAssetRef(enriched));
+      } catch {
+        savedRefs.push(toAssetRef(saved));
+      }
+      emitEvent({
+        type: 'assets:updated',
+        projectId,
+        canvasId,
+        payload: { asset: emittedAsset },
+      });
+    }
+    return savedRefs;
+  }
+
+  private async recordVideoOrder(projectId: string, order: VideoOrder) {
+    const project = await this.store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
+    emitEvent({ type: 'project:updated', projectId, payload: { project } });
+  }
+
+  async recoverVideoOrder(projectId: string, orderId: string) {
+    const project = await this.store.getProject(projectId);
+    const order = project.videoOrders?.find(item => item.id === orderId);
+    if (!order || !this.providers.recoverVideo) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
+    if (order.status === 'saved' || order.status === 'failed') return { status: order.status };
+    const { canvasId, nodeId } = order;
+    const key = this.nodeExecutionKey(project.id, canvasId, nodeId);
+    if (this.activeNodeJobs.has(key)) throw new NodeValidationError('Video node busy / 视频节点正在运行');
+    this.activeNodeJobs.set(key, order.id);
+    try {
+      const buffer = await this.providers.recoverVideo(order, async (status, cost) => {
+        order.status = status;
+        order.actualCostUsd = cost;
+        order.take.costUsd = cost ?? order.take.costUsd;
+        await this.recordVideoOrder(projectId, order);
+      });
+      if (!buffer) return { status: order.status };
+      const current = await this.store.getCanvas(projectId, canvasId);
+      const node = current.nodes.find(item => item.id === nodeId && item.type === 'video');
+      if (!node) throw new NodeValidationError('Original video node unavailable / 原视频节点不存在');
+      const history = node.data.takeHistory ?? [];
+      let canvas = current;
+      if (!history.some(take => take.id === order.take.id)) {
+        const outputAssets = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
+          [{ buffer, mimeType: 'video/mp4' }]);
+        canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
+          outputAssets, takeHistory: [...history, { ...order.take, outputAssets }], activeTakeIndex: history.length,
+          lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
+          staleReason: undefined, staleSince: undefined,
+        }, undefined, new ExecutionRevision(current.revision));
+        canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新')).canvas;
+        emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
+      }
+      await this.recordVideoOrder(projectId, { ...order, status: 'saved' });
+      return { status: 'saved', canvas };
+    } finally {
+      this.activeNodeJobs.delete(key);
+    }
+  }
+
   async runNode(
     projectId: string,
     canvasId: string | undefined,
@@ -1490,6 +1594,9 @@ export class WorkflowExecutor {
     const priorPending = guarded ? undefined : await receipt.pendingJob();
     if (this.cancelledJobs.has(jobId)) throw new Error('Job cancelled');
     const active = this.activeNodeJobs.get(nodeExecKey);
+    if (active && targetNode.type === 'video') {
+      throw new NodeValidationError('Video already running. No new order placed. / 视频正在生成，未重复下单。');
+    }
     if (active && (guarded || !options.jobId || this.managed.has(jobId))) {
       throw new NodeValidationError(`Node ${nodeId} is already running as job ${active}. Check that job before retrying.`);
     }
@@ -1498,6 +1605,11 @@ export class WorkflowExecutor {
     const controller = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
+    let videoOrder: VideoOrder | undefined;
+    const setVideoOrder = (order: VideoOrder) => {
+      videoOrder = order;
+      return this.recordVideoOrder(project.id, order);
+    };
     let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
     if (options.signal) {
@@ -1769,6 +1881,17 @@ export class WorkflowExecutor {
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateVideo({
           beforeDispatch,
+          onReceipt: async event => {
+            const { modelId, estimatedCostUsd, ...task } = event;
+            const { taskId, workspaceId, status, actualCostUsd } = task;
+            const take = {
+              id: `take-${jobId}`, createdAt: startedAt, modelId, providerId: 'opendesign-account',
+              prompt: combinedPrompt, aspectRatio, durationSec, resolution: effectiveNode.data.resolution,
+              costUsd: actualCostUsd ?? estimatedCostUsd,
+            };
+            job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
+            await setVideoOrder({ ...task, id: jobId, canvasId: canvas.id, nodeId, take });
+          },
           model: requestedModel,
           ...mediaRoute,
           prompt: videoPrompt,
@@ -1794,56 +1917,10 @@ export class WorkflowExecutor {
         usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
-        const savedRefs: AssetRef[] = [];
-        for (let i = 0; i < res.outputs.length; i++) {
-          const out = res.outputs[i];
-          const ext = extFromMime(out.mimeType, '.mp4');
-          const saved = await this.store.saveAssetBuffer(project.id, {
-            buffer: out.buffer,
-            filename: out.filename || `${effectiveNode.id}-${i + 1}${ext}`,
-            kind: 'video',
-            category: 'video',
-            role: 'clip',
-            mimeType: out.mimeType,
-            canvasId: canvas.id,
-            nodeId: effectiveNode.id,
-            model: usedModel,
-            prompt: combinedPrompt,
-            source: 'generated',
-            durationSec,
-          });
-          let emittedAsset = saved;
-          try {
-            const abs = await this.store.resolveAssetAbsolutePath(
-              project.id,
-              saved.relativePath,
-            );
-            const probe = await ffmpegMedia.probeMedia(abs);
-            const enriched = await this.store.registerExistingAsset(
-              project.id,
-              saved.relativePath,
-              {
-                ...saved,
-                durationSec: probe.durationSec || durationSec,
-                width: probe.width || undefined,
-                height: probe.height || undefined,
-              },
-            );
-            emittedAsset = enriched;
-            savedRefs.push(toAssetRef(enriched));
-          } catch {
-            savedRefs.push(toAssetRef(saved));
-          }
-          emitEvent({
-            type: 'assets:updated',
-            projectId: project.id,
-            canvasId: canvas.id,
-            payload: { asset: emittedAsset },
-          });
-        }
-        updatePatch.outputAssets = savedRefs;
-        costUsd =
-          res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
+        updatePatch.outputAssets = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
+          { modelId: usedModel, prompt: combinedPrompt, durationSec }, res.outputs);
+        costUsd = videoOrder?.take.costUsd ?? res.costUsd ??
+          (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
       } else if (effectiveNode.type === 'audio') {
         const audioMode = normalizeAudioMode(
           effectiveNode.data.mode,
@@ -2018,7 +2095,7 @@ export class WorkflowExecutor {
         effectiveNode.type === 'video' ||
         effectiveNode.type === 'editor';
       const take: NodeTake = {
-        id: `take-${randomUUID().slice(0, 6)}`,
+        id: videoOrder?.take.id ?? `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
         modelId: usedModel,
         providerId: usedProviderId,
@@ -2091,7 +2168,9 @@ export class WorkflowExecutor {
         });
       }
 
-      if (costUsd > 0) {
+      if (videoOrder) {
+        await this.recordVideoOrder(project.id, { ...videoOrder, status: 'saved' });
+      } else if (costUsd > 0) {
         const updatedProject = await this.store.addProjectCost(project.id, costUsd);
         emitEvent({
           type: 'project:updated',

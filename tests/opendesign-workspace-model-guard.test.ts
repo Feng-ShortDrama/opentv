@@ -199,6 +199,13 @@ async function createTv104Fixture(t: TestContext) {
 
   const state: {
     mediaStatus: number;
+    running?: boolean;
+    videoCost?: number;
+    holdSubmit?: Promise<void>;
+    submitStarted?: boolean;
+    submitClosed?: boolean;
+    contentStatus?: number;
+    videoReads: string[];
     freeModels?: unknown[];
     estimates: Array<Record<string, unknown>>;
     estimateStatus: number;
@@ -216,6 +223,7 @@ async function createTv104Fixture(t: TestContext) {
     estimateStatus: 200,
     mediaStatusByWorkspace: {},
     videoSubmissions: [],
+    videoReads: [],
     imageSubmissions: [],
     chatRequests: [],
   };
@@ -331,6 +339,10 @@ async function createTv104Fixture(t: TestContext) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw) as Record<string, unknown>;
+      res.once('close', () => { state.submitClosed = true; });
+      state.submitStarted = true;
+      await state.holdSubmit;
+      if (res.destroyed) return;
       state.videoSubmissions.push({
         model: String(body.model ?? ''),
         workspaceId: wsHeader,
@@ -340,10 +352,16 @@ async function createTv104Fixture(t: TestContext) {
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+$/.test(url)) {
-      return json({ status: 'succeeded', actual_cost_usd: 0.18 });
+      if (state.videoCost && wsHeader !== 'ws_plus') return json({}, 403);
+      state.videoReads.push(url);
+      if (state.running) return json({ status: 'running' });
+      return json({ status: 'succeeded', actual_cost_usd: state.videoCost ?? 0.18 });
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
+      if (state.videoCost && wsHeader !== 'ws_plus') return json({}, 403);
+      state.videoReads.push(url);
+      if (state.contentStatus) return json({}, state.contentStatus);
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       res.end(tinyMp4);
       return;
@@ -1339,4 +1357,133 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   assert.equal(outageState.hasUnavailableBanner, false);
   assert.equal(outageState.hasRetryBtn, true);
   await capture('06-catalog-error-separate.png');
+});
+
+async function videoOrderFixture(t: TestContext) {
+  const { studio, url, state } = await createTv104Fixture(t);
+  state.videoCost = 1;
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  const { project, canvas } = await studio.store.createProject({ name: 'Video orders' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'video', type: 'video',
+    data: { label: 'HappyWan', nodeType: 'video', status: 'idle', model: 'opendesign:happywan',
+      providerId: 'opendesign-account', mode: 'text-to-video', prompt: 'waves',
+      aspectRatio: '16:9', resolution: '480p', durationSec: 4 },
+  });
+  const base = `${url}/api/projects/${project.id}`;
+  const post = (path: string) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const run = (wait = true) => post(`${base}/canvases/${canvas.id}/nodes/video/run${wait ? '?wait=1' : ''}`);
+  const read = () => studio.store.getProject(project.id);
+  const takes = async () => (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory ?? [];
+  const usage = async () => (await (await fetch(url + '/api/analytics/usage')).json()).summary;
+  const recover = async () => post(base + '/video-orders/' + (await read()).videoOrders?.[0].id + '/recover');
+  const cancel = (id: string) => post(`${url}/api/jobs/${id}/cancel?projectId=${project.id}`);
+  const pageUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
+  return { studio, run, read, takes, usage, recover, cancel, state, pageUrl };
+}
+
+test('OPEND-7232: settle before download and recover the original video once', async t => {
+  const { studio, run, read, takes, usage, recover, state } = await videoOrderFixture(t);
+  state.contentStatus = 503;
+  assert.match(await (await run()).text(), /download HTTP 503/);
+  const project = await read();
+  assert.equal(project.totalCostUsd, 1);
+  assert.equal((await usage()).totalGenerations, 1);
+  assert.equal((await takes()).length, 0);
+  const order = project.videoOrders![0];
+  assert.equal(order.taskId, 'vid-task-1');
+  assert.equal(order.workspaceId, 'ws_plus');
+  assert.equal(order.status, 'succeeded');
+  assert.equal(order.actualCostUsd, 1);
+
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  const reads = state.videoReads.length;
+  assert.equal((await recover()).ok, false);
+  assert.equal(state.videoReads.length, reads);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  state.contentStatus = 403;
+  assert.match(await (await recover()).text(), /HTTP 403/);
+  assert.equal((await read()).videoOrders![0].status, 'succeeded');
+  state.contentStatus = undefined;
+  assert.equal((await recover()).status, 200);
+  assert.equal(state.videoReads.at(-1), '/api/v1/media/videos/tasks/vid-task-1/content');
+  assert.equal((await recover()).status, 200);
+  assert.equal((await takes()).length, 1);
+  assert.equal((await usage()).totalGenerations, 1);
+  assert.equal((await read()).totalCostUsd, 1);
+  assert.equal(state.videoSubmissions.length, 1);
+
+  assert.equal((await run()).status, 200);
+  assert.equal((await takes()).length, 2);
+  assert.equal((await read()).totalCostUsd, 2);
+  assert.deepEqual((await read()).videoOrders?.map(o => o.taskId), ['vid-task-1', 'vid-task-2']);
+});
+
+test('OPEND-7233: stopping before acceptance leaves no receipt or charge', async t => {
+  const { studio, run, cancel, read, state } = await videoOrderFixture(t);
+  const hold = Promise.withResolvers<void>();
+  state.holdSubmit = hold.promise;
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(() => assert.ok(state.submitStarted), { timeout: 10000 });
+  const { job } = await (await cancel(jobId)).json();
+  assert.equal(job.videoTask, undefined);
+  await t.waitFor(() => assert.ok(state.submitClosed), { timeout: 10000 });
+  hold.resolve();
+  await t.waitFor(() => assert.ok(!studio.executor.isNodeRunning(job.projectId, job.canvasId, 'video')));
+  assert.equal(state.videoSubmissions.length, 0);
+  assert.equal((await read()).videoOrders, undefined);
+  assert.equal((await read()).totalCostUsd, 0);
+});
+
+test('OPEND-7233: cancellation after acceptance retains a queryable order', async t => {
+  const { run, cancel, read, takes, usage, recover, state } = await videoOrderFixture(t);
+  state.running = true;
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(() => assert.ok(state.videoReads.length > 0), { timeout: 10000 });
+  const { ok, job } = await (await cancel(jobId)).json();
+  assert.equal(ok, true);
+  assert.equal(job.videoTask.taskId, 'vid-task-1');
+  assert.equal(job.videoTask.workspaceId, 'ws_plus');
+  assert.match(job.message, /locally/);
+  assert.equal((await read()).totalCostUsd, 0);
+  await t.waitFor(async () => assert.equal((await (await recover()).json()).status, 'pending'));
+  state.running = false;
+  assert.equal((await (await recover()).json()).status, 'saved');
+  assert.equal((await read()).totalCostUsd, 1);
+  assert.equal((await usage()).totalGenerations, 1);
+  assert.equal((await takes()).length, 1);
+  assert.equal(state.videoSubmissions.length, 1);
+});
+
+test('OPEND-7234: only one concurrent video run submits an order', async t => {
+  const { run, takes, state } = await videoOrderFixture(t);
+  const first = run();
+  await t.waitFor(() => assert.ok(state.videoSubmissions.length > 0), { timeout: 10000 });
+  const second = await run();
+  assert.equal((await first).status, 200);
+  assert.equal(second.status, 400);
+  assert.match(await second.text(), /No new order/);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await takes()).length, 1);
+});
+
+test('OPEND-7232: Jobs can recover a settled order after reopening the canvas', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(() => browser.close());
+  const { run, state, pageUrl, takes } = await videoOrderFixture(t);
+  state.contentStatus = 503;
+  assert.equal((await run()).ok, false);
+  state.contentStatus = undefined;
+
+  const page = await browser.newPage();
+  await page.goto(pageUrl);
+  await page.waitForSelector('.otv-subbar-jobs-pill');
+  await page.click('.otv-subbar-jobs-pill');
+  await page.waitForSelector('[data-testid="recover-video-order"]');
+  assert.match(await page.evaluate(() => document.body.innerText), /ws_plus.*vid-task-1/);
+  await page.click('[data-testid="recover-video-order"]');
+  await t.waitFor(async () => assert.equal((await takes()).length, 1), { timeout: 10000 });
+  assert.equal(state.videoSubmissions.length, 1);
 });

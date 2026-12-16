@@ -81,10 +81,13 @@ export async function computeUsageAnalytics(
     let projNodeCost = 0;
     let projGenerations = 0;
     const recorded = new Set<string>();
+    // Order IDs are stable even when the playable take has a later timestamp.
+    const videoTakeIds = new Set<string>();
     const addTake = (take: TakeUsage) => {
       const key = takeKey(take);
       if (recorded.has(key)) return;
       recorded.add(key);
+      if (take.modality === 'video') videoTakeIds.add(take.id);
       projNodeCost += take.costUsd;
       projGenerations++;
       addModality(take.modality, take.costUsd, 1);
@@ -132,6 +135,13 @@ export async function computeUsageAnalytics(
           }
         }
       }
+    }
+
+    // A settled order counts before download, then its live or archived take counts instead.
+    for (const order of project.videoOrders ?? []) {
+      if (order.status !== 'succeeded' && order.status !== 'saved') continue;
+      const { id, createdAt, modelId, durationSec, costUsd } = order.take;
+      if (!videoTakeIds.has(id)) addTake({ id, createdAt, modality: 'video', modelId, durationSec, costUsd: costUsd ?? 0 });
     }
 
     const effectiveProjectCost = Number(

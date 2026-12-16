@@ -109,6 +109,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const cancelJob = useAppStore((s) => s.cancelJob);
+  const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
+  const [recovering, setRecovering] = useState<string>();
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
@@ -207,6 +209,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   };
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
+  const recoverable = project.videoOrders?.filter(o => o.canvasId === activeCanvasId && (o.status === 'pending' || o.status === 'succeeded')
+    && !activeJobs.some(job => job.id === o.id)) ?? [];
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
   const commitTitle = () => {
@@ -658,7 +662,33 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
               {locale === 'zh-CN' ? '生成与渲染队列' : 'Render Jobs'}
             </PopoverTitle>
-            {jobs.length === 0 ? (
+            {recoverable.map(order => (
+              <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+                <div>{order.workspaceId || (isZh ? '原工作区' : 'Original workspace')} · {order.taskId}</div>
+                <div>
+                  {order.status === 'pending'
+                    ? isZh ? '平台已接单，仍可能扣费' : 'Accepted. Charges may still apply.'
+                    : isZh ? '生成成功，视频未保存' : 'Generated. Video not saved.'}
+                  {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="recover-video-order"
+                  disabled={!!recovering}
+                  onClick={async () => {
+                    setRecovering(order.id);
+                    try { await recoverVideoOrder(order.id); } finally { setRecovering(undefined); }
+                  }}
+                >
+                  {order.status === 'pending'
+                    ? isZh ? '查询结算并取回' : 'Check charge and recover'
+                    : isZh ? '取回原视频' : 'Recover original video'}
+                </Button>
+              </div>
+            ))}
+            {jobs.length === 0 && !recoverable.length ? (
               <div
                 className="otv-subtle"
                 style={{ padding: 'var(--od-space-6) var(--od-space-2)', fontSize: 'var(--od-text-sm)' }}
@@ -696,7 +726,21 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       )}
                     </div>
                   </div>
-                  {j.message && <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>{j.message}</span>}
+                  {j.videoTask && (
+                    <span style={{ fontSize: 'var(--od-text-xs)', overflowWrap: 'anywhere' }}>
+                      {j.videoTask.workspaceId} · {j.videoTask.taskId}
+                      {j.videoTask.actualCostUsd !== undefined && ` · $${j.videoTask.actualCostUsd}`}
+                      {j.videoTask.status === 'pending' && !j.finishedAt && (isZh
+                        ? ' · 取消仅停止本地等待，仍可能扣费' : ' · Cancel stops local waiting only. Charges may still apply.')}
+                    </span>
+                  )}
+                  {j.message && (
+                    <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
+                      {j.videoTask && j.status === 'cancelled'
+                        ? isZh ? '仅停止本地等待，仍可能扣费' : 'Stopped locally. Charges may still apply.'
+                        : j.message}
+                    </span>
+                  )}
                 </div>
               ))
             )}

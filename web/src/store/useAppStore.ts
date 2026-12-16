@@ -904,6 +904,7 @@ export interface AppState {
   runWorkflow: (scope: WorkflowScope) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
+  recoverVideoOrder: (orderId: string) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
@@ -3219,6 +3220,12 @@ function createAppStore(
     // saving canvas, optimistic running state, or creating any job.
     const activeEntities = get().getActiveProject()?.entities;
     const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
+    const outstanding = get().getActiveProject()?.videoOrders?.some(order =>
+      order.canvasId === activeCanvasId && order.nodeId === nodeId &&
+      (order.status === 'succeeded' || order.status === 'pending'));
+    if (outstanding && !window.confirm(locale === 'zh-CN'
+      ? '任务队列可查询并取回原视频。继续生成会重新下单，可能再次扣费。继续吗？'
+      : 'Check Jobs to recover the original video. Generating again places a new order and may incur another charge. Continue?')) return;
     if (targetNode) {
       const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
         overrides,
@@ -3593,6 +3600,31 @@ function createAppStore(
     }
   },
 
+  recoverVideoOrder: async (orderId) => {
+    const project = get().getActiveProject();
+    const order = project?.videoOrders?.find(o => o.id === orderId);
+    if (!project || !order || !await flushBeforeMutation(project.id, order.canvasId)) return;
+    const zh = get().locale === 'zh-CN';
+    try {
+      const result = await api.recoverVideoOrder(project.id, orderId);
+      if (result.canvas) {
+        applyRemoteCanvas(project.id, order.canvasId, result.canvas);
+        void get().refreshProjectAssets(project.id);
+      }
+      if (result.status === 'pending') {
+        get().pushToast(zh ? '平台仍在处理，请稍后再查' : 'Still processing. Check again later.', 'info');
+      } else if (result.status === 'failed') {
+        get().pushToast(zh ? '平台任务未成功' : 'The platform task did not succeed.', 'warning');
+      } else {
+        get().pushToast(zh ? '已取回原视频' : 'Original video recovered.', 'success');
+      }
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : zh ? '取回失败' : 'Recovery failed', 'error');
+    } finally {
+      void get().refreshProjects();
+    }
+  },
+
   cancelJob: async (jobId) => {
     try {
       const job = get().jobs.find(j => j.id === jobId);
@@ -3604,7 +3636,17 @@ function createAppStore(
         }));
       }
       if (!res.ok) return;
-      get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
+      const task = res.job?.videoTask ?? (job.kind === 'workflow' && get().jobs.find(child =>
+        child.projectId === job.projectId && child.canvasId === job.canvasId && child.videoTask && !child.finishedAt)?.videoTask);
+      const zh = get().locale === 'zh-CN';
+      if (task) {
+        const workspace = task.workspaceId || (zh ? '原工作区' : 'Original workspace');
+        get().pushToast(zh ? `仅停止本地等待，${workspace} 仍可能扣费。可在任务队列查询。`
+          : `Stopped locally. ${workspace} may still be charged. Check Jobs for updates.`, 'warning');
+        void get().refreshProjects();
+      } else {
+        get().pushToast(zh ? '已取消任务' : 'Job cancelled', 'info');
+      }
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
     }
