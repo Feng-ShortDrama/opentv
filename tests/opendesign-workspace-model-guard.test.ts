@@ -1232,7 +1232,8 @@ test('OPEND-7210: pricing links follow the verified workspace from canvas and se
   for (const workspaceId of ['ws_plus', 'ws_free', 'ws_go']) {
     await studio.providers.setActiveOpenDesignWorkspace(workspaceId);
     await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
-    await page.locator('[data-testid="open-pricing-btn"]').click();
+    await page.locator('[data-testid="canvas-cost-pill"]').click();
+    await page.locator('[data-testid="canvas-billing-popover"] .otv-row1-billing-action-btn:nth-child(2)').click();
     const check = async (id: string, billing: string) => {
       const link = await page.waitForSelector('a[data-testid="' + id + '"]');
       const href = new URL(await link!.evaluate(el => (el as HTMLAnchorElement).href));

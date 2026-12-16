@@ -37,25 +37,47 @@ Every skill in `skills/catalog.json` declares:
 
 ## 4. Publishing Hosted Snapshots to Cloudflare R2
 
-[`scripts/publish-skills-r2.ts`](../scripts/publish-skills-r2.ts) implements immutable blob + snapshot + moving pointer publication:
+The [Publish skill catalog workflow](../.github/workflows/publish-skill-catalog.yml) runs only on manual dispatch from `main`. It updates the [hosted main catalog](https://releases.open-design.ai/open-tv/skills/main/catalog.json). Clients in `auto` mode with a bundled `skills/catalog.json` still prefer that file. To verify a hosted refresh, use `OPENTV_SKILLS_SOURCE=hosted` with the production release mirror enabled.
 
-- Content-addressed blobs: `<prefix>/objects/<sha256>` (`Cache-Control: public, max-age=31536000, immutable`, `--if-none-match *`, HTTP 412 reused safely)
-- Immutable commit snapshot: `<prefix>/snapshots/<commit>/catalog.json`
-- Moving channel pointer: `<prefix>/<channel>/catalog.json` (`Cache-Control: no-cache, max-age=0, must-revalidate`), promoted only after public readback verification succeeds and `main` commit parity is confirmed.
+### Preview and approve
 
-Preview the upload plan locally without credentials:
+1. Check the catalog locally. The validator checks every `mcpTools` entry against the server registry, curated models, package files, MIME types and hashes. The publisher builds the manifest in memory and lists every key and SHA-256 in `objectSha256`. The digest `objectListSha256` covers that map as compact UTF-8 JSON in publication order, without a trailing newline.
+
+   ```bash
+   npm run skills:check
+   npm run skills:publish:r2 -- --dry-run
+   ```
+
+2. After merge, run the default preview on GitHub. The preview needs no R2 credentials and makes no R2 requests.
+
+   ```bash
+   gh workflow run publish-skill-catalog.yml --ref main -f dry_run=true
+   ```
+
+3. Review the catalog version, skill count and object hashes in the run summary. Record both the full `approved_sha` and the object list SHA-256 in the approval request. Obtain explicit owner approval and any required company approvals. If `main` changes, preview and approve the new commit before publishing.
+
+### Publish and verify
+
+Only after approval, use the exact 40-character lowercase SHA from that preview. Before checkout or credential selection, the workflow rejects a missing or malformed `approved_sha` or one that differs from the dispatch commit. The SHA check binds the run to the supplied commit. The operator remains responsible for obtaining approval.
+
 ```bash
-npm run skills:publish:r2 -- --dry-run
+gh workflow run publish-skill-catalog.yml --ref main -f dry_run=false \
+  -f approved_sha='<full SHA from the approved preview>'
 ```
 
-Publish with configured R2 credentials:
-```bash
-OPENTV_R2_ENDPOINT="https://<account-id>.r2.cloudflarestorage.com/" \
-OPENTV_R2_BUCKET="<bucket-name>" \
-OPENTV_SKILLS_PUBLIC_ORIGIN="https://releases.open-design.ai" \
-OPENTV_SKILLS_PREFIX="open-tv/skills" \
-npm run skills:publish:r2 -- --channel main
-```
+The publish step prefers `CLOUDFLARE_R2_SKILLS_AK` and `CLOUDFLARE_R2_SKILLS_SK`. Restrict this pair to writes under `open-tv/skills/`. A partial pair stops the job. If both are absent, the workflow warns in the job summary and falls back to the broader desktop release credentials `CLOUDFLARE_R2_RELEASES_AK` and `CLOUDFLARE_R2_RELEASES_SK`. A failed request with dedicated credentials never retries with shared credentials.
+
+The destination uses repository variables `CLOUDFLARE_R2_RELEASES_URL` (R2 S3 endpoint), `CLOUDFLARE_R2_RELEASES_BUCKET` (must equal `open-design-releases`) and `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN` (must equal `https://releases.open-design.ai`).
+
+The [publisher](../scripts/publish-skills-r2.ts) checks remote `main` before uploading and again before updating the pointer. It writes in this order and requires HTTP 200, the expected MIME type and a matching SHA-256 on each public readback.
+
+1. `open-tv/skills/objects/<sha256>` stores each distinct file once.
+2. `open-tv/skills/snapshots/<full-commit-sha>/catalog.json` stores the immutable manifest. Existing files and snapshots are reused only after verification.
+3. `open-tv/skills/main/catalog.json` serves the same manifest with cache revalidation. Compare the commit and object list SHA-256 in the successful run summary with the approved preview.
+
+### Roll back
+
+If the final readback fails, the pointer may already have changed. Check the public catalog and its `sourceCommit` before retrying. To restore a known-good version, submit a PR restoring the complete `skills/` tree from the last good commit, including `catalog.json`. After it merges, preview, approve and publish the new `main` head as above. The restored files retain their hashes. The new `sourceCommit` changes the manifest hash. Keep existing snapshots and blobs for cached clients. The publisher rejects reruns of stale commits.
 
 ## 5. Runtime Integration Points
 

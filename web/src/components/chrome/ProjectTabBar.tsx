@@ -98,7 +98,8 @@ export function ProjectTabBar() {
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
   const openPricingPage = useAppStore(s => s.openPricingPage);
-  const showWallet = useAppStore(s => canOpenPricingPage(s.standalone));
+  const inPortal = use(PortalContainer) !== undefined;
+  const showWallet = useAppStore(s => !inPortal && canOpenPricingPage(s.standalone));
 
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();
@@ -259,7 +260,7 @@ export function ProjectTabBar() {
 
       <div className="otv-row1-right">
         {isHome && <GitHubStarLink />}
-        {showWallet && <WalletBalance />}
+        {showWallet && !parsedWorkspace && <WalletBalance />}
 
         {parsedWorkspace && (
           <>

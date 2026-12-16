@@ -1,5 +1,5 @@
 name: Desktop candidates
-run-name: Desktop candidates · ${{ inputs.profile }} · ${{ inputs.api_env }} · Pricing ${{ inputs.enable_pricing && 'on' || 'off' }}
+run-name: Desktop candidates · ${{ inputs.profile }} · ${{ inputs.api_env }}
 
 on:
   workflow_dispatch:
@@ -35,10 +35,6 @@ on:
         description: Build for Intel Macs (x64). This must be enabled for stable releases.
         type: boolean
         default: false
-      enable_pricing:
-        description: Enable Pricing (uncheck only for a candidate without wallet top-ups)
-        type: boolean
-        default: true
       sign:
         description: Sign macOS and enable Windows signing when WINDOWS_SIGNER is configured
         type: boolean
@@ -144,7 +140,6 @@ jobs:
     timeout-minutes: 90
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
-      OPENTV_EXPECT_PRICING: ${{ inputs.enable_pricing }}
     steps:
       - name: Check Windows signing configuration
         if: runner.os == 'Windows'
@@ -310,8 +305,6 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
       - name: Build application
-        env:
-          VITE_OPENTV_PRICING: ${{ inputs.enable_pricing }}
         run: npm --prefix desktop run build
       - name: Package AppImage
         if: runner.os == 'Linux'
