@@ -1,3 +1,4 @@
+import { stageH3 } from './build-h3.mjs';
 import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -83,3 +84,4 @@ await copyFile(vela, target);
 await chmod(target, 0o755);
 
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
+if (process.platform === 'darwin') await stageH3();

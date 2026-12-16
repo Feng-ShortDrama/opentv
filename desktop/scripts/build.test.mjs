@@ -8,6 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { Arch, MacPackager, Packager, WinPackager } from 'electron-builder';
 import { getWindowsInstallationDirName } from 'app-builder-lib/out/targets/targetUtil.js';
+import { useBundledEncoder } from './build-h3.mjs';
 import { generateLicenses } from './licenses.mjs';
 
 test('builder keeps the NSIS install identity and expands the renamed artifacts', async () => {
@@ -193,3 +194,10 @@ test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /server imported.*mcp imported.*probe called/s);
   });
+
+test('H3 uses the packaged OpenH264 encoder for both video and audiovisual output', () => {
+  const patched = useBundledEncoder('"libx264", "-preset", "fast", "-crf", "18",\n"libx264",\n "-preset", "fast", "-crf", "18"');
+  assert.equal(patched.match(/libopenh264/g)?.length, 2);
+  assert.doesNotMatch(patched, /libx264|-preset|-crf/);
+  assert.throws(() => useBundledEncoder('"libx264", "-new-option"'), /Unexpected/);
+});

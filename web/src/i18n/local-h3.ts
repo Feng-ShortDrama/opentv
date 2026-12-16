@@ -148,8 +148,8 @@ export function formatLocalH3Summary(
         : `${appleDesc} with native Metal h3.c + weights ready — click Connect to generate locally.`;
     case 'apple_h3c_low_disk':
       return isZh
-        ? `${appleDesc}支持原生 Metal h3.c 推理引擎。注意：MiniMax-H3 FL2VA 完整权重约需 135 GB 磁盘空间（当前剩余 ${hw.freeDiskGb} GB — 可通过 --offline-dir 使用外接 SSD，或改用云端 MiniMax H3，$0.015/s）。`
-        : `${appleDesc} supports native Metal h3.c. Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hw.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`;
+        ? `${appleDesc}支持原生 Metal h3.c 推理引擎。注意：MiniMax-H3 FL2VA 完整权重约需 135 GB 磁盘空间（当前剩余 ${hw.freeDiskGb} GB — 可选择外接 SSD 上的模型文件夹，或改用云端 MiniMax H3，$0.015/s）。`
+        : `${appleDesc} supports native Metal h3.c. Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hw.freeDiskGb} GB free — choose a model folder on an external SSD or cloud MiniMax H3 at $0.015/s).`;
     case 'apple_h3c_recommended':
       return isZh
         ? `${appleDesc}支持原生 Metal h3.c 推理引擎，推荐使用原生 Metal h3.c（无界面 C 命令行引擎，无需安装额外客户端）。`

@@ -121,7 +121,7 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     assert.ok(zhLowDisk.includes('Apple M5 Pro（48 GB 统一内存）'), zhLowDisk);
     assert.ok(zhLowDisk.includes('135 GB'), zhLowDisk);
     assert.ok(zhLowDisk.includes('70.7 GB'), zhLowDisk);
-    assert.ok(zhLowDisk.includes('--offline-dir'), zhLowDisk);
+    assert.ok(zhLowDisk.includes('外接 SSD'), zhLowDisk);
     assert.ok(!zhLowDisk.includes('supports native Metal'), zhLowDisk);
     assert.ok(!zhLowDisk.includes('weights require'), zhLowDisk);
     assert.ok(enLowDisk.includes('Apple M5 Pro (48 GB unified RAM) supports native Metal h3.c.'), enLowDisk);

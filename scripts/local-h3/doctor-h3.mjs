@@ -14,6 +14,7 @@
  *   node scripts/local-h3/doctor-h3.mjs [--json] [--port 8188] [--install-dir ~/.opentv/local-h3]
  */
 
+import { modelDirectory, verifiedWeights } from './weights.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
 import os from 'node:os';
@@ -93,7 +94,7 @@ function detectHardware(installDir) {
   const platform = rawPlatform === 'darwin' || rawPlatform === 'win32' ? rawPlatform : 'linux';
   const arch = os.arch();
   const totalRamGb = round1(os.totalmem() / 1024 ** 3);
-  const modelDir = path.join(installDir, 'models', 'MiniMax-H3');
+  const modelDir = modelDirectory(installDir);
   const freeDiskGb = detectFreeDiskGb(existsSync(modelDir) ? modelDir : installDir);
 
   let cpuModel = os.cpus()?.[0]?.model?.trim() || undefined;
@@ -160,32 +161,15 @@ function detectHardware(installDir) {
 async function fetchJson(url, timeoutMs = PROBE_TIMEOUT_MS) {
   try {
     const res = await fetch(url, {
-      method: 'GET',
+      method: 'GET', redirect: 'error',
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { ok: false, status: res.status, data: null };
-    const data = await res.json().catch(() => null);
+    const data = await res.json();
     return { ok: true, status: res.status, data };
   } catch {
     return { ok: false, status: 0, data: null };
-  }
-}
-
-function hasIncompleteWeightDownloads(rootDir) {
-  try {
-    if (!existsSync(rootDir)) return false;
-    const entries = readdirSync(rootDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (/\.(incomplete|part|tmp)$/i.test(entry.name)) return true;
-      if (entry.isDirectory() && !entry.name.startsWith('.')) {
-        const subEntries = readdirSync(path.join(rootDir, entry.name));
-        if (subEntries.some((name) => /\.(incomplete|part|tmp)$/i.test(name))) return true;
-      }
-    }
-    return false;
-  } catch {
-    return false;
   }
 }
 
@@ -206,51 +190,6 @@ function cachedWeightGb(modelDir) {
     }
   }
   return Math.floor(bytes / 1024 ** 3);
-}
-
-function hasVerifiedH3cWeights(dirPath) {
-  if (!dirPath) return false;
-  const fl2vaDir = path.join(dirPath, 'FL2VA');
-  return existsSync(path.join(fl2vaDir, 'transformer/config.json')) &&
-    existsSync(path.join(fl2vaDir, 'tokenizer/tokenizer.json')) &&
-    !hasIncompleteWeightDownloads(fl2vaDir) &&
-    weightComponents.every((component) => hasCompleteShards(path.join(fl2vaDir, component)));
-}
-
-function hasCompleteShards(dir) {
-  try {
-    const indexPath = path.join(dir, 'model.safetensors.index.json');
-    if (existsSync(indexPath)) {
-      const parsed = JSON.parse(readFileSync(indexPath, 'utf8'));
-      const shards = new Set(Object.values(parsed?.weight_map ?? {}).filter((v) => typeof v === 'string'));
-      if (shards.size === 0) return false;
-      for (const shard of shards) {
-        const shardPath = path.join(dir, shard);
-        if (!existsSync(shardPath) || statSync(shardPath).size <= 0) return false;
-      }
-      return true;
-    }
-
-    const files = readdirSync(dir);
-    const sharded = files
-      .map((f) => /^model-(\d+)-of-(\d+)\.safetensors$/i.exec(f))
-      .filter(Boolean);
-    if (sharded.length > 0) {
-      const expectedTotal = Number(sharded[0][2]);
-      if (expectedTotal !== sharded.length || sharded.some((match) =>
-        Number(match[2]) !== expectedTotal || !statSync(path.join(dir, match[0])).size)) return false;
-      const present = new Set(sharded.map((m) => Number(m[1])));
-      for (let i = 1; i <= expectedTotal; i++) {
-        if (!present.has(i)) return false;
-      }
-      return true;
-    }
-
-    const singlePath = path.join(dir, 'model.safetensors');
-    return existsSync(singlePath) && statSync(singlePath).size > 0;
-  } catch {
-    return false;
-  }
 }
 
 function detectFreeVideoInstallPath(installDir, platform) {
@@ -280,6 +219,8 @@ function detectComfyUiInstallPath(installDir) {
 }
 
 function detectH3cBinary(installDir, platform) {
+  const bundled = path.resolve(import.meta.dirname, '../../h3/h3');
+  if (platform === 'darwin' && existsSync(bundled)) return bundled;
   const exeName = platform === 'win32' ? 'h3.exe' : 'h3';
   const candidates = [
     path.join(installDir, 'h3.c', exeName),
@@ -297,8 +238,8 @@ async function probeServices(port, installDir, hardware) {
   const freeVideoPath = detectFreeVideoInstallPath(installDir, platform);
   const comfyUiPath = detectComfyUiInstallPath(installDir);
   const h3cBin = detectH3cBinary(installDir, platform);
-  const h3cModelDir = path.join(installDir, 'models', 'MiniMax-H3');
-  const h3cHasWeights = hasVerifiedH3cWeights(h3cModelDir);
+  const h3cModelDir = modelDirectory(installDir);
+  const h3cHasWeights = verifiedWeights(installDir, h3cModelDir);
   const h3cReady = Boolean(h3cBin && h3cHasWeights && (platform !== 'darwin' || Number.parseInt(os.release(), 10) >= 24));
   const cachedGb = h3cHasWeights || platform === 'win32' ? 0 : cachedWeightGb(h3cModelDir);
 
@@ -416,30 +357,12 @@ async function probeServices(port, installDir, hardware) {
   return services;
 }
 
-function buildCommands(platform, recommendedEngine, port) {
-  const portFlagUnix = port !== DEFAULT_PORT ? ` --port ${port}` : '';
-  const portFlagWin = port !== DEFAULT_PORT ? ` -Port ${port}` : '';
-
-  if (platform === 'win32') {
-    return {
-      setupCommand: `powershell -ExecutionPolicy Bypass -File scripts/local-h3/setup-h3.ps1${portFlagWin}`,
-      cnSetupCommand: `powershell -ExecutionPolicy Bypass -File scripts/local-h3/setup-h3.ps1 -Mirror cn${portFlagWin}`,
-      startCommand: `powershell -ExecutionPolicy Bypass -File scripts/local-h3/start-h3.ps1${portFlagWin}`,
-    };
-  }
-
-  if (recommendedEngine === 'h3c') {
-    return {
-      setupCommand: `bash scripts/local-h3/setup-h3.sh --engine h3c`,
-      cnSetupCommand: `bash scripts/local-h3/setup-h3.sh --engine h3c --mirror cn`,
-      startCommand: `bash scripts/local-h3/start-h3.sh --engine h3c`,
-    };
-  }
-
+function buildCommands() {
+  const command = 'opentv_local_h3_status {"action":"start"}';
   return {
-    setupCommand: `bash scripts/local-h3/setup-h3.sh${portFlagUnix}`,
-    cnSetupCommand: `bash scripts/local-h3/setup-h3.sh --mirror cn${portFlagUnix}`,
-    startCommand: `bash scripts/local-h3/start-h3.sh${portFlagUnix}`,
+    setupCommand: command,
+    cnSetupCommand: 'opentv_local_h3_status {"action":"start","mirror":"cn"}',
+    startCommand: command,
   };
 }
 
@@ -517,7 +440,7 @@ function evaluateRecommendation(hardware, services) {
       const isLowDisk = Boolean(byEngine.get('h3c')?.lowDisk);
       recommendationCode = isLowDisk ? 'apple_h3c_low_disk' : 'apple_h3c_recommended';
       const diskNote = isLowDisk
-        ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`
+        ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — choose a model folder on an external SSD or cloud MiniMax H3 at $0.015/s).`
         : ' Native Metal h3.c (headless C binary, no external client app) is recommended.';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) supports native Metal h3.c.${diskNote}`;
     }
@@ -607,15 +530,11 @@ function printPretty(report) {
 }
 
 async function main() {
-  if (process.argv[2] === '--check-weights') {
-    process.exitCode = hasVerifiedH3cWeights(process.argv[3]) ? 0 : 1;
-    return;
-  }
   const { json, port, installDir } = parseArgs(process.argv.slice(2));
   const hardware = detectHardware(installDir);
   const services = await probeServices(port, installDir, hardware);
   const evalResult = evaluateRecommendation(hardware, services);
-  const commands = buildCommands(hardware.platform, evalResult.recommendedEngine, port);
+  const commands = buildCommands();
 
   const report = {
     checkedAt: new Date().toISOString(),

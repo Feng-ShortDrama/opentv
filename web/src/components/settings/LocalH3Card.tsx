@@ -1,5 +1,4 @@
 import { animateSpinner } from '@/utils/animateSpinner';
-import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -7,7 +6,6 @@ import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiHardDrive2Line from 'open-design-ui/icons/hard-drive-2-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
@@ -17,6 +15,7 @@ import RiSlideshow3Line from 'open-design-ui/icons/slideshow-3-line';
 import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
+import { folder, getHost } from '../../host';
 import { api } from '../../api/client';
 import { formatLocalH3HardwareBadge, formatLocalH3Summary } from '../../i18n/local-h3';
 import { useAppStore } from '../../store/useAppStore';
@@ -43,9 +42,20 @@ export function LocalH3Card() {
   const [launchState, setLaunchState] = useState<LocalH3LaunchLogState | null>(null);
   const [showLogs, setShowLogs] = useState(false);
   const [useCnMirror, setUseCnMirror] = useState(isZh);
-  const [showCommands, setShowCommands] = useState(false);
-  const schedule = useScopedTimeout();
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [modelFolder, setModelFolder] = useState<string>();
+  const chooseFolder = async () => {
+    const picked = await getHost().invoke<string | null>(folder, 'selectFolder');
+    if (!picked.ok) pushToast(isZh ? '无法选择文件夹' : 'Could not select folder', 'error');
+    else if (picked.data) setModelFolder(picked.data);
+  };
+  const cancel = async () => {
+    try {
+      await api.cancelLocalH3();
+      await loadLaunchLogs();
+    } catch {
+      pushToast(isZh ? '取消安装失败' : 'Could not cancel setup', 'error');
+    }
+  };
   const pollCountRef = useRef(0);
   const wasLaunchingRef = useRef(false);
   const logPreRef = useRef<HTMLPreElement | null>(null);
@@ -71,7 +81,7 @@ export function LocalH3Card() {
         setShowLogs(true);
       }
       if (wasLaunchingRef.current && !next.running) {
-        // Script just finished installing/starting — re-probe live services & refresh models immediately
+        // Setup just finished installing/starting — re-probe live services & refresh models immediately
         await loadStatus(true);
         await Promise.all([refreshProviders(), refreshModels()]);
       }
@@ -110,21 +120,20 @@ export function LocalH3Card() {
   const h3cService = report?.services.find((s) => s.engine === 'h3c');
   const isRunning = Boolean(report?.activeEndpoint || runningService);
   const isLaunching = Boolean(starting || launchState?.running);
+  const manualStart = report?.recommendedEngine === 'freevideo' &&
+    (report.hardware.platform !== 'win32' || report.hardware.arch !== 'x64');
   const isReadyRunning = isRunning && !isLaunching;
   const isEngineReadyMissingWeights = Boolean(
     !isRunning && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
   );
   const isLowDiskForWeights = Boolean(
-    !isRunning && !isLaunching && report?.recommendedEngine === 'h3c' && h3cService?.lowDisk,
+    !isRunning && !isLaunching && report?.recommendedEngine === 'h3c' &&
+    ((!modelFolder && h3cService?.lowDisk) || launchState?.failureReason === 'disk'),
   );
   const launchFailed = Boolean(
-    !isLaunching && !isRunning && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
+    !isLaunching && !isRunning && launchState?.failureReason !== 'cancelled' && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
   );
-  const failure = launchFailed ? launchState?.failureReason : undefined;
-  const issue = isLowDiskForWeights ? (isZh ? '磁盘空间不足' : 'Low disk space')
-    : failure === 'sdk' ? (isZh ? 'Metal SDK 不可用' : 'Metal SDK unavailable')
-    : failure === 'build' ? (isZh ? 'h3.c 编译检查失败' : 'h3.c build failed')
-    : undefined;
+  const issue = isLowDiskForWeights ? (isZh ? '磁盘空间不足' : 'Low disk space') : undefined;
   const activeEngine = report?.activeEngine ?? runningService?.engine;
   const activeEndpoint = report?.activeEndpoint ?? runningService?.endpoint;
 
@@ -172,6 +181,7 @@ export function LocalH3Card() {
       const res = await api.startLocalH3({
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,
+        ...(engineParam === 'h3c' && modelFolder ? { modelFolder } : {}),
       });
       setShowLogs(true);
       wasLaunchingRef.current = true;
@@ -188,31 +198,13 @@ export function LocalH3Card() {
       );
     } catch (err) {
       pushToast(
-        err instanceof Error ? err.message : isZh ? '启动脚本失败' : 'Failed to launch start script',
+        err instanceof Error ? err.message : isZh ? '启动失败' : 'Failed to start H3',
         'error',
       );
     } finally {
       setStarting(false);
     }
   };
-
-  const handleCopy = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      schedule(() => {
-        setCopiedKey((prev) => (prev === key ? null : prev));
-      }, 1600);
-    } catch {
-      pushToast(isZh ? '复制失败，请手动选中命令' : 'Copy failed; please copy manually', 'warning');
-    }
-  };
-
-  const setupCmd = report
-    ? useCnMirror
-      ? report.cnSetupCommand
-      : report.setupCommand
-    : '';
 
   return (
     <div
@@ -345,7 +337,10 @@ export function LocalH3Card() {
             </Button>
           )}
 
-          {report && report.canRunLocally && !isReadyRunning && (
+          {manualStart && !isRunning && (
+            <span className="otv-muted">{isZh ? '请先打开 FreeVideo 或 ComfyUI，再重新扫描。' : 'Start FreeVideo or ComfyUI, then rescan.'}</span>
+          )}
+          {report && report.canRunLocally && !manualStart && !isReadyRunning && (
             <Button
               type="button"
               variant="primary"
@@ -375,7 +370,7 @@ export function LocalH3Card() {
                         ? '下载权重并启用'
                         : 'Download Weights'
                       : isZh
-                        ? '一键启动脚本'
+                        ? '启动本地 H3'
                         : 'Launch Local H3'}
               </span>
             </Button>
@@ -429,17 +424,9 @@ export function LocalH3Card() {
           />
           <div className="otv-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             {isLowDiskForWeights ? (
-              <>
-                {isZh
-                  ? `FL2VA 权重约 135 GB，已缓存 ${h3cService?.cachedGb ?? 0} GB。请预留 140 GB（含缓存）后重试。若完整权重已在外接盘，请替换盘名后在 OpenDesign TV 目录执行以下命令。`
-                  : `FL2VA needs about 135 GB. Allow 140 GB including ${h3cService?.cachedGb ?? 0} GB cached. For existing weights on an external drive, replace SSD with the drive name and run from OpenDesign TV.`}
-                <br />
-                <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir "/Volumes/SSD/MiniMax-H3"</code>
-              </>
-            ) : issue ? (
               isZh
-                ? '需要 macOS 15 或更新系统及对应 SDK。请更新 Xcode Command Line Tools，用 xcode-select -p 检查工具路径后重试。若仍失败，请展开下方启动日志查看详细错误。'
-                : 'Use macOS 15 or later and a matching SDK. Update Xcode Command Line Tools, check xcode-select -p and retry. See the launch log for details.'
+                ? 'FL2VA 权重约 135 GB。请预留 140 GB（含缓存），或选择外接盘上的模型文件夹。'
+                : 'Allow 140 GB including cached files for FL2VA, or choose a model folder on an external drive.'
             ) : isZh ? (
               <>
                 <code>h3.c</code> 原生 Metal 推理引擎已编译就绪，尚缺 <code>MiniMax-H3</code> 模型权重（约 135 GB）。点击上方「下载权重并启用」即可自动断点续传下载。
@@ -520,6 +507,14 @@ export function LocalH3Card() {
                 </span>
               )}
             </div>
+            {launchState.cancellable && (
+              <Button type="button" variant="secondary" size="sm" data-testid="local-h3-cancel-btn"
+                onClick={() => void cancel()}>
+                {launchState.progressDetail === 'Waiting for FreeVideo'
+                  ? (isZh ? '停止等待' : 'Stop waiting')
+                  : (isZh ? '取消安装' : 'Cancel setup')}
+              </Button>
+            )}
             <Button
               type="button"
               variant="ghost"
@@ -569,83 +564,22 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {/* Collapsible inline setup & start commands */}
-      {report && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-8)' }}>
-          <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              icon={<RiTerminalBoxLine size={12} aria-hidden="true" />}
-              onClick={() => setShowCommands((v) => !v)}
-              data-testid="local-h3-toggle-cmds"
-            >
-              <span>
-                {isZh ? '安装与启动命令' : 'Setup & Start Commands'}
-              </span>
-              {showCommands ? <RiArrowUpSLine size={13} aria-hidden="true" /> : <RiArrowDownSLine size={13} aria-hidden="true" />}
-            </Button>
-
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 'var(--od-space-6)',
-                fontSize: 'var(--od-text-xs)',
-                cursor: 'pointer',
-              }}
-              className="otv-muted"
-            >
-              <input
-                type="checkbox"
-                checked={useCnMirror}
-                onChange={(e) => setUseCnMirror(e.target.checked)}
-                data-testid="local-h3-cn-mirror-toggle"
-              />
-              <span>{isZh ? '国内镜像 (--mirror cn)' : 'China Mirror (--mirror cn)'}</span>
-            </label>
-          </div>
-
-          {showCommands && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-8)' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-                <div className="otv-form-row">
-                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {isZh ? '1. 首次一键安装（自动写入 OpenDesign TV 配置）' : '1. One-time setup (auto-registers in OpenDesign TV)'}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    icon={copiedKey === 'setup' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
-                    onClick={() => void handleCopy('setup', setupCmd)}
-                  >
-                    <span>{copiedKey === 'setup' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
-                  </Button>
-                </div>
-                <pre className="otv-code-block">{setupCmd}</pre>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-                <div className="otv-form-row">
-                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {isZh ? '2. 日常一键启动' : '2. Daily start'}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    icon={copiedKey === 'start' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
-                    onClick={() => void handleCopy('start', report.startCommand)}
-                  >
-                    <span>{copiedKey === 'start' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
-                  </Button>
-                </div>
-                <pre className="otv-code-block">{report.startCommand}</pre>
-              </div>
-            </div>
+      {report?.recommendedEngine === 'h3c' && !isReadyRunning && (
+        <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
+          {getHost().available(folder) && (
+            <>
+              <Button type="button" variant="secondary" size="sm" disabled={isLaunching}
+                data-testid="local-h3-folder" onClick={() => void chooseFolder()}>
+                {isZh ? '选择模型文件夹' : 'Choose model folder'}
+              </Button>
+              {modelFolder && <span className="otv-muted" style={{ overflowWrap: 'anywhere' }}>{modelFolder}</span>}
+            </>
           )}
+          <label className="otv-muted">
+            <input type="checkbox" checked={useCnMirror} disabled={isLaunching}
+              onChange={(e) => setUseCnMirror(e.target.checked)} data-testid="local-h3-cn-mirror-toggle" />
+            {isZh ? '国内镜像' : 'China mirror'}
+          </label>
         </div>
       )}
     </div>
