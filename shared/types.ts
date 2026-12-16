@@ -1008,6 +1008,16 @@ export interface WorkflowJob {
   workflowJobId?: string;
   videoDispatch?: { status: 'submitting' | 'stopped'; workspaceId?: string };
   videoTask?: Pick<VideoOrder, 'taskId' | 'workspaceId' | 'status' | 'actualCostUsd'>;
+  /** Monotonic executor update sequence so delayed HTTP poll snapshots never overwrite newer state transitions. */
+  seq?: number;
+  /** Number of unfinished videos ahead of this waiter in the shared workspace queue. */
+  queueAhead?: number;
+  /** Structured queueing reason for localized frontend copy. */
+  queueReason?: 'video_slot' | 'workflow';
+  /** Timestamp when active generation/cloud processing began (excluding local queue wait). */
+  runningStartedAt?: string;
+  /** Breakdown of queued vs dispatched child jobs when cancelling a workflow job. */
+  cancelledSummary?: { cancelledQueued: number; stoppedDispatched: number };
   id: string;
   projectId: string;
   canvasId: string;

@@ -1597,13 +1597,22 @@ function createAppStore(
   }
 
   // Polling also drives the jobs menu when SSE is disconnected. A delayed
-  // submission or progress response must never regress a terminal event.
+  // submission or progress response must never regress a terminal event or a
+  // newer monotonic executor sequence (including running -> queued re-queues).
   function updateJob(job: WorkflowJob, expired = false) {
     if (!job || typeof job.id !== 'string') return;
     store.setState(state => {
       if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
       const previous = state.jobs.find(j => j.id === job.id);
-      if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
+      if (previous) {
+        const hasSeq = typeof job.seq === 'number' && typeof previous.seq === 'number';
+        if (hasSeq) {
+          if (job.seq! < previous.seq!) return state;
+          if (previous.finishedAt && !job.finishedAt) return state;
+        } else {
+          if (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt)) return state;
+        }
+      }
       return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
     });
   }
@@ -3416,6 +3425,7 @@ function createAppStore(
     }
 
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
+    let isOpenDesignVideo = false;
     if (requestedNode) {
       const {
         standalone,
@@ -3434,7 +3444,26 @@ function createAppStore(
         undefined,
         { native: true, hostDefaults: standalone ? undefined : hostDefaults },
       );
-      const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
+      const {
+        evaluateCanvasNodeAvailability,
+        confirmVideoSettings,
+        nodeUsesOpenDesignAccount,
+      } = await import('../components/canvas/nodeModelAvailability');
+      if (requestedNode.type === 'video') {
+        const explicitNonOpenDesignProvider = Boolean(
+          requestedNode.data.providerId && requestedNode.data.providerId !== 'opendesign-account',
+        );
+        const explicitLocalOrByokPrefix = Boolean(
+          requestedNode.data.model &&
+            /^(?:fal:|wavespeed:|ark:|local\/|local-|minimax-h3-local)/i.test(requestedNode.data.model.trim()),
+        );
+        isOpenDesignVideo =
+          !explicitNonOpenDesignProvider &&
+          !explicitLocalOrByokPrefix &&
+          (requestedNode.data.providerId === 'opendesign-account' ||
+            Boolean(requestedNode.data.model?.startsWith('opendesign:')) ||
+            nodeUsesOpenDesignAccount(requestedNode, accountStatus, providers));
+      }
       const availability = evaluateCanvasNodeAvailability({
         forExecution: true,
         node: requestedNode,
@@ -3483,10 +3512,31 @@ function createAppStore(
           expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
     if (needsReview && !confirmation) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
+    const hasOtherActiveVideo =
+      requestedNode?.type === 'video' &&
+      (Object.values(get().canvases).some((doc) =>
+        doc.nodes.some(
+          (n) =>
+            n.id !== nodeId &&
+            n.type === 'video' &&
+            (n.data.status === 'running' || n.data.status === 'queued'),
+        ),
+      ) ||
+        get().jobs.some(
+          (j) =>
+            j.nodeId &&
+            j.nodeId !== nodeId &&
+            (j.status === 'running' || j.status === 'queued') &&
+            Boolean(j.queueReason === 'video_slot' || j.videoDispatch || j.videoTask),
+        ));
+    const optimisticStatus =
+      requestedNode?.type === 'video' && (isOpenDesignVideo || hasOtherActiveVideo)
+        ? 'queued'
+        : 'running';
     if (onTarget()) get().updateNode(
       nodeId,
       {
-        status: 'running',
+        status: optimisticStatus,
         errorMessage: undefined,
         errorCode: undefined,
         stale: false,
@@ -3511,7 +3561,9 @@ function createAppStore(
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
-          get().updateNode(nodeId, { status: 'idle', errorMessage: undefined }, false);
+          const latestNode = get().canvases[canvasKey(activeProjectId, activeCanvasId)]?.nodes.find((n) => n.id === nodeId) ?? targetNode;
+          const restoredStatus = (latestNode?.data.outputAssets?.length || latestNode?.data.outputText?.trim()) ? 'completed' : 'idle';
+          get().updateNode(nodeId, { status: restoredStatus, errorMessage: undefined, errorCode: undefined }, false);
         }
         return;
       }
@@ -3543,10 +3595,11 @@ function createAppStore(
       const workspaceError = workspaceFailure(detail?.code, msg);
       const isValidationError = detail?.code === 'node_validation_error' || workspaceError || isModelUnavailable;
       if (isValidationError || detail?.code === 'missing_provider_credentials') {
+        const fallbackIdle = (targetNode?.data.outputAssets?.length || targetNode?.data.outputText?.trim()) ? 'completed' : 'idle';
         if (canUpdate) get().updateNode(
           nodeId,
           {
-            status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+            status: prevStatus === 'running' || prevStatus === 'queued' ? fallbackIdle : prevStatus,
             errorMessage: prevErrorMessage,
             errorCode: prevErrorCode,
             stale: prevStale,
@@ -3690,13 +3743,104 @@ function createAppStore(
           { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
           expectedVideoSpecs, canvas, scope, revision) : undefined;
     if (needsReview && !confirmation) return;
+    const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
+    const targetKey = canvasKey(activeProjectId, activeCanvasId);
+    const clearedErrorSnapshots = new Map<
+      string,
+      {
+        status: CanvasNodeData['status'];
+        errorMessage?: string;
+        errorCode?: CanvasNodeData['errorCode'];
+      }
+    >();
+    if (onTarget() && targetNodes.length > 0) {
+      const currentDoc = get().canvases[targetKey];
+      if (currentDoc) {
+        const targetIdSet = new Set(targetNodes.map((n) => n.id));
+        let changed = false;
+        const nextNodes = currentDoc.nodes.map((n) => {
+          if (!targetIdSet.has(n.id)) return n;
+          if (n.data.status !== 'error' && n.data.errorMessage === undefined && n.data.errorCode === undefined) {
+            return n;
+          }
+          changed = true;
+          clearedErrorSnapshots.set(n.id, {
+            status: n.data.status,
+            errorMessage: n.data.errorMessage,
+            errorCode: n.data.errorCode,
+          });
+          const restoredStatus =
+            n.data.status === 'error'
+              ? (n.data.outputAssets?.length || n.data.outputText?.trim())
+                ? 'completed'
+                : 'idle'
+              : n.data.status;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              status: restoredStatus,
+              errorMessage: undefined,
+              errorCode: undefined,
+            },
+          };
+        });
+        if (changed) {
+          set((state) => {
+            const latest = state.canvases[targetKey];
+            if (!latest || latest !== currentDoc) return state;
+            return {
+              canvases: {
+                ...state.canvases,
+                [targetKey]: { ...latest, nodes: nextNodes },
+              },
+            };
+          });
+        }
+      }
+    }
+    const rollbackClearedErrors = () => {
+      if (clearedErrorSnapshots.size === 0 || !onTarget() || hasUnsavedChanges(targetKey)) return;
+      set((state) => {
+        const latest = state.canvases[targetKey];
+        if (!latest) return state;
+        let restored = false;
+        const nextNodes = latest.nodes.map((n) => {
+          const snap = clearedErrorSnapshots.get(n.id);
+          if (!snap) return n;
+          restored = true;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              status: snap.status,
+              errorMessage: snap.errorMessage,
+              errorCode: snap.errorCode,
+            },
+          };
+        });
+        if (!restored) return state;
+        return {
+          canvases: {
+            ...state.canvases,
+            [targetKey]: { ...latest, nodes: nextNodes },
+          },
+        };
+      });
+    };
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       if (res.job) updateJob(res.job);
-      if (res.job?.status === 'error' && res.job.error) get().pushToast(res.job.error, 'error');
+      if (res.job?.status === 'error' && res.job.error) {
+        const jobErrorCode = classifyNodeError(res.job.error);
+        const friendly = jobErrorCode
+          ? (await import('@shared/media-limit')).mediaLimitMessage(jobErrorCode, locale === 'zh-CN')
+          : undefined;
+        get().pushToast(friendly ?? res.job.error, 'error');
+      }
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
@@ -3718,13 +3862,18 @@ function createAppStore(
             })
           : undefined;
       const workspaceError = workspaceFailure(detail?.code, msg);
-      if (workspaceError) return get().pushToast(workspaceError, 'warning');
+      if (workspaceError) {
+        rollbackClearedErrors();
+        return get().pushToast(workspaceError, 'warning');
+      }
       if (err instanceof ApiError && err.status === 409) {
+        rollbackClearedErrors();
         refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
         get().pushToast(msg, 'warning');
         return;
       }
       if (detail?.code === 'node_validation_error') {
+        rollbackClearedErrors();
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
         }
@@ -3732,6 +3881,7 @@ function createAppStore(
         return;
       }
       if (detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality') {
+        rollbackClearedErrors();
         void get().refreshModels({ refresh: true });
         const workflowMsg =
           detail.code === 'no_account_model_for_modality' && detail.modality
@@ -3745,6 +3895,7 @@ function createAppStore(
         return;
       }
       if (detail?.code === 'missing_provider_credentials') {
+        rollbackClearedErrors();
         if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
           promptForProvider(revision, true, detail.providerId === 'volcengine-ark' ? 'Volcengine Ark' : undefined);
         }
@@ -3836,16 +3987,47 @@ function createAppStore(
     try {
       const job = get().jobs.find(j => j.id === jobId);
       if (!job) return;
+      const wasQueued = job.status === 'queued';
       const res = await api.cancelJob(jobId, job.projectId);
       if (res.job) {
         set((state) => ({
-          jobs: state.jobs.map((j) => (j.id === jobId ? res.job! : j)),
+          jobs: state.jobs.map((j) => {
+            if (j.id !== jobId) return j;
+            if (typeof res.job!.seq === 'number' && typeof j.seq === 'number' && res.job!.seq < j.seq) {
+              return j;
+            }
+            return res.job!;
+          }),
         }));
       }
       if (!res.ok) return;
       const copy = videoOrders[get().locale];
+      const cancelledJob = res.job ?? job;
+      if (cancelledJob.kind === 'workflow') {
+        const summary = res.job?.cancelledSummary;
+        if (summary) {
+          const { cancelledQueued, stoppedDispatched } = summary;
+          if (stoppedDispatched === 0) {
+            get().pushToast(
+              cancelledQueued > 0
+                ? copy.workflowCancelledQueuedToast
+                : copy.workflowCancelledNoChargeToast,
+              'info',
+            );
+          } else if (cancelledQueued > 0) {
+            get().pushToast(copy.workflowCancelledMixedToast(cancelledQueued, stoppedDispatched), 'warning');
+            void get().refreshProjects();
+          } else {
+            get().pushToast(copy.workflowCancelledDispatchedToast(stoppedDispatched), 'warning');
+            void get().refreshProjects();
+          }
+          return;
+        }
+      }
       const task = res.job?.videoTask;
-      if (res.job?.videoDispatch?.status === 'stopped') {
+      if (wasQueued && !res.job?.videoDispatch && !task) {
+        get().pushToast(copy.queuedCancelledToast, 'info');
+      } else if (res.job?.videoDispatch?.status === 'stopped') {
         get().pushToast(copy.stoppedDuringSubmit(res.job.videoDispatch.workspaceId || copy.original), 'warning');
       } else if (task) {
         get().pushToast(copy.stoppedToast(task.workspaceId || copy.original), 'warning');

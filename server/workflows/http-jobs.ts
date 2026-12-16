@@ -164,6 +164,7 @@ export class HttpJobs {
   private results = new Map<string, { result: unknown; size: number }>();
   private archives = new Map<string, Archive>();
   private active = new Set<AbortController>();
+  private activeNodes = new Set<AbortController>();
   private archiveBytes = 0;
   private deleting = new Set<Promise<void>>();
   private closed = false;
@@ -208,21 +209,35 @@ export class HttpJobs {
     this.results.set(job.id, { result, size });
   }
 
+  private hasCapacityFor(kind: WorkflowJob['kind']): boolean {
+    if (this.closed) return false;
+    if (this.limits.concurrency !== undefined) {
+      return this.active.size < this.limits.concurrency;
+    }
+    if (kind === 'node') {
+      return this.activeNodes.size < 24 && this.active.size < 32;
+    }
+    const nonNodeActive = this.active.size - this.activeNodes.size;
+    return nonNodeActive < 8 && this.active.size < 32;
+  }
+
   async run(
     c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
     prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId?: string }>,
   ) {
-    if (this.closed || this.active.size >= (this.limits.concurrency ?? 8)) {
+    if (!this.hasCapacityFor(spec.kind)) {
       return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
     }
     const controller = new AbortController();
     this.active.add(controller);
+    if (spec.kind === 'node') this.activeNodes.add(controller);
     if (c.req.query('wait') === '1') {
       try {
         const result = await work({ signal: controller.signal, progress: () => {} });
         return result instanceof Response ? result : assetResponse(c, result, status);
       } finally {
         this.active.delete(controller);
+        this.activeNodes.delete(controller);
       }
     }
 
@@ -232,6 +247,7 @@ export class HttpJobs {
       if (prepareReceipt) receipt = await prepareReceipt(controller.signal);
     } catch (error) {
       this.active.delete(controller);
+      this.activeNodes.delete(controller);
       throw error;
     }
     const id = randomUUID();
@@ -251,7 +267,9 @@ export class HttpJobs {
     };
     try {
       controller.signal.throwIfAborted();
-      progress(1, queued.message ?? queued.kind);
+      if (queued.kind !== 'node' && queued.kind !== 'workflow') {
+        progress(1, queued.message ?? queued.kind);
+      }
       const value = await work({ jobId: id, signal: controller.signal, progress });
       controller.signal.throwIfAborted();
       const job = this.executor.getJob(id)!;
@@ -276,6 +294,7 @@ export class HttpJobs {
       });
     } finally {
       this.active.delete(controller);
+      this.activeNodes.delete(controller);
       if (this.closed) this.executor.forgetJob(id);
     }
   }

@@ -93,6 +93,26 @@
   }
 }
 
+@keyframes otv-gen-queued-breath {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+@keyframes otv-gen-queued-track-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+
 /* ==================== OpenTvBrandLoader ==================== */
 .otv-brand-loader {
   display: inline-flex;
@@ -783,7 +803,8 @@
 }
 
 /* ==================== NodeGenerationOverlay ==================== */
-.otv-node.running .otv-node-surface {
+.otv-node.running .otv-node-surface,
+.otv-node.queued .otv-node-surface {
   min-height: 128px;
 }
 
@@ -869,6 +890,31 @@
   padding: var(--od-space-2) var(--od-space-6);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-surface-2);
+}
+
+.otv-gen-queued-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-2);
+  padding: var(--od-space-2) var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-surface-2);
+}
+
+.otv-gen-queued-badge {
+  width: 56px;
+  height: 44px;
+  border-radius: var(--otv-radius-sm);
+  border: 1px dashed var(--otv-border);
+  background: var(--otv-inset);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--otv-text-2);
+  animation: otv-gen-queued-breath 2.8s ease-in-out infinite;
 }
 
 .otv-gen-kinetic {
@@ -1078,6 +1124,23 @@
   animation: otv-loader-sweep 1.25s ease-in-out infinite;
 }
 
+.otv-node-gen-overlay[data-status="queued"] .otv-gen-stage-msg {
+  color: var(--otv-text-2);
+}
+
+.otv-node-gen-overlay[data-status="queued"] .otv-gen-progress-track {
+  height: 2px;
+  background: var(--otv-surface-2);
+}
+
+.otv-gen-progress-queued {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-surface-3);
+  animation: otv-gen-queued-track-pulse 2.6s ease-in-out infinite;
+}
+
 /* ==================== CanvasSubBar Running Jobs Shimmer ==================== */
 .otv-subbar-jobs-running {
   position: relative;
@@ -1110,9 +1173,19 @@
   .otv-eq-bar,
   .otv-gen-editor-sweep,
   .otv-gen-stage3d-cube,
+  .otv-gen-queued-badge,
+  .otv-gen-progress-queued,
   .otv-gen-progress-indeterminate,
   .otv-subbar-jobs-running::after {
     animation: none;
+  }
+
+  .otv-gen-queued-badge {
+    opacity: 0.8;
+  }
+
+  .otv-gen-progress-queued {
+    opacity: 0.6;
   }
 
   .otv-brand-loader-shimmer,

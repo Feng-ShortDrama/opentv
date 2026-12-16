@@ -3,9 +3,11 @@ import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFocus3Line from 'open-design-ui/icons/focus-3-line';
+import RiTimeLine from 'open-design-ui/icons/time-line';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeStatus, NodeType } from '@shared/types';
+import { formatQueuedReason, getQueueCopy } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
 import '@/styles/loading.css';
 
@@ -133,52 +135,78 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
   status,
   isZh,
 }) => {
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const jobs = useAppStore((s) => s.jobs);
   const cancelJob = useAppStore((s) => s.cancelJob);
 
   const job = useMemo(
     () =>
       jobs.find(
-        (j) => j.nodeId === nodeId && (j.status === 'running' || j.status === 'queued'),
+        (j) =>
+          j.nodeId === nodeId &&
+          (!activeProjectId || j.projectId === activeProjectId) &&
+          (!activeCanvasId || j.canvasId === activeCanvasId) &&
+          (j.status === 'running' || j.status === 'queued'),
       ),
-    [jobs, nodeId],
+    [jobs, nodeId, activeProjectId, activeCanvasId],
   );
 
-  const fallbackStartRef = useRef<number>(Date.now());
+  const effectiveStatus = job?.status ?? status;
+  const isQueued = effectiveStatus === 'queued';
+
+  const [fallbackStartMs] = useState<number>(() => Date.now());
+  const [enteredRunningAt, setEnteredRunningAt] = useState<number | null>(null);
+  const wasQueuedRef = useRef<boolean>(isQueued);
+
+  useEffect(() => {
+    if (wasQueuedRef.current && !isQueued) {
+      setEnteredRunningAt(Date.now());
+    } else if (isQueued) {
+      setEnteredRunningAt(null);
+    }
+    wasQueuedRef.current = isQueued;
+  }, [isQueued]);
+
   const startMs = useMemo(() => {
+    if (job?.runningStartedAt) {
+      const parsed = Date.parse(job.runningStartedAt);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    if (enteredRunningAt !== null) return enteredRunningAt;
     if (job?.startedAt) {
       const parsed = Date.parse(job.startedAt);
       if (Number.isFinite(parsed)) return parsed;
     }
-    return fallbackStartRef.current;
-  }, [job?.startedAt]);
+    return fallbackStartMs;
+  }, [job?.runningStartedAt, job?.startedAt, enteredRunningAt, fallbackStartMs]);
 
   const [elapsedSec, setElapsedSec] = useState(() =>
-    Math.max(0, Math.floor((Date.now() - startMs) / 1000)),
+    isQueued ? 0 : Math.max(0, Math.floor((Date.now() - startMs) / 1000)),
   );
 
   useEffect(() => {
+    if (isQueued) {
+      setElapsedSec(0);
+      return;
+    }
     setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
     const timer = window.setInterval(() => {
       setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [startMs]);
+  }, [startMs, isQueued]);
 
-  const effectiveStatus = job?.status ?? status;
-  const isQueued = effectiveStatus === 'queued';
-  const stageMessage =
-    job?.message ||
-    (isQueued
-      ? isZh
-        ? '排队等待执行…'
-        : 'Queued…'
-      : isZh
-        ? '正在生成…'
-        : 'Generating…');
+  const qCopy = getQueueCopy(isZh);
+  const stageMessage = isQueued
+    ? formatQueuedReason(job, isZh)
+    : job?.message || qCopy.generating;
 
   const hasDeterminateProgress =
-    typeof job?.progress === 'number' && Number.isFinite(job.progress) && job.progress > 0;
+    !isQueued &&
+    typeof job?.progress === 'number' &&
+    Number.isFinite(job.progress) &&
+    job.progress > 0;
   const pct = hasDeterminateProgress ? Math.min(100, Math.max(2, Math.round(job!.progress))) : 0;
 
   return (
@@ -186,24 +214,36 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
       className="otv-node-gen-overlay nodrag"
       role="status"
       aria-live="polite"
+      data-status={isQueued ? 'queued' : 'running'}
       data-testid={`node-gen-overlay-${nodeId}`}
     >
-      <div className="otv-gen-sheen" aria-hidden="true" />
-      <span className="otv-gen-reticle otv-gen-reticle-tl" aria-hidden="true" />
-      <span className="otv-gen-reticle otv-gen-reticle-tr" aria-hidden="true" />
-      <span className="otv-gen-reticle otv-gen-reticle-bl" aria-hidden="true" />
-      <span className="otv-gen-reticle otv-gen-reticle-br" aria-hidden="true" />
+      {!isQueued && (
+        <>
+          <div className="otv-gen-sheen" aria-hidden="true" />
+          <span className="otv-gen-reticle otv-gen-reticle-tl" aria-hidden="true" />
+          <span className="otv-gen-reticle otv-gen-reticle-tr" aria-hidden="true" />
+          <span className="otv-gen-reticle otv-gen-reticle-bl" aria-hidden="true" />
+          <span className="otv-gen-reticle otv-gen-reticle-br" aria-hidden="true" />
+        </>
+      )}
 
       <div className="otv-gen-header">
-        <span className="otv-gen-elapsed">{formatElapsed(elapsedSec)}</span>
-        {job && (
+        {isQueued ? (
+          <span className="otv-gen-queued-pill">
+            <RiTimeLine size={11} aria-hidden="true" />
+            <span>{qCopy.queued}</span>
+          </span>
+        ) : (
+          <span className="otv-gen-elapsed">{formatElapsed(elapsedSec)}</span>
+        )}
+        {job && job.cancellable !== false && (
           <IconButton
             type="button"
             variant="ghost"
             size="xs"
             className="nodrag"
-            aria-label={isZh ? '取消生成' : 'Cancel generation'}
-            title={isZh ? '取消' : 'Cancel'}
+            aria-label={isQueued ? qCopy.cancelQueue : qCopy.cancelGeneration}
+            title={isQueued ? qCopy.cancelQueue : qCopy.cancelShort}
             icon={<RiCloseLine size={12} aria-hidden="true" />}
             data-testid={`node-cancel-job-${job.id}`}
             onClick={(e) => {
@@ -214,7 +254,15 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
         )}
       </div>
 
-      <div className="otv-gen-kinetic">{renderModalityKinetic(nodeType)}</div>
+      <div className="otv-gen-kinetic">
+        {isQueued ? (
+          <div className="otv-gen-queued-badge" aria-hidden="true">
+            <RiTimeLine size={20} />
+          </div>
+        ) : (
+          renderModalityKinetic(nodeType)
+        )}
+      </div>
 
       <div className="otv-gen-footer">
         <div className="otv-gen-status-row">
@@ -224,7 +272,9 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
           {hasDeterminateProgress && <span className="otv-gen-pct">{pct}%</span>}
         </div>
         <div className="otv-gen-progress-track" aria-hidden="true">
-          {hasDeterminateProgress ? (
+          {isQueued ? (
+            <div className="otv-gen-progress-queued" />
+          ) : hasDeterminateProgress ? (
             <div className="otv-gen-progress-fill" style={{ width: `${pct}%` }} />
           ) : (
             <div className="otv-gen-progress-indeterminate" />
