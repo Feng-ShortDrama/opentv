@@ -69,7 +69,6 @@ export const zh = {
     sidebarBalance: '余额',
     cloudBalance: '云端可用余额',
     usageDetails: '用量明细',
-    creditsCost: '积分与成本',
     memberCenter: '会员中心',
     settings: '设置',
     feedback: '问题反馈',

@@ -69,7 +69,6 @@ export const en = {
     sidebarBalance: 'Balance',
     cloudBalance: 'Available cloud balance',
     usageDetails: 'Usage details',
-    creditsCost: 'Credits & Cost',
     memberCenter: 'Membership',
     settings: 'Settings',
     feedback: 'Feedback',

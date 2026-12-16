@@ -88,6 +88,8 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   });
   await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  assert.ok(await page.$('[data-testid="nav-pricing"][aria-current="page"]'));
+  assert.equal(await page.$('[data-testid="nav-usage"]'), null);
   const fieldValue = () => page.$eval('#tv-amount', input => (input as HTMLInputElement).value);
   assert.equal(await fieldValue(), '10');
   releaseConfig();

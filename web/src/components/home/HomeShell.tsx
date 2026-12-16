@@ -5,7 +5,6 @@ import RiAwardLine from 'open-design-ui/icons/award-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
 import RiChat3Line from 'open-design-ui/icons/chat-3-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
-import RiCoinsLine from 'open-design-ui/icons/coins-line';
 import RiEditBoxLine from 'open-design-ui/icons/edit-box-line';
 import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
@@ -205,22 +204,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
-          <NavLink
-            to={homeTabToPath('usage')}
-            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
-            data-testid="nav-usage"
-            onMouseEnter={() => void preloadHomeTab('usage')}
-            onFocus={() => void preloadHomeTab('usage')}
-            onClick={() =>
-              trackUiClick('sidebar', 'nav_item', {
-                option_value: 'usage',
-                nav_target: 'usage',
-              })
-            }
-          >
-            <RiCoinsLine size={15} />
-            <span>{t.app.creditsCost}</span>
-          </NavLink>
           {showWallet ? (
             <NavLink
               to={homeTabToPath('pricing')}
