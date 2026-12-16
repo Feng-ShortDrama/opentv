@@ -20,6 +20,8 @@ if (process.argv[2] === 'exec') {
   if (mode === 'stderr') console.error('Not logged in');
   if (mode === 'stdout' || mode === 'zero')
     emit({type:'turn.failed',error:{message:'Not logged in: private diagnostic'}});
+  if (['Authentication failed', 'Invalid credentials', '401'].includes(mode))
+    emit({type:'turn.failed',error:{message:mode}});
   if (mode === 'other') emit({type:'turn.failed',error:{message:'Network disconnected'}});
   if (mode === 'tool') emit({type:'item.completed',item:{type:'command_execution',aggregated_output:'Not logged in'}});
   process.exitCode = mode === 'zero' ? 0 : 1;
@@ -37,10 +39,10 @@ if (process.argv[2] === 'exec') {
       signal: AbortSignal.timeout(8000),
     });
   };
-  for (const mode of ['server', 'stderr', 'stdout', 'zero', 'other', 'tool', 'exit']) {
+  for (const mode of ['server', 'stderr', 'stdout', 'zero', 'Authentication failed', 'Invalid credentials', '401', 'other', 'tool', 'exit']) {
     await assert.rejects(run(mode), (error: Error) => {
       assert.equal(classifyAgentErrorCode(error.message) === 'AUTH_ERROR',
-        ['server', 'stderr', 'stdout', 'zero'].includes(mode), mode);
+        ['server', 'stderr', 'stdout', 'zero', 'Authentication failed', 'Invalid credentials', '401'].includes(mode), mode);
       assert.doesNotMatch(error.message, /private diagnostic/);
       return true;
     });

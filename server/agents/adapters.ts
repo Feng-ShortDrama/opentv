@@ -18,6 +18,7 @@ import type {
 } from '../../shared/agent-types.ts';
 import {
   buildUnifiedDiffPreview,
+  classifyAgentErrorCode,
   classifyAgentTool,
   countUnifiedDiffStats,
   matchSupportedReasoning,
@@ -247,8 +248,10 @@ function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
 }
 
 function codexNeedsLogin(message: unknown): boolean {
-  return typeof message === 'string' &&
-    /\b(?:not (?:logged in|signed in|authenticated)|authentication required|please (?:log|sign) in|run [`'"]?codex login|unauthorized|unauthenticated|expired token|token (?:has )?expired|401 unauthorized)\b/i.test(message);
+  return typeof message === 'string' && (
+    classifyAgentErrorCode(message) === 'AUTH_ERROR' ||
+    /\b(?:not signed in|run [`'"]?codex login|token (?:has )?expired)\b/i.test(message)
+  );
 }
 
 const CODEX_LOGIN_REQUIRED = 'Codex is not logged in. Run codex login in your terminal.';
