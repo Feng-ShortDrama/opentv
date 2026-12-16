@@ -814,6 +814,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     const source = (file: string) => readFile(path.join(REPO_ROOT, 'web/src', file), 'utf8');
     const store = await source('store/useAppStore.ts');
     const action = store.slice(store.indexOf('openPricingPage: (hookId, viaLink'), store.indexOf('openModal: (kind, section'));
+    assert.match(action, /if \(!showPricing\(get\(\)\)\) return;[\s\S]+trackUiClick/);
     assert.equal(action.match(/trackUiClick\(/g)?.length, 1);
     assert.ok(action.includes("trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' })"));
     assert.equal(resolveTrackingPage('/pricing'), 'pricing');

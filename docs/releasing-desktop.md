@@ -34,7 +34,7 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。`update_channel=auto` 默认按初始 API 环境选择更新源，prod 对应 stable，test 对应 test。允许 prod 显式选 test，拒绝 test 选 stable。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
-桌面包默认提供 Pricing，无需传入开关。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试会从侧边栏打开 `/pricing` 并返回首页，不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
+桌面包默认提供 Pricing。[签名运行时配置](runtime-config.md) 可临时关闭入口。通道根公钥必须在构建前固定，缺省时不发起配置请求。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试在入口启用时从侧边栏打开 `/pricing` 并返回首页，停用时检查入口已隐藏，全程不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
 
 用下面的命令找到刚触发的构建。核对 `headSha` 和运行链接，等 `conclusion` 为 `success`，复制该行的 `databaseId` 作为候选构建的 run ID。
 

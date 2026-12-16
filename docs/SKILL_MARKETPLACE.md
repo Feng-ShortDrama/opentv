@@ -8,6 +8,8 @@ Packaged **Prod** desktops read the [hosted main catalog](https://releases.open-
 
 Source checkouts and unpackaged desktop development use the repository by default. Set `OPENTV_SKILLS_SOURCE=repository` to force local reads even in a package. [Test](../desktop/README.md) has no release mirror and always uses bundled skills. Outside a packaged desktop, `OPENTV_SKILLS_SOURCE=hosted` or `OPENTV_SKILLS_CATALOG_URL` still selects a hosted catalog when a release mirror is available.
 
+The [signed runtime configuration](runtime-config.md) can force `repository` by setting `featureFlags.hostedSkillsCatalogEnabled` to false. This bypasses both the hosted catalog cache and manual refresh. Re-enabling restores the usual selection rules, including local overrides and Test isolation.
+
 ### Reading and verifying a desktop catalog
 
 Server startup does not wait for the catalog. The first automatic read in a packaged Prod app allows **1.5 seconds** for the hosted response. Concurrent automatic reads share the request. A manual refresh has its own request and deadline, even during initial loading. The app keeps the result, including any fallback, in memory for five minutes. A manual sync or `GET /api/skills?refresh=true` bypasses that cache and allows up to 12 seconds for a fresh request on slower networks.
