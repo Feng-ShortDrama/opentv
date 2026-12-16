@@ -4,11 +4,13 @@ import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
-import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
+import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
+import { rendererPolicy } from './renderer-policy.ts';
 import { createAdaptorServer } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -91,6 +93,7 @@ import {
   clearRuntimeStateIfOwned,
   DEFAULT_OPENTV_PORT,
   resolveRuntimeStatePath,
+  desktopProfileId,
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
 import {
@@ -331,7 +334,7 @@ export async function createServer(
   );
 
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
-  const desktop = process.env.OPENTV_DESKTOP_APP === '1';
+  const desktopApp = process.env.OPENTV_DESKTOP_APP === '1';
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
   const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
   const config = () => runtime?.current() ?? defaultRuntimeConfig;
@@ -394,6 +397,8 @@ export async function createServer(
   };
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
+  const desktop = desktopSecrets && desktopApp
+    ? { profile: desktopProfileId(providers.configPath), instance: randomUUID() } : undefined;
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   let startupMcpReady: Promise<void> = Promise.resolve();
   let failedMcpHosts: string[] = [];
@@ -467,7 +472,7 @@ export async function createServer(
   const maintenance = startupMaintenance(store, options.enableWatcher === false ? undefined : watcher,
     options.jobLimits?.tempRoot, () => agentModels.recover());
   // Embedded users of createServer can call app.request without ever listening.
-  if (!desktop) await maintenance.start();
+  if (!desktopApp) await maintenance.start();
   api.use('/agent-models/*', async (_, next) => { await maintenance.recoverOnce(); await next(); });
   api.route('/agent-models', agentRoutes(agentModels));
 
@@ -486,6 +491,9 @@ export async function createServer(
         stack: err instanceof Error ? err.stack : undefined,
       });
     };
+    if (err instanceof KeychainUnavailableError) {
+      return c.json({ error: err.message, code: err.code }, 503);
+    }
     if (err instanceof VideoRecoveryAccessError) {
       recordServerError(err.status, 'video_recovery_access');
       return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
@@ -537,6 +545,7 @@ export async function createServer(
   }, 200, { 'Cache-Control': 'no-store' }));
 
   api.get('/health', async (c) => {
+    if (desktop) c.header('X-OpenTV-Instance', desktop.instance);
     const media = c.req.query('media') === '0' ? {} : await getMediaToolStatus();
     return c.json({
       ok: true,
@@ -3750,6 +3759,7 @@ export async function createServer(
 
     const noStoreHtmlHeaders = {
       'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': rendererPolicy(''),
       'Cache-Control': 'no-store, no-cache, must-revalidate',
     };
     const escapedDistDir = webDistDir
@@ -3786,6 +3796,10 @@ export async function createServer(
       }
       throw err;
     }
+    const trackingConfig = tracker.getBrowserRuntimeConfig();
+    const dshEmbed = c.req.query('hostChrome') === '1' && !options.canAccessProject && !hasPublicOrigin
+      && !!localRequestPort(c.req.raw, peerSocket(c));
+    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint, dshEmbed);
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
@@ -3793,7 +3807,7 @@ export async function createServer(
     // Bootstrap the same public snapshot before the first route or promo can mount.
     if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
-    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
+    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), trackingConfig);
     return new Response(html, {
       status: 200,
       headers: noStoreHtmlHeaders,
@@ -3843,6 +3857,7 @@ export async function createServer(
           projectsDir: store.projectsRoot,
           version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
+          desktop,
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
           ...(desktopAppPath ? { desktopAppPath } : {}),
         },
@@ -3890,7 +3905,7 @@ export async function createServer(
         }
       })();
     }
-    if (desktop) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
+    if (desktopApp) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
     return { port: actualPort, url: currentBaseUrl };
   };
 
@@ -3900,8 +3915,7 @@ export async function createServer(
     eventsShutdown.abort();
     const closeWatcher = maintenance.drain().then(() => watcher.closeAll());
     cancelLocalH3(providers);
-    cancelPendingLogin();
-    await Promise.all([closeWatcher, runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
+    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }

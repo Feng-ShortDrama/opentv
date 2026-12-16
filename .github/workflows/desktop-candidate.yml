@@ -442,7 +442,10 @@ jobs:
         env:
           WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
           SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
-        run: ./scripts/windows-signing/Verify-Installer.ps1
+        run: |
+          ./scripts/windows-signing/Verify-Installer.ps1
+          node desktop/scripts/security.cjs "$env:RUNNER_TEMP/OpenTV-install/OpenTV.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Signed Electron security checks failed.' }
       - name: Smoke test the installed Windows UI
         id: windows_ui
         if: runner.os == 'Windows'
@@ -583,6 +586,7 @@ jobs:
           for binary in "$server/media/ffmpeg" "$server/media/ffprobe"; do
             xcrun vtool -show-build "$binary" | grep -E '^[[:space:]]*minos[[:space:]]+12\.0$'
           done
+          node scripts/security.cjs "$app"
           node scripts/smoke-sidecar.cjs "$app"
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then

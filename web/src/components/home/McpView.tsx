@@ -1270,8 +1270,8 @@ export function McpView() {
                         <div className="otv-subtle otv-mcp-transport-desc">
                           {setupTransport === 'stdio'
                             ? isZh
-                              ? '受管 Stdio（推荐）：无需常开 OpenDesign TV。'
-                              : 'Managed Stdio (recommended): works even when OpenDesign TV is closed.'
+                              ? '受管 Stdio 使用桌面密钥或账号时，请保持 OpenDesign TV 运行。升级后请重新连接 MCP。'
+                              : 'Keep OpenDesign TV open to use desktop keys or sign-in over stdio. Reconnect MCP after upgrading.'
                             : isZh
                               ? `HTTP (:${endpointPort})：需保持 OpenDesign TV 运行。`
                               : `HTTP (:${endpointPort}): requires OpenDesign TV running.`}

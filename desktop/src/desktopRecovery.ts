@@ -3,6 +3,7 @@ import type { app, BrowserWindow, dialog } from 'electron';
 import type { guardCanvasLeave } from './canvasLeave.ts';
 import type { DesktopSidecarManager } from './sidecar.ts';
 import { superviseSidecar } from './sidecarSupervisor.ts';
+import { guardNavigation } from './window-security.ts';
 import { guardRenderer } from './rendererGuard.ts';
 import { localDiagnostics, showRecoveryPage } from './recoveryPage.ts';
 
@@ -170,9 +171,7 @@ export function desktopRecovery(options: {
         else if (service.url && !paused) void navigate(service.url, false);
       },
     });
-    win.webContents.on('will-navigate', event => {
-      if (!service.url || new URL(event.url).origin !== new URL(service.url).origin) event.preventDefault();
-    });
+    guardNavigation(win, () => service.url);
     win.on('closed', () => {
       if (launch && !loadedUrl) abandonedBoot = true;
       view = undefined;

@@ -602,7 +602,12 @@ describe('desktop update entry points', () => {
     let toast;
     let sidecarDir;
     const ipcRenderer = new EventEmitter();
+    const defaultSession = {
+      async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
+      setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    };
     const sender = Object.assign(new EventEmitter(), {
+      session: defaultSession,
       mainFrame: { url: 'http://localhost/projects/one' },
       getURL() { return this.mainFrame.url; },
       async executeJavaScript(code) {
@@ -633,6 +638,7 @@ describe('desktop update entry points', () => {
     }
     const names = [];
     const electron = {
+      session: { defaultSession },
       app: Object.assign(new EventEmitter(), {
         isPackaged: true, isReady: () => true,
         commandLine: { appendSwitch(name, value) {
@@ -662,7 +668,6 @@ describe('desktop update entry points', () => {
         },
         setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: () => electronReady.promise,
       }),
-      session: { defaultSession: { async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; } } },
       BrowserWindow: class extends EventEmitter {
         constructor(options) {
           super();

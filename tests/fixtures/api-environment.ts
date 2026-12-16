@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ApiEnvironment } from '../../shared/api-environment.ts';
@@ -145,4 +145,13 @@ for (const extra of [
 }
 assert.equal(requests.length, before);
 save();
-if (next) candidate!.saveSelection(next as ApiEnvironment);
+if (next) {
+  const abandoned = path.join(home, 'handoff-Abc123');
+  mkdirSync(abandoned);
+  writeFileSync(path.join(abandoned, 'config.json'), 'interrupted');
+  const shared = path.join(process.env.AMR_HOME!, 'config.json');
+  const previous = readFileSync(shared, 'utf8');
+  candidate!.saveSelection(next as ApiEnvironment);
+  assert.equal(existsSync(home), false);
+  assert.equal(readFileSync(shared, 'utf8'), previous);
+}

@@ -166,8 +166,11 @@ function smokeMac(app) {
 
 // electron-builder afterPack, before signing.
 module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
-  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   const product = packager.appInfo.productFilename;
+  const executable = electronPlatformName === 'darwin' ? product + '.app'
+    : electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
+  await require('./security.cjs').harden(join(appOutDir, executable), electronPlatformName);
+  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');
     await require('./mac-helpers.cjs')(app);
@@ -182,8 +185,7 @@ module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
     renameSync(filtered, archive);
     return smokeMac(app);
   }
-  const binary = electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
-  smoke(join(appOutDir, binary), join(appOutDir, 'resources'));
+  smoke(join(appOutDir, executable), join(appOutDir, 'resources'));
 };
 
 // Recheck the signed macOS bundle in the candidate workflow.

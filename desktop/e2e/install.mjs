@@ -5,7 +5,8 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { detach, json, readRuntime, tempDirectory, until } from './lifecycle.mjs';
 import { fileURLToPath } from 'node:url';
-import { _electron } from 'playwright';
+import { launchPackaged } from './launch.mjs';
+import security from '../scripts/security.cjs';
 import { alive, candidate, launchOptions, version } from './fixture.mjs';
 
 export const desktop = fileURLToPath(new URL('../', import.meta.url));
@@ -84,10 +85,8 @@ async function smoke(installer) {
   await writeFile(config, JSON.stringify({ settings: { locale: 'en-US', telemetryEnabled: false } }));
   let seed;
   async function launch(overwriteRunning = false) {
-    const app = await _electron.launch(options);
-    const child = app.process();
+    const { child, page, close } = await launchPackaged(options);
     try {
-      const page = await app.firstWindow({ timeout: 60_000 });
       await page.getByTestId('home-view').waitFor();
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
       assert.equal(info.appVersion, version);
@@ -101,11 +100,12 @@ async function smoke(installer) {
         await until(() => assert.ok(!alive(pid) && child.exitCode !== null));
       }
     } finally {
-      if (child.exitCode === null && !child.signalCode) await app.close();
+      await close();
     }
   }
   try {
     await install();
+    if (!process.argv.includes('--public')) await security.verify(win ? executable : target.root);
     await launch();
     await install(true);
     await launch(win);

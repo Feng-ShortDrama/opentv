@@ -27,12 +27,22 @@ export async function checkLoopbackConnections(page) {
   assert.equal(status, 200);
 }
 
-export async function sampleMemory({ app, runtime }, label) {
-  const rendererKiB = await app.evaluate(({ app }) => app.getAppMetrics()
-    .filter(metric => metric.type === 'Tab')
-    .reduce((sum, metric) => sum + metric.memory.workingSetSize, 0));
-  const status = readFileSync('/proc/' + runtime.pid + '/status', 'utf8');
-  const sidecarKiB = Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1]);
-  const sidecar = label.endsWith('-canvas') ? 'canvasSidecarMiB' : 'sidecarMiB';
-  checkBudgets(label, { [sidecar]: Math.ceil(sidecarKiB / 1024), rendererMiB: Math.ceil(rendererKiB / 1024) });
+function rssKiB(pid) {
+  const status = readFileSync('/proc/' + pid + '/status', 'utf8');
+  return Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1]);
+}
+
+export async function sampleMemory({ page, runtime }, label) {
+  // Installed builds disable the Node inspector. Query Chromium for this
+  // browser's renderer PIDs and use the same Linux RSS counter for both roles.
+  const session = await page.context().browser().newBrowserCDPSession();
+  try {
+    const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+    const rendererKiB = processInfo.filter(p => p.type === 'renderer')
+      .reduce((sum, p) => sum + rssKiB(p.id), 0);
+    const sidecar = label.endsWith('-canvas') ? 'canvasSidecarMiB' : 'sidecarMiB';
+    checkBudgets(label, { [sidecar]: Math.ceil(rssKiB(runtime.pid) / 1024), rendererMiB: Math.ceil(rendererKiB / 1024) });
+  } finally {
+    await session.detach();
+  }
 }

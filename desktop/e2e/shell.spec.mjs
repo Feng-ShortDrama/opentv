@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, expect, candidate } from './fixture.mjs';
 
+test.use({ nativeShell: true });
+
 async function clickMenu(app, label) {
   await app.evaluate(({ Menu, BrowserWindow }, label) => {
     const item = Menu.getApplicationMenu().items.flatMap(menu => menu.submenu.items)
@@ -15,6 +17,12 @@ async function checkLocale({ app, page }, zh) {
   await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
     .filter(menu => menu.visible).map(menu => menu.label))).toEqual(
     expect.arrayContaining(zh ? ['文件', '编辑', '显示'] : ['File', 'Edit', 'View']));
+  if (process.platform === 'darwin') {
+    const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+      .filter(item => item.visible).map(item => [item.label, item.submenu.items.filter(i => i.visible).map(i => i.label)]));
+    expect(labels[0][1]).toContain(zh ? '检查更新…' : 'Check for Updates…');
+    expect(labels.map(([name]) => name)).toContain(zh ? '窗口' : 'Window');
+  }
   const dialogs = await app.evaluateHandle(({ dialog }) => {
     const calls = [];
     dialog.showOpenDialog = async (...args) => {

@@ -320,11 +320,13 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
   recovery.reload();
   await settle();
   assert.deepEqual(trace.slice(-3), ['guard reload', url + '/projects/abc/canvas/def?panel=1', 'opentv:service-recovered']);
-  let blocked = 0;
-  for (const target of ['http://127.0.0.1:41730', url]) {
-    webContents.emit('will-navigate', { url: target, preventDefault() { blocked++; } });
+  for (const event of ['will-navigate', 'will-redirect']) {
+    for (const target of ['http://127.0.0.1:41730', url, 'invalid']) {
+      let blocked = false;
+      webContents.emit(event, { url: target, preventDefault() { blocked = true; } });
+      assert.equal(blocked, target !== url);
+    }
   }
-  assert.equal(blocked, 1);
   await recovery.stop();
 });
 
