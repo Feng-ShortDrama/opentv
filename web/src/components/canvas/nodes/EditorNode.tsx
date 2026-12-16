@@ -13,6 +13,7 @@ import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
+import { checkTimelineSources, missingClipMessage } from '@/components/workbenches/videoeditor/timelinePreflight';
 import {
   buildInitialTimelineFromCanvas,
   buildExportTimeline,
@@ -149,10 +150,31 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         ? `${videoAssets.length} 视频 · ${imageAssets.length} 图片 · ${audioAssets.length} 音轨`
         : `${videoAssets.length} video · ${imageAssets.length} image · ${audioAssets.length} audio`;
 
-  const handleStitch = (e: React.MouseEvent) => {
+  const [checkingSources, setCheckingSources] = useState(false);
+  const sourceCheck = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => sourceCheck.current?.abort(), [activeProjectId, canvas?.id, id, savedTimeline]);
+
+  const handleStitch = async (e: React.MouseEvent) => {
     e.stopPropagation();
     ensureSelected();
     if (savedTimeline && savedTimeline.clips.some((c) => c.track === 'video')) {
+      const controller = new AbortController();
+      sourceCheck.current = controller;
+      setCheckingSources(true);
+      try {
+        const { affected } = await checkTimelineSources(activeProjectId, savedTimeline, controller.signal);
+        if (affected.length) {
+          pushToast(missingClipMessage(affected, savedTimeline.fps, isZh), 'error');
+          return;
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          pushToast(isZh ? '无法检查素材文件，请重试' : 'Could not check source files. Please retry.', 'error');
+        }
+        return;
+      } finally {
+        setCheckingSources(false);
+      }
       const compacted = buildExportTimeline(savedTimeline);
       void stitchCanvas({
         nodeId: id,
@@ -336,7 +358,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 type="button"
                 variant="plain"
                 className="otv-video-hud-btn"
-                disabled={isRunning || !hasRenderableClips}
+                disabled={isRunning || checkingSources || !hasRenderableClips}
                 title={
                   hasRenderableClips
                     ? isZh
@@ -438,8 +460,8 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 type="button"
                 variant="secondary"
                 size="sm"
-                loading={isRunning}
-                disabled={isRunning}
+                loading={isRunning || checkingSources}
+                disabled={isRunning || checkingSources}
                 icon={isRunning ? undefined : <RiMovie2Line size={12} aria-hidden="true" />}
                 onClick={handleStitch}
               >
