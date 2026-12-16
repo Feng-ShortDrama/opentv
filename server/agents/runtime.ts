@@ -1,3 +1,4 @@
+import { buildExternalAgentEnv } from './environment.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
@@ -1040,8 +1041,7 @@ export async function readSwitchedAgentModel(
 async function oneShotInvocation(bin: string, args: string[]) {
   // One-shot prompts are multiline user input. Resolve known Windows shims
   // directly and never fall back to passing the prompt through cmd.exe.
-  if (process.platform === 'win32') return agentInvocation(bin, args);
-  return { bin, args };
+  return agentInvocation(bin, args);
 }
 
 function missingDshProvider() {
@@ -1070,7 +1070,7 @@ async function writeDshModelPatch(
       // and home layers without booting the agent or passing the user prompt.
       const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
       const { stdout } = await promisify(execFile)(command.bin, command.args, {
-        cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
+        cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
       if (profile.errors.length) throw new Error();
@@ -1133,10 +1133,7 @@ export function buildLocalCliInvocation(options: {
   // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
     !options.switchedModel && modelId && modelId !== 'default' ? modelId : undefined;
-  const env: NodeJS.ProcessEnv = {
-    ...(options.baseEnv ?? process.env),
-    ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
-  };
+  const env = buildExternalAgentEnv(options.baseEnv, mcpUrl);
 
   const mountSessionMcp = Boolean(mcpUrl && mode !== 'plan');
 
@@ -1258,7 +1255,7 @@ export function buildLocalCliInvocation(options: {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
-        env,
+        env: options.baseEnv ?? process.env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -4147,7 +4144,7 @@ ${choiceHint}
           try {
             child = spawn(command.bin, command.args, {
               cwd: projectDir,
-              env,
+              env: { ...env, ...command.spawnOptions?.env },
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             });

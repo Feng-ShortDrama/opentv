@@ -11,3 +11,18 @@
     ${EndIf}
   FunctionEnd
 !macroend
+
+# electron-builder invokes the old uninstaller during upgrades too.
+!macro customUnInstall
+  ${IfNot} ${isUpdated}
+    Push $0
+    System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")'
+    nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "$INSTDIR\resources\app-server\server\mcp\cleanup-cli.mjs"'
+    Pop $0
+    System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", p 0)'
+    ${If} $0 != "0"
+      DetailPrint "Some local agent settings could not be restored."
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+!macroend

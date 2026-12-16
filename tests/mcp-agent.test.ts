@@ -4124,6 +4124,7 @@ describe('Desktop first-launch MCP auto-connect', () => {
 
     // 6. Day-2 new host installed (opencode): connects ONLY opencode and respects agy opt-out
     await mkdir(path.join(fakeUserHome, '.config', 'opencode'), { recursive: true });
+    await writeFile(path.join(fakeUserHome, '.config', 'opencode', 'opencode.json'), '{}');
     const day2Boot = await bootstrapDetectedMcpHosts({
       home,
       projectsDir,

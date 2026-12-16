@@ -1,7 +1,8 @@
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { toolchainDirs } from '../../server/toolchain.ts';
+import { existsSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,38 +50,8 @@ export function augmentDesktopPath(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const home = os.homedir();
   const delimiter = platform === 'win32' ? ';' : path.delimiter;
-  const candidates = platform === 'win32'
-    ? [
-        path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Links'),
-        path.join(home, 'scoop', 'shims'),
-        path.join(env.ProgramData || 'C:\\ProgramData', 'chocolatey', 'bin'),
-        path.join(env.ProgramFiles || 'C:\\Program Files', 'ffmpeg', 'bin'),
-      ]
-    : [
-        '/opt/homebrew/bin',
-        '/opt/homebrew/sbin',
-        '/usr/local/bin',
-        path.join(home, '.local', 'bin'),
-        path.join(home, '.volta', 'bin'),
-        path.join(home, '.asdf', 'shims'),
-      ];
-
-  if (platform !== 'win32') {
-    const nvmDir = path.join(home, '.nvm', 'versions', 'node');
-    if (existsSync(nvmDir)) {
-      try {
-        const versions = readdirSync(nvmDir).sort().reverse();
-        if (versions[0]) {
-          candidates.push(path.join(nvmDir, versions[0], 'bin'));
-        }
-      } catch {
-        // Ignore unreadable nvm directory.
-      }
-    }
-  }
-
+  const candidates = toolchainDirs(env, platform);
   const existing = basePath.split(delimiter).filter(Boolean);
   const seen = new Set(existing.map(dir => (platform === 'win32' ? dir.toLowerCase() : dir)));
   const merged = [...existing];
@@ -88,8 +59,7 @@ export function augmentDesktopPath(
     const key = platform === 'win32' ? dir.toLowerCase() : dir;
     if (existsSync(dir) && !seen.has(key)) {
       seen.add(key);
-      if (platform === 'win32') merged.push(dir);
-      else merged.unshift(dir);
+      merged.push(dir);
     }
   }
   return merged.join(delimiter);

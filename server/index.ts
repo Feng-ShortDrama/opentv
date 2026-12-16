@@ -1,3 +1,4 @@
+import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -464,6 +465,8 @@ export async function createServer(
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   let startupMcpReady: Promise<void> = Promise.resolve();
+  let failedMcpHosts: string[] = [];
+  let newMcpHosts: string[] = [];
   const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -3572,6 +3575,8 @@ export async function createServer(
       autoConnectedHosts: statusReport.autoConnectedHosts,
       dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
+      failedHosts: failedMcpHosts,
+      newHosts: newMcpHosts,
       clients: baseConfig.clients.map((client) => ({
         ...client,
         connection: statusReport.hosts[client.hostId],
@@ -3638,7 +3643,7 @@ export async function createServer(
       verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
@@ -3674,7 +3679,7 @@ export async function createServer(
       force?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
     const uninstall = await uninstallMcpHost({
       host: body.host,
@@ -3683,6 +3688,16 @@ export async function createServer(
       force: body.force ?? false,
     });
     return c.json({ ok: true, uninstall });
+  });
+
+  api.post('/mcp/cleanup', async (c) => {
+    const guard = checkLoopbackMutationGuard(c, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    if (process.env.OPENTV_DESKTOP_APP !== '1' || (await c.req.json<{ confirm?: boolean }>().catch(() => null))?.confirm !== true) {
+      return c.json({ error: 'Desktop cleanup confirmation required.' }, 403);
+    }
+    await startupMcpReady;
+    return c.json(await cleanupLocalIntegrations());
   });
 
   api.post('/mcp/sync', async (c) => {
@@ -3694,6 +3709,7 @@ export async function createServer(
       projectsDir: store.projectsRoot,
       appVersion: OPENTV_INSTALLER_APP_VERSION,
     });
+    failedMcpHosts = sync.failedHosts ?? [];
     return c.json({ ok: true, sync });
   });
 
@@ -3919,6 +3935,9 @@ export async function createServer(
           await bootstrapDetectedMcpHosts({
             ...mcpStartupOptions,
             endpoint: localMcpUrl(targetHost, actualPort),
+          }).then(result => {
+            newMcpHosts = result.connectedHosts;
+            failedMcpHosts = result.failedHosts ?? [];
           }).catch((error) => {
             console.warn(
               '[opentv-mcp] Startup auto-connect skipped:',
@@ -3926,7 +3945,9 @@ export async function createServer(
             );
           });
         }
-        await syncInstalledMcpHosts(mcpStartupOptions).catch((error) => {
+        await syncInstalledMcpHosts(mcpStartupOptions).then(result => {
+          failedMcpHosts.push(...result.failedHosts ?? []);
+        }).catch((error) => {
           console.warn(
             '[opentv-mcp] Startup host sync skipped:',
             error instanceof Error ? error.message : String(error),

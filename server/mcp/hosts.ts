@@ -1,17 +1,18 @@
 import { macHelperNames } from '../../shared/mac-helpers.ts';
-import { execFile } from 'node:child_process';
-import { atomicWrite as writeTextAtomic, withConfigLock } from '../agent-models/engine/io.ts';
+import { decode, hash, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
+import { fingerprint, lookup, parseConfig, patch } from '../agent-models/engine/patch.ts';
+import { snapshotName, type Change } from '../agent-models/engine/transaction.ts';
+import { hermesProfile, hermesRoot } from '../agent-models/adapters/hermes.ts';
+import { searchDirs } from '../toolchain.ts';
+import { change, InstallTransaction, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
 import { mcpArgs, REPO_ROOT } from '../paths.ts';
-import { promisify } from 'node:util';
 import type { StdioMcpTransportConfig } from './doctor.ts';
 import { DEFAULT_OPENTV_PORT, resolveOpenTvHome } from './runtime-state.ts';
-
-const execFileAsync = promisify(execFile);
 
 export const OPENTV_REPO_ROOT = REPO_ROOT;
 
@@ -41,6 +42,7 @@ export const SUPPORTED_MCP_HOSTS = [
   'agy',
   'cursor',
   'opencode',
+  'hermes',
 ] as const;
 export type SupportedMcpHost = (typeof SUPPORTED_MCP_HOSTS)[number];
 
@@ -184,24 +186,8 @@ export function resolveExternalNodeRuntime(options: {
   }
 
   const exeName = platform === 'win32' ? 'node.exe' : 'node';
-  const pathDirs = (env.PATH || '').split(platform === 'win32' ? ';' : path.delimiter).filter(Boolean);
-  const homeDir = env.HOME || env.USERPROFILE || os.homedir();
-  const extraDirs =
-    platform === 'win32'
-      ? [
-          path.join(env.ProgramFiles || 'C:\\Program Files', 'nodejs'),
-          path.join(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'), 'Programs', 'nodejs'),
-        ]
-      : [
-          '/opt/homebrew/bin',
-          '/usr/local/bin',
-          path.join(homeDir, '.volta', 'bin'),
-          path.join(homeDir, '.asdf', 'shims'),
-          path.join(homeDir, '.local', 'bin'),
-        ];
-
   const checkExecutable = options.exists ?? isExecutableSync;
-  for (const dir of [...new Set([...pathDirs, ...extraDirs])]) {
+  for (const dir of searchDirs(env, platform)) {
     const candidate = path.join(dir, exeName);
     if (checkExecutable(candidate)) {
       return { command: candidate };
@@ -218,6 +204,11 @@ export function resolveExternalNodeRuntime(options: {
 }
 
 export interface HostInstallRecord {
+  snapshot?: string;
+  createdConfig?: boolean;
+  written?: string;
+  entryHash?: string;
+  restoreEntry?: boolean;
   transport: 'stdio' | 'http';
   configFile?: string;
   skillsDirectory?: string;
@@ -236,6 +227,9 @@ export interface OpenTvInstallState {
   lastAutoConnectAt?: string;
   autoConnectedHosts?: string[];
   dismissedHosts?: string[];
+  launcherHash?: string;
+  preparedHosts?: string[];
+  autoConnectDisabled?: boolean;
   hosts: Record<string, HostInstallRecord>;
 }
 
@@ -296,21 +290,6 @@ export interface SetupMcpHostResult {
   notes: string[];
 }
 
-async function readJsonStrict<T>(filePath: string): Promise<T | null> {
-  if (!existsSync(filePath)) return null;
-  const raw = await readFile(filePath, 'utf8');
-  if (!raw.trim()) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch (error) {
-    throw new McpSetupError(
-      'MCP_CONFIG_INVALID',
-      `Invalid JSON in ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-      400,
-    );
-  }
-}
-
 async function readJsonTolerant<T>(filePath: string): Promise<T | null> {
   if (!existsSync(filePath)) return null;
   try {
@@ -322,8 +301,15 @@ async function readJsonTolerant<T>(filePath: string): Promise<T | null> {
   }
 }
 
-async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  await writeTextAtomic(filePath, JSON.stringify(data, null, 2) + '\n');
+async function installerState(file: string) {
+  const before = await readBytes(file);
+  if (!before) return { before, state: undefined };
+  try {
+    const state = JSON.parse(decode(before)) as OpenTvInstallState;
+    if (state.managedBy === OPENTV_INSTALLER_OWNER && state.hosts && typeof state.hosts === 'object' &&
+        !Array.isArray(state.hosts)) return { before, state };
+  } catch { /* Never replace unreadable or foreign state. */ }
+  throw new McpSetupError('MCP_CONFIG_INVALID', 'Invalid OpenDesign TV install state.');
 }
 
 export function buildManagedLauncherSource(options: {
@@ -378,6 +364,12 @@ export function buildManagedLauncherSource(options: {
   ].join('\n');
 }
 
+// Source and packaged installations use different mcpArgs. Compare the
+// recorded content hash, falling back to exact generation for legacy states.
+function matchesLauncher(state: OpenTvInstallState, text: string) {
+  return state.launcherHash ? hash(text) === state.launcherHash : text === buildManagedLauncherSource(state);
+}
+
 export function defaultHostConfigPath(
   host: SupportedMcpHost,
   env: NodeJS.ProcessEnv = process.env,
@@ -425,8 +417,19 @@ export function defaultHostConfigPath(
       return path.join(cursorDir, 'mcp.json');
     }
     case 'opencode': {
-      const ocDir = env.OPENCODE_CONFIG_DIR?.trim() || path.join(homeDir, '.config', 'opencode');
-      return path.join(ocDir, 'opencode.json');
+      const explicit = env.OPENCODE_CONFIG?.trim();
+      if (explicit && path.isAbsolute(explicit)) return explicit;
+      const base = env.XDG_CONFIG_HOME?.trim() || path.join(homeDir, '.config');
+      const dir = env.OPENCODE_CONFIG_DIR?.trim() || path.join(base, 'opencode');
+      const jsonc = path.join(dir, 'opencode.jsonc');
+      return existsSync(jsonc) ? jsonc : path.join(dir, 'opencode.json');
+    }
+    case 'hermes': {
+      const root = hermesRoot({ env, home: homeDir, platform: platform === 'win32' ? 'win32' : 'linux' });
+      const active = root.marker && existsSync(root.marker) ? readFileSync(root.marker, 'utf8') : undefined;
+      const profile = hermesProfile(root, active);
+      if (profile.named && !existsSync(profile.dir)) throw new Error('Missing Hermes profile');
+      return profile.file;
     }
   }
 }
@@ -444,39 +447,15 @@ function normalizeForMatch(value: string): string {
   return process.platform === 'win32' ? unified.toLowerCase() : unified;
 }
 
-function collectStringLeaves(value: unknown, out: string[] = []): string[] {
-  if (typeof value === 'string') {
-    out.push(value);
-    return out;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) collectStringLeaves(item, out);
-    return out;
-  }
-  if (value && typeof value === 'object') {
-    for (const v of Object.values(value as Record<string, unknown>)) {
-      collectStringLeaves(v, out);
-    }
-  }
-  return out;
+function entryArguments(raw: unknown): unknown[] {
+  const entry = raw as { command?: unknown; args?: unknown };
+  if (Array.isArray(entry?.command)) return entry.command.slice(1);
+  return Array.isArray(entry?.args) ? entry.args : [];
 }
 
-function extractTomlStringValues(sectionText: string): string[] {
-  const values: string[] = [];
-  const tokenRe = /"((?:\\.|[^"\\])*)"|'([^']*)'/g;
-  let match: RegExpExecArray | null;
-  while ((match = tokenRe.exec(sectionText)) !== null) {
-    if (match[1] !== undefined) {
-      try {
-        values.push(JSON.parse(`"${match[1]}"`) as string);
-      } catch {
-        values.push(match[1]);
-      }
-    } else if (match[2] !== undefined) {
-      values.push(match[2]);
-    }
-  }
-  return values;
+function entryReferencesPath(raw: unknown, targetPath: string): boolean {
+  return entryArguments(raw).some(value =>
+    typeof value === 'string' && normalizeForMatch(value) === normalizeForMatch(targetPath));
 }
 
 export function isOwnedEntry(
@@ -486,37 +465,24 @@ export function isOwnedEntry(
   endpoint: string,
   repoRoot: string,
 ): boolean {
-  if (existing === null || existing === undefined) return true;
-  const ownedMarkers = [
-    launcherPath,
-    endpoint,
-    path.join(repoRoot, 'mcp', 'index.ts'),
-    path.join(repoRoot, 'mcp', 'index.mjs'),
-    `127.0.0.1:${DEFAULT_OPENTV_PORT}/mcp`,
-    saved?.launcherPath,
-    saved?.endpoint,
-  ]
-    .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    .map(normalizeForMatch);
-
-  const candidates =
-    typeof existing === 'string'
-      ? extractTomlStringValues(existing).map(normalizeForMatch)
-      : collectStringLeaves(existing).map(normalizeForMatch);
-
-  return candidates.some((candidate) =>
-    ownedMarkers.some((marker) => candidate === marker || candidate.includes(marker)),
-  );
-}
-
-function entryReferencesPath(raw: unknown, targetPath: string): boolean {
-  const needle = normalizeForMatch(targetPath);
-  if (!needle) return false;
-  const candidates =
-    typeof raw === 'string'
-      ? extractTomlStringValues(raw).map(normalizeForMatch)
-      : collectStringLeaves(raw).map(normalizeForMatch);
-  return candidates.some((candidate) => candidate === needle || candidate.includes(needle));
+  if (existing === undefined) return true;
+  if (typeof existing === 'string') {
+    try {
+      existing = lookup(parseConfig('toml', existing), ['mcp_servers', MCP_SERVER_NAME]);
+    } catch { return false; }
+  }
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false;
+  const { command, url } = existing as { command?: unknown; url?: unknown };
+  if (typeof url === 'string') {
+    return !command && [saved?.endpoint ?? endpoint, `http://127.0.0.1:${DEFAULT_OPENTV_PORT}/mcp`].includes(url);
+  }
+  if (!command) return false;
+  const args = entryArguments(existing);
+  if (args.length === 1 && (entryReferencesPath(existing, launcherPath) ||
+      (saved?.launcherPath && entryReferencesPath(existing, saved.launcherPath)))) return true;
+  return (args.length === 2 && args[0] === '--experimental-strip-types' &&
+    entryReferencesPath(existing, path.join(repoRoot, 'mcp', 'index.ts'))) ||
+    (args.length === 1 && entryReferencesPath(existing, path.join(repoRoot, 'mcp', 'index.mjs')));
 }
 
 function isMacMainAppElectronBinary(command: string | undefined, platform: NodeJS.Platform): boolean {
@@ -525,208 +491,47 @@ function isMacMainAppElectronBinary(command: string | undefined, platform: NodeJ
   return normalized.includes('.app/Contents/MacOS/') && !normalized.includes('Helper.app/Contents/MacOS/');
 }
 
-function isTomlArrayTableHeader(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('[[')) return false;
-  const closeIdx = trimmed.indexOf(']]', 2);
-  if (closeIdx <= 2) return false;
-  const after = trimmed.slice(closeIdx + 2).trim();
-  return !after || after.startsWith('#');
+type Transport = SetupMcpHostResult['transportConfig'];
+
+function hostEntry(host: SupportedMcpHost, transport: Transport) {
+  if (host === 'opencode') {
+    return transport.type === 'http' ? { type: 'remote', url: transport.url, enabled: true } : {
+      type: 'local', command: [transport.command, ...transport.args],
+      ...(transport.env ? { environment: transport.env } : {}), enabled: true,
+    };
+  }
+  const { type, ...fields } = transport;
+  return {
+    ...(host === 'claude' ? { type } : {}),
+    ...fields,
+    ...(host === 'agy' ? { timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC } : {}),
+    ...(host === 'codex' ? { tool_timeout_sec: DEFAULT_MCP_TOOL_TIMEOUT_SEC } : {}),
+  };
 }
 
-function parseTomlHeaderSegments(line: string): string[] | null {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('[') || trimmed.startsWith('[[')) return null;
-  const closeIdx = trimmed.indexOf(']');
-  if (closeIdx < 0) return null;
-  const after = trimmed.slice(closeIdx + 1).trim();
-  if (after && !after.startsWith('#')) return null;
-
-  const inner = trimmed.slice(1, closeIdx);
-  const segments: string[] = [];
-  let i = 0;
-  while (i < inner.length) {
-    while (i < inner.length && /\s/.test(inner[i]!)) i++;
-    if (i >= inner.length) break;
-    const ch = inner[i]!;
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      let token = '';
-      i++;
-      while (i < inner.length && inner[i] !== quote) {
-        if (quote === '"' && inner[i] === '\\' && i + 1 < inner.length) {
-          token += inner[i + 1];
-          i += 2;
-        } else {
-          token += inner[i];
-          i++;
-        }
-      }
-      if (inner[i] !== quote) return null;
-      i++;
-      segments.push(token);
-    } else {
-      let start = i;
-      while (i < inner.length && inner[i] !== '.' && !/\s/.test(inner[i]!)) i++;
-      segments.push(inner.slice(start, i));
+function hostDocument(host: SupportedMcpHost, before: Buffer | null) {
+  const format = host === 'codex' ? 'toml' : host === 'hermes' ? 'yaml' : host === 'opencode' ? 'jsonc' : 'json';
+  const key = host === 'opencode' ? 'mcp' : host === 'codex' || host === 'hermes' ? 'mcp_servers' : 'mcpServers';
+  const field = [key, MCP_SERVER_NAME];
+  try {
+    const text = decode(before);
+    const root = parseConfig(format, text);
+    const container = lookup(root, [key]);
+    if ([root, container].some(v => v !== undefined && (!v || typeof v !== 'object' || Array.isArray(v)))) {
+      throw new Error('Invalid configuration structure');
     }
-    while (i < inner.length && /\s/.test(inner[i]!)) i++;
-    if (i < inner.length) {
-      if (inner[i] !== '.') return null;
-      i++;
-    }
+    return { format, text, field, entry: lookup(root, field) } as const;
+  } catch {
+    throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid ${host} configuration.`);
   }
-  return segments.length > 0 ? segments : null;
 }
 
-function isTargetMcpTable(segments: string[] | null, serverName: string): boolean {
-  return Boolean(
-    segments &&
-      segments.length >= 2 &&
-      segments[0] === 'mcp_servers' &&
-      segments[1] === serverName,
-  );
+export function upsertCodexTomlSection(text: string, name: string, transport: Transport) {
+  return patch('toml', text, [{ path: ['mcp_servers', name], value: hostEntry('codex', transport) }]);
 }
 
-export function readCodexTomlSection(tomlText: string, serverName: string): string | null {
-  const lines = tomlText.split(/\r?\n/);
-  const captured: string[] = [];
-  let insideTarget = false;
-
-  for (const line of lines) {
-    const segments = parseTomlHeaderSegments(line);
-    if (segments) {
-      insideTarget = isTargetMcpTable(segments, serverName);
-    } else if (isTomlArrayTableHeader(line)) {
-      insideTarget = false;
-    }
-    if (insideTarget) {
-      captured.push(line);
-    }
-  }
-  return captured.length > 0 ? captured.join('\n') : null;
-}
-
-export function upsertCodexTomlSection(
-  existingToml: string,
-  serverName: string,
-  transport: StdioMcpTransportConfig | { type: 'http'; url: string },
-): string {
-  const blockLines = [`[mcp_servers.${serverName}]`];
-  if ('url' in transport) {
-    blockLines.push(`url = ${JSON.stringify(transport.url)}`);
-    blockLines.push(`tool_timeout_sec = ${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`);
-  } else {
-    blockLines.push(`command = ${JSON.stringify(transport.command)}`);
-    blockLines.push(`args = ${JSON.stringify(transport.args)}`);
-    blockLines.push(`tool_timeout_sec = ${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`);
-    if (transport.env && Object.keys(transport.env).length > 0) {
-      blockLines.push('');
-      blockLines.push(`[mcp_servers.${serverName}.env]`);
-      for (const [k, v] of Object.entries(transport.env)) {
-        blockLines.push(`${JSON.stringify(k)} = ${JSON.stringify(v)}`);
-      }
-    }
-  }
-
-  const normalized = existingToml.replace(/\r\n/g, '\n');
-  const lines = normalized.length ? normalized.split('\n') : [];
-  if (lines.length > 0 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-
-  const out: string[] = [];
-  let insideTarget = false;
-  let insertedAt = -1;
-
-  for (const line of lines) {
-    const segments = parseTomlHeaderSegments(line);
-    if (segments) {
-      if (isTargetMcpTable(segments, serverName)) {
-        if (insertedAt < 0) {
-          insertedAt = out.length;
-          out.push(...blockLines);
-        }
-        insideTarget = true;
-        continue;
-      }
-      if (insideTarget && out.length > 0 && out[out.length - 1] !== '') {
-        out.push('');
-      }
-      insideTarget = false;
-    } else if (isTomlArrayTableHeader(line)) {
-      if (insideTarget && out.length > 0 && out[out.length - 1] !== '') {
-        out.push('');
-      }
-      insideTarget = false;
-    }
-    if (!insideTarget) {
-      out.push(line);
-    }
-  }
-
-  if (insertedAt < 0) {
-    while (out.length > 0 && out[out.length - 1] === '') {
-      out.pop();
-    }
-    if (out.length > 0) {
-      out.push('');
-    }
-    out.push(...blockLines);
-  }
-
-  while (out.length > 0 && out[out.length - 1] === '') {
-    out.pop();
-  }
-  return out.join('\n') + '\n';
-}
-
-export function removeCodexTomlSection(existingToml: string, serverName: string): string {
-  const normalized = existingToml.replace(/\r\n/g, '\n');
-  if (!normalized.trim()) return '';
-  const lines = normalized.split('\n');
-  if (lines.length > 0 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-
-  const out: string[] = [];
-  let insideTarget = false;
-  for (const line of lines) {
-    const segments = parseTomlHeaderSegments(line);
-    if (segments) {
-      if (isTargetMcpTable(segments, serverName)) {
-        insideTarget = true;
-        continue;
-      }
-      if (insideTarget) {
-        while (out.length > 0 && out[out.length - 1] === '') {
-          out.pop();
-        }
-        if (out.length > 0) {
-          out.push('');
-        }
-        insideTarget = false;
-      }
-    } else if (isTomlArrayTableHeader(line)) {
-      if (insideTarget) {
-        while (out.length > 0 && out[out.length - 1] === '') {
-          out.pop();
-        }
-        if (out.length > 0) {
-          out.push('');
-        }
-        insideTarget = false;
-      }
-    }
-    if (!insideTarget) {
-      out.push(line);
-    }
-  }
-
-  while (out.length > 0 && out[out.length - 1] === '') {
-    out.pop();
-  }
-  return out.length > 0 ? out.join('\n') + '\n' : '';
+export function removeCodexTomlSection(text: string, name: string) {
+  return patch('toml', text, [{ path: ['mcp_servers', name], value: undefined }]);
 }
 
 export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<string[]> {
@@ -740,6 +545,8 @@ export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<st
 }
 
 interface ManagedSkillMarker {
+  files?: Record<string, string>;
+  installHome?: string;
   managedBy?: string;
   origin?: string;
   repoRoot?: string;
@@ -756,6 +563,8 @@ async function planManagedSkillCopies(options: {
   repoRoot: string;
   skillsDirectory: string;
   force: boolean;
+  home: string;
+  skipped?: Set<string>;
 }): Promise<PlannedSkillCopy[]> {
   const sourceSkillsRoot = path.join(options.repoRoot, 'skills');
   const entries = await listBundledSkills(options.repoRoot);
@@ -775,7 +584,16 @@ async function planManagedSkillCopies(options: {
     if (existsSync(targetDir)) {
       const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
       if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.origin === 'hosted' && !options.force) continue;
-      if (marker?.managedBy !== OPENTV_INSTALLER_OWNER && !options.force) {
+      // A rolled-back first installation may leave empty directories.
+      if (!marker && (await skillFiles(targetDir)).length === 0) {
+        plan.push({ skillName, srcDir, targetDir });
+        continue;
+      }
+      if ((marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.installHome !== options.home) && !options.force) {
+        if (options.skipped) {
+          options.skipped.add(skillName);
+          continue;
+        }
         throw new McpSetupError(
           'MCP_OWNERSHIP_CONFLICT',
           `Existing skill "${skillName}" at ${targetDir} is not owned by OpenDesign TV installer. Pass --force to overwrite.`,
@@ -788,34 +606,39 @@ async function planManagedSkillCopies(options: {
   return plan;
 }
 
-async function applyManagedSkillCopies(
+async function stageManagedSkills(
   plan: PlannedSkillCopy[],
-  options: { skillsDirectory: string; home: string; repoRoot: string; host: string; appVersion?: string },
-): Promise<void> {
-  if (plan.length === 0) return;
-  await mkdir(options.skillsDirectory, { recursive: true });
+  options: { home: string; repoRoot: string; host: string; appVersion: string },
+) {
+  const changes: Change[] = [];
   for (const item of plan) {
-    await rm(item.targetDir, { recursive: true, force: true });
-    await cp(item.srcDir, item.targetDir, { recursive: true });
-    await writeJsonAtomic(path.join(item.targetDir, 'opentv-install.json'), {
+    changes.push(...await stageSkill(item.srcDir, item.targetDir, {
       managedBy: OPENTV_INSTALLER_OWNER,
       installHome: options.home,
       repoRoot: options.repoRoot,
       host: options.host,
-      appVersion: options.appVersion ?? OPENTV_INSTALLER_APP_VERSION,
+      appVersion: options.appVersion,
       updatedAt: new Date().toISOString(),
-    });
+    }));
   }
+  return changes;
+}
+
+async function withInstallLock<T>(options: { home?: string; env?: NodeJS.ProcessEnv }, work: () => Promise<T>) {
+  const env = options.env ?? process.env;
+  const home = path.resolve(options.home ?? resolveOpenTvHome(env));
+  return withConfigLock(env.HOME || env.USERPROFILE || os.homedir(), async () => {
+    await new InstallTransaction(home).load();
+    return work();
+  });
 }
 
 let setupQueue: Promise<unknown> = Promise.resolve();
 
 export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupMcpHostResult> {
   if (options.dryRun) return setupMcpHostUnlocked(options);
-  const env = options.env ?? process.env;
-  const home = env.HOME || env.USERPROFILE || os.homedir();
   const run = setupQueue.catch(() => undefined).then(() =>
-    withConfigLock(home, () => setupMcpHostUnlocked(options)),
+    withInstallLock(options, () => setupMcpHostUnlocked(options)),
   );
   setupQueue = run.then(
     () => undefined,
@@ -826,9 +649,8 @@ export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupM
 
 async function setupMcpHostUnlocked(
   options: SetupMcpHostOptions,
-  internalOpts: { writeState?: boolean } = {},
+  internalOpts: { auto?: boolean; repair?: boolean; skipConflicts?: Set<string> } = {},
 ): Promise<SetupMcpHostResult> {
-  const writeState = internalOpts.writeState !== false;
   const env = options.env ?? process.env;
   const host = normalizeMcpHost(options.host);
   if (!isSupportedMcpHost(host) && !isGenericHostName(host)) {
@@ -890,330 +712,86 @@ async function setupMcpHostUnlocked(
           ...(nodeRuntime.env ? { env: nodeRuntime.env } : {}),
         };
 
-  const rawState = await readJsonTolerant<Partial<OpenTvInstallState>>(statePath);
-  const prevHosts =
-    rawState?.hosts && typeof rawState.hosts === 'object' && !Array.isArray(rawState.hosts)
-      ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
-      : {};
-  const prevDismissed = normalizeHostList(rawState?.dismissedHosts);
-  const prevAutoConnected = normalizeHostList(rawState?.autoConnectedHosts);
-  const prevLastAutoConnectAt =
-    typeof rawState?.lastAutoConnectAt === 'string' ? rawState.lastAutoConnectAt : undefined;
-  const prevState: OpenTvInstallState = {
-    managedBy: OPENTV_INSTALLER_OWNER,
-    repoRoot: typeof rawState?.repoRoot === 'string' ? rawState.repoRoot : repoRoot,
-    launcherPath: typeof rawState?.launcherPath === 'string' ? rawState.launcherPath : launcherPath,
-    projectsDir: typeof rawState?.projectsDir === 'string' ? rawState.projectsDir : projectsDir,
-    ...(prevLastAutoConnectAt ? { lastAutoConnectAt: prevLastAutoConnectAt } : {}),
-    ...(prevAutoConnected.length > 0 ? { autoConnectedHosts: prevAutoConnected } : {}),
-    ...(prevDismissed.length > 0 ? { dismissedHosts: prevDismissed } : {}),
-    hosts: prevHosts,
-  };
-  const savedHost = Object.hasOwn(prevState.hosts, host) ? prevState.hosts[host] : undefined;
-
+  const tx = new InstallTransaction(home);
+  const { before: stateBytes, state } = await installerState(statePath);
+  const saved = state?.hosts[host];
+  const launcher = buildManagedLauncherSource({ repoRoot, projectsDir });
   const skillsDirectory = options.installSkills
     ? path.resolve(options.skillsDirectory ?? defaultHostSkillsDir(host, env))
-    : undefined;
-
-  // Phase 1: Validate skills and host config ownership BEFORE performing any writes.
-  const plannedSkills = skillsDirectory
-    ? await planManagedSkillCopies({ repoRoot, skillsDirectory, force })
+    : saved?.skillsDirectory;
+  const plan = options.installSkills && skillsDirectory
+    ? await planManagedSkillCopies({ repoRoot, skillsDirectory, force, skipped: internalOpts.skipConflicts, home })
     : [];
-  const installedSkills = plannedSkills.map((p) => p.skillName);
-
-  if (options.launcherOnly || !isSupportedMcpHost(host)) {
-    const agentRegistration = {
-      serverName: MCP_SERVER_NAME,
-      transport: transportConfig,
-      ...(skillsDirectory ? { skillsDirectory } : {}),
-    };
-    if (!dryRun) {
-      await writeTextAtomic(launcherPath, buildManagedLauncherSource({ repoRoot, projectsDir }));
-      if (skillsDirectory) {
-        await applyManagedSkillCopies(plannedSkills, {
-          skillsDirectory,
-          home,
-          repoRoot,
-          host,
-          appVersion,
-        });
-      }
-      if (writeState) {
-        prevState.repoRoot = repoRoot;
-        prevState.launcherPath = launcherPath;
-        prevState.projectsDir = projectsDir;
-        prevState.appVersion = appVersion;
-        prevState.lastSyncedAt = new Date().toISOString();
-        if (!isSupportedMcpHost(host)) {
-          const nextDismissed = normalizeHostList(prevState.dismissedHosts).filter((h) => h !== host);
-          if (nextDismissed.length > 0) prevState.dismissedHosts = nextDismissed;
-          else delete prevState.dismissedHosts;
-          prevState.hosts[host] = {
-            transport: transportMode,
-            skillsDirectory,
-            launcherPath,
-            endpoint,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-        await writeJsonAtomic(statePath, prevState);
-      }
+  const changes: Change[] = [];
+  const now = new Date().toISOString();
+  const record: HostInstallRecord = { transport: transportMode, skillsDirectory, launcherPath, endpoint, updatedAt: now };
+  let configFile: string | undefined;
+  if (!options.launcherOnly && isSupportedMcpHost(host)) {
+    configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
+    const before = await readBytes(configFile);
+    const { field, format, text, entry } = hostDocument(host, before);
+    const previous = saved?.configFile === configFile ? saved : undefined;
+    const owned = entry === undefined || (previous?.entryHash ? previous.entryHash === fingerprint(entry)
+      : isOwnedEntry(entry, saved, launcherPath, endpoint, repoRoot));
+    const next = hostEntry(host, transportConfig);
+    const repair = internalOpts.repair && transportConfig.type === 'stdio' &&
+      entryReferencesPath(entry, saved?.launcherPath ?? launcherPath);
+    if (!owned && !force && !repair) {
+      throw new McpSetupError('MCP_OWNERSHIP_CONFLICT',
+        `Existing opentv MCP entry in ${configFile} is not owned by this installation. Pass --force to overwrite.`, 409);
     }
-    notes.push(
-      options.launcherOnly
-        ? `Prepared managed launcher at ${launcherPath} without modifying ${host} config file.`
-        : `No dedicated config adapter for "${host}". Register agentRegistration in your Agent's MCP settings.`,
-    );
-    return {
-      ok: true,
-      host,
-      adapter: isSupportedMcpHost(host) ? host : 'generic',
-      transport: transportMode,
-      dryRun,
-      serverName: MCP_SERVER_NAME,
-      launcherPath,
-      endpoint,
-      skillsDirectory,
-      installedSkills,
-      registrationMode: 'agent-handoff',
-      transportConfig,
-      agentRegistration,
-      notes,
-    };
+    if (options.useCli) notes.push('Using transactional file setup. --use-cli is deprecated.');
+    const edits = [{ path: field, value: next }];
+    // Repair just runtime fields. Keep user flags, timeouts, comments and environment.
+    const after = repair && transportConfig.type === 'stdio'
+      ? repairRuntime(format, text, field, entry, transportConfig, saved!.launcherPath)
+      : patch(format, text, edits);
+    const config = { file: configFile, before, after, private: true };
+    record.configFile = configFile;
+    record.createdConfig = previous ? previous.createdConfig : before === null;
+    record.entryHash = fingerprint(lookup(parseConfig(format, after), field));
+    const replacing = force && !owned && !repair;
+    record.restoreEntry = replacing || previous?.restoreEntry;
+    record.snapshot = replacing ? snapshotName(config)
+      : previous?.snapshot ?? (before && entry === undefined ? snapshotName(config) : undefined);
+    // Once a user has edited a sibling, never restore the old whole file.
+    if (replacing || !previous || (before && previous.written === hash(before))) record.written = hash(after);
+    changes.push(config);
+  } else {
+    notes.push(options.launcherOnly
+      ? `Prepared managed launcher at ${launcherPath} without modifying ${host} config file.`
+      : `No dedicated config adapter for "${host}". Register agentRegistration in your Agent's MCP settings.`);
   }
 
-  const configFile = path.resolve(
-    options.configFile ?? savedHost?.configFile ?? defaultHostConfigPath(host, env, platform),
-  );
-  let registrationMode: 'managed-file' | 'host-cli' = 'managed-file';
-  let commitHostConfig: () => Promise<void> = async () => undefined;
-
-  if (host === 'codex') {
-    const shouldTryCli = options.useCli === true && !options.configFile && !env.CODEX_HOME;
-    let useCliCommit = false;
-    let existingCliEntry: unknown = null;
-
-    if (shouldTryCli && !dryRun) {
-      try {
-        const res = await execFileAsync('codex', ['mcp', 'get', MCP_SERVER_NAME, '--json'], {
-          timeout: 8_000,
-        });
-        existingCliEntry = JSON.parse(res.stdout);
-        useCliCommit = true;
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (/No MCP server named ['"]opentv['"] found/i.test(msg)) {
-          useCliCommit = true;
-        } else {
-          notes.push(`Codex CLI unavailable (${msg}); writing ${configFile} directly.`);
-        }
-      }
-    }
-
-    if (useCliCommit) {
-      if (
-        existingCliEntry &&
-        !isOwnedEntry(existingCliEntry, savedHost, launcherPath, endpoint, repoRoot) &&
-        !force
-      ) {
-        throw new McpSetupError(
-          'MCP_OWNERSHIP_CONFLICT',
-          'Existing Codex "opentv" MCP configuration is not owned by this installation. Pass --force to overwrite.',
-          409,
-        );
-      }
-      registrationMode = 'host-cli';
-      commitHostConfig = async () => {
-        if (existingCliEntry) {
-          await execFileAsync('codex', ['mcp', 'remove', MCP_SERVER_NAME], { timeout: 8_000 });
-        }
-        if (transportMode === 'http') {
-          await execFileAsync('codex', ['mcp', 'add', MCP_SERVER_NAME, '--url', endpoint], {
-            timeout: 8_000,
-          });
-        } else {
-          const envFlags = nodeRuntime.env
-            ? Object.entries(nodeRuntime.env).flatMap(([k, v]) => ['--env', `${k}=${v}`])
-            : [];
-          await execFileAsync(
-            'codex',
-            ['mcp', 'add', MCP_SERVER_NAME, ...envFlags, '--', nodeRuntime.command, launcherPath],
-            { timeout: 8_000 },
-          );
-        }
-      };
-    } else {
-      const existingToml = existsSync(configFile) ? await readFile(configFile, 'utf8') : '';
-      const existingSection = readCodexTomlSection(existingToml, MCP_SERVER_NAME);
-      if (
-        existingSection &&
-        !isOwnedEntry(existingSection, savedHost, launcherPath, endpoint, repoRoot) &&
-        !force
-      ) {
-        throw new McpSetupError(
-          'MCP_OWNERSHIP_CONFLICT',
-          `Existing Codex [mcp_servers.${MCP_SERVER_NAME}] in ${configFile} is not owned by this installation. Pass --force to overwrite.`,
-          409,
-        );
-      }
-      const nextToml = upsertCodexTomlSection(existingToml, MCP_SERVER_NAME, transportConfig);
-      commitHostConfig = async () => {
-        await writeTextAtomic(configFile, nextToml);
-      };
-    }
-  } else if (
-    host === 'claude' ||
-    host === 'claude-desktop' ||
-    host === 'agy' ||
-    host === 'cursor'
-  ) {
-    const existing = (await readJsonStrict<Record<string, any>>(configFile)) ?? {};
-    if (typeof existing !== 'object' || Array.isArray(existing)) {
-      throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid JSON object in ${configFile}`, 400);
-    }
-    const existingServers = existing.mcpServers ?? {};
-    if (typeof existingServers !== 'object' || Array.isArray(existingServers)) {
-      throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid mcpServers object in ${configFile}`, 400);
-    }
-    const currentEntry = existingServers[MCP_SERVER_NAME];
-    if (
-      currentEntry &&
-      !isOwnedEntry(currentEntry, savedHost, launcherPath, endpoint, repoRoot) &&
-      !force
-    ) {
-      throw new McpSetupError(
-        'MCP_OWNERSHIP_CONFLICT',
-        `Existing "${MCP_SERVER_NAME}" MCP entry in ${configFile} is not owned by this installation. Pass --force to overwrite.`,
-        409,
-      );
-    }
-
-    const stdioObj = {
-      ...(host === 'claude' ? { type: 'stdio' } : {}),
-      command: nodeRuntime.command,
-      args: [launcherPath],
-      ...(nodeRuntime.env ? { env: nodeRuntime.env } : {}),
-      ...(host === 'agy' ? { timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC } : {}),
-    };
-    const nextEntry =
-      transportMode === 'http'
-        ? host === 'claude'
-          ? { type: 'http', url: endpoint }
-          : host === 'agy'
-            ? { url: endpoint, timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC }
-            : { url: endpoint }
-        : stdioObj;
-
-    const nextPayload = {
-      ...existing,
-      mcpServers: {
-        ...existingServers,
-        [MCP_SERVER_NAME]: nextEntry,
-      },
-    };
-    commitHostConfig = async () => {
-      await writeJsonAtomic(configFile, nextPayload);
-    };
-  } else if (host === 'opencode') {
-    const existing = (await readJsonStrict<Record<string, any>>(configFile)) ?? {};
-    if (typeof existing !== 'object' || Array.isArray(existing)) {
-      throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid JSON object in ${configFile}`, 400);
-    }
-    const existingMcp = existing.mcp ?? {};
-    if (typeof existingMcp !== 'object' || Array.isArray(existingMcp)) {
-      throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid mcp object in ${configFile}`, 400);
-    }
-    const currentEntry = existingMcp[MCP_SERVER_NAME];
-    if (
-      currentEntry &&
-      !isOwnedEntry(currentEntry, savedHost, launcherPath, endpoint, repoRoot) &&
-      !force
-    ) {
-      throw new McpSetupError(
-        'MCP_OWNERSHIP_CONFLICT',
-        `Existing "${MCP_SERVER_NAME}" MCP entry in ${configFile} is not owned by this installation. Pass --force to overwrite.`,
-        409,
-      );
-    }
-
-    const nextEntry =
-      transportMode === 'http'
-        ? { type: 'remote', url: endpoint, enabled: true }
-        : {
-            type: 'local',
-            command: [nodeRuntime.command, launcherPath],
-            ...(nodeRuntime.env ? { environment: nodeRuntime.env } : {}),
-            enabled: true,
-          };
-
-    const nextPayload = {
-      ...existing,
-      mcp: {
-        ...existingMcp,
-        [MCP_SERVER_NAME]: nextEntry,
-      },
-    };
-    commitHostConfig = async () => {
-      await writeJsonAtomic(configFile, nextPayload);
-    };
-  }
-
-  // Phase 2: All validations passed — apply writes cleanly.
   if (!dryRun) {
-    await writeTextAtomic(launcherPath, buildManagedLauncherSource({ repoRoot, projectsDir }));
-    if (skillsDirectory) {
-      await applyManagedSkillCopies(plannedSkills, {
-        skillsDirectory,
-        home,
-        repoRoot,
-        host,
-        appVersion,
-      });
+    const hosts = { ...state?.hosts };
+    const prepared = new Set(state?.preparedHosts);
+    if (options.launcherOnly && isSupportedMcpHost(host)) {
+      prepared.add(host);
+    } else {
+      hosts[host] = record;
+      prepared.delete(host);
     }
-    await commitHostConfig();
-    if (writeState) {
-      prevState.repoRoot = repoRoot;
-      prevState.launcherPath = launcherPath;
-      prevState.projectsDir = projectsDir;
-      prevState.appVersion = appVersion;
-      prevState.lastSyncedAt = new Date().toISOString();
-      const nextDismissed = normalizeHostList(prevState.dismissedHosts).filter((h) => h !== host);
-      if (nextDismissed.length > 0) prevState.dismissedHosts = nextDismissed;
-      else delete prevState.dismissedHosts;
-      if (!savedHost) {
-        const nextAutoConnected = normalizeHostList(prevState.autoConnectedHosts).filter(
-          (h) => h !== host,
-        );
-        if (nextAutoConnected.length > 0) prevState.autoConnectedHosts = nextAutoConnected;
-        else delete prevState.autoConnectedHosts;
-      }
-      prevState.hosts[host] = {
-        transport: transportMode,
-        configFile,
-        skillsDirectory,
-        launcherPath,
-        endpoint,
-        updatedAt: new Date().toISOString(),
-      };
-      await writeJsonAtomic(statePath, prevState);
-    }
+    const auto = new Set(state?.autoConnectedHosts);
+    if (internalOpts.auto) auto.add(host);
+    const nextState: OpenTvInstallState = {
+      ...state, managedBy: OPENTV_INSTALLER_OWNER, repoRoot, launcherPath, projectsDir, appVersion,
+      lastSyncedAt: now, hosts, preparedHosts: [...prepared], launcherHash: hash(launcher),
+      dismissedHosts: normalizeHostList(state?.dismissedHosts).filter(h => h !== host),
+      autoConnectedHosts: [...auto],
+      ...(internalOpts.auto ? { lastAutoConnectAt: now } : {}),
+    };
+    changes.unshift(await change(launcherPath, launcher),
+      ...await stageManagedSkills(plan, { home, repoRoot, host, appVersion }));
+    changes.push({ file: statePath, before: stateBytes, after: jsonText(nextState) });
+    await tx.apply(changes);
   }
-
   return {
-    ok: true,
-    host,
-    adapter: host,
-    transport: transportMode,
-    dryRun,
-    serverName: MCP_SERVER_NAME,
-    launcherPath,
-    endpoint,
-    configFile,
-    skillsDirectory,
-    installedSkills,
-    registrationMode,
-    transportConfig,
-    notes,
+    ok: true, host, adapter: isSupportedMcpHost(host) ? host : 'generic', transport: transportMode, dryRun,
+    serverName: MCP_SERVER_NAME, launcherPath, endpoint, configFile, skillsDirectory,
+    installedSkills: plan.map(p => p.skillName), registrationMode: configFile ? 'managed-file' : 'agent-handoff',
+    transportConfig, notes,
+    ...(!configFile ? { agentRegistration: { serverName: MCP_SERVER_NAME, transport: transportConfig, skillsDirectory } } : {}),
   };
 }
 
@@ -1256,6 +834,7 @@ export interface InspectMcpHostsResult {
 }
 
 interface ParsedHostEntry {
+  invalid?: boolean;
   present: boolean;
   raw: unknown;
   transport?: 'stdio' | 'http';
@@ -1263,64 +842,39 @@ interface ParsedHostEntry {
   url?: string;
 }
 
-// Startup repair requires the actual generated stdio argument. A path in a
-// comment, environment value or unrelated command is not proof of ownership.
-function usesManagedLauncher(entry: ParsedHostEntry, launcher: string): boolean {
-  if (typeof entry.raw === 'string') {
-    const args = /^\s*args\s*=\s*\[\s*("(?:\\.|[^"\\])*"|'[^']*')\s*,?\s*\]/m.exec(entry.raw);
-    return Boolean(args && extractTomlStringValues(args[1])[0] === launcher);
+function repairRuntime(format: ReturnType<typeof hostDocument>['format'], text: string, field: string[],
+  entry: unknown, transport: StdioMcpTransportConfig, previousLauncher: string) {
+  const raw = entry as { command: unknown };
+  const array = Array.isArray(raw.command);
+  const args = entryArguments(entry);
+  const index = args.indexOf(previousLauncher);
+  if (index < 0 || args.slice(0, index).some(arg => typeof arg !== 'string' || !arg.startsWith('-'))) {
+    throw new Error('Custom launcher arguments');
   }
-  const raw = entry.raw as { command?: unknown; args?: unknown };
-  const args = Array.isArray(raw.command) ? raw.command.slice(1) : raw.args;
-  return Array.isArray(args) && args.length === 1 && args[0] === launcher;
+  const envKey = array ? 'environment' : 'env';
+  const env = lookup(entry, [envKey]);
+  const edits: import('../agent-models/types.ts').FieldEdit[] = [
+    { path: [...field, 'command', ...(array ? [0] : [])], value: transport.command },
+    { path: [...field, array ? 'command' : 'args', array ? index + 1 : index], value: transport.args[0] },
+  ];
+  if (env && Object.keys(env).length === 1 && lookup(env, ['ELECTRON_RUN_AS_NODE']) === '1' && !transport.env) {
+    edits.push({ path: [...field, envKey], value: undefined });
+  } else {
+    edits.push({ path: [...field, envKey, 'ELECTRON_RUN_AS_NODE'], value: transport.env?.ELECTRON_RUN_AS_NODE });
+  }
+  return patch(format, text, edits);
 }
 
-function parseCodexTomlField(section: string, key: string): string | undefined {
-  const re = new RegExp(`^\\s*${key}\\s*=\\s*("(?:\\\\.|[^"\\\\])*"|'[^']*')`, 'm');
-  const match = re.exec(section);
-  if (!match?.[1]) return undefined;
-  const token = match[1];
-  if (token.startsWith('"')) {
-    try {
-      return JSON.parse(token) as string;
-    } catch {
-      return token.slice(1, -1);
-    }
+async function readExistingHostEntry(host: SupportedMcpHost, configFile: string): Promise<ParsedHostEntry> {
+  let raw: unknown;
+  try {
+    raw = hostDocument(host, await readBytes(configFile)).entry;
+  } catch {
+    return { present: false, raw: null, invalid: true };
   }
-  return token.slice(1, -1);
-}
-
-async function readExistingHostEntry(
-  host: SupportedMcpHost,
-  configFile: string,
-): Promise<ParsedHostEntry> {
-  if (!existsSync(configFile)) return { present: false, raw: null };
-  if (host === 'codex') {
-    const toml = await readFile(configFile, 'utf8').catch(() => '');
-    const section = readCodexTomlSection(toml, MCP_SERVER_NAME);
-    if (!section) return { present: false, raw: null };
-    const url = parseCodexTomlField(section, 'url');
-    const command = parseCodexTomlField(section, 'command');
-    return {
-      present: true,
-      raw: section,
-      transport: url ? 'http' : 'stdio',
-      command,
-      url,
-    };
-  }
-  const parsed = await readJsonTolerant<Record<string, any>>(configFile);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { present: false, raw: null };
-  }
-  const container = host === 'opencode' ? parsed.mcp : parsed.mcpServers;
-  if (!container || typeof container !== 'object' || Array.isArray(container)) {
-    return { present: false, raw: null };
-  }
-  const entry = container[MCP_SERVER_NAME];
-  if (!entry || typeof entry !== 'object') {
-    return { present: false, raw: null };
-  }
+  if (raw === undefined) return { present: false, raw: null };
+  if (!raw || typeof raw !== 'object') return { present: true, raw };
+  const entry = raw as Record<string, unknown>;
   const url = typeof entry.url === 'string' ? entry.url : undefined;
   const command =
     typeof entry.command === 'string'
@@ -1412,7 +966,10 @@ export async function inspectMcpHostStatuses(options: {
 
   for (const host of SUPPORTED_MCP_HOSTS) {
     const saved = Object.hasOwn(savedHosts, host) ? savedHosts[host] : undefined;
-    const configFile = path.resolve(saved?.configFile ?? defaultHostConfigPath(host, env, platform));
+    let configFile: string;
+    try {
+      configFile = path.resolve(saved?.configFile ?? defaultHostConfigPath(host, env, platform));
+    } catch { continue; }
     const configExists = existsSync(configFile);
     const skillsDirectory = path.resolve(saved?.skillsDirectory ?? defaultHostSkillsDir(host, env));
     const entry = await readExistingHostEntry(host, configFile);
@@ -1565,10 +1122,8 @@ export interface UninstallMcpHostResult {
 export async function uninstallMcpHost(
   options: UninstallMcpHostOptions,
 ): Promise<UninstallMcpHostResult> {
-  const env = options.env ?? process.env;
-  const home = env.HOME || env.USERPROFILE || os.homedir();
   const run = setupQueue.catch(() => undefined).then(() =>
-    withConfigLock(home, () => uninstallMcpHostUnlocked(options)),
+    withInstallLock(options, () => uninstallMcpHostUnlocked(options)),
   );
   setupQueue = run.then(
     () => undefined,
@@ -1599,60 +1154,38 @@ async function uninstallMcpHostUnlocked(
   const removeSkills = options.removeSkills !== false;
   const endpoint = `http://127.0.0.1:${DEFAULT_OPENTV_PORT}/mcp`;
 
-  const rawState = await readJsonTolerant<Partial<OpenTvInstallState>>(statePath);
-  const hostsMap: Record<string, HostInstallRecord> =
-    rawState?.hosts && typeof rawState.hosts === 'object' && !Array.isArray(rawState.hosts)
-      ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
-      : {};
-  const saved = Object.hasOwn(hostsMap, host) ? hostsMap[host] : undefined;
-
+  const tx = new InstallTransaction(home);
+  const changes: Change[] = [];
+  const { before: stateBytes, state: rawState } = await installerState(statePath);
+  const hostsMap = { ...rawState?.hosts };
+  const saved = hostsMap[host];
   let configFile: string | undefined;
   let removedConfig = false;
-
+  const prepared = rawState?.preparedHosts?.includes(host);
   if (isSupportedMcpHost(host)) {
     configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
-    if (existsSync(configFile)) {
-      if (host === 'codex') {
-        const existingToml = await readFile(configFile, 'utf8');
-        const existingSection = readCodexTomlSection(existingToml, MCP_SERVER_NAME);
-        if (existingSection) {
-          if (!isOwnedEntry(existingSection, saved, launcherPath, endpoint, repoRoot) && !force) {
-            throw new McpSetupError(
-              'MCP_OWNERSHIP_CONFLICT',
-              `Existing Codex [mcp_servers.${MCP_SERVER_NAME}] in ${configFile} is not managed by OpenDesign TV installer. Pass --force to remove.`,
-              409,
-            );
-          }
-          const nextToml = removeCodexTomlSection(existingToml, MCP_SERVER_NAME);
-          await writeTextAtomic(configFile, nextToml);
-          removedConfig = true;
-        }
-      } else {
-        const existing = (await readJsonStrict<Record<string, any>>(configFile)) ?? {};
-        const key = host === 'opencode' ? 'mcp' : 'mcpServers';
-        const container = existing[key];
-        if (container && typeof container === 'object' && !Array.isArray(container) && MCP_SERVER_NAME in container) {
-          const currentEntry = container[MCP_SERVER_NAME];
-          if (!isOwnedEntry(currentEntry, saved, launcherPath, endpoint, repoRoot) && !force) {
-            throw new McpSetupError(
-              'MCP_OWNERSHIP_CONFLICT',
-              `Existing "${MCP_SERVER_NAME}" entry in ${configFile} is not managed by OpenDesign TV installer. Pass --force to remove.`,
-              409,
-            );
-          }
-          const nextContainer = { ...container };
-          delete nextContainer[MCP_SERVER_NAME];
-          await writeJsonAtomic(configFile, {
-            ...existing,
-            [key]: nextContainer,
-          });
-          removedConfig = true;
-        }
+    const before = await readBytes(configFile);
+    const { field, format, text, entry } = hostDocument(host, before);
+    if (before && entry !== undefined) {
+      const same = saved?.configFile === configFile ? saved : undefined;
+      const owned = same?.entryHash ? fingerprint(entry) === same.entryHash
+        : isOwnedEntry(entry, saved, launcherPath, endpoint, repoRoot);
+      if (!owned && !force) {
+        throw new McpSetupError('MCP_OWNERSHIP_CONFLICT',
+          `Existing opentv MCP entry in ${configFile} is not managed by OpenDesign TV installer. Pass --force to remove.`, 409);
       }
+      const original = same?.snapshot ? await tx.original(configFile, same.snapshot) : null;
+      const value = same?.restoreEntry && original ? hostDocument(host, original).entry : undefined;
+      const unchanged = same?.written === hash(before);
+      const after = unchanged && (original || same?.createdConfig)
+        ? original : patch(format, text, [{ path: field, value }]);
+      changes.push({ file: configFile, before, after, private: true });
+      removedConfig = true;
     }
   }
 
-  const targetSkillsDir = saved?.skillsDirectory ? path.resolve(saved.skillsDirectory) : undefined;
+  const targetSkillsDir = saved?.skillsDirectory ? path.resolve(saved.skillsDirectory)
+    : prepared ? defaultHostSkillsDir(host, env) : undefined;
   delete hostsMap[host];
 
   const remainingHosts = Object.values(hostsMap);
@@ -1661,15 +1194,13 @@ async function uninstallMcpHostUnlocked(
   for (const otherHost of SUPPORTED_MCP_HOSTS) {
     if (otherHost === host) continue;
     const otherSaved = Object.hasOwn(hostsMap, otherHost) ? hostsMap[otherHost] : undefined;
-    const otherConfigFile = path.resolve(
-      otherSaved?.configFile ?? defaultHostConfigPath(otherHost, env, platform),
-    );
+    let otherConfigFile: string;
+    try {
+      otherConfigFile = path.resolve(otherSaved?.configFile ?? defaultHostConfigPath(otherHost, env, platform));
+    } catch { continue; }
     const otherEntry = await readExistingHostEntry(otherHost, otherConfigFile);
     if (!otherEntry.present) continue;
-    if (
-      isOwnedEntry(otherEntry.raw, otherSaved, launcherPath, endpoint, repoRoot) &&
-      entryReferencesPath(otherEntry.raw, launcherPath)
-    ) {
+    if (entryReferencesPath(otherEntry.raw, launcherPath)) {
       otherDiskHostUsesLauncher = true;
       if (targetSkillsDir) {
         const otherSkillsDir = path.resolve(
@@ -1698,11 +1229,22 @@ async function uninstallMcpHostUnlocked(
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const skillDir = path.join(targetSkillsDir, entry.name);
-      const marker = await readJsonTolerant<{ managedBy?: string }>(
+      const marker = await readJsonTolerant<ManagedSkillMarker>(
         path.join(skillDir, 'opentv-install.json'),
       );
-      if (marker?.managedBy === OPENTV_INSTALLER_OWNER) {
-        await rm(skillDir, { recursive: true, force: true });
+      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.installHome === home) {
+        for (const file of await skillFiles(skillDir)) {
+          const relative = path.relative(skillDir, file);
+          const removal = await change(file, null);
+          if (relative !== 'opentv-install.json') {
+            // Early markers predate file digests. Only remove files still
+            // identical to their bundled counterparts in that case.
+            const source = path.join(repoRoot, 'skills', entry.name, relative);
+            const expected = marker.files ? marker.files[relative] : await readBytes(source).then(b => b && hash(b));
+            if (!removal.before || hash(removal.before) !== expected) continue;
+          }
+          changes.push(removal);
+        }
         removedSkills.push(entry.name);
       }
     }
@@ -1710,13 +1252,16 @@ async function uninstallMcpHostUnlocked(
 
   let removedLauncher = false;
   if (
-    (removedConfig || Boolean(saved)) &&
+    (removedConfig || Boolean(saved) || prepared) &&
     remainingHosts.length === 0 &&
     !otherDiskHostUsesLauncher &&
     existsSync(launcherPath)
   ) {
-    await rm(launcherPath, { force: true });
-    removedLauncher = true;
+    const launcher = await change(launcherPath, null);
+    if (rawState?.launcherPath === launcherPath && matchesLauncher(rawState, decode(launcher.before))) {
+      changes.push(launcher);
+      removedLauncher = true;
+    }
   }
 
   const nextDismissedHosts = normalizeHostList([
@@ -1743,10 +1288,15 @@ async function uninstallMcpHostUnlocked(
       ...(prevLastAutoConnectAt ? { lastAutoConnectAt: prevLastAutoConnectAt } : {}),
       ...(nextAutoConnectedHosts.length > 0 ? { autoConnectedHosts: nextAutoConnectedHosts } : {}),
       ...(nextDismissedHosts.length > 0 ? { dismissedHosts: nextDismissedHosts } : {}),
+      launcherHash: rawState?.launcherHash,
+      autoConnectDisabled: rawState?.autoConnectDisabled,
+      preparedHosts: rawState?.preparedHosts?.filter(h => h !== host),
       hosts: hostsMap,
     };
-    await writeJsonAtomic(statePath, nextState);
+    changes.push({ file: statePath, before: stateBytes, after: jsonText(nextState) });
   }
+  await tx.apply(changes);
+  if (targetSkillsDir) for (const name of removedSkills) await pruneSkill(path.join(targetSkillsDir, name));
 
   return {
     ok: true,
@@ -1757,6 +1307,43 @@ async function uninstallMcpHostUnlocked(
     keptSharedSkills: sharedSkillsStillUsed,
     removedLauncher,
   };
+}
+
+// Only visit hosts registered by this installer. Keep a failed record so
+// another cleanup can retry it, and suppress automatic reinstallation.
+export async function cleanupInstalledMcpHosts(env: NodeJS.ProcessEnv = process.env) {
+  const home = resolveOpenTvHome(env);
+  const tx = new InstallTransaction(home);
+  if (!existsSync(tx.installState) && !existsSync(tx.state)) return [];
+  return withInstallLock({ home, env }, async () => {
+    const { state, before } = await installerState(tx.installState);
+    if (!state) return [];
+    const failed: string[] = [];
+    const registered = new Set([...Object.keys(state.hosts), ...normalizeHostList(state.preparedHosts)]);
+    await tx.apply([{ file: tx.installState, before, after: jsonText({ ...state, autoConnectDisabled: true }) }]);
+    for (const host of registered) {
+      try {
+        await uninstallMcpHostUnlocked({ host, home, env });
+      } catch {
+        failed.push(host);
+      }
+    }
+    // Legacy deep-link preparation could create only a launcher. Do not
+    // claim unrecorded host entries, or break one that still uses the file.
+    const launcher = path.join(home, 'run-mcp.mjs');
+    if (!failed.length && existsSync(launcher)) {
+      const removal = await change(launcher, null);
+      if (state.launcherPath !== launcher || !matchesLauncher(state, decode(removal.before))) {
+        return ['launcher'];
+      }
+      for (const host of SUPPORTED_MCP_HOSTS) {
+        const other = await readExistingHostEntry(host, defaultHostConfigPath(host, env));
+        if (entryReferencesPath(other.raw, launcher)) return [host];
+      }
+      await tx.apply([removal]);
+    }
+    return failed;
+  });
 }
 
 export interface SyncInstalledMcpHostsResult {
@@ -1818,9 +1405,8 @@ export async function syncInstalledMcpHosts(options: {
     };
   }
 
-  const lockHome = env.HOME || env.USERPROFILE || os.homedir();
   const run = setupQueue.catch(() => undefined).then(() =>
-    withConfigLock(lockHome, () => syncInstalledMcpHostsUnlocked(options)),
+    withInstallLock(options, () => syncInstalledMcpHostsUnlocked(options)),
   );
   setupQueue = run.then(
     () => undefined,
@@ -1874,10 +1460,11 @@ async function syncInstalledMcpHostsUnlocked(options: {
     };
   }
 
+  const tx = new InstallTransaction(home);
   const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
   let launcherUpdated = false;
   if (currentLauncher !== expectedLauncher) {
-    await writeTextAtomic(launcherPath, expectedLauncher);
+    await tx.apply([await change(launcherPath, expectedLauncher)]);
     launcherUpdated = true;
   }
 
@@ -1919,8 +1506,12 @@ async function syncInstalledMcpHostsUnlocked(options: {
     if (!isSupportedMcpHost(host) || record.transport !== 'stdio') continue;
     const configFile = path.resolve(record.configFile ?? defaultHostConfigPath(host, env, platform));
     const existing = await readExistingHostEntry(host, configFile);
+    if (existing.invalid) {
+      failedHosts.push(host);
+      continue;
+    }
     if (!existing.present || existing.transport !== 'stdio') continue;
-    if (!existing.command || !record.launcherPath || !usesManagedLauncher(existing, record.launcherPath)) continue;
+    if (!existing.command || !record.launcherPath || !entryReferencesPath(existing.raw, record.launcherPath)) continue;
     const staleCommand = path.isAbsolute(existing.command) && !existsSync(existing.command) &&
       existing.command !== nodeRuntime.command;
     const staleElectronMain =
@@ -1930,7 +1521,7 @@ async function syncInstalledMcpHostsUnlocked(options: {
     // that case, but must not run the new sidecar. Use the runtime from the
     // running bundle even when Squirrel retained its original outer name.
     const oldHelper = platform === 'darwin' && repoRoot.endsWith('.app/Contents/Resources/app-server') &&
-      existing.command.endsWith('.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper') &&
+      existing.command.endsWith('/OpenTV Helper.app/Contents/MacOS/OpenTV Helper') &&
       existing.command !== nodeRuntime.command;
     if (!staleCommand && !staleElectronMain && !oldHelper && record.launcherPath === launcherPath) continue;
 
@@ -1953,13 +1544,8 @@ async function syncInstalledMcpHostsUnlocked(options: {
           execPath,
           env,
         },
-        { writeState: false },
+        { repair: true },
       );
-      hostsMap[host] = {
-        ...record,
-        launcherPath,
-        updatedAt: new Date().toISOString(),
-      };
       updatedHosts.push(host);
     } catch {
       failedHosts.push(host);
@@ -1975,23 +1561,13 @@ async function syncInstalledMcpHostsUnlocked(options: {
     rawState?.appVersion !== appVersion;
 
   if (stateChanged) {
-    const prevDismissedHosts = normalizeHostList(rawState?.dismissedHosts);
-    const prevAutoConnectedHosts = normalizeHostList(rawState?.autoConnectedHosts);
-    const prevLastAutoConnectAt =
-      typeof rawState?.lastAutoConnectAt === 'string' ? rawState.lastAutoConnectAt : undefined;
-    const nextState: OpenTvInstallState = {
-      managedBy: OPENTV_INSTALLER_OWNER,
-      repoRoot,
-      launcherPath,
-      projectsDir,
-      appVersion,
-      lastSyncedAt: new Date().toISOString(),
-      ...(prevLastAutoConnectAt ? { lastAutoConnectAt: prevLastAutoConnectAt } : {}),
-      ...(prevAutoConnectedHosts.length > 0 ? { autoConnectedHosts: prevAutoConnectedHosts } : {}),
-      ...(prevDismissedHosts.length > 0 ? { dismissedHosts: prevDismissedHosts } : {}),
-      hosts: hostsMap,
+    const { before, state } = await installerState(statePath);
+    if (!state) throw new McpSetupError('MCP_CONFIG_INVALID', 'Missing installer state.');
+    const nextState = {
+      ...state, repoRoot, launcherPath, launcherHash: hash(expectedLauncher),
+      projectsDir, appVersion, lastSyncedAt: new Date().toISOString(),
     };
-    await writeJsonAtomic(statePath, nextState);
+    await tx.apply([{ file: statePath, before, after: jsonText(nextState) }]);
   }
 
   return {
@@ -2039,32 +1615,7 @@ export function detectInstalledMcpHosts(
   const exists = options.exists ?? existsSync;
   const checkExecutable = options.isExecutable ?? (options.exists ?? isExecutableSync);
   const homeDir = env.HOME || env.USERPROFILE || os.homedir();
-  const delimiter = platform === 'win32' ? ';' : path.delimiter;
-  const rawPath = env.PATH ?? (platform === 'win32' ? env.Path : undefined) ?? '';
-  const pathDirs = rawPath.split(delimiter).filter(Boolean);
-  const extraBinDirs =
-    rawPath === ''
-      ? []
-      : platform === 'win32'
-        ? [
-            path.join(env.APPDATA || path.join(homeDir, 'AppData', 'Roaming'), 'npm'),
-            path.join(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'), 'Programs'),
-            path.join(homeDir, '.bun', 'bin'),
-          ]
-        : [
-            '/opt/homebrew/bin',
-            '/usr/local/bin',
-            path.join(homeDir, '.local', 'bin'),
-            path.join(homeDir, '.claude', 'local'),
-            path.join(homeDir, '.opencode', 'bin'),
-            path.join(homeDir, '.cursor', 'bin'),
-            path.join(homeDir, '.antigravity', 'bin'),
-            path.join(homeDir, '.bun', 'bin'),
-            path.join(homeDir, '.volta', 'bin'),
-            path.join(homeDir, '.asdf', 'shims'),
-            path.join(homeDir, '.npm-global', 'bin'),
-          ];
-  const searchDirs = [...new Set([...pathDirs, ...extraBinDirs])];
+  const dirs = (env.PATH ?? env.Path) === '' ? [] : searchDirs(env, platform);
   const macAppDirs =
     platform === 'darwin'
       ? (options.applicationsDirs ?? ['/Applications', path.join(homeDir, 'Applications')])
@@ -2075,15 +1626,17 @@ export function detectInstalledMcpHosts(
 
   const detected: SupportedMcpHost[] = [];
   for (const host of SUPPORTED_MCP_HOSTS) {
-    const configFile = path.resolve(defaultHostConfigPath(host, env, platform));
+    let configFile: string;
+    try {
+      configFile = path.resolve(defaultHostConfigPath(host, env, platform));
+    } catch { continue; }
     let present = exists(configFile);
 
     if (!present) {
       switch (host) {
         case 'codex':
           present =
-            exists(path.dirname(configFile)) ||
-            findExecutableInDirs(['codex'], searchDirs, platform, checkExecutable);
+            findExecutableInDirs(['codex'], dirs, platform, checkExecutable);
           break;
         case 'claude': {
           // Do not treat bare ~/.claude as Claude Code: claude-desktop skills also create ~/.claude/skills.
@@ -2091,17 +1644,14 @@ export function detectInstalledMcpHosts(
           const hasClaudeCodeArtifacts = [
             'settings.json',
             'settings.local.json',
-            'projects',
             '.credentials.json',
           ].some((entry) => exists(path.join(claudeDir, entry)));
           present =
             hasClaudeCodeArtifacts ||
-            findExecutableInDirs(['claude'], searchDirs, platform, checkExecutable);
+            findExecutableInDirs(['claude'], dirs, platform, checkExecutable);
           break;
         }
         case 'claude-desktop': {
-          const hasExplicitFile = Boolean(env.CLAUDE_DESKTOP_CONFIG_FILE?.trim());
-          const hasDedicatedDir = !hasExplicitFile && exists(path.dirname(configFile));
           const hasWinApp =
             platform === 'win32' &&
             exists(
@@ -2111,14 +1661,13 @@ export function detectInstalledMcpHosts(
                 'claude.exe',
               ),
             );
-          present = hasDedicatedDir || hasMacApp('Claude.app') || hasWinApp;
+          present = hasMacApp('Claude.app') || hasWinApp;
           break;
         }
         case 'agy':
           present =
-            exists(path.dirname(configFile)) ||
             hasMacApp('Antigravity.app') ||
-            findExecutableInDirs(['agy', 'antigravity'], searchDirs, platform, checkExecutable);
+            findExecutableInDirs(['agy', 'antigravity'], dirs, platform, checkExecutable);
           break;
         case 'cursor': {
           const hasWinApp =
@@ -2132,16 +1681,17 @@ export function detectInstalledMcpHosts(
               ),
             );
           present =
-            exists(path.dirname(configFile)) ||
             hasMacApp('Cursor.app') ||
             hasWinApp ||
-            findExecutableInDirs(['cursor', 'cursor-agent'], searchDirs, platform, checkExecutable);
+            findExecutableInDirs(['cursor', 'cursor-agent'], dirs, platform, checkExecutable);
           break;
         }
+        case 'hermes':
+          present = findExecutableInDirs(['hermes'], dirs, platform, checkExecutable);
+          break;
         case 'opencode':
           present =
-            exists(path.dirname(configFile)) ||
-            findExecutableInDirs(['opencode'], searchDirs, platform, checkExecutable);
+            findExecutableInDirs(['opencode'], dirs, platform, checkExecutable);
           break;
       }
     }
@@ -2208,7 +1758,7 @@ async function syncSkillsNonDestructive(options: {
     const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
     // Hosted installations follow marketplace revisions independently of app updates.
     // Older marketplace markers already have origin, but lack repoRoot and appVersion.
-    if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.origin === 'hosted') {
+    if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.origin === 'hosted' || marker.installHome !== options.home) {
       options.skippedSkills.add(skillName);
       continue;
     }
@@ -2221,13 +1771,7 @@ async function syncSkillsNonDestructive(options: {
     }
   }
   if (toCopy.length > 0) {
-    await applyManagedSkillCopies(toCopy, {
-      skillsDirectory: options.skillsDirectory,
-      home: options.home,
-      repoRoot: options.repoRoot,
-      host: options.host,
-      appVersion: options.appVersion,
-    });
+    await new InstallTransaction(options.home).apply(await stageManagedSkills(toCopy, options));
     for (const item of toCopy) options.updatedSkills.add(item.skillName);
   }
 }
@@ -2308,9 +1852,8 @@ export async function bootstrapDetectedMcpHosts(
     return bootstrapDetectedMcpHostsUnlocked(options);
   }
 
-  const lockHome = env.HOME || env.USERPROFILE || os.homedir();
   const run = setupQueue.catch(() => undefined).then(() =>
-    withConfigLock(lockHome, () => bootstrapDetectedMcpHostsUnlocked(options)),
+    withInstallLock(options, () => bootstrapDetectedMcpHostsUnlocked(options)),
   );
   setupQueue = run.then(
     () => undefined,
@@ -2368,10 +1911,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
       ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
       : {};
   const dismissedHosts = normalizeHostList(rawState?.dismissedHosts);
-  const dismissedSet = new Set(dismissedHosts);
-  const autoConnectedSet = new Set(normalizeHostList(rawState?.autoConnectedHosts));
-
-  const availableSkills = await listBundledSkills(repoRoot);
+  const dismissedSet = new Set(rawState?.autoConnectDisabled ? detectedHosts : dismissedHosts);
   const connectedHosts: SupportedMcpHost[] = [];
   const alreadyConnectedHosts: SupportedMcpHost[] = [];
   const skippedDismissedHosts: SupportedMcpHost[] = [];
@@ -2379,8 +1919,6 @@ async function bootstrapDetectedMcpHostsUnlocked(
   const failedHosts: SupportedMcpHost[] = [];
   const updatedSkills = new Set<string>();
   const skippedSkills = new Set<string>();
-  const syncedSkillDirs = new Set<string>();
-
   for (const host of detectedHosts) {
     if (Object.hasOwn(hostsMap, host)) {
       alreadyConnectedHosts.push(host);
@@ -2407,84 +1945,15 @@ async function bootstrapDetectedMcpHostsUnlocked(
       : undefined;
 
     try {
-      await setupMcpHostUnlocked(
-        {
-          host,
-          transport: hostTransport,
-          endpoint: hostEndpoint,
-          repoRoot,
-          home,
-          projectsDir,
-          configFile,
-          skillsDirectory,
-          installSkills: false,
-          dryRun,
-          force: false,
-          nodeBinary: options.nodeBinary,
-          appVersion,
-          platform,
-          execPath,
-          env,
-        },
-        { writeState: false },
-      );
+      const result = await setupMcpHostUnlocked({
+        host, transport: hostTransport, endpoint: hostEndpoint, repoRoot, home, projectsDir, configFile,
+        skillsDirectory, installSkills, dryRun, nodeBinary: options.nodeBinary, appVersion, platform, execPath, env,
+      }, { auto: !existing.present, skipConflicts: skippedSkills });
+      connectedHosts.push(host);
+      if (!dryRun) for (const name of result.installedSkills) updatedSkills.add(name);
     } catch {
       failedHosts.push(host);
-      continue;
     }
-
-    const now = new Date().toISOString();
-    hostsMap[host] = {
-      transport: hostTransport,
-      configFile,
-      ...(skillsDirectory ? { skillsDirectory } : {}),
-      launcherPath,
-      endpoint: hostEndpoint,
-      updatedAt: now,
-    };
-    if (!existing.present) {
-      autoConnectedSet.add(host);
-    }
-    connectedHosts.push(host);
-
-    if (skillsDirectory && !dryRun) {
-      const dirKey = normalizeForMatch(skillsDirectory);
-      if (!syncedSkillDirs.has(dirKey)) {
-        try {
-          await syncSkillsNonDestructive({
-            repoRoot,
-            skillsDirectory,
-            availableSkills,
-            home,
-            host,
-            appVersion,
-            updatedSkills,
-            skippedSkills,
-          });
-          syncedSkillDirs.add(dirKey);
-        } catch {
-          // Host MCP config is already committed and tracked; future sync retries skills.
-        }
-      }
-    }
-  }
-
-  if (!dryRun && connectedHosts.length > 0) {
-    const now = new Date().toISOString();
-    const autoConnectedHosts = [...autoConnectedSet];
-    const nextState: OpenTvInstallState = {
-      managedBy: OPENTV_INSTALLER_OWNER,
-      repoRoot,
-      launcherPath,
-      projectsDir,
-      appVersion,
-      lastSyncedAt: now,
-      lastAutoConnectAt: now,
-      ...(autoConnectedHosts.length > 0 ? { autoConnectedHosts } : {}),
-      ...(dismissedHosts.length > 0 ? { dismissedHosts } : {}),
-      hosts: hostsMap,
-    };
-    await writeJsonAtomic(statePath, nextState);
   }
 
   return {

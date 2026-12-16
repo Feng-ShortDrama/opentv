@@ -1,3 +1,5 @@
+import { searchDirs } from '../../toolchain.ts';
+import { buildExternalAgentEnv } from '../../agents/environment.ts';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -22,13 +24,8 @@ export async function probeCli(
   const result: DetectResult = { installed: false, configFiles: [file], notes };
   const win = ctx.platform === 'win32';
   const p = paths(ctx);
-  const env = { ...ctx.env };
-  const dirs = (env.PATH || env.Path || '').split(p.delimiter)
-    .map(dir => win ? dir.trim().replace(/^"(.*)"$/, '$1') : dir)
-    .filter(p.isAbsolute);
-  dirs.push(...['.local/bin', '.npm-global/bin', '.volta/bin', '.asdf/shims', '.bun/bin'].map(dir => p.join(ctx.home, dir)));
-  if (win && env.APPDATA) dirs.push(p.join(env.APPDATA, 'npm'));
-  if (ctx.platform === 'darwin') dirs.push('/opt/homebrew/bin', '/usr/local/bin');
+  const env = buildExternalAgentEnv(ctx.env);
+  const dirs = searchDirs(env, ctx.platform, ctx.home);
   env.PATH = dirs.filter(Boolean).join(p.delimiter);
   if (win) {
     delete env.Path;

@@ -135,7 +135,7 @@ export interface McpClientConfig {
   id: string;
   hostId?: string;
   name: string;
-  format: 'json' | 'toml';
+  format: 'json' | 'toml' | 'yaml';
   configText: string;
   stdioConfigText?: string;
   httpConfigText?: string;
@@ -183,6 +183,8 @@ export interface McpConfigResponse {
   lastSyncedAt?: string;
   lastAutoConnectAt?: string;
   autoConnectedHosts?: string[];
+  failedHosts?: string[];
+  newHosts?: string[];
   dismissedHosts?: string[];
   hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
@@ -253,6 +255,7 @@ export interface McpSyncResponse {
     reason?: string;
     launcherUpdated: boolean;
     updatedHosts: string[];
+    failedHosts?: string[];
     updatedSkills: string[];
     skippedSkills: string[];
   };
@@ -1375,6 +1378,13 @@ export const api = {
     return request<McpUninstallResponse>('/mcp/uninstall', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  async cleanupLocalIntegrations() {
+    return request<{ ok: boolean; failedHosts: string[] }>('/mcp/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
     });
   },
 

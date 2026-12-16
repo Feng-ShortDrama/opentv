@@ -1887,6 +1887,11 @@ function createAppStore(
         get().loadAgentTasks(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
+          if (mcpConfig.newHosts?.length) {
+            get().pushToast(get().locale === 'zh-CN'
+              ? `已自动连接 ${mcpConfig.newHosts.join('、')}。可在「设置 → 通用」撤销本机集成。`
+              : `Automatically connected ${mcpConfig.newHosts.join(', ')}. Undo in Settings → General.`);
+          }
         }).catch(() => undefined),
         bootTemplatesSeq > 0
           ? api.listTemplates({ locale: get().locale }).then((templates) => {
