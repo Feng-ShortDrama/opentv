@@ -96,7 +96,7 @@ describe('Desktop project shortcuts', () => {
   });
 });
 
-describe('OpenTV History Router & SPA Fallback Tests', () => {
+describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {

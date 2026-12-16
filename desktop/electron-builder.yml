@@ -4,9 +4,11 @@ copyright: Copyright © OpenTV Contributors
 artifactName: OpenTV-${version}-${os}-${arch}.${ext}
 
 publish:
-  provider: github
-  owner: nexu-io
-  repo: opendesign-tv
+  provider: generic
+  url: https://releases.open-design.ai/opentv/desktop/stable/
+  channel: latest
+  # Download changed blocks using individual byte ranges on R2.
+  useMultipleRangeRequest: false
 
 directories:
   output: release

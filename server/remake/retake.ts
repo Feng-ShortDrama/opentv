@@ -7,6 +7,8 @@ import type { AssetItem, AssetRef, CanvasDocument, CanvasNode, NodeTake, Project
 import { buildSrtFromShots, ffmpegMedia } from '../media/ffmpeg.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
+import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import type { TrackingCaller } from '../../shared/tracking-config.ts';
 import { filmSequence, noteEnding, productionSequence, reviewFilm } from './production-review.ts';
 
 interface RetakeOptions {
@@ -21,6 +23,8 @@ interface RetakeOptions {
   report: (message: string) => void;
   asRef: (asset: AssetItem) => AssetRef;
   bill: (cost: number) => Promise<void>;
+  tracker?: OpenTvTracker;
+  tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext; chatId?: string; turnId?: string };
 }
 
 function appendTake(node: CanvasNode, ref: AssetRef, prompt: string, costUsd: number) {
@@ -97,14 +101,50 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
   try {
     report('正在补拍第 ' + shotNumber + ' 段，原片仍保留…');
     await check();
-    const result = await providers.generateVideo({
-      beforeDispatch: check, requiredProviderId: 'opendesign-account', providerId: 'opendesign-account',
-      prompt, model, durationSec: data.durationSec, resolution: data.resolution ?? '720p',
-      aspectRatio: data.aspectRatio ?? project.aspectRatio, generateAudio: true, negativePrompt: data.negativePrompt,
-      mode: firstFramePath ? 'image-to-video' : 'text-to-video', nodeMode: data.mode, firstFramePath,
-      referenceImagePaths: firstFramePath ? [firstFramePath] : [], signal, idempotencyKey: opts.key + ':retake:' + video.id,
-    });
+    const genStartMs = Date.now();
+    let result;
+    try {
+      result = await providers.generateVideo({
+        beforeDispatch: check, requiredProviderId: 'opendesign-account', providerId: 'opendesign-account',
+        prompt, model, durationSec: data.durationSec, resolution: data.resolution ?? '720p',
+        aspectRatio: data.aspectRatio ?? project.aspectRatio, generateAudio: true, negativePrompt: data.negativePrompt,
+        mode: firstFramePath ? 'image-to-video' : 'text-to-video', nodeMode: data.mode, firstFramePath,
+        referenceImagePaths: firstFramePath ? [firstFramePath] : [], signal, idempotencyKey: opts.key + ':retake:' + video.id,
+      });
+    } catch (error) {
+      opts.tracker?.trackGenerationFinished({
+        workId: project.id,
+        chatId: opts.tracking?.chatId,
+        turnId: opts.tracking?.turnId,
+        nodeType: 'video',
+        model,
+        modelProvider: 'opendesign-account',
+        billingRoute: 'platform',
+        caller: opts.tracking?.caller ?? 'ui',
+        runScope: 'workflow',
+        durationMs: Date.now() - genStartMs,
+        outcome: signal.aborted ? 'cancelled' : 'failure',
+        error,
+        ctx: opts.tracking?.ctx,
+      });
+      throw error;
+    }
     const cost = result.costUsd ?? computeEstimatedCostUsd(model, { durationSec: data.durationSec });
+    opts.tracker?.trackGenerationFinished({
+      workId: project.id,
+      chatId: opts.tracking?.chatId,
+      turnId: opts.tracking?.turnId,
+      nodeType: 'video',
+      model: result.model || model,
+      modelProvider: result.providerId || 'opendesign-account',
+      billingRoute: 'platform',
+      caller: opts.tracking?.caller ?? 'ui',
+      runScope: 'workflow',
+      durationMs: Date.now() - genStartMs,
+      estimatedCostUsd: cost,
+      outcome: 'success',
+      ctx: opts.tracking?.ctx,
+    });
     if (cost > 0) await opts.bill(cost);
     await check();
     const candidate = result.outputs[0];
@@ -116,13 +156,44 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     if (!probe.hasVideo || !probe.hasAudio || !probe.durationSec ||
         Math.abs(probe.durationSec - clip.durationSec) > 0.25) return keep('kept');
     report('正在审片，核对补拍前后衔接…');
-    const stitched = await ffmpegMedia.stitchClips({
-      clips, outputPath: path.join(dir, 'candidate-final.mp4'), width: original.width, height: original.height,
-      fps: editor.data.fps ?? 24, signal, keepClipAudio: true, smoothClipAudio: true,
-      burnSubtitles: editor.data.burnSubtitles,
-      subtitlesSrt: editor.data.burnSubtitles === false ? undefined :
-        buildSrtFromShots(clips.map(c => sequence.entries.get(c.nodeId)!.shot), clips.map(c => c.durationSec)),
-    });
+    const stitchStartMs = Date.now();
+    const hasSubtitles = editor.data.burnSubtitles !== false;
+    let stitched;
+    try {
+      stitched = await ffmpegMedia.stitchClips({
+        clips, outputPath: path.join(dir, 'candidate-final.mp4'), width: original.width, height: original.height,
+        fps: editor.data.fps ?? 24, signal, keepClipAudio: true, smoothClipAudio: true,
+        burnSubtitles: editor.data.burnSubtitles,
+        subtitlesSrt: hasSubtitles
+          ? buildSrtFromShots(clips.map(c => sequence.entries.get(c.nodeId)!.shot), clips.map(c => c.durationSec))
+          : undefined,
+      });
+      opts.tracker?.trackExportFinished({
+        workId: project.id,
+        exportKind: 'video_stitch',
+        format: 'mp4',
+        caller: opts.tracking?.caller ?? 'ui',
+        durationMs: Date.now() - stitchStartMs,
+        outcome: 'success',
+        clipCount: clips.length,
+        hasSubtitles,
+        ctx: opts.tracking?.ctx,
+      });
+    } catch (error) {
+      opts.tracker?.trackExportFinished({
+        workId: project.id,
+        exportKind: 'video_stitch',
+        format: 'mp4',
+        caller: opts.tracking?.caller ?? 'ui',
+        durationMs: Date.now() - stitchStartMs,
+        outcome: signal.aborted ? 'cancelled' : 'failure',
+        clipCount: clips.length,
+        hasSubtitles,
+        error,
+        ctx: opts.tracking?.ctx,
+      });
+      throw error;
+    }
     const reviewVideo: NonNullable<ProviderGatewayLike['reviewVideo']> = input =>
       providers.reviewVideo!({ ...input, checkAccount: check });
     const checked = await reviewFilm(timeline, stitched.outputPath, stitched.durationSec, reviewVideo, signal);

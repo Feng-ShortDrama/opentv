@@ -2146,9 +2146,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
             <div className="otv-recovery-msg" title={formattedError.detail}>
               {session.state === 'failed' && session.billing
                 ? <BillingNotice billing={session.billing} zh={isZh} />
-                : session.state === 'cancelled'
-                  ? session.error
-                  : formattedError.summary}
+                : formattedError.summary}
             </div>
             <div className="otv-recovery-actions">
               <Button

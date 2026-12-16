@@ -866,7 +866,7 @@ export class OpenTvTracker {
 
   trackWorkCreated(input: {
     workId?: string;
-    source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip';
+    source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt';
     kind?: string;
     templateId?: string;
     isOfficialTemplate?: boolean;

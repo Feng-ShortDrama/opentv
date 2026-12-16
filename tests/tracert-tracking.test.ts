@@ -192,7 +192,7 @@ async function waitForCondition(
   assert.ok(predicate(), `Condition not met within ${timeoutMs}ms`);
 }
 
-describe('OpenTV Tracert Tracking Integration Tests', () => {
+describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -309,7 +309,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(runtimeCfg?.tracert?.spmA, 9);
 
     const injected = injectTrackingRuntimeConfigIntoHtml(
-      '<!doctype html><html><head><title>OpenTV</title></head><body></body></html>',
+      '<!doctype html><html><head><title>OpenDesign TV</title></head><body></body></html>',
       runtimeCfg!,
     );
     assert.ok(injected.includes('id="opentv-tracking-config"'));
@@ -2306,6 +2306,36 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.deepEqual(blockedRuns.map((e) => e.properties?.option_value), ['image_t2i_missing_prompt']);
 
+      const runClicks = (workId: unknown) => collector.events.filter(e =>
+        e.event === 'element_clicked' && e.properties?.area === 'canvas_run' &&
+        e.properties.work_id === workId && ['run_all', 'run_selected'].includes(String(e.properties.element)),
+      ).map(e => [e.properties?.element, e.properties?.option_value]);
+      assert.deepEqual(runClicks(correlatedWork.properties?.work_id), [['run_all', undefined]]);
+
+      // The director shortcut and explicit Run All share the same bar but have different scopes.
+      const branches = await handle.store.createProject({
+        name: 'Director scopes',
+        initialNodes: [
+          { id: 'director', type: 'director', position: { x: 0, y: 0 }, data: {
+            nodeType: 'director', label: 'Director', status: 'completed',
+            scriptShots: [{ id: 'shot', index: 1, title: 'Shot', scene: '', visualPrompt: '', durationSec: 5, imageNodeId: 'current' }],
+          } },
+          ...['current', 'old'].map((id, i) => ({
+            id, type: 'image' as const, position: { x: 600, y: i * 500 },
+            data: { nodeType: 'image' as const, label: 'Image', status: 'idle' as const },
+          })),
+        ],
+        initialEdges: ['current', 'old'].map(target => ({ id: target, source: 'director', target })),
+      });
+      await page.goto(`${url}/projects/${branches.project.id}/canvas/${branches.canvas.id}`);
+      await page.locator('.otv-bar-run-btn').click();
+      await waitForCondition(() => runClicks(branches.project.id).length >= 1, 10_000);
+      assert.deepEqual(runClicks(branches.project.id), [['run_selected', 'current_shots']]);
+      await page.locator('[data-testid="director-run-options"]').click();
+      await page.locator('[data-testid="director-run-all"]').click();
+      await waitForCondition(() => runClicks(branches.project.id).length >= 2, 10_000);
+      assert.deepEqual(runClicks(branches.project.id), [['run_selected', 'current_shots'], ['run_all', undefined]]);
+
       // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
       const customProjectRawId = 'imported-client-drama';
       const expectedCustomWorkId = toTrackingWorkId(customProjectRawId);
@@ -2511,6 +2541,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
       }
     }
+    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.tier, 'core');
+    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.navTarget, 'none');
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
     for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
@@ -2548,7 +2580,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
   });
 
-  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async () => {
+  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async (t) => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-exec-proj-');
     const cfgDir = await makeTempDir('opentv-track-exec-cfg-');
@@ -2828,6 +2860,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
       collector.reset();
+      // Simulate losing credentials after workflow preflight. The per-node checks still
+      // run so the image fails during execution alongside a successful text node.
+      t.mock.method(handle.providers, 'listProviders', async () => [
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+      ], { times: 1 });
       const mixedWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
         method: 'POST',
         headers,
@@ -2999,5 +3036,129 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(sanitized.file_count, 2);
     assert.equal('sourceDir' in sanitized, false);
     assert.equal('prompt' in sanitized, false);
+  });
+
+  it('tracks outbound placementId/recommendedPlan, Sculta provider route, pre-stitch failures, and remake/adapt sources', async () => {
+    // 1. Outbound link builder surfaces validated placementId and recommendedPlan for event attribution
+    const attributedLink = buildOpenDesignOutboundUrl({
+      target: 'billing_plan',
+      hookId: 'model_picker_upgrade',
+      placementId: 'tpl_short_drama_01',
+      recommendedPlan: 'plus',
+      telemetryEnabled: true,
+    });
+    assert.equal(attributedLink.attributed, true);
+    assert.equal(attributedLink.placementId, 'tpl_short_drama_01');
+    assert.equal(attributedLink.recommendedPlan, 'plus');
+    const parsedUrl = new URL(attributedLink.url);
+    assert.equal(parsedUrl.searchParams.get('od_placement_id'), 'tpl_short_drama_01');
+    assert.equal(parsedUrl.searchParams.get('plan'), 'plus');
+
+    const degradedLink = buildOpenDesignOutboundUrl({
+      target: 'billing_plan',
+      hookId: 'model_picker_upgrade',
+      placementId: 'tpl_short_drama_01',
+      recommendedPlan: 'plus',
+      telemetryEnabled: false,
+    });
+    assert.equal(degradedLink.attributed, false);
+    assert.equal(degradedLink.placementId, undefined);
+    assert.equal(degradedLink.recommendedPlan, undefined);
+
+    // 2. Sculta local 3D provider normalization and billing route
+    assert.equal(normalizeTrackingProvider('sculta'), 'sculta');
+    assert.equal(resolveTrackingBillingRoute('sculta'), 'local');
+
+    // 3. Server pre-stitch failure + remake/adapt work_created sources
+    const collector = await startMockCollector();
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-tracking-gaps-'));
+    const projectsDir = path.join(tmpDir, 'projects');
+    const configPath = path.join(tmpDir, 'config.json');
+    await writeFile(configPath, JSON.stringify({ providers: [], settings: { telemetryEnabled: true } }), 'utf8');
+
+    const handle = await createServer({
+      host: '127.0.0.1',
+      port: 0,
+      projectsDir,
+      configPath,
+      enableWatcher: false,
+      writeRuntimeState: false,
+      tracking: {
+        spmA: 9,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 50,
+        batchSize: 1,
+        initialTelemetryEnabled: true,
+        configDir: tmpDir,
+        configFilePath: configPath,
+      },
+    });
+
+    try {
+      const { url } = await handle.listen(0);
+      const created = await handle.store.createProject({ name: 'Stitch Fail Test', aspectRatio: '9:16' });
+      handle.tracker.trackWorkCreated({
+        workId: created.project.id,
+        source: 'remake',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+        caller: 'ui',
+        ctx: { surface: 'web' },
+      });
+      handle.tracker.trackWorkCreated({
+        workId: created.project.id,
+        source: 'adapt',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+        caller: 'external_mcp',
+        ctx: { surface: 'external_mcp' },
+      });
+
+      // Trigger pre-stitch validation failure (missing media file throws inside stitch job)
+      const stitchRes = await fetch(
+        `${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clipPaths: ['assets/videos/nonexistent-clip.mp4'] }),
+        },
+      );
+      assert.ok(stitchRes.status >= 400, 'Expected missing clip stitch request to fail');
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.source === 'remake') &&
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.source === 'adapt') &&
+          collector.events.some(
+            (e) =>
+              e.event === 'export_finished' &&
+              e.properties?.export_kind === 'video_stitch' &&
+              e.properties?.outcome === 'failure',
+          ),
+      );
+
+      const remakeWork = collector.events.find(
+        (e) => e.event === 'work_created' && e.properties?.source === 'remake',
+      );
+      assert.equal(remakeWork?.properties?.caller, 'ui');
+      const adaptWork = collector.events.find(
+        (e) => e.event === 'work_created' && e.properties?.source === 'adapt',
+      );
+      assert.equal(adaptWork?.properties?.caller, 'external_mcp');
+      const failedStitch = collector.events.find(
+        (e) =>
+          e.event === 'export_finished' &&
+          e.properties?.export_kind === 'video_stitch' &&
+          e.properties?.outcome === 'failure',
+      );
+      assert.ok(failedStitch, 'Pre-stitch validation failure must emit export_finished with failure outcome');
+    } finally {
+      await handle.close();
+      await collector.close();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

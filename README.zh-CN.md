@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV 开源替代 —— 成本直降 10 倍，打造百万播放爆款与 10 万美金 AI 短剧</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV 开源替代 —— 💸 成本直降 10 倍，🚀 打造百万播放爆款与 10 万美金 AI 短剧</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.zh-CN.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV 开源替代。用 22 个本地 AI Agent 与 1/10 成本多模态模型，在无限画布上一站式创作 9:16 短剧、漫剧与商业大片。">
@@ -28,7 +28,7 @@
 
 </div>
 
-# 认识 OpenDesign TV
+# 📺 认识 OpenDesign TV
 
 OpenDesign TV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，也是面向 **ReelShort、DramaBox、PineDrama、红果短剧** 等平台的**最佳开源短漫剧创作与观看工具——不仅能以 1/10 成本一站式制作，还能在本地影院直接追看与复刻**。
 
@@ -41,11 +41,17 @@ OpenDesign TV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，
 
 ## ⚡ 快速开始
 
-环境要求：**Node.js `>= 22.19.0`** 与 **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
-
 ### 1. 启动原生桌面客户端（macOS / Windows / Linux）
 
-内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)）：
+内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测。
+
+**下载最新稳定版**
+
+[macOS (Apple 芯片)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[查看全部版本、更新说明和备用下载](https://github.com/nexu-io/opendesign-tv/releases)
+
+从源码运行需先安装 **Node.js `>= 22.19.0`** 与 **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git
@@ -150,27 +156,6 @@ OpenDesign TV 内置 **210+ 套一键复刻视频模板**（覆盖短剧、国�
 </td>
 </tr>
 </table>
-
-### 本地真机成片工程
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="霓虹雨夜 Neon Rain — 9:16 赛博短剧成片动图"></picture><br>
-<strong>《霓虹雨夜 · Neon Rain》</strong> · <code>9:16 短剧 · $0.338 · 省 76%</code><br>
-<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg。<br>
-<a href="examples/short-drama-neon-rain/final.mp4">观看 final.mp4</a> · <a href="examples/short-drama-neon-rain/cost-report.json">逐镜账单 →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="赛博长安 Cyber Chang'an — 16:9 国风漫剧成片动图"></picture><br>
-<strong>《赛博长安 · Cyber Chang’an》</strong> · <code>16:9 漫剧 · $0.614 · Codex CLI</code><br>
-本地 <strong>Codex CLI</strong> 全自动执导：<code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg。<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">观看 final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">逐镜账单 →</a>
-</td>
-</tr>
-</table>
-
-> 另附 **[《末班渡轮 · Last Ferry》](examples/last-ferry/README.md)**（可直接导入的 3D 白模悬疑项目包 `.opentv.zip`）、**[5 套零 GPU Rust Sculta 3D 布景](examples/sets/README.md)** 与 **[16 套内置导演 Skills](skills/catalog.json)**。
 
 <a id="features"></a>
 

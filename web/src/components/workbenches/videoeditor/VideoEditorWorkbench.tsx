@@ -26,7 +26,9 @@ import type {
   EditorTrackKind,
 } from '@shared/types';
 import { api } from '@/api/client';
+import { getHost, titleBar } from '@/host';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { displayNodeLabel, openMediaLightbox } from '@/utils/nodeVisuals';
 import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
@@ -145,6 +147,14 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
+  const host = getHost();
+  const windowInsets = host.available(titleBar) ? host.insets : undefined;
+  const headerInsetStyle: React.CSSProperties | undefined = windowInsets
+    ? {
+        ...(windowInsets.paddingLeft ? { paddingLeft: windowInsets.paddingLeft + 8 } : {}),
+        ...(windowInsets.paddingRight ? { paddingRight: windowInsets.paddingRight + 8 } : {}),
+      }
+    : undefined;
   const effectiveNodeId =
     nodeId || (modal?.kind === 'video-editor' ? modal.nodeId : '');
 
@@ -681,6 +691,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       transitionIn: 'none',
       transitionDurationSec: 0.5,
       ...(opts?.sourceNodeId ? { sourceNodeId: opts.sourceNodeId } : {}),
+      ...(asset.sourceProjectId ? { sourceProjectId: asset.sourceProjectId } : {}),
       ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
     };
 
@@ -793,6 +804,11 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     }
 
     const currentSignature = computeExportSignature(timeline);
+    trackUiClick('video_editor', 'render_export', {
+      clip_count: videoClips.length,
+      has_subtitles: timeline.burnSubtitles !== false && timeline.subtitles.length > 0,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
     if (lastRenderedSignatureRef.current === currentSignature && latestDownloadUrl && latestAssetRef) {
       triggerFileDownload(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
       pushToast(isZh ? '已开始下载成片' : 'Download started', 'success');
@@ -855,7 +871,11 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     >
       <LazyStyle id="video-editor" css={videoEditorCss} />
       {/* Top Workbench Header */}
-      <header className="otv-ve-header">
+      <header
+        className="otv-ve-header"
+        style={headerInsetStyle}
+        data-window-inset={Boolean(windowInsets?.paddingLeft || windowInsets?.paddingRight) || undefined}
+      >
         <div className="otv-ve-header-left">
           <Button
             type="button"

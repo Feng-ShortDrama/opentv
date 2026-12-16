@@ -23,6 +23,16 @@
   border-bottom: 1px solid var(--otv-border);
   flex-shrink: 0;
   min-width: 0;
+  -webkit-app-region: drag;
+}
+
+.otv-ve-header button,
+.otv-ve-header input,
+.otv-ve-header select,
+.otv-ve-header a,
+.otv-ve-header [role='button'],
+.otv-ve-header [role='tab'] {
+  -webkit-app-region: no-drag;
 }
 
 .otv-ve-header-left,
@@ -388,13 +398,23 @@
   overflow: hidden;
 }
 
+.otv-ve-stage-bounds {
+  container: preview-frame / size;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .otv-ve-stage-frame {
-  container: preview-frame / inline-size;
   position: relative;
+  width: min(100cqw, calc(100cqh * var(--ve-aspect, 1.777778)));
+  height: min(100cqh, calc(100cqw / var(--ve-aspect, 1.777778)));
   max-width: 100%;
   max-height: 100%;
-  height: 100%;
-  width: auto;
   background: var(--otv-preview-dark-bg);
   border-radius: var(--otv-radius-md);
   border: 1px solid var(--otv-border);
@@ -403,13 +423,6 @@
   align-items: center;
   justify-content: center;
   box-shadow: var(--otv-shadow-md);
-}
-
-.otv-ve-stage-frame[data-aspect='16:9'],
-.otv-ve-stage-frame[data-aspect='4:3'] {
-  width: 100%;
-  height: auto;
-  max-height: 100%;
 }
 
 .otv-ve-stage-layer {

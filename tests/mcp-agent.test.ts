@@ -154,7 +154,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string };
 }
 
-describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
+describe('OpenDesign TV Stage C MCP, Local Agent & Stitch Gate', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -3642,7 +3642,7 @@ if (args.at(-1).includes('FAIL')) {
     });
     const { node: bareAud } = await handle.store.addNode(projectId, execCanvas.id, {
       type: 'audio',
-      data: { label: 'Bare TTS', prompt: '你好，欢迎来到 OpenTV。' },
+      data: { label: 'Bare TTS', prompt: '你好，欢迎来到 OpenDesign TV。' },
     });
     await handle.store.connectNodes(projectId, execCanvas.id, { source: bareImg.id, target: bareFlf.id, targetHandle: 'first_frame' });
     await handle.store.connectNodes(projectId, execCanvas.id, { source: bareImgEnd.id, target: bareFlf.id, targetHandle: 'last_frame' });
@@ -3704,7 +3704,7 @@ if (args.at(-1).includes('FAIL')) {
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');
     assert.deepEqual(submittedCalls.filter(call => call.path === '/api/v1/media/audio/speech').map(call => call.body), [
-      { model: 'byteplus-tts-2', voice: 'bp1', parameters: { text: '你好，欢迎来到 OpenTV。' } },
+      { model: 'byteplus-tts-2', voice: 'bp1', parameters: { text: '你好，欢迎来到 OpenDesign TV。' } },
     ]);
 
     // Entity extraction with createCharacterNodes also binds OpenDesign image model

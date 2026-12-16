@@ -19,9 +19,15 @@ type Release = {
 
 export const sums = 'SHA256SUMS.txt';
 
+export const releaseTag = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+
 export function versionOf(tag: string) {
-  if (!/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag)) throw new Error('Invalid release tag');
+  if (!releaseTag.test(tag)) throw new Error('Invalid release tag');
   return tag.replace(/^v/, '');
+}
+
+export function channelOf(release: Pick<Release, 'tag_name' | 'prerelease'>) {
+  return release.prerelease || release.tag_name.includes('-') ? 'test' : 'stable';
 }
 
 export function plan(release: Release, origin = 'https://releases.open-design.ai') {
@@ -29,7 +35,7 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
   if (release.draft || !Number.isFinite(Date.parse(release.published_at))) throw new Error('Unpublished release');
   const base = new URL(origin);
   if (base.protocol !== 'https:' || base.origin !== origin.replace(/\/$/, '')) throw new Error('Invalid public origin');
-  const channel = release.prerelease ? 'test' : 'stable';
+  const channel = channelOf(release);
   const prefix = `opentv/desktop/${channel}`;
   const files = release.assets.map(({ name, size, digest }) => {
     if (!/^[\w.-]+$/.test(name) || !Number.isSafeInteger(size) || size <= 0 || !/^sha256:[a-f0-9]{64}$/.test(digest)) {

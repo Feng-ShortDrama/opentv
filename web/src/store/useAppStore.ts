@@ -11,6 +11,7 @@ import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { hasConnectionContent, markConnectionChanges, unchangedOutput } from './canvasRegeneration';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -33,6 +34,7 @@ import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
   findDownstreamNodeIds,
+  getDirectorBranches,
   getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
@@ -50,6 +52,7 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
+import { formatUserError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -115,6 +118,7 @@ import type { ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
+import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { classifyNodeError } from '../utils/monetization';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import type { WorkflowErrors } from './runPreflight';
@@ -1155,7 +1159,7 @@ function productLocale(locale: string): Locale {
 let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
-  if (!activeStore) throw new Error('OpenTV is not mounted');
+  if (!activeStore) throw new Error('OpenDesign TV is not mounted');
   return activeStore;
 }
 
@@ -1371,6 +1375,17 @@ function createAppStore(
     return outstanding ? videoOrders[state.locale].regenerate : undefined;
   }
 
+  // Refresh and Run From Here expand a selection implicitly. Keep deliberate
+  // node selections exact, but flag additional branches before these shortcuts.
+  function confirmOtherBranches(canvas: CanvasDocument, ids: string[]) {
+    const branches = getDirectorBranches(canvas.nodes, canvas.edges);
+    if (!branches) return true;
+    const count = ids.filter(id => branches.other.has(id)).length;
+    return !count || window.confirm(store.getState().locale === 'zh-CN'
+      ? `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`
+      : `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`);
+  }
+
   function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
     const warning = regenerationWarning(canvasId, targets);
     return !warning || window.confirm(warning);
@@ -1483,7 +1498,7 @@ function createAppStore(
       );
 
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error('Mounted OpenTV requires host capabilities');
+  if (!provided) throw new Error('Mounted OpenDesign TV requires host capabilities');
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
@@ -2618,21 +2633,7 @@ function createAppStore(
       });
       const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
       const nowIso = new Date().toISOString();
-      nextNodes = nextNodes.map((n) =>
-        n.id === opts.connectToId && n.data.status === 'completed'
-          ? {
-              ...n,
-              data: {
-                ...n.data,
-                stale: true,
-                staleReason: reason,
-                staleSince: n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-              },
-            }
-          : n,
-      );
-      const marked = markDownstreamStale(nextNodes, nextEdges, [opts.connectToId], reason, nowIso);
-      nextNodes = marked.nodes;
+      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, nowIso);
     }
 
     const nextCanvasDoc: CanvasDocument = {
@@ -2697,7 +2698,7 @@ function createAppStore(
       existingNode.data.mode !== dataPatch.mode;
 
     const nowIso = new Date().toISOString();
-    const selfReason = locale === 'zh-CN' ? '参数已修改，需重新生成' : 'Parameters updated, refresh needed';
+    const selfReason = locale === 'zh-CN' ? '参数已修改' : 'Parameters changed';
     const shouldMarkSelfStale =
       persist &&
       isInputEdit &&
@@ -2732,7 +2733,8 @@ function createAppStore(
       removedIncompatible = reconciled.removedCount;
     }
 
-    if (persist && staleChanged) {
+    if (persist && staleChanged && (hasConnectionContent(existingNode.data) ||
+        hasConnectionContent({ ...existingNode.data, ...dataPatch }))) {
       const sourceLabel = existingNode.data.label || nodeId;
       const marked = markDownstreamStale(
         nextNodes,
@@ -2798,13 +2800,6 @@ function createAppStore(
     const survivingEdges = current.edges.filter(
       (e) => !removeEdgeSet.has(e.id) && !removeNodeSet.has(e.source) && !removeNodeSet.has(e.target),
     );
-    const affectedTargets = Array.from(
-      new Set(
-        removedEdges
-          .map((e) => e.target)
-          .filter((tid) => !removeNodeSet.has(tid)),
-      ),
-    );
     const reason =
       hasNodeHit && removedEdges.length > 0
         ? locale === 'zh-CN'
@@ -2814,26 +2809,9 @@ function createAppStore(
           ? '上游连线已断开'
           : 'Upstream connection removed';
 
-    let nextNodes = current.nodes
-      .filter((n) => !removeNodeSet.has(n.id))
-      .map((n) => {
-        if (affectedTargets.includes(n.id) && n.data.status === 'completed') {
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          };
-        }
-        return n;
-      });
-    if (affectedTargets.length > 0) {
-      nextNodes = markDownstreamStale(nextNodes, survivingEdges, affectedTargets, reason, nowIso).nodes;
-    }
+    const nextNodes = markConnectionChanges(
+      current, current.nodes.filter(n => !removeNodeSet.has(n.id)), survivingEdges, reason, nowIso,
+    );
 
     const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
     set((state) => {
@@ -3181,6 +3159,11 @@ function createAppStore(
     if (plan.status === 'duplicate') return;
 
     get().pushHistorySnapshot();
+    trackUiClick('canvas_create', 'connect_nodes', {
+      source_type: srcNode.type,
+      target_type: tgtNode.type,
+      work_id: activeProjectId,
+    });
     const newEdge: CanvasEdge = {
       id: `edge-${source}-${target}-${Date.now().toString(36)}`,
       source,
@@ -3200,21 +3183,7 @@ function createAppStore(
       ? `已接入上游「${srcNode.data.label}」`
       : `Connected upstream "${srcNode.data.label}"`;
     const nowIso = new Date().toISOString();
-    let nextNodes = nodesWorking.map((n) =>
-      n.id === target && n.data.status === 'completed'
-        ? {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          }
-        : n,
-    );
-    nextNodes = markDownstreamStale(nextNodes, nextEdges, [target], reason, nowIso).nodes;
+    const nextNodes = markConnectionChanges(current, nodesWorking, nextEdges, reason, nowIso);
 
     const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
@@ -3507,6 +3476,11 @@ function createAppStore(
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        const result = res.canvas.nodes.find(node => node.id === nodeId);
+        if (onTarget() && targetNode && result && res.job?.status === 'completed' &&
+            unchangedOutput(targetNode.data, result.data)) {
+          get().pushToast(locale === 'zh-CN' ? '已重新生成，内容无变化' : 'Regenerated. The content is unchanged.', 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       void get().refreshProjectAssets(activeProjectId);
@@ -3514,8 +3488,7 @@ function createAppStore(
     } catch (err) {
       const errorCode = classifyNodeError(err);
       const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-      const limit = limitCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
+      const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
@@ -3702,6 +3675,17 @@ function createAppStore(
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        if (res.job?.status === 'completed' && get().activeProjectId === activeProjectId &&
+            get().activeCanvasId === activeCanvasId) {
+          const results = new Map(res.canvas.nodes.map(node => [node.id, node.data]));
+          const count = targetNodes.filter(node => {
+            const result = results.get(node.id);
+            return result && result.lastJobId !== node.data.lastJobId && unchangedOutput(node.data, result);
+          }).length;
+          if (count) get().pushToast(locale === 'zh-CN'
+            ? `重新生成后，${count} 个节点的内容无变化`
+            : `Regenerated. Content unchanged for ${count} ${count === 1 ? 'node' : 'nodes'}.`, 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       if (res.job?.status === 'error' && res.job.error) get().pushToast(res.job.error, 'error');
@@ -3711,8 +3695,7 @@ function createAppStore(
       if (err instanceof JobCancelledError) return;
       const errorCode = classifyNodeError(err);
       const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-      const limit = limitCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
+      const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
@@ -3769,19 +3752,19 @@ function createAppStore(
     const staleIds = getStaleNodeIds(canvas.nodes);
     if (staleIds.length === 0) {
       get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要刷新的过期节点' : 'No stale nodes to refresh',
+        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
         'info',
       );
       return;
     }
-    await get().runWorkflow({ nodeIds: staleIds });
+    if (confirmOtherBranches(canvas, staleIds)) await get().runWorkflow({ nodeIds: staleIds });
   },
 
   runFromNode: async (nodeId) => {
     const canvas = get().getActiveCanvas();
     if (!canvas) return;
     const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
+    if (confirmOtherBranches(canvas, downstream)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
   },
 
   stitchCanvas: async (opts) => {
@@ -4198,6 +4181,7 @@ function createAppStore(
   },
 
   deleteProvider: async (providerId) => {
+    trackUiClick('settings_providers', 'delete_provider', { provider_id: providerId });
     await api.deleteProvider(providerId);
     set((state) => ({
       providers: state.providers.filter((p) => p.id !== providerId),
@@ -5163,10 +5147,18 @@ function createAppStore(
 
   pushToast: (message, kind = 'info', billing) => {
     if (signal.aborted) return;
+    const sanitizedMessage = sanitizeUserErrorMessage(message, get().locale === 'zh-CN') ?? message;
+    const shouldFormat = (kind === 'error' || kind === 'warning') && !billing;
+    const displayMessage = shouldFormat
+      ? formatUserError(sanitizedMessage, get().locale, { context: 'toast' })
+      : sanitizedMessage;
+    if (shouldFormat && displayMessage !== message) {
+      console.warn('[OpenTV error]', message);
+    }
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const previous = get().toasts.find(t => !billing && !t.billing && t.kind === kind && t.message === message);
+    const previous = get().toasts.find(t => !billing && !t.billing && t.kind === kind && t.message === displayMessage);
     if (previous) get().dismissToast(previous.id);
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message, billing }] }));
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message: displayMessage, billing }] }));
     if (billing || kind === 'error') return;
     const duration = kind === 'success' ? 2600 : 4200;
     toastTimers.set(id, window.setTimeout(() => get().dismissToast(id), duration));
@@ -5225,6 +5217,9 @@ function createAppStore(
     if (event.type === 'node:updated' && event.projectId && event.canvasId && event.nodeId) {
       const updatedNode = event.payload?.node as CanvasNode | undefined;
       if (updatedNode) {
+        if (updatedNode.data?.errorCode === 'auth_expired' && state.accountStatus?.signedIn) {
+          set({ sessionExpired: true });
+        }
         const key = canvasKey(event.projectId, event.canvasId);
         const existing = state.canvases[key];
         if (hasUnsavedChanges(key)) return deferRefresh(event.projectId, event.canvasId);
@@ -5310,7 +5305,7 @@ function createAppStore(
             target.streaming = false;
           } else if (event.type === 'agent:error') {
             target.streaming = false;
-            if (errMsg) target.content = target.content || errMsg;
+            if (errMsg) target.content = target.content || formatUserError(errMsg, s.locale, { context: 'agent' });
           }
 
           msgs[lastIdx] = target;

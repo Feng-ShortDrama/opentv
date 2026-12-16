@@ -1,9 +1,9 @@
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, getHost } from '../../host';
+import { apiEnvironment, appUpdates, getHost } from '../../host';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
@@ -27,7 +27,9 @@ import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
+  trackUiClick,
 } from '../../tracking/tracert';
+import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
   formatPlanTierLabel,
@@ -93,6 +95,22 @@ export function SettingsCenter() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [accountBusy, setAccountBusy] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const host = getHost();
+  const canCheckUpdates = host.surface === 'desktop' && host.available(appUpdates);
+  useEffect(() => {
+    if (canCheckUpdates) return host.subscribe(appUpdates, 'checking', value => setCheckingUpdates(value === true));
+  }, [canCheckUpdates, host]);
+
+  const checkForUpdates = async () => {
+    setCheckingUpdates(true);
+    const result = await host.invoke(appUpdates, 'checkForUpdates').catch(() => ({ ok: false }));
+    setCheckingUpdates(false);
+    if (!result.ok) {
+      pushToast(isZh ? '无法启动更新检查，请重试。' : 'Could not start the update check. Try again.', 'error');
+    }
+  };
+
   const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
@@ -711,6 +729,9 @@ export function SettingsCenter() {
                   testId="settings-default-agent-picker"
                   onSelect={async (next) => {
                     await setDefaultAgent(next.agentId, next.modelId, next.reasoning);
+                    trackUiClick('settings_models', 'set_default_agent', {
+                      agent_id: normalizeTrackingAgentId(next.agentId),
+                    });
                     pushToast(isZh ? '已更新默认 Agent 与模型' : 'Default Agent & model updated', 'success');
                   }}
                 />
@@ -771,6 +792,9 @@ export function SettingsCenter() {
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
+                        trackUiClick('settings_models', 'set_default_model', {
+                          modality: row.id,
+                        });
                         pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={list.map((m) => {
@@ -1499,6 +1523,20 @@ export function SettingsCenter() {
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
               <span className="otv-sc-pill">v{health?.version ?? '0.1.0'}</span>
+              {canCheckUpdates && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={checkingUpdates}
+                  aria-busy={checkingUpdates}
+                  onClick={checkForUpdates}
+                >
+                  {checkingUpdates
+                    ? (isZh ? '检查中…' : 'Checking…')
+                    : (isZh ? '检查更新' : 'Check for Updates')}
+                </Button>
+              )}
             </div>
           </div>
 

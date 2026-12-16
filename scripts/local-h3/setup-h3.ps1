@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-  OpenTV Local MiniMax H3 Setup Script (Windows)
+  OpenDesign TV Local MiniMax H3 Setup Script (Windows)
 
 .DESCRIPTION
   Detects NVIDIA GPU & existing FreeVideo / ComfyUI server on Windows,
   downloads FlashML-org/FreeVideo when absent, launches it, and auto-registers
-  the local-minimax-h3 provider in OpenTV's config.
+  the local-minimax-h3 provider in OpenDesign TV's config.
 
   Upstream license notes:
   - FlashML-org/FreeVideo: Apache-2.0 (https://github.com/FlashML-org/FreeVideo)
@@ -68,7 +68,7 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
         $nvidiaInfo = @{ Name = $gpuName; VramGb = $vramGb; Cap = $cap }
         Write-Log "Detected NVIDIA GPU: $gpuName ($vramGb GB VRAM, Compute $cap)"
         if ($vramGb -lt 8) {
-          Write-Log 'Note: <8 GB VRAM detected. Local MiniMax H3 recommends >=8 GB VRAM (RTX 30xx+). Cloud minimax/h3-developer ($0.015/s) is always available in OpenTV.'
+          Write-Log 'Note: <8 GB VRAM detected. Local MiniMax H3 recommends >=8 GB VRAM (RTX 30xx+). Cloud minimax/h3-developer ($0.015/s) is always available in OpenDesign TV.'
         }
       }
     }
@@ -76,13 +76,13 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     Write-Log 'Could not parse nvidia-smi output; continuing...'
   }
 } else {
-  Write-Log 'nvidia-smi not found. If you do not have an NVIDIA GPU, consider cloud minimax/h3-developer ($0.015/s) in OpenTV.'
+  Write-Log 'nvidia-smi not found. If you do not have an NVIDIA GPU, consider cloud minimax/h3-developer ($0.015/s) in OpenDesign TV.'
 }
 
 # 2. Run doctor-h3.mjs if Node is available
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
-  throw 'Node.js (v20+) is required to register local MiniMax H3 with OpenTV.'
+  throw 'Node.js (v20+) is required to register local MiniMax H3 with OpenDesign TV.'
 }
 
 & node (Join-Path $ScriptDir 'doctor-h3.mjs') --port $Port --install-dir $InstallDir
@@ -93,14 +93,14 @@ if (Test-HttpEndpoint "$baseUrl/system_stats") {
   $detectedEngine = if ($Engine -eq 'comfyui') { 'comfyui' } else { 'freevideo' }
   Write-Log "Detected already-running server at $baseUrl — reusing without redundant downloads."
   & node (Join-Path $ScriptDir 'register-h3.mjs') --base-url $baseUrl --engine $detectedEngine
-  Write-Log 'OpenTV is now connected to your running local MiniMax H3 server!'
+  Write-Log 'OpenDesign TV is now connected to your running local MiniMax H3 server!'
   exit 0
 }
 
 if ($Engine -eq 'comfyui') {
-  Write-Log "Registering ComfyUI endpoint $baseUrl in OpenTV..."
+  Write-Log "Registering ComfyUI endpoint $baseUrl in OpenDesign TV..."
   & node (Join-Path $ScriptDir 'register-h3.mjs') --base-url $baseUrl --engine comfyui
-  Write-Log "Start ComfyUI on port $Port and click Re-scan in OpenTV Settings."
+  Write-Log "Start ComfyUI on port $Port and click Re-scan in OpenDesign TV Settings."
   exit 0
 }
 
@@ -167,9 +167,9 @@ for ($i = 0; $i -lt 30; $i++) {
 if ($ready) {
   Write-Host ''
   Write-Host '============================================================' -ForegroundColor Green
-  Write-Host '  Local MiniMax H3 is ready for OpenTV!' -ForegroundColor Green
+  Write-Host '  Local MiniMax H3 is ready for OpenDesign TV!' -ForegroundColor Green
   Write-Host "  Endpoint : $baseUrl"
   Write-Host '============================================================' -ForegroundColor Green
 } else {
-  Write-Log 'FreeVideo launched and registered in OpenTV. Finish initial weight download inside FreeVideo if prompted.'
+  Write-Log 'FreeVideo launched and registered in OpenDesign TV. Finish initial weight download inside FreeVideo if prompted.'
 }

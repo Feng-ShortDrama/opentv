@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV 오픈소스 대안 —— AI 영상 제작 비용을 1/10로 절감해 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV 오픈소스 대안 —— 💸 AI 영상 제작 비용을 1/10로 절감, 🚀 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ko.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV 오픈소스 대안. 22개 로컬 AI 에이전트와 1/10 비용 멀티모달 모델로 9:16 숏드라마·모션 코믹·AI 영화를 제작하세요.">
@@ -28,7 +28,7 @@
 
 </div>
 
-# OpenDesign TV 소개
+# 📺 OpenDesign TV 소개
 
 OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 
@@ -41,11 +41,17 @@ OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이
 
 ## ⚡ 빠른 시작
 
-필수 환경: **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`).
-
 ### 1. 네이티브 데스크톱 앱 실행 (macOS / Windows / Linux)
 
-로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다 (설치 파일은 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)에 배포 예정):
+로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다.
+
+**최신 안정 버전 다운로드**
+
+[macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opendesign-tv/releases)
+
+소스에서 실행하려면 **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`)가 필요합니다.
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git
@@ -150,27 +156,6 @@ OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·
 </td>
 </tr>
 </table>
-
-### 실제 완성 사례
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — 9:16 사이버펑크 숏드라마"></picture><br>
-<strong>Neon Rain (네온 레인)</strong> · <code>9:16 숏드라마 · $0.338 · 76% 절감</code><br>
-<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg.<br>
-<a href="examples/short-drama-neon-rain/final.mp4">final.mp4 보기</a> · <a href="examples/short-drama-neon-rain/cost-report.json">비용 리포트 →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — 16:9 모션 코믹"></picture><br>
-<strong>Cyber Chang’an (사이버 장안)</strong> · <code>16:9 모션 코믹 · $0.614 · Codex CLI</code><br>
-로컬 <strong>Codex CLI</strong> 자동 연출: <code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg.<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 보기</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">비용 리포트 →</a>
-</td>
-</tr>
-</table>
-
-> 추가로 **[Last Ferry](examples/last-ferry/README.md)**(즉시 임포트 가능한 3D 서스펜스 `.opentv.zip`), **[GPU 불필요 Rust Sculta 3D 세트 5종](examples/sets/README.md)**, **[16종 내장 디렉터 Skills](skills/catalog.json)**도 함께 제공됩니다.
 
 <a id="features"></a>
 

@@ -98,7 +98,7 @@ export function generateLicenses(desktop) {
   }
   if (!licenses.size) throw new Error('No production licenses found');
   const sections = [
-    'OpenTV desktop — third-party npm licenses',
+    'OpenDesign TV desktop — third-party npm licenses',
     'Proprietary, redistributed with permission (专有，经授权再分发)\n' + [...proprietary].sort().join('\n'),
     ...[...licenses.values()].sort(),
   ];

@@ -40,7 +40,7 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
     case 'director':
       return [
         { id: 'prompt', channel: 'text', labelZh: '故事/指令', labelEn: 'Brief', multiple: true },
-        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
       ];
     case 'image':
       if (
@@ -51,13 +51,13 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
         normalizedMode === 'multi_ref_i2i'
       ) {
         return [
-          { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+          { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
           { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
         ];
       }
       return [
         { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
-        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
       ];
     case 'video':
       if (normalizedMode === 'first-last-frame' || normalizedMode === 'first_last_frame') {
@@ -84,8 +84,8 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
         normalizedMode === 'v2v'
       ) {
         return [
-          { id: 'video', channel: 'video', labelZh: '参考视频', labelEn: 'Ref Video' },
-          { id: 'ref_image', channel: 'image', labelZh: '风格参考图', labelEn: 'Style Ref', multiple: true },
+          { id: 'video', channel: 'video', labelZh: '参考视频', labelEn: 'Reference Video' },
+          { id: 'ref_image', channel: 'image', labelZh: '风格参考图', labelEn: 'Style Reference', multiple: true },
           { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
         ];
       }
@@ -106,13 +106,13 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
         normalizedMode === 'ref2v'
       ) {
         return [
-          { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+          { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
           { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
         ];
       }
       return [
         { id: 'first_frame', channel: 'image', labelZh: '首帧', labelEn: 'First Frame' },
-        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
         { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
       ];
     case 'audio':
@@ -130,7 +130,7 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
     case 'stage3d':
       return [
         { id: 'prompt', channel: 'text', labelZh: '场景指令', labelEn: 'Stage Brief', multiple: true },
-        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
       ];
   }
 }
