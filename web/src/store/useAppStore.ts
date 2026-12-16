@@ -21,6 +21,7 @@ import {
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { isLocalCodingAgentModel } from '@shared/local-agent-models';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
@@ -3410,6 +3411,14 @@ function createAppStore(
 
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (requestedNode) {
+      if (
+        isLocalCodingAgentModel(requestedNode.data.model, requestedNode.data.providerId) &&
+        get().allLocalAgents.length === 0 &&
+        get().localAgents.length === 0
+      ) {
+        await get().refreshAgents().catch(() => {});
+        if (!stillOnCanvas(currentCanvas)) return;
+      }
       const {
         standalone,
         modelsLoaded,
@@ -3417,7 +3426,10 @@ function createAppStore(
         modelWarnings,
         userSettings,
         modelDefaults: hostDefaults,
+        localAgents,
+        allLocalAgents,
       } = get();
+      const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
       const textSelection = selectTextModels(
         models,
         providers,
@@ -3437,6 +3449,7 @@ function createAppStore(
         textModels: textSelection.textModels,
         selectedTextModelId: textSelection.selectedModelId,
         providers,
+        localAgents: discoveredAgents,
         accountStatus,
         standalone,
         modelsLoaded,
@@ -3636,6 +3649,14 @@ function createAppStore(
     if (!stillOnCanvas(canvas)) return;
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (targetNodes.length > 0) {
+      if (
+        targetNodes.some((node) => isLocalCodingAgentModel(node.data.model, node.data.providerId)) &&
+        get().allLocalAgents.length === 0 &&
+        get().localAgents.length === 0
+      ) {
+        await get().refreshAgents().catch(() => {});
+        if (!stillOnCanvas(canvas)) return;
+      }
       const {
         standalone,
         modelsLoaded,
@@ -3643,7 +3664,10 @@ function createAppStore(
         modelWarnings,
         userSettings,
         modelDefaults: hostDefaults,
+        localAgents,
+        allLocalAgents,
       } = get();
+      const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
       const textSelection = selectTextModels(
         models,
         providers,
@@ -3665,6 +3689,7 @@ function createAppStore(
           textModels: textSelection.textModels,
           selectedTextModelId: textSelection.selectedModelId,
           providers,
+          localAgents: discoveredAgents,
           accountStatus,
           standalone,
           modelsLoaded,

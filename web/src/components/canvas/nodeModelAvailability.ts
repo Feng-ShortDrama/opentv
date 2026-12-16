@@ -19,7 +19,11 @@ import {
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../../../../shared/model-capabilities.ts';
-import { isLocalCodingAgentModel, parseLocalCodingAgentId } from '../../../../shared/local-agent-models.ts';
+import {
+  isLocalCodingAgentIdSupportedForNodeText,
+  isLocalCodingAgentModel,
+  parseLocalCodingAgentId,
+} from '../../../../shared/local-agent-models.ts';
 import { findCuratedModel, resolveModelAlias } from '../../../../shared/model-presets.ts';
 import {
   connectedImageAssets,
@@ -637,12 +641,23 @@ export function evaluateNodeModelAvailability(
 
   const localAgentId = parseLocalCodingAgentId(modelId, node.data.providerId);
   if (localAgentId) {
+    const matchedAgent = localAgents?.find(
+      (a) => a.id.toLowerCase() === localAgentId.toLowerCase(),
+    );
+    if (!isLocalCodingAgentIdSupportedForNodeText(localAgentId, matchedAgent)) {
+      return {
+        ready: false,
+        catalogState: 'ready',
+        kind: 'model_disabled',
+        suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
+        reason: isZh
+          ? `本地 Coding Agent「${matchedAgent?.label ?? localAgentId}」暂不支持节点只读文本运行，请切换为 Codex / Claude Code / Antigravity 等受支持的本地 Agent 或其他模型。`
+          : `Local Coding Agent "${matchedAgent?.label ?? localAgentId}" does not support read-only node text execution. Switch to a supported local agent (such as Codex, Claude Code, or Antigravity) or another model.`,
+      };
+    }
     if (!localAgents || localAgents.length === 0) {
       return { ready: true, catalogState };
     }
-    const matchedAgent = localAgents.find(
-      (a) => a.id.toLowerCase() === localAgentId.toLowerCase(),
-    );
     if (matchedAgent?.installed) {
       return { ready: true, catalogState: 'ready' };
     }

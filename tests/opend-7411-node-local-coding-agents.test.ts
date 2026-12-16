@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -14,14 +14,22 @@ import {
   parseLocalCodingAgentId,
 } from '../shared/local-agent-models.ts';
 import { getModelPresentation } from '../shared/model-presentation.ts';
-import type { CanvasNode, LocalAgentInfo } from '../shared/types.ts';
+import type { CanvasNode, LocalAgentInfo, ProviderConfig } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
+import { runCliFallbackAdapter } from '../server/agents/adapters.ts';
 import {
   buildLocalAgentTextPrompt,
+  generateLocalAgentText,
+  setLocalAgentBinaryResolverForTests,
   setLocalAgentTextRunnerForTests,
 } from '../server/providers/local-agent-text.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
+import {
+  isLocalOnlyNode,
+  needsProviderSetupForNode,
+  needsProviderSetupForWorkflow,
+} from '../web/src/utils/providerReadiness.ts';
 
 const WEB_DIST_DIR = path.resolve('web/dist');
 
@@ -81,6 +89,7 @@ const MOCK_AGENTS: LocalAgentInfo[] = [
 describe('OPEND-7411: Local Coding Agents in Canvas Director & Text Nodes', () => {
   after(() => {
     setLocalAgentTextRunnerForTests(null);
+    setLocalAgentBinaryResolverForTests(null);
   });
 
   it('builds descriptors, resolves brand icons, and formats presentation for local coding agents', () => {
@@ -171,6 +180,310 @@ describe('OPEND-7411: Local Coding Agents in Canvas Director & Text Nodes', () =
     assert.equal(missingCheck.ready, false);
     assert.equal(missingCheck.kind, 'model_disabled');
     assert.ok(missingCheck.reason?.includes('Antigravity'));
+
+    // Signed-out + zero-BYOK preflight must treat local-agent nodes as local-only
+    // so clicking Run does not open the cloud/BYOK ProviderSetupModal.
+    const unconfiguredProviders: ProviderConfig[] = [
+      { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: true, hasApiKey: false },
+      { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    ];
+    const signedOutAccount = { signedIn: false, accountScope: 'local' } as never;
+    assert.equal(isLocalOnlyNode(directorNode), true);
+    assert.equal(
+      needsProviderSetupForNode(directorNode, signedOutAccount, unconfiguredProviders, true, []),
+      false,
+    );
+    assert.equal(
+      needsProviderSetupForWorkflow([directorNode], [directorNode.id], signedOutAccount, unconfiguredProviders, true, []),
+      false,
+    );
+
+    // Unsupported agents without enforceable read-only mode (aider / custom) are
+    // filtered from buildLocalCodingAgentModels and blocked by availability checks.
+    const unsupportedAgents: LocalAgentInfo[] = [
+      ...MOCK_AGENTS,
+      {
+        id: 'aider',
+        label: 'Aider',
+        bin: 'aider',
+        installed: true,
+        models: ['default'],
+        description: 'Aider',
+        supportsMcp: false,
+      },
+      {
+        id: 'my-custom-cli',
+        label: 'Custom CLI',
+        bin: 'my-custom-cli',
+        installed: true,
+        isCustom: true,
+        argsTemplate: ['--yes', '{prompt}'],
+        models: ['default'],
+        description: 'Custom',
+        supportsMcp: false,
+      },
+    ];
+    assert.deepEqual(
+      buildLocalCodingAgentModels(unsupportedAgents).map((m) => m.id),
+      ['local-agent/codex', 'local-agent/claude'],
+    );
+    const aiderCheck = evaluateCanvasNodeAvailability({
+      forExecution: true,
+      node: { ...directorNode, data: { ...directorNode.data, model: 'local-agent/aider' } },
+      models: [],
+      textModels: [],
+      localAgents: unsupportedAgents,
+      providers: unconfiguredProviders,
+      accountStatus: signedOutAccount,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      isZh: false,
+    });
+    assert.equal(aiderCheck.ready, false);
+    assert.equal(aiderCheck.kind, 'model_disabled');
+  });
+
+  it('dispatches dsh, pi, agy fallback, hermes, and ACP in read-only plan mode with fake binaries and rejects unsafe agents', async (t) => {
+    if (process.platform === 'win32') {
+      return t.skip('Fake POSIX shell scripts require non-Windows runner');
+    }
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'opentv-7411-fake-bins-'));
+    t.after(async () => {
+      setLocalAgentBinaryResolverForTests(null);
+      await rm(tmp, { recursive: true, force: true });
+    });
+
+    const writeFakeBin = async (name: string, jsBody: string): Promise<string> => {
+      const binPath = path.join(tmp, name);
+      const script = `#!/usr/bin/env node\n${jsBody}\n`;
+      await writeFile(binPath, script, 'utf8');
+      await chmod(binPath, 0o755);
+      return binPath;
+    };
+
+    const fakeDsh = await writeFakeBin(
+      'fake-dsh',
+      `
+      const args = process.argv.slice(2);
+      if (args[0] !== '--profile' || args[1] !== 'headless') {
+        console.error('unexpected dsh args: ' + JSON.stringify(args));
+        process.exit(2);
+      }
+      if (!String(args[2] || '').includes('mode=plan')) {
+        console.error('missing mode=plan directive: ' + String(args[2] || ''));
+        process.exit(3);
+      }
+      console.log('DSH_PLAN_OK');
+      `,
+    );
+
+    const fakePi = await writeFakeBin(
+      'fake-pi',
+      `
+      const readline = require('node:readline');
+      const args = process.argv.slice(2);
+      if (!args.includes('--mode') || !args.includes('rpc') || !args.includes('--no-session') || !args.includes('--no-tools')) {
+        console.error('unexpected pi args: ' + JSON.stringify(args));
+        process.exit(2);
+      }
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', (line) => {
+        const msg = JSON.parse(line);
+        if (msg.type === 'prompt') {
+          console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'PI_NO_TOOLS_OK' } }));
+          console.log(JSON.stringify({ type: 'agent_end' }));
+          process.exit(0);
+        }
+      });
+      `,
+    );
+
+    const fakeAgy = await writeFakeBin(
+      'fake-agy',
+      `
+      const readline = require('node:readline');
+      const args = process.argv.slice(2);
+      if (args[0] === 'acp') {
+        console.error('acp unsupported in fake-agy');
+        process.exit(1);
+      }
+      if (!args.includes('--input-format') || !args.includes('stream-json') || !args.includes('--mode') || !args.includes('plan')) {
+        console.error('unexpected agy fallback args: ' + JSON.stringify(args));
+        process.exit(2);
+      }
+      if (args.includes('--dangerously-skip-permissions')) {
+        console.error('dangerous skip permissions flag must not be passed');
+        process.exit(3);
+      }
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', () => {
+        console.log(JSON.stringify({ event: 'result', result: { status: 'OK', response: 'AGY_PLAN_FALLBACK_OK' } }));
+        process.exit(0);
+      });
+      `,
+    );
+
+    const fakeHermes = await writeFakeBin(
+      'fake-hermes',
+      `
+      const args = process.argv.slice(2);
+      if (args[0] !== '--toolsets' || args[1] !== 'todo' || args[2] !== '-z') {
+        console.error('unexpected hermes args: ' + JSON.stringify(args));
+        process.exit(2);
+      }
+      console.log('HERMES_TODO_ONLY_OK');
+      `,
+    );
+
+    const fakeOpenCodeAcp = await writeFakeBin(
+      'fake-opencode-acp',
+      `
+      const readline = require('node:readline');
+      const args = process.argv.slice(2);
+      if (args[0] !== 'acp') {
+        console.error('unexpected opencode args: ' + JSON.stringify(args));
+        process.exit(2);
+      }
+      let setModeCalledWith = null;
+      let permissionOutcome = null;
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }));
+        } else if (msg.method === 'session/new') {
+          if (Array.isArray(msg.params.mcpServers) && msg.params.mcpServers.length > 0) {
+            console.error('expected zero mcpServers in plan mode');
+            process.exit(3);
+          }
+          console.log(JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              sessionId: 'sess-1',
+              modes: { currentModeId: 'build', availableModes: [{ id: 'build' }, { id: 'plan' }] },
+            },
+          }));
+        } else if (msg.method === 'session/set_mode') {
+          setModeCalledWith = msg.params.modeId;
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+        } else if (msg.method === 'session/prompt') {
+          // Request permission for a mutating tool and verify it is rejected.
+          console.log(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 99,
+            method: 'session/request_permission',
+            params: {
+              toolCall: { title: 'Write file' },
+              options: [
+                { optionId: 'allow-once', kind: 'allow_once' },
+                { optionId: 'reject-once', kind: 'reject_once' },
+              ],
+            },
+          }));
+          setTimeout(() => {
+            console.log(JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'ACP_MODE=' + setModeCalledWith + '|PERM=' + permissionOutcome },
+                },
+              },
+            }));
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+          }, 50);
+        } else if (msg.id === 99 && msg.result) {
+          permissionOutcome = msg.result.outcome && msg.result.outcome.optionId;
+        }
+      });
+      `,
+    );
+
+    const fakeBrokenAcp = await writeFakeBin(
+      'fake-broken-acp',
+      `
+      if (process.argv[2] === '--acp') {
+        console.error('acp bootstrap failed');
+        process.exit(1);
+      }
+      console.log('SHOULD_NEVER_FALLBACK_TO_ARGLESS_CLI');
+      `,
+    );
+
+    const bins: Record<string, string> = {
+      dsh: fakeDsh,
+      pi: fakePi,
+      agy: fakeAgy,
+      hermes: fakeHermes,
+      opencode: fakeOpenCodeAcp,
+      gemini: fakeBrokenAcp,
+    };
+    setLocalAgentBinaryResolverForTests((id) => bins[id] ?? null);
+
+    const reqMessages = [{ role: 'user' as const, content: 'Write a 1-sentence logline.' }];
+
+    const dshRes = await generateLocalAgentText({ agentId: 'dsh', messages: reqMessages });
+    assert.equal(dshRes.content, 'DSH_PLAN_OK');
+
+    const piRes = await generateLocalAgentText({ agentId: 'pi', messages: reqMessages });
+    assert.equal(piRes.content, 'PI_NO_TOOLS_OK');
+
+    const agyRes = await generateLocalAgentText({ agentId: 'agy', messages: reqMessages });
+    assert.equal(agyRes.content, 'AGY_PLAN_FALLBACK_OK');
+
+    const hermesRes = await generateLocalAgentText({ agentId: 'hermes', messages: reqMessages });
+    assert.equal(hermesRes.content, 'HERMES_TODO_ONLY_OK');
+
+    const acpRes = await generateLocalAgentText({ agentId: 'opencode', messages: reqMessages });
+    assert.equal(acpRes.content, 'ACP_MODE=plan|PERM=reject-once');
+
+    // Non-agy ACP bootstrap failure must NOT fall back to arg-less CLI execution.
+    await assert.rejects(
+      () => generateLocalAgentText({ agentId: 'gemini', messages: reqMessages }),
+      /acp bootstrap failed|ACP/i,
+    );
+
+    // Unsupported agents (aider / custom) must be refused outright.
+    await assert.rejects(
+      () => generateLocalAgentText({ agentId: 'aider', messages: reqMessages }),
+      /不支持只读文本节点运行/,
+    );
+    await assert.rejects(
+      () => generateLocalAgentText({ agentId: 'custom-unsafe-agent', messages: reqMessages }),
+      /不支持只读文本节点运行/,
+    );
+
+    // Defense-in-depth: runCliFallbackAdapter refuses auto-approve flags in plan mode.
+    const noopCallbacks = {
+      onThreadId: () => {},
+      onStatus: () => {},
+      onReasoningDelta: () => {},
+      onReasoningComplete: () => {},
+      onMessageDelta: () => {},
+      onMessageComplete: () => {},
+      onToolStarted: () => {},
+      onToolUpdated: () => {},
+      onToolFinished: () => {},
+      onPlanUpdate: () => {},
+      onUsageUpdate: () => {},
+      onApprovalRequest: async () => false,
+    };
+    await assert.rejects(
+      () =>
+        runCliFallbackAdapter({
+          bin: fakeDsh,
+          cwd: tmp,
+          prompt: 'hi',
+          mode: 'plan',
+          customStartArgs: ['--yes-always', '{prompt}'],
+          signal: new AbortController().signal,
+          callbacks: noopCallbacks,
+        }),
+      /unsafe auto-approve flag/i,
+    );
   });
 
   it('routes ProviderStore.generateText to local coding agent without cloud login or BYOK keys', async (t) => {

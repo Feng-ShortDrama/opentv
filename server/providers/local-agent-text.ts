@@ -4,18 +4,21 @@ import path from 'node:path';
 import type { AgentMessagePhase } from '../../shared/agent-types.ts';
 import {
   buildLocalCodingAgentModelId,
+  isLocalCodingAgentIdSupportedForNodeText,
   LOCAL_CODING_AGENT_PROVIDER_ID,
 } from '../../shared/local-agent-models.ts';
 import {
   AcpBootstrapError,
   runAcpAdapter,
+  runAgyStreamJsonAdapter,
   runClaudeStreamAdapter,
-  runCliFallbackAdapter,
   runCodexTurnAdapter,
+  runDshHeadlessAdapter,
+  runHermesOneShotAdapter,
+  runPiRpcAdapter,
   type ProviderAdapterCallbacks,
 } from '../agents/adapters.ts';
 import {
-  discoverLocalAgents,
   getBuiltinAgentDef,
   resolveAgentIdAlias,
   resolveDiscoveredAgentBinary,
@@ -37,11 +40,18 @@ export type LocalAgentTextRunner = (
 ) => Promise<TextGenerationResult>;
 
 let customRunnerForTests: LocalAgentTextRunner | null = null;
+let customBinaryResolverForTests: ((agentId: string) => Promise<string | null> | string | null) | null = null;
 
 export function setLocalAgentTextRunnerForTests(
   runner: LocalAgentTextRunner | null,
 ): void {
   customRunnerForTests = runner;
+}
+
+export function setLocalAgentBinaryResolverForTests(
+  resolver: ((agentId: string) => Promise<string | null> | string | null) | null,
+): void {
+  customBinaryResolverForTests = resolver;
 }
 
 function flattenMessageContent(content: ChatMessage['content']): string {
@@ -103,14 +113,21 @@ export async function generateLocalAgentText(
   }
 
   const canonicalAgentId = resolveAgentIdAlias(req.agentId);
-  const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
+  const agentDef = getBuiltinAgentDef(canonicalAgentId);
+  if (!agentDef || !isLocalCodingAgentIdSupportedForNodeText(canonicalAgentId)) {
+    throw new Error(
+      `本地 Coding Agent "${req.agentId}" 不支持只读文本节点运行，请切换为 Codex、Claude Code、Antigravity 等受支持的本地 Agent 或云端模型。`,
+    );
+  }
+  const bin = customBinaryResolverForTests
+    ? await customBinaryResolverForTests(canonicalAgentId)
+    : await resolveDiscoveredAgentBinary(canonicalAgentId);
   if (!bin) {
     throw new Error(
       `未检测到本地 Coding Agent "${req.agentId}"，请确认已安装并在 PATH 中，或切换为其他可用模型。`,
     );
   }
 
-  const agentDef = getBuiltinAgentDef(canonicalAgentId);
   const { instructions, prompt } = buildLocalAgentTextPrompt(
     req.messages,
     req.responseFormat,
@@ -163,7 +180,8 @@ export async function generateLocalAgentText(
     onApprovalRequest: async () => false,
   };
 
-  // Run inside an isolated empty temp directory so local coding agents stay strictly read-only.
+  // Run inside an isolated empty temp directory with enforceable read-only / plan
+  // flags and denied permission callbacks on every supported adapter path.
   const sandboxDir = await mkdtemp(path.join(tmpdir(), 'opentv-node-agent-'));
   try {
     if (canonicalAgentId === 'codex') {
@@ -188,7 +206,37 @@ export async function generateLocalAgentText(
         signal: controller.signal,
         callbacks,
       });
-    } else if (agentDef?.acpArgs || agentDef?.acpBin) {
+    } else if (canonicalAgentId === 'pi') {
+      await runPiRpcAdapter({
+        bin,
+        cwd: sandboxDir,
+        prompt,
+        instructions,
+        mode: 'plan',
+        signal: controller.signal,
+        callbacks,
+      });
+    } else if (canonicalAgentId === 'dsh') {
+      await runDshHeadlessAdapter({
+        bin,
+        cwd: sandboxDir,
+        prompt,
+        instructions,
+        mode: 'plan',
+        signal: controller.signal,
+        callbacks,
+      });
+    } else if (canonicalAgentId === 'hermes') {
+      await runHermesOneShotAdapter({
+        bin,
+        cwd: sandboxDir,
+        prompt,
+        instructions,
+        mode: 'plan',
+        signal: controller.signal,
+        callbacks,
+      });
+    } else if (agentDef.acpArgs || agentDef.acpBin) {
       try {
         await runAcpAdapter({
           agentDef,
@@ -196,19 +244,21 @@ export async function generateLocalAgentText(
           cwd: sandboxDir,
           prompt,
           instructions,
+          mode: 'plan',
           permissionMode: 'on-request',
           mcpServers: [],
           signal: controller.signal,
           callbacks,
         });
       } catch (err) {
-        if (err instanceof AcpBootstrapError) {
-          await runCliFallbackAdapter({
-            agentDef,
+        if (err instanceof AcpBootstrapError && canonicalAgentId === 'agy') {
+          await runAgyStreamJsonAdapter({
             bin,
             cwd: sandboxDir,
             prompt,
             instructions,
+            mode: 'plan',
+            permissionMode: 'on-request',
             signal: controller.signal,
             callbacks,
           });
@@ -216,19 +266,21 @@ export async function generateLocalAgentText(
           throw err;
         }
       }
-    } else {
-      const localAgents = await discoverLocalAgents().catch(() => []);
-      const customInfo = localAgents.find((a) => a.id === canonicalAgentId);
-      await runCliFallbackAdapter({
-        agentDef,
+    } else if (canonicalAgentId === 'agy') {
+      await runAgyStreamJsonAdapter({
         bin,
         cwd: sandboxDir,
         prompt,
         instructions,
-        customStartArgs: customInfo?.argsTemplate,
+        mode: 'plan',
+        permissionMode: 'on-request',
         signal: controller.signal,
         callbacks,
       });
+    } else {
+      throw new Error(
+        `本地 Coding Agent "${req.agentId}" 缺少只读文本适配层，已拒绝执行。`,
+      );
     }
   } finally {
     if (externalSignal) {

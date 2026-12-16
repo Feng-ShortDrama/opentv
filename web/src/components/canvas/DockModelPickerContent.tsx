@@ -74,6 +74,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
         variant="plain"
         disabled={!available}
         data-available={available ? 'true' : 'false'}
+        data-model-group={m.providerKind === 'local-agent' ? 'local-agent' : 'cloud'}
         data-testid={m.providerKind === 'local-agent' ? `dock-local-agent-${m.id.replace(/^local-agent\//, '')}` : undefined}
         title={!available ? m.disabledReason || (isZh ? '当前不可用' : 'Unavailable') : undefined}
         className={cn(

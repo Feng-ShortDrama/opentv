@@ -4245,6 +4245,7 @@ ${choiceHint}
         instructions,
         model: effectiveNonDefaultModel,
         reasoning,
+        mode: session.mode,
         signal: abortSignal,
         callbacks,
       });
@@ -4286,6 +4287,7 @@ ${choiceHint}
           model: canonicalAgentId === 'agy' ? effectiveCliModel : effectiveNonDefaultModel,
           reasoning,
           threadId: session.threadId,
+          mode: session.mode,
           permissionMode: effectivePerm,
           mcpServers: isPlan ? [] : this.buildMcpServersForAcp(mcpUrl),
           signal: abortSignal,

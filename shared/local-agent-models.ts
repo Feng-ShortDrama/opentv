@@ -3,6 +3,30 @@ import type { LocalAgentInfo, ModelDescriptor } from './types.ts';
 export const LOCAL_CODING_AGENT_PROVIDER_ID = 'local-agent';
 export const LOCAL_CODING_AGENT_MODEL_PREFIX = 'local-agent/';
 
+/**
+ * Local agents whose CLI adapters cannot enforce read-only / plan execution
+ * (e.g. Aider uses `--yes-always` for file edits; custom CLI templates can
+ * pass arbitrary flags) are excluded from canvas text-node execution.
+ */
+const UNSUPPORTED_LOCAL_NODE_TEXT_AGENT_IDS = new Set(['aider']);
+
+export function isLocalCodingAgentIdSupportedForNodeText(
+  agentId: string,
+  agent?: Pick<LocalAgentInfo, 'isCustom'>,
+): boolean {
+  const normalized = agentId.trim().toLowerCase();
+  if (!normalized || normalized === 'opentv-native') return false;
+  if (agent?.isCustom) return false;
+  if (UNSUPPORTED_LOCAL_NODE_TEXT_AGENT_IDS.has(normalized)) return false;
+  return true;
+}
+
+export function isLocalCodingAgentSupportedForNodeText(
+  agent: Pick<LocalAgentInfo, 'id' | 'installed' | 'isCustom'>,
+): boolean {
+  return Boolean(agent?.installed) && isLocalCodingAgentIdSupportedForNodeText(agent.id, agent);
+}
+
 export function buildLocalCodingAgentModelId(agentId: string): string {
   const cleaned = agentId.trim();
   if (!cleaned) return '';
@@ -60,7 +84,7 @@ export function buildLocalCodingAgentModels(
   const out: ModelDescriptor[] = [];
   const seen = new Set<string>();
   for (const agent of agents) {
-    if (!agent?.id || agent.id === 'opentv-native') continue;
+    if (!agent?.id || !isLocalCodingAgentIdSupportedForNodeText(agent.id, agent)) continue;
     if (!options.includeUnavailable && !agent.installed) continue;
     const model = localAgentToModelDescriptor(agent);
     if (!model.id || seen.has(model.id)) continue;
