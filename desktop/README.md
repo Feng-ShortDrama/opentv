@@ -50,6 +50,7 @@ Set the variable in the shell before starting either command.
 | Go | go.open-design.ai | corouter.powerformer.net |
 | Prism templates | r.open-design.ai | r.powerformer.net |
 | Release-only template files | releases.open-design.ai | Blocked |
+| Hosted skill catalog | releases.open-design.ai | Use bundled skills |
 | OpenTV Tracert | tracert-analytics.com | Disabled |
 
 Test has no configured R2 release mirror. Templates that depend on

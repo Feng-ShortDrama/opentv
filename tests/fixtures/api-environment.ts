@@ -17,6 +17,7 @@ const { cleanOpenDesignOutboundUrl, buildOpenDesignOutboundUrl } = await import(
 const { getOpenTvConfigPath } = await import('../../server/providers/store.ts');
 const provider = await import('../../server/providers/opendesign.ts');
 const { PrismTemplateCatalog } = await import('../../server/projects/prism-templates.ts');
+const { SkillStore } = await import('../../server/skills/store.ts');
 const test = expected === 'test';
 const api = test ? 'https://vela-api.powerformer.net' : 'https://amr-api.open-design.ai';
 const link = test ? 'https://vela-link.powerformer.net' : 'https://amr-link.open-design.ai';
@@ -56,6 +57,17 @@ if (test) {
   }), /untrusted/);
 }
 assert.deepEqual([...origins], [test ? 'https://r.powerformer.net' : 'https://r.open-design.ai']);
+
+const skillUrls: string[] = [];
+const skills = new SkillStore({
+  sourceMode: 'hosted',
+  includeCustom: false,
+  fetcher: async url => { skillUrls.push(String(url)); return new Response(null, { status: 404 }); },
+});
+const listing = await skills.listCatalog({ refresh: true });
+assert.ok(listing.skills.length > 0);
+assert.deepEqual(skillUrls, test ? [] : ['https://releases.open-design.ai/open-tv/skills/main/catalog.json']);
+if (test) assert.equal(listing.source.mode, 'repository');
 
 const vela = process.env.OPENTV_VELA_BIN!;
 const home = candidate?.velaHome ?? process.env.AMR_HOME!;
