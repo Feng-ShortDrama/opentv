@@ -8,12 +8,12 @@ $exe = Join-Path $Root 'OpenTV.exe'
 $uninstaller = Join-Path $Root 'Uninstall OpenTV.exe'
 # UUID.v5(appId, electron-builder's NSIS namespace)
 $appId = 'io.opentv.desktop'
-$protocol = 'Software\Classes\opentv-update'
+$schemes = 'opendesign-tv', 'opentv-update'
 $key = 'Software\3d1622a2-7a0f-5bac-b20c-f582dcad5040'
 $names = '^(OpenTV|OpenDesign TV)( \(\d+\))?$'
 if ($env:OPENTV_API_ENV -eq 'test' -or $env:OPENTV_UPDATE_CHANNEL -eq 'test') {
   $appId = 'io.opentv.desktop.candidate'
-  $protocol = 'Software\Classes\opentv-update-candidate'
+  $schemes = 'opendesign-tv-candidate', 'opentv-update-candidate'
   $key = 'Software\2ab22c32-2d01-5c91-b44c-95da1bdf6c17'
   $names = '^(OpenTV|OpenDesign TV|OpenDesign TV Candidate)( \(\d+\))?$'
 }
@@ -30,22 +30,30 @@ function Get-Links([string]$Folder) {
     Where-Object { $_.BaseName -match $names }
 }
 if ($Action -eq 'VerifyProtocol') {
-  foreach ($hive in 'HKCU', 'HKLM') {
-    $base = "${hive}:\$protocol"
-    if ($hive -eq $Scope) {
-      if ((Get-ItemPropertyValue -LiteralPath $base -Name 'URL Protocol') -ne '' -or
-          (Get-Item -LiteralPath "$base\shell\open\command").GetValue('') -ne ('"' + $exe + '" -- "%1"')) {
-        throw "Wrong update protocol command in $hive"
-      }
-    } elseif (Test-Path -LiteralPath $base) {
-      throw "Stale update protocol in $hive"
+  $expected = '"' + $exe + '" -- "%1"'
+  $other = if ($Scope -eq 'HKCU') { 'HKLM' } else { 'HKCU' }
+  foreach ($scheme in $schemes) {
+    if (Test-Path -LiteralPath "${other}:\Software\Classes\$scheme") {
+      throw "Stale $scheme protocol in $other"
+    }
+    $base = "${Scope}:\Software\Classes\$scheme"
+    if ((Get-ItemPropertyValue -LiteralPath $base -Name 'URL Protocol') -ne '' -or
+        (Get-Item -LiteralPath "$base\shell\open\command").GetValue('') -ne $expected) {
+      throw "Wrong $scheme protocol command in $Scope"
+    }
+    if ((Get-Item -LiteralPath "Registry::HKEY_CLASSES_ROOT\$scheme\shell\open\command").GetValue('') -ne $expected) {
+      throw "Wrong $scheme protocol command in HKCR"
     }
   }
   return
 }
 function Assert-Clean {
+  foreach ($scheme in $schemes) {
+    if ((Test-Path "HKCU:\Software\Classes\$scheme") -or (Test-Path "HKLM:\Software\Classes\$scheme")) {
+      throw "Expected a clean disposable Windows user, found $scheme"
+    }
+  }
   if ((Get-Installs) -or (Test-Path "HKCU:\$key") -or (Test-Path "HKLM:\$key") -or
-      (Test-Path "HKCU:\$protocol") -or (Test-Path "HKLM:\$protocol") -or
       (Get-Links DesktopDirectory) -or (Get-Links Programs) -or (Test-Path $Root) -or
       (Get-Process OpenTV -ErrorAction SilentlyContinue)) { throw 'Expected a clean disposable Windows user' }
 }

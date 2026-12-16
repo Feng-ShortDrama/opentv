@@ -303,11 +303,22 @@ The optional portable target has its own filename and only prompts for updates.
   runtime.json is removed. Repeat while upgrading from the previous
   version using the manually downloaded NSIS installer. Confirm shortcuts,
   the chosen install path and projects survive without duplicate entries.
-- Start with the new NSIS build installed as the **running** version and
-  stage a higher version in the background. Check registration with
+- Install a build from #416 per user, create a project and exit. Run
   `pwsh -File desktop/e2e/windows.ps1 VerifyProtocol -Root "<install directory>" -Scope HKCU`.
-  Repeat with `-Scope HKLM` after switching to an all-users install. Verify
-  that only the selected hive contains the command. Let the banner expire, then
+  Install the new build for all users under the same account without manually
+  uninstalling first. Repeat with the new directory and `-Scope HKLM` before
+  and after launching the app. Both commands must resolve through HKCR to the
+  new executable, with neither key left in HKCU. Open
+  `opendesign-tv://open?project=<id>` from Run and check the project opens.
+  Repeat for a candidate with `$env:OPENTV_UPDATE_CHANNEL = 'test'` in the
+  verification shell and `opendesign-tv-candidate` in the URL.
+- In a separate disposable account, append ` --extra` to the old deep-link
+  command under `HKCU\Software\Classes\<scheme>\shell\open\command` before
+  switching scope. Inspect the keys directly. The modified command should
+  remain unchanged and continue to override HKLM. The update command should
+  still migrate. Uninstall and verify the modified command survives.
+- Start with the new NSIS build installed as the **running** version and
+  stage a higher version in the background. Let the banner expire, then
   click the retained card in Notification Center. Expect a brief second
   OpenTV process with an `opentv-update://restart/` URI (or
   `opentv-update-candidate://restart/` for isolated builds), one canvas save

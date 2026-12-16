@@ -80,6 +80,18 @@ for (const locale of ['en-US', 'zh-CN', 'system']) {
   });
 }
 
+test('Windows resolves both installed protocols to the installed executable', async ({ desktop }) => {
+  test.skip(process.platform !== 'win32' || process.env.OPENTV_DISPOSABLE_USER !== '1');
+  // Only the native shell fixture exposes Electron's main process.
+  const { app, stop } = await desktop.start();
+  const suffix = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test' ? '-candidate' : '';
+  for (const url of [`opendesign-tv${suffix}://open?project=test`, `opentv-update${suffix}://restart/`]) {
+    const handler = await app.evaluate(async ({ app }, uri) => (await app.getApplicationInfoForProtocol(uri)).path, url);
+    expect(handler.toLowerCase(), url).toBe(process.env.OPENTV_E2E_EXE.toLowerCase());
+  }
+  await stop();
+});
+
 test('a cold launch with a project protocol URL opens the requested canvas', async ({ desktop }) => {
   const { page, origin, stop } = await desktop.start();
   const created = await page.request.post(origin + '/api/projects', { headers: { Origin: origin }, data: { name: 'Cold launch' } });

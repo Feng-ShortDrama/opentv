@@ -266,16 +266,62 @@ test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated 
     assert.match(result.stdout, /server imported.*mcp imported.*probe called/s);
   });
 
+test('NSIS removes only the previous owner’s full command on a scope switch or uninstall', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const cleanup = hook.split('!macro removeOwnedProtocol hive key directory')[1].split('!macroend')[0];
+  assert.ok(cleanup.includes(`ReadRegStr $0 \${hive} "\${key}\\shell\\open\\command" ""
+  \${If} $0 == '"\${directory}\\\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+    DeleteRegKey \${hive} "\${key}"
+  \${EndIf}`));
+  assert.ok(hook.includes('ReadRegStr $previousUserInstall HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation'));
+  const install = hook.split('!macro customInstall')[1].split('!macroend')[0];
+  const migration = install.split('${If} $installMode == "all"')[1].split('${EndIf}')[0];
+  assert.match(migration, /^\s*\$\{AndIf\} \$previousUserInstall != ""/);
+  const uninstall = hook.split('!macro customUnInstall')[1].split('${IfNot} ${isUpdated}')[0];
+  for (const key of ['${DEEP_LINK_PROTOCOL_KEY}', '${UPDATE_PROTOCOL_KEY}']) {
+    assert.ok(migration.includes(`!insertmacro removeOwnedProtocol HKCU "${key}" "$previousUserInstall"`));
+    assert.ok(uninstall.includes(`!insertmacro removeOwnedProtocol SHELL_CONTEXT "${key}" "$INSTDIR"`));
+    assert.ok(install.includes(`WriteRegStr SHELL_CONTEXT "${key}\\shell\\open\\command" "" '"$appExe" -- "%1"'`));
+  }
+});
+
+test('NSIS expands matching install and uninstall commands for each channel', t => {
+  for (const suffix of ['', '-candidate']) {
+    const id = suffix ? 'io.opentv.desktop.candidate' : 'io.opentv.desktop';
+    const result = spawnSync('makensis', ['-PPO', '-'], {
+      cwd: path.join(import.meta.dirname, '../build'), encoding: 'utf8',
+      input: `
+        !define APP_ID "${id}"
+        !define APP_FILENAME OpenTV
+        !define APP_EXECUTABLE_FILENAME OpenTV.exe
+        !define isUpdated '\${Silent}'
+        !include "installer.nsh"
+        !insertmacro customInstall
+        !insertmacro customUnInstall
+      `,
+    });
+    if (result.error?.code === 'ENOENT') return t.skip('makensis unavailable');
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const deletes = result.stdout.match(/^DeleteRegKey .+$/gm);
+    const keys = ['opendesign-tv', 'opentv-update'].map(name => `Software\\Classes\\${name}${suffix}`);
+    assert.deepEqual(deletes, ['HKCU', 'SHELL_CONTEXT'].flatMap(hive =>
+      keys.map(key => `DeleteRegKey ${hive} "${key}"`)));
+    for (const directory of ['$previousUserInstall', '$INSTDIR']) {
+      const command = `"${directory}\\OpenTV.exe" -- "%1"`;
+      assert.equal(result.stdout.split(command).length - 1, 2);
+    }
+  }
+});
+
 test('NSIS cleanup targets the packaged entry only for actual uninstalls and has a deadline', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   assert.equal(hook.split('!macro customInstall').length, 2, 'NSIS requires a single install hook');
   const uninstall = hook.split('!macro customUnInstall');
   assert.equal(uninstall.length, 2, 'NSIS requires a single uninstall hook');
   const macro = uninstall[1].split('!macroend')[0];
-  assert.ok(macro.includes('DeleteRegKey SHELL_CONTEXT "Software\\Classes\\${OPENTV_SCHEME}"'));
   const stable = macro.split('!if "${APP_ID}" == "io.opentv.desktop"')[1]?.split('!endif')[0];
   assert.ok(stable?.includes('cleanup-cli.mjs'), 'only stable may undo automatic MCP setup');
-  assert.ok(!stable.includes('DeleteRegKey'), 'both channels unregister their own protocol');
   assert.match(macro, /\$\{IfNot\} \$\{isUpdated\}[\s\S]+nsExec::Exec \/TIMEOUT=30000/);
   assert.ok(macro.includes('ELECTRON_RUN_AS_NODE'));
   assert.ok(macro.includes('resources\\app-server\\server\\mcp\\cleanup-cli.mjs'));

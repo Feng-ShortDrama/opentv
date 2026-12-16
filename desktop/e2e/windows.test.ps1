@@ -54,29 +54,41 @@ $running = Join-Path $Work 'unrelated/setup.exe'
 Assert-Failure { & $driver VerifyUpdate -Root $target -Installer $staged } 'incomplete resources'
 
 # Simulate a clean user install, a switch to all users, then uninstall.
-$scheme = if ($env:OPENTV_API_ENV -eq 'test' -or $env:OPENTV_UPDATE_CHANNEL -eq 'test') { 'opentv-update-candidate' } else { 'opentv-update' }
-$userKey = "HKCU:\Software\Classes\$scheme"
-$machineKey = "HKLM:\Software\Classes\$scheme"
-$expected = '"' + (Join-Path $target 'OpenTV.exe') + '" -- "%1"'
+$installedCommand = '"' + (Join-Path $target 'OpenTV.exe') + '" -- "%1"'
 function Get-ItemPropertyValue($LiteralPath, $Name) {
   if ($LiteralPath -in $protocolKeys -and $Name -eq 'URL Protocol') { return '' }
   throw 'Unknown protocol registration'
 }
 function Get-Item($LiteralPath) {
-  if ($LiteralPath -notin @($protocolKeys | ForEach-Object { "$_\shell\open\command" })) { throw 'Unknown command key' }
-  $key = [pscustomobject]@{ Command = $command }
+  if ($LiteralPath -notin @($protocolKeys | ForEach-Object { "$_\shell\open\command" })) { throw "Unknown command key $LiteralPath" }
+  $key = [pscustomobject]@{ Command = $installedCommand }
+  if ($LiteralPath -eq "$modified\shell\open\command") { $key.Command += ' --extra' }
   $key | Add-Member ScriptMethod GetValue { param($name) if ($name -eq '') { return $this.Command } }
   return $key
 }
-$command = $expected
-$protocolKeys = @($userKey)
-& $driver VerifyProtocol -Root $target -Scope HKCU
-$protocolKeys = @($userKey, $machineKey)
-Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } 'Stale update protocol in HKCU'
-$protocolKeys = @($machineKey)
-& $driver VerifyProtocol -Root $target -Scope HKLM
-$command = $expected + ' --extra'
-Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } 'Wrong update protocol command'
-Assert-Failure { & $driver Preflight -Root $target } 'Expected a clean disposable Windows user'
-$protocolKeys = @()
-& $driver Preflight -Root $target
+$env:OPENTV_API_ENV = 'prod'
+foreach ($suffix in '', '-candidate') {
+  $env:OPENTV_UPDATE_CHANNEL = if ($suffix) { 'test' } else { 'stable' }
+  $names = "opendesign-tv$suffix", "opentv-update$suffix"
+  $user = $names | ForEach-Object { "HKCU:\Software\Classes\$_" }
+  $machine = $names | ForEach-Object { "HKLM:\Software\Classes\$_" }
+  $merged = $names | ForEach-Object { "Registry::HKEY_CLASSES_ROOT\$_" }
+  $protocolKeys = $user + $merged
+  & $driver VerifyProtocol -Root $target -Scope HKCU
+  $protocolKeys = $machine + $merged
+  & $driver VerifyProtocol -Root $target -Scope HKLM
+  foreach ($i in 0, 1) {
+    $protocolKeys = $machine + $merged + $user[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Stale $($names[$i]) protocol in HKCU"
+    $protocolKeys = $machine + $merged
+    $modified = $machine[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Wrong $($names[$i]) protocol command in HKLM"
+    $modified = $merged[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Wrong $($names[$i]) protocol command in HKCR"
+    $modified = $null
+    $protocolKeys = @($machine[$i])
+    Assert-Failure { & $driver Preflight -Root $target } 'Expected a clean disposable Windows user'
+  }
+  $protocolKeys = @()
+  & $driver Preflight -Root $target
+}
