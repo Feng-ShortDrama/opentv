@@ -12,6 +12,8 @@ import {
   detectSkillCoverImage,
   isSafeSkillRelativePath,
   isSkillRasterImagePath,
+  isSkillCatalogTime,
+  SKILL_CATALOG_CLOCK_SKEW_MS,
   parseSkillFrontmatter,
   SKILL_CATALOG_NAMESPACE,
   SKILL_CATALOG_SCHEMA_VERSION,
@@ -174,11 +176,19 @@ export async function syncSkillCatalog(skillsDir = DEFAULT_SKILLS_DIR): Promise<
   }
 
   const catalogVersion = computeCatalogVersion(nextSkills);
+  const now = Date.now();
+  const changed = catalogVersion !== raw.catalogVersion;
+  if (!isSkillCatalogTime(raw.generatedAt) || Date.parse(raw.generatedAt) > now + SKILL_CATALOG_CLOCK_SKEW_MS) {
+    throw new Error('Invalid or future generatedAt. Check the catalog timestamp and system clock.');
+  }
+  if (changed && now <= Date.parse(raw.generatedAt)) {
+    throw new Error('Cannot advance generatedAt. The system clock must be later than the previous revision.');
+  }
   const nextManifest: SkillCatalogManifest = {
     schemaVersion: SKILL_CATALOG_SCHEMA_VERSION,
     namespace: SKILL_CATALOG_NAMESPACE,
     catalogVersion,
-    generatedAt: raw.generatedAt && catalogVersion === raw.catalogVersion ? raw.generatedAt : new Date().toISOString(),
+    generatedAt: changed ? new Date(now).toISOString() : raw.generatedAt,
     ...(raw.sourceCommit ? { sourceCommit: raw.sourceCommit } : {}),
     hostedBaseUrl: raw.hostedBaseUrl || `${DEFAULT_HOSTED_SKILLS_ORIGIN}/${DEFAULT_HOSTED_SKILLS_PREFIX}`,
     categories: [...SKILL_CATEGORY_CATALOG],
@@ -215,6 +225,10 @@ export async function validateRepositorySkillCatalog(
     return { ok: false, errors: schemaCheck.errors };
   }
   const manifest = schemaCheck.manifest;
+
+  if (Date.parse(manifest.generatedAt) > Date.now() + SKILL_CATALOG_CLOCK_SKEW_MS) {
+    errors.push('generatedAt exceeds the allowed clock skew of five minutes');
+  }
 
   const expectedCatalogVersion = computeCatalogVersion(manifest.skills);
   if (manifest.catalogVersion !== expectedCatalogVersion) {

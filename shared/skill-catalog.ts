@@ -330,6 +330,18 @@ function isNonEmptyStringArray(val: unknown): val is string[] {
 
 const VALID_ASPECT_RATIOS = new Set(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
 
+// Parse only zoned ISO timestamps. Date.parse alone normalizes dates such as February 30.
+export function isSkillCatalogTime(value: unknown): value is string {
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
+      !Number.isFinite(Date.parse(value))) return false;
+  const date = value.slice(0, 10);
+  return new Date(date).toISOString().slice(0, 10) === date;
+}
+
+// A client with a slow clock must still be able to read its own bundle offline.
+export const SKILL_CATALOG_CLOCK_SKEW_MS = 5 * 60_000;
+
 export function validateSkillCatalogManifest(raw: unknown): {
   ok: true;
   manifest: SkillCatalogManifest;
@@ -351,8 +363,8 @@ export function validateSkillCatalogManifest(raw: unknown): {
   if (!isNonEmptyString(obj.catalogVersion)) {
     errors.push('catalogVersion must be a non-empty string');
   }
-  if (!isNonEmptyString(obj.generatedAt)) {
-    errors.push('generatedAt must be an ISO timestamp string');
+  if (!isSkillCatalogTime(obj.generatedAt)) {
+    errors.push('generatedAt must be a valid ISO timestamp with a time zone');
   }
   if (obj.hostedBaseUrl !== undefined && !isNonEmptyString(obj.hostedBaseUrl)) {
     errors.push('hostedBaseUrl must be a non-empty string when present');

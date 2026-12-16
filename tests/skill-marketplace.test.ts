@@ -810,7 +810,8 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     const skillStore = new SkillStore({
       repoSkillsDir: DEFAULT_SKILLS_DIR,
       homeDir: path.join(tmpRoot, 'opentv-home'),
-      sourceMode: 'repository',
+      sourceMode: 'hosted',
+      fetcher: async () => { throw new Error('offline'); },
       env: {
         ...process.env,
         HOME: path.join(tmpRoot, 'user-home'),
@@ -859,6 +860,16 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
         },
         { timeout: 10_000 },
       );
+
+      // A successful HTTP response can still mean that the live refresh failed.
+      await page.click('[data-testid="skills-more-menu"]');
+      await page.waitForSelector('[role="menuitem"]');
+      await page.evaluate(() => {
+        const refresh = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+          .find(item => /Refresh catalog|刷新技能目录/.test(item.textContent ?? ''));
+        refresh!.click();
+      });
+      await page.waitForFunction(() => /Showing bundled skills|已显示内置技能/.test(document.body.innerText), { timeout: 3000 });
 
       // 2. Filter by category & search
       await page.click('[data-testid="skills-cat-film"]');

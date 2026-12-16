@@ -4,7 +4,8 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { DEFAULT_SKILLS_DIR, syncSkillCatalog } from '../scripts/skills-catalog.ts';
+import { DEFAULT_SKILLS_DIR, syncSkillCatalog, validateRepositorySkillCatalog } from '../scripts/skills-catalog.ts';
+import { setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
 import { SkillStore } from '../server/skills/store.ts';
 import { DEFAULT_HOSTED_SKILLS_CATALOG_URL, type SkillCatalogManifest } from '../shared/skill-catalog.ts';
 
@@ -159,3 +160,153 @@ test('skills sync advances generatedAt on changes and preserves it on repeat run
   assert.ok(Date.parse(updated.generatedAt) > Date.parse(before));
   assert.equal((await syncSkillCatalog(homeDir)).generatedAt, updated.generatedAt);
 });
+
+test('Codex startup sync and app upgrades preserve a hosted marketplace installation', async t => {
+  const options = await fixture(t);
+  const mcp = {
+    home: options.homeDir,
+    projectsDir: path.join(options.env.HOME, 'projects'),
+    env: { ...options.env, USERPROFILE: options.env.HOME },
+    appVersion: '1.0.0',
+    nodeBinary: process.execPath,
+  };
+  await setupMcpHost({ ...mcp, host: 'codex', installSkills: true });
+  const manifest = structuredClone(newer);
+  const skill = manifest.skills.find(s => s.id === 'opentv-director')!;
+  const file = skill.files.find(f => f.path === 'SKILL.md')!;
+  const content = '# Hosted director';
+  file.bytes = Buffer.byteLength(content);
+  file.sha256 = createHash('sha256').update(content).digest('hex');
+  file.objectKey = 'objects/' + file.sha256;
+  const store = new SkillStore({
+    ...options,
+    env: { ...options.env, OPENTV_APP_VERSION: mcp.appVersion },
+    fetcher: async url => String(url) === DEFAULT_HOSTED_SKILLS_CATALOG_URL
+      ? Response.json(manifest) : new Response(content),
+  });
+  const { skillsDirectory } = await store.installSkillsToHost({ host: 'codex', skillIds: [skill.id] });
+  const target = path.join(skillsDirectory, skill.id);
+  for (const appVersion of ['1.0.0', '2.0.0']) {
+    const sync = await syncInstalledMcpHosts({ ...mcp, appVersion });
+    assert.ok(sync.skippedSkills.includes(skill.id));
+    assert.equal(await readFile(path.join(target, 'SKILL.md'), 'utf8'), content);
+    assert.ok(!sync.updatedSkills.includes(skill.id));
+    if (appVersion === '2.0.0') assert.ok(sync.updatedSkills.includes('cinematic-shot-designer'));
+  }
+  const marker = JSON.parse(await readFile(path.join(target, 'opentv-install.json'), 'utf8'));
+  assert.equal(marker.origin, 'hosted');
+  assert.equal(marker.catalogVersion, manifest.catalogVersion);
+  assert.equal(marker.generatedAt, manifest.generatedAt);
+  assert.equal(marker.appVersion, mcp.appVersion);
+  assert.equal(marker.repoRoot, path.dirname(DEFAULT_SKILLS_DIR));
+});
+
+const latest = {
+  ...newer,
+  generatedAt: new Date(Date.parse(newer.generatedAt) + 1000).toISOString(),
+  catalogVersion: 'latest',
+};
+
+test('a response between the bundle and disk revisions or conflicting on a tie cannot overwrite disk', async t => {
+  const options = await fixture(t);
+  const from = (manifest: SkillCatalogManifest) =>
+    new SkillStore({ ...options, fetcher: async () => Response.json(manifest) }).listCatalog();
+  assert.equal((await from(latest)).source.mode, 'hosted');
+  for (const older of [newer, { ...latest, skills: latest.skills.slice(1) }]) {
+    const list = await from(older);
+    assert.equal(list.source.mode, 'cached');
+    assert.equal(list.source.catalogVersion, 'latest');
+    assert.equal(list.skills.length, bundled.skills.length);
+  }
+  const offlineList = await new SkillStore({ ...options, fetcher: offline }).listCatalog();
+  assert.equal(offlineList.source.catalogVersion, 'latest');
+});
+
+test('a late response from a second store cannot roll back a completed catalog write', async t => {
+  const options = await fixture(t);
+  const late = Promise.withResolvers<Response>();
+  const pending = new SkillStore({ ...options, fetcher: () => late.promise }).listCatalog();
+  await new SkillStore({ ...options, fetcher: async () => Response.json(latest) }).listCatalog();
+  late.resolve(Response.json(newer));
+  assert.equal((await pending).source.catalogVersion, 'latest');
+  const restarted = new SkillStore({ ...options, fetcher: offline });
+  assert.equal((await restarted.listCatalog()).source.catalogVersion, 'latest');
+});
+
+test('future, unzoned and impossible revisions cannot become the desktop baseline', async t => {
+  for (const generatedAt of ['2099-01-01T00:00:00Z', newer.generatedAt.slice(0, -1), '2027-02-30T00:00:00Z']) {
+    const options = await fixture(t);
+    const fetcher = async () => Response.json({ ...newer, generatedAt });
+    // An older app may have cached a future timestamp before the skew guard existed.
+    if (generatedAt.startsWith('2099')) {
+      await new SkillStore({ ...options, env: {}, sourceMode: 'hosted', fetcher }).listCatalog();
+    }
+    const list = await new SkillStore({ ...options, fetcher }).listCatalog();
+    assert.equal(list.source.mode, 'bundled-fallback');
+    const cache = await new SkillStore({ ...options, fetcher: offline }).listCatalog();
+    assert.equal(cache.source.mode, 'bundled-fallback');
+  }
+});
+
+test('repository checks reject future revisions and sync refuses to move the timestamp backwards', async t => {
+  const { homeDir } = await fixture(t);
+  await cp(DEFAULT_SKILLS_DIR, homeDir, { recursive: true });
+  const file = path.join(homeDir, 'catalog.json');
+  const future = { ...bundled, generatedAt: '2099-01-01T00:00:00Z' };
+  await writeFile(file, JSON.stringify(future));
+  const checked = await validateRepositorySkillCatalog(homeDir);
+  assert.ok(!checked.ok && checked.errors.some(e => e.includes('generatedAt')));
+  await writeFile(path.join(homeDir, bundled.skills[0]!.id, 'SKILL.md'), '# Changed');
+  for (const generatedAt of [future.generatedAt, new Date(Date.now() + 60_000).toISOString()]) {
+    const raw = JSON.stringify({ ...bundled, generatedAt });
+    await writeFile(file, raw);
+    await assert.rejects(syncSkillCatalog(homeDir), /generatedAt/);
+    assert.equal(await readFile(file, 'utf8'), raw);
+  }
+});
+
+test('a late offline read cannot replace the successful manual refresh in memory', async t => {
+  const started = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Response>();
+  let attempts = 0;
+  const store = new SkillStore({ ...await fixture(t), fetcher: async () => {
+    if (++attempts > 1) return Response.json(latest);
+    started.resolve();
+    return late.promise;
+  } });
+  const automatic = store.listCatalog();
+  await started.promise;
+  const timer = setTimeout(() => late.reject(new Error('shared a pending request')), 2000);
+  const manual = await store.listCatalog({ refresh: true });
+  clearTimeout(timer);
+  late.reject(new Error('offline'));
+  assert.equal(manual.source.mode, 'hosted');
+  assert.deepEqual((await automatic).source, manual.source);
+  assert.deepEqual((await store.listCatalog()).source, manual.source);
+});
+
+for (const manualFirst of [false, true]) {
+  test(`overlapping reads keep independent timeouts (${manualFirst ? 'manual' : 'automatic'} first)`, async t => {
+    const started = Promise.withResolvers<void>();
+    let attempts = 0;
+    const store = new SkillStore({ ...await fixture(t), fetcher: async (_, init) => {
+      attempts++;
+      started.resolve();
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json(latest)), 2000);
+        init!.signal!.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(init!.signal!.reason);
+        }, { once: true });
+      });
+    } });
+    const first = store.listCatalog({ refresh: manualFirst });
+    await started.promise;
+    const second = store.listCatalog({ refresh: !manualFirst });
+    const [manual, automatic] = await Promise.all(manualFirst ? [first, second] : [second, first]);
+    assert.equal(automatic.source.mode, 'bundled-fallback');
+    assert.equal(manual.source.mode, 'hosted');
+    assert.equal(attempts, 2);
+    assert.equal((await store.listCatalog()).source.catalogVersion, 'latest');
+  });
+}

@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile 
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import lockfile from 'proper-lockfile';
 import {
   ALLOWED_SKILL_FILE_EXTENSIONS,
   ALLOWED_SKILL_TEXT_EXTENSIONS,
@@ -21,6 +22,7 @@ import {
   parseSkillFrontmatter,
   SHA256_HEX_PATTERN,
   SKILL_CATEGORY_CATALOG,
+  SKILL_CATALOG_CLOCK_SKEW_MS,
   SKILL_SLUG_PATTERN,
   validateSkillCatalogManifest,
   type SkillCatalogEntry,
@@ -35,7 +37,7 @@ import {
   type SkillOrigin,
   type SkillRecord,
 } from '../../shared/skill-catalog.ts';
-import { OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
+import { OPENTV_INSTALLER_APP_VERSION, OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { REPO_ROOT } from '../paths.ts';
 
@@ -405,18 +407,18 @@ async function scanImportableSkillDir(sourceDir: string): Promise<Array<{ entry:
   );
 }
 
-function acceptDesktopCatalog(manifest: SkillCatalogManifest, bundled: SkillCatalogManifest | null): boolean {
+function acceptDesktopCatalog(manifest: SkillCatalogManifest, baseline: SkillCatalogManifest | null): boolean {
   // The publisher only serves objects under this exact prefix. Apply this to disk snapshots too.
   const base = `${DEFAULT_HOSTED_SKILLS_ORIGIN}/${DEFAULT_HOSTED_SKILLS_PREFIX}`;
   if (manifest.hostedBaseUrl && manifest.hostedBaseUrl.replace(/\/+$/, '') !== base) return false;
 
   const generated = Date.parse(manifest.generatedAt);
-  if (!Number.isFinite(generated)) return false;
-  if (!bundled) return true;
-  const baseline = Date.parse(bundled.generatedAt);
+  if (!Number.isFinite(generated) || generated > Date.now() + SKILL_CATALOG_CLOCK_SKEW_MS) return false;
+  if (!baseline) return true;
+  const previous = Date.parse(baseline.generatedAt);
   // Historical catalogs reused generatedAt. Neither commit IDs nor content hashes sort by age.
-  if (generated !== baseline) return generated > baseline;
-  return manifest.catalogVersion === bundled.catalogVersion && isDeepStrictEqual(manifest.skills, bundled.skills);
+  if (generated !== previous) return generated > previous;
+  return manifest.catalogVersion === baseline.catalogVersion && isDeepStrictEqual(manifest.skills, baseline.skills);
 }
 
 export class SkillStore {
@@ -431,7 +433,7 @@ export class SkillStore {
   private readonly configuredCatalogUrl?: string;
   private readonly includeCustom: boolean;
   private readonly packagedDesktop: boolean;
-  private pendingCatalog: Promise<LoadedCatalogBundle> | null = null;
+  private readonly pendingCatalogs = new Map<'automatic' | 'manual', Promise<LoadedCatalogBundle>>();
   private cachedHostedBundle: { bundle: LoadedCatalogBundle; loadedAt: number } | null = null;
   private mutationQueue: Promise<unknown> = Promise.resolve();
 
@@ -614,11 +616,61 @@ export class SkillStore {
       return this.cachedHostedBundle.bundle;
     }
 
-    // Home, the marketplace and MCP can ask for the same cold catalog concurrently.
-    this.pendingCatalog ??= this.loadHostedCatalog(refresh).finally(() => {
-      this.pendingCatalog = null;
+    // Coalesce only requests with the same deadline. A manual refresh can outlive the first screen.
+    const kind = refresh ? 'manual' : 'automatic';
+    const pending = this.pendingCatalogs.get(kind);
+    if (pending) return pending;
+    const previous = this.cachedHostedBundle;
+    const request = this.loadHostedCatalog(refresh).then(bundle => {
+      const current = this.cachedHostedBundle;
+      if (this.packagedDesktop && current && current !== previous) {
+        // A late fallback must not replace a successful parallel read of the same or a newer revision.
+        if (!acceptDesktopCatalog(bundle.manifest, current.bundle.manifest) ||
+            (bundle.source.stale && !current.bundle.source.stale &&
+              Date.parse(bundle.manifest.generatedAt) === Date.parse(current.bundle.manifest.generatedAt))) {
+          return current.bundle;
+        }
+      }
+      this.cachedHostedBundle = { bundle, loadedAt: Date.now() };
+      return bundle;
+    }).finally(() => this.pendingCatalogs.delete(kind));
+    this.pendingCatalogs.set(kind, request);
+    return request;
+  }
+
+  private async readCatalogSnapshot(
+    file: string, url: string, bundled: SkillCatalogManifest | null,
+  ): Promise<CachedCatalogEnvelope | null> {
+    const cached = await readJsonSafe<CachedCatalogEnvelope>(file);
+    if (cached?.catalogUrl !== url) return null;
+    const validated = validateSkillCatalogManifest(cached.manifest);
+    if (!validated.ok || (this.packagedDesktop && !acceptDesktopCatalog(validated.manifest, bundled))) return null;
+    return cached;
+  }
+
+  private async writeCatalogSnapshot(
+    file: string, envelope: CachedCatalogEnvelope, bundled: SkillCatalogManifest | null,
+  ): Promise<void> {
+    const write = () => writeTextAtomic(file, JSON.stringify(envelope, null, 2) + '\n');
+    if (!this.packagedDesktop) return write();
+    // Fetch outside the lock. Check the latest snapshot again under the lock so concurrent
+    // refreshes (including other stores sharing this home) cannot race the atomic rename.
+    await mkdir(this.cacheDir, { recursive: true });
+    let lost = false;
+    const release = await lockfile.lock(file, {
+      realpath: false,
+      retries: { retries: 5, minTimeout: 10, maxTimeout: 40 },
+      onCompromised: () => { lost = true; },
     });
-    return this.pendingCatalog;
+    try {
+      const cached = await this.readCatalogSnapshot(file, envelope.catalogUrl, bundled);
+      if (lost || !acceptDesktopCatalog(envelope.manifest, cached?.manifest ?? bundled)) {
+        throw new Error('Cannot safely advance the desktop catalog revision');
+      }
+      await write();
+    } finally {
+      if (!lost) await release();
+    }
   }
 
   private async loadHostedCatalog(refresh: boolean): Promise<LoadedCatalogBundle> {
@@ -657,18 +709,15 @@ export class SkillStore {
       if (!validated.ok) {
         throw new Error(`Invalid hosted manifest: ${validated.errors.join('; ')}`);
       }
-      if (this.packagedDesktop && !acceptDesktopCatalog(validated.manifest, bundled)) {
-        throw new Error('Catalog has an untrusted base or no verifiable update to the bundled skills');
-      }
       const fetchedAt = new Date().toISOString();
       const envelope: CachedCatalogEnvelope = {
         fetchedAt,
         catalogUrl: targetUrl,
         manifest: validated.manifest,
       };
-      await writeTextAtomic(cacheManifestPath!, JSON.stringify(envelope, null, 2) + '\n');
+      await this.writeCatalogSnapshot(cacheManifestPath!, envelope, bundled);
 
-      const bundle: LoadedCatalogBundle = {
+      return {
         manifest: validated.manifest,
         origin: 'hosted',
         source: {
@@ -679,37 +728,30 @@ export class SkillStore {
           stale: false,
         },
       };
-      this.cachedHostedBundle = { bundle, loadedAt: Date.now() };
-      return bundle;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      const cached = cacheManifestPath
-        ? await readJsonSafe<CachedCatalogEnvelope>(cacheManifestPath)
+      const cached = cacheManifestPath && normalizedCatalogUrl
+        ? await this.readCatalogSnapshot(cacheManifestPath, normalizedCatalogUrl, bundled)
         : null;
-      if (cached?.manifest && normalizedCatalogUrl && cached.catalogUrl === normalizedCatalogUrl) {
-        const validated = validateSkillCatalogManifest(cached.manifest);
-        if (validated.ok && (!this.packagedDesktop || acceptDesktopCatalog(validated.manifest, bundled))) {
-          const bundle: LoadedCatalogBundle = {
-            manifest: validated.manifest,
-            origin: 'hosted',
-            source: {
-              mode: 'cached',
-              catalogVersion: validated.manifest.catalogVersion,
-              catalogUrl: cached.catalogUrl || catalogUrl,
-              lastSyncedAt: cached.fetchedAt,
-              stale: true,
-              warning: `Hosted catalog unavailable (${errMsg}); serving offline disk cache.`,
-            },
-          };
-          this.cachedHostedBundle = { bundle, loadedAt: Date.now() };
-          return bundle;
-        }
+      if (cached) {
+        return {
+          manifest: cached.manifest,
+          origin: 'hosted',
+          source: {
+            mode: 'cached',
+            catalogVersion: cached.manifest.catalogVersion,
+            catalogUrl: cached.catalogUrl,
+            lastSyncedAt: cached.fetchedAt,
+            stale: true,
+            warning: `Hosted catalog unavailable (${errMsg}); serving offline disk cache.`,
+          },
+        };
       }
 
       // Reuse the local manifest we compared against, including on a cold offline start.
       if (existsSync(path.join(this.repoSkillsDir, 'catalog.json'))) {
         const repoManifest = bundled ?? await this.readRepositoryManifest();
-        const fallbackBundle: LoadedCatalogBundle = {
+        return {
           manifest: repoManifest,
           origin: 'official',
           source: {
@@ -721,8 +763,6 @@ export class SkillStore {
             warning: `Hosted catalog unavailable (${errMsg}) and no usable disk cache exists; falling back to bundled skills.`,
           },
         };
-        this.cachedHostedBundle = { bundle: fallbackBundle, loadedAt: Date.now() };
-        return fallbackBundle;
       }
 
       throw new SkillStoreError(
@@ -774,18 +814,8 @@ export class SkillStore {
     };
   }
 
-  async listCatalog(filter: ListSkillsFilter = {}): Promise<{
-    skills: SkillRecord[];
-    categories: typeof SKILL_CATEGORY_CATALOG;
-    source: SkillCatalogSourceInfo;
-    hosts: SkillInstallTargetInfo[];
-  }> {
-    const [bundle, disabledIds, customEntries] = await Promise.all([
-      this.loadCatalogBundle(Boolean(filter.refresh)),
-      this.readDisabledIds(),
-      this.readCustomSkills(),
-    ]);
-
+  private async catalogRecords(bundle: LoadedCatalogBundle): Promise<SkillRecord[]> {
+    const [disabledIds, customEntries] = await Promise.all([this.readDisabledIds(), this.readCustomSkills()]);
     const merged: SkillRecord[] = [];
     const seen = new Set<string>();
     for (const entry of bundle.manifest.skills) {
@@ -798,6 +828,17 @@ export class SkillStore {
       merged.push(this.toSkillRecord(custom, 'custom', disabledIds));
     }
 
+    return merged;
+  }
+
+  async listCatalog(filter: ListSkillsFilter = {}): Promise<{
+    skills: SkillRecord[];
+    categories: typeof SKILL_CATEGORY_CATALOG;
+    source: SkillCatalogSourceInfo;
+    hosts: SkillInstallTargetInfo[];
+  }> {
+    const bundle = await this.loadCatalogBundle(Boolean(filter.refresh));
+    const merged = await this.catalogRecords(bundle);
     const q = filter.q?.trim().toLowerCase() ?? '';
     const filtered = merged.filter((skill) => {
       if (filter.enabledOnly && !skill.enabled) return false;
@@ -916,7 +957,11 @@ export class SkillStore {
     if (!fileEntry) {
       throw new SkillStoreError('SKILL_FILE_NOT_FOUND', `File "${relPath}" is not registered in skill "${skill.id}"`, 404);
     }
+    return this.readCatalogFile(skill, bundle, fileEntry);
+  }
 
+  private async readCatalogFile(skill: SkillRecord, bundle: LoadedCatalogBundle, fileEntry: SkillFileManifestEntry) {
+    const relPath = fileEntry.path;
     if (skill.origin === 'custom') {
       const baseDir = path.join(this.customSkillsDir, skill.id);
       const bytes = await readSafeFileWithin(baseDir, relPath);
@@ -1093,7 +1138,9 @@ export class SkillStore {
         );
       }
 
-      const { skills: allSkills } = await this.listCatalog();
+      // Pin files and the install marker to one revision even if a manual refresh finishes mid-install.
+      const bundle = await this.loadCatalogBundle();
+      const allSkills = await this.catalogRecords(bundle);
       let targets: SkillRecord[];
       if (options.skillIds !== undefined) {
         if (options.skillIds.length === 0) {
@@ -1156,7 +1203,7 @@ export class SkillStore {
         }
         const loadedFiles: Array<{ relPath: string; bytes: Buffer }> = [];
         for (const fileMeta of skill.files) {
-          const { bytes } = await this.readSkillFileBytes(skill.id, fileMeta.path);
+          const { bytes } = await this.readCatalogFile(skill, bundle, fileMeta);
           loadedFiles.push({ relPath: fileMeta.path, bytes });
         }
         staged.push({ skill, targetDir, files: loadedFiles });
@@ -1186,6 +1233,12 @@ export class SkillStore {
                 version: item.skill.version,
                 host: hostId,
                 origin: item.skill.origin,
+                repoRoot: path.dirname(this.repoSkillsDir),
+                appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
+                ...(item.skill.origin === 'custom' ? {} : {
+                  catalogVersion: bundle.manifest.catalogVersion,
+                  generatedAt: bundle.manifest.generatedAt,
+                }),
                 updatedAt: new Date().toISOString(),
               },
               null,

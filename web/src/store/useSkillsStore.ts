@@ -61,6 +61,7 @@ function createSkillsStore(
     if (!signal.aborted) appStore.getState().pushToast(message, kind);
   };
 
+  let completedSyncs = 0;
   return createStore<SkillsState>((set, get) => ({
     skills: [],
     skillsLoaded: false,
@@ -72,10 +73,11 @@ function createSkillsStore(
 
     refreshSkills: async () => {
       if (get().skillsLoading) return;
+      const syncsAtStart = completedSyncs;
       set({ skillsLoading: true, skillsError: null });
       try {
         const res = await listSkills();
-        if (signal.aborted) return;
+        if (signal.aborted || completedSyncs !== syncsAtStart) return;
         set({
           skills: res.skills,
           skillsLoaded: true,
@@ -84,7 +86,7 @@ function createSkillsStore(
           skillInstallTargets: res.hosts,
         });
       } catch (err) {
-        if (signal.aborted) return;
+        if (signal.aborted || completedSyncs !== syncsAtStart) return;
         set({
           skillsLoading: false,
           skillsError: err instanceof Error ? err.message : 'Failed to load skills',
@@ -97,6 +99,7 @@ function createSkillsStore(
       try {
         const res = await syncSkillsCatalog();
         if (signal.aborted) return;
+        completedSyncs++;
         set({
           skills: res.skills,
           skillsLoaded: true,
@@ -104,7 +107,14 @@ function createSkillsStore(
           skillSource: res.source,
           skillInstallTargets: res.hosts,
         });
-        pushToast(isZh() ? '技能目录已同步' : 'Skills catalog synced', 'success');
+        if (res.source.stale) {
+          const cached = res.source.mode === 'cached';
+          pushToast(isZh()
+            ? (cached ? '刷新失败，已显示缓存技能' : '刷新失败，已显示内置技能')
+            : (cached ? 'Refresh failed. Showing cached skills.' : 'Refresh failed. Showing bundled skills.'), 'info');
+        } else {
+          pushToast(isZh() ? '技能目录已同步' : 'Skills catalog synced', 'success');
+        }
       } catch (err) {
         if (signal.aborted) return;
         const msg = err instanceof Error ? err.message : 'Sync failed';

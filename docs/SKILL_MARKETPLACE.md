@@ -10,7 +10,7 @@ Source checkouts and unpackaged desktop development use the repository by defaul
 
 ### Reading and verifying a desktop catalog
 
-Server startup does not wait for the catalog. The first automatic read in a packaged Prod app allows **1.5 seconds** for the hosted response. Concurrent reads share the request. The app keeps the result, including any fallback, in memory for five minutes. A manual sync or `GET /api/skills?refresh=true` bypasses that cache and allows up to 12 seconds for a fresh request on slower networks.
+Server startup does not wait for the catalog. The first automatic read in a packaged Prod app allows **1.5 seconds** for the hosted response. Concurrent automatic reads share the request. A manual refresh has its own request and deadline, even during initial loading. The app keeps the result, including any fallback, in memory for five minutes. A manual sync or `GET /api/skills?refresh=true` bypasses that cache and allows up to 12 seconds for a fresh request on slower networks.
 
 Inspect `source.mode` in `GET /api/skills` on the local sidecar (see `origin` in `~/.opentv/runtime.json`). The app tries these sources in order.
 
@@ -18,11 +18,15 @@ Inspect `source.mode` in `GET /api/skills` on the local sidecar (see `origin` in
 2. `cached` indicates the last usable snapshot for that URL under `~/.opentv/skills-cache/catalog-<url-hash>.json`.
 3. `bundled-fallback` indicates the packaged `app-server/skills/catalog.json`. Even the first offline launch includes the full bundled collection.
 
-Both fallback modes set `source.stale` and report the reason in `source.warning`. A local-only run reports `repository`.
+Both fallback modes set `source.stale` and report the reason in `source.warning`. A manual refresh tells the user which fallback is on screen. A local-only run reports `repository`.
 
-The bundle sets the minimum acceptable `generatedAt` for both live and disk catalogs. A later timestamp wins. On a tie, the version and all skill entries must match the bundle because historical revisions reused timestamps. Commit IDs and catalog hashes cannot establish chronological order. An older or ambiguous response cannot overwrite the disk snapshot. This keeps a newly shipped collection intact if publication lags behind the app release.
+The desktop compares each live revision against the newer of the bundle and the valid disk snapshot. The comparison and disk update run under a per-catalog lock after the network request finishes. A later `generatedAt` wins. Ties require matching versions and skill entries because historical catalogs reused timestamps. Commit IDs and content hashes cannot establish chronological order. A late response cannot undo a successful refresh.
+
+Use a valid ISO timestamp with an explicit time zone. Repository checks and desktop reads of downloaded or cached revisions reject times over five minutes ahead of the local clock. This allows minor clock drift. The bundled copy remains readable offline even if the device clock is behind. If the catalog hash changes, `skills:sync` fails without writing until the system clock is later than the previous revision. Check the clock before retrying.
 
 Files are checked against the selected manifest's SHA-256. The desktop checks its object cache and matching bundled bytes before downloading, so unchanged covers and skill files work offline. Downloads have a 12-second timeout and must pass the digest check before caching or installation. A new file unavailable in either local source requires connectivity.
+
+Each installation uses a single catalog revision for all files. The target's `opentv-install.json` records the origin, repository root, app version and, for catalog skills, the revision and generation time. A hosted installation stays under marketplace control across restarts and app upgrades, including older markers with only `origin: "hosted"`. Use the marketplace to install a new revision. MCP startup continues updating bundled installations. Explicit forced MCP setup can reinstall the bundled copy.
 
 ## 2. Skill Package & Execution Boundary Contract
 
