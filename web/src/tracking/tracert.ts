@@ -250,8 +250,7 @@ function syncInboundUtmAttribution(): UtmAttributionSnapshot {
 }
 
 function buildStatusSnapshot(): WebTrackingStatus {
-  // A mounted product must not read the host document's standalone analytics config.
-  const cfg = mounted ? null : runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
+  const cfg = runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
   if (cfg && !runtimeConfig) {
     runtimeConfig = cfg;
   }
@@ -279,6 +278,7 @@ function notifyStatusListeners(): void {
 }
 
 export function subscribeTrackingStatus(listener: () => void): () => void {
+  if (mounted) return () => {};
   statusListeners.add(listener);
   return () => {
     statusListeners.delete(listener);
@@ -595,8 +595,8 @@ export function syncTrackingIdentity(account: AccountStatus | null): void {
 }
 
 export function syncTrackingLocale(locale: string): void {
-  currentLocale = locale;
   if (mounted) return;
+  currentLocale = locale;
   if (lensClient && shouldCollectNow()) {
     try {
       lensClient.setContext({ locale }, { scope: 'browser' });
@@ -649,6 +649,7 @@ export function trackUiClick(
   element: string,
   properties?: Record<string, unknown>,
 ): void {
+  if (mounted) return;
   trackEvent('element_clicked', {
     area,
     element,
@@ -656,7 +657,16 @@ export function trackUiClick(
   });
 }
 
+const MOUNTED_TRACKING_STATUS: WebTrackingStatus = Object.freeze({
+  configured: false,
+  locked: false,
+  reason: 'unconfigured',
+  dntBlocked: false,
+  active: false,
+});
+
 export function getTrackingRuntimeStatus(): WebTrackingStatus {
+  if (mounted) return MOUNTED_TRACKING_STATUS;
   if (!cachedStatusSnapshot) {
     cachedStatusSnapshot = buildStatusSnapshot();
   }
@@ -664,6 +674,7 @@ export function getTrackingRuntimeStatus(): WebTrackingStatus {
 }
 
 export function isOutboundAttributionAllowed(): boolean {
+  if (mounted) return false;
   return getTrackingRuntimeStatus().active;
 }
 
@@ -696,6 +707,7 @@ export function trackOutboundClick(input: {
   target: OutboundConversionTarget;
   link: BuiltOutboundLink;
 }): void {
+  if (mounted) return;
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
   if (!input.link.attributed) return;
   trackEvent(
@@ -718,7 +730,7 @@ export function trackOutboundClick(input: {
 }
 
 export async function flushWebTracking(timeoutMs = 2000): Promise<void> {
-  if (!lensClient || !shouldCollectNow()) return;
+  if (mounted || !lensClient || !shouldCollectNow()) return;
   try {
     await lensClient.flush({ timeoutMs });
   } catch {

@@ -151,9 +151,6 @@ export function ProjectTabBar() {
             />
           )}
         </div>
-        {!homeTab && (
-          <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
-        )}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {

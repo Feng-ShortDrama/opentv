@@ -1,5 +1,5 @@
 import { PortalContainer } from '../../productRoot';
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAwardLine from 'open-design-ui/icons/award-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
@@ -37,6 +37,7 @@ import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
+import './home-motion.css';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   const tier = plan?.trim();
@@ -104,6 +105,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const [showUserMenu, setShowUserMenu] = useState(false);
 
   const matchedTab = pathToHomeTab(location.pathname);
+  const mainRef = useRef<HTMLElement>(null);
+
+  // The scroll container survives navigation. Reset it only when changing sections.
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [matchedTab]);
 
   useEffect(() => {
     syncHomeRoute(matchedTab ?? 'home');
@@ -416,6 +423,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
       )}
 
       <main
+        ref={mainRef}
         className="otv-home-main"
         style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
       >
