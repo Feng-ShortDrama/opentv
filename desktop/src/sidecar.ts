@@ -1,12 +1,12 @@
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
-import { probeHealth } from './sidecarSupervisor.ts';
 
 const HEALTH_POLL_INTERVALS_MS = [40, 80, 120, 180, 250] as const;
 export const DEFAULT_SIDECAR_PORT = DEFAULT_OPENTV_PORT;
@@ -161,7 +161,7 @@ export async function waitForServerHealth(
       slow = true;
       console.warn('[opentv-sidecar] still waiting for startup after 10s');
     }
-    if (await probeHealth(origin, options.pid)) return;
+    if (await checkServerHealth(origin, options.pid)) return;
     const waitMs = HEALTH_POLL_INTERVALS_MS[Math.min(attempt, HEALTH_POLL_INTERVALS_MS.length - 1)]!;
     attempt += 1;
     await new Promise(resolve => setTimeout(resolve, waitMs));
@@ -177,6 +177,7 @@ export class DesktopSidecarManager {
   readonly preferredPort: number;
   readonly appVersion?: string;
   readonly isPackaged: boolean;
+  private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
   onUnexpectedExit?: () => void;
@@ -186,6 +187,7 @@ export class DesktopSidecarManager {
   private _appUrl = '';
 
   constructor(options: {
+    resolveProxy?: ResolveProxy;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -193,6 +195,7 @@ export class DesktopSidecarManager {
     appVersion?: string;
     isPackaged?: boolean;
   }) {
+    this.resolveProxy = options.resolveProxy;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -219,7 +222,7 @@ export class DesktopSidecarManager {
   }
 
   async healthy() {
-    return this.isRunning() && probeHealth(this.origin, this.child?.pid);
+    return this.isRunning() && checkServerHealth(this.origin, this.child?.pid);
   }
 
   async start(signal?: AbortSignal): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
@@ -241,6 +244,7 @@ export class DesktopSidecarManager {
       throw new Error(`OpenDesign TV server entry not found at ${serverEntry}`);
     }
 
+    const networkEnv = await sidecarNetworkEnv(process.env, this.resolveProxy);
     const { port } = await resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
     const origin = `http://127.0.0.1:${port}`;
@@ -261,7 +265,7 @@ export class DesktopSidecarManager {
         this.appRoot.includes('/AppTranslocation/'));
 
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...networkEnv,
       PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),

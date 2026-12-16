@@ -1,22 +1,6 @@
 import timers from 'node:timers/promises';
 import type { DesktopSidecarManager } from './sidecar.ts';
 
-export async function probeHealth(origin: string, pid?: number): Promise<boolean> {
-  try {
-    const response = await fetch(`${origin}/api/health`, {
-      signal: AbortSignal.timeout(2_500), redirect: 'error', cache: 'no-store',
-    });
-    if (response.ok && pid !== undefined) {
-      const status = await response.json() as { ok?: boolean; pid?: number };
-      return status.ok === true && status.pid === pid;
-    }
-    await response.body?.cancel();
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
 type Manager = Pick<DesktopSidecarManager, 'start' | 'stop' | 'onUnexpectedExit' | 'healthy' | 'isRunning'>;
 type Started = Awaited<ReturnType<Manager['start']>>;
 
