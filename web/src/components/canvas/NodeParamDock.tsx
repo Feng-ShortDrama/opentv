@@ -1415,6 +1415,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           'audio_sfx_missing_prompt',
           'audio_bgm_missing_prompt',
         ]);
+        trackUiClick('canvas_run', 'run_blocked', {
+          option_value: validationIssue.code || 'validation',
+          trigger: 'run_node',
+          ...(pid ? { work_id: pid } : {}),
+        });
         pushToast(validationIssue.message, 'warning');
         if (promptFocusCodes.has(validationIssue.code)) {
           promptEditorRef.current?.focus();

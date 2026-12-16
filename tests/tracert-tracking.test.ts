@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
-import { chmod, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1342,7 +1342,24 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const cfgPath = path.join(cfgDir, 'config.json');
       // Rapid writes can share the same mtime on CI and coarse-grained filesystems.
       const stamp = new Date('2026-01-01T00:00:00Z');
-      await utimes(cfgPath, stamp, stamp);
+      // Replace the file without changing its timestamp or byte count.
+      const replaceConsent = async (enabled: boolean) => {
+        const next = cfgPath + '.next';
+        const json = JSON.stringify({ settings: { telemetryEnabled: enabled } });
+        await writeFile(next, enabled ? json + ' ' : json, 'utf8');
+        await utimes(next, stamp, stamp);
+        await rename(next, cfgPath);
+      };
+      await replaceConsent(true);
+      assert.equal(handle.tracker.isActive(), true);
+      collector.reset();
+      await replaceConsent(false);
+      handle.tracker.trackWorkCreated({ source: 'blank' });
+      await handle.tracker.flush(3000);
+      assert.equal(collector.events.length, 0, 'Revoking consent must block the very next event');
+      assert.equal(handle.tracker.isActive(), false);
+
+      await replaceConsent(true);
       assert.equal(handle.tracker.isActive(), true);
       await writeFile(cfgPath, '{corrupt json', 'utf8');
       await utimes(cfgPath, stamp, stamp);
@@ -2227,6 +2244,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await page.keyboard.press('Escape');
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
+      // The dock validates empty prompts before calling the store's runNode.
+      await page.click('[data-testid="dock-run-btn"]');
       await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
       await page.click('[data-testid="dock-run-btn"]');
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
@@ -2243,6 +2262,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
       assert.ok(setupDismisses().length >= 1, 'Expected symmetric dismiss click when closing ProviderSetupModal');
       assert.doesNotMatch(JSON.stringify(setupViews()), /private-gate-prompt/);
+      const blockedRuns = collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'canvas_run' &&
+        e.properties?.element === 'run_blocked' && e.properties?.trigger === 'run_node',
+      );
+      assert.deepEqual(blockedRuns.map((e) => e.properties?.option_value), ['image_t2i_missing_prompt']);
 
       // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
       const customProjectRawId = 'imported-client-drama';
