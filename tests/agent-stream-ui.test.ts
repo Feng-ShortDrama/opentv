@@ -33,7 +33,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     id: 'target-' + providerId, providerId, host: 'offline.test', endpointId: providerId, accountAlias: 'fixture',
   });
   const session = {
-    textTarget: targetFor('opendesign-account'),
+    textTarget: undefined as ReturnType<typeof targetFor> | undefined,
     id: sessionId, projectId, canvasId: canvas.id, title: 'Session', agentId: 'opentv-native',
     state: 'idle', updatedAt: new Date().toISOString(), mode: 'auto', modelId: models[1].id, messages: [] as AgentMessage[],
   };
@@ -144,11 +144,12 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
               const messageId = 'reply-' + ++accepts;
               const createdAt = new Date().toISOString();
               session.modelId = body.modelId;
-              session.messages.push(
-                { id: 'input-' + accepts, role: 'user', content: body.content, createdAt },
-                { id: messageId, role: 'assistant', content: '', createdAt, streaming: true },
-              );
-              Object.assign(session, { state: 'running', error: undefined, turnError: undefined, updatedAt: createdAt });
+              session.messages.push({ id: 'input-' + accepts, role: 'user', content: body.content, createdAt });
+              if (accepts > 1) {
+                session.textTarget = targetFor('opendesign-account');
+                session.messages.push({ id: messageId, role: 'assistant', content: '', createdAt, streaming: true });
+              }
+              Object.assign(session, { state: 'running', error: undefined, errorCode: undefined, turnError: undefined, updatedAt: createdAt });
               const accepted = structuredClone(session);
               if (slowTurn) await slowTurn.promise;
               return json({ session: accepted, queued: false });
@@ -222,6 +223,20 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await page.keyboard.press('Enter');
   await until(() => accepts === 1 && !!stream);
   assert.equal(session.modelId, models[1].id);
+  await page.waitForSelector(stopButton, { visible: true });
+  // The first POST was accepted before binding a service. The failure snapshot
+  // changes only omitFromContext on that same user message.
+  await visible('Create shots');
+  session.messages[0].omitFromContext = true;
+  snapshot({ state: 'failed', error: 'login error', errorCode: 'AUTH_ERROR',
+    turnError: { code: 'not_signed_in', message: 'login error' } });
+  await visible('Sign-in required');
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('Sending paused')), false);
+  assert.ok(await page.$('.otv-agent-composer textarea:enabled'));
+  await click('Retry');
+  await until(() => accepts === 2);
+  assert.equal(session.messages[1].content, 'Create shots');
+  assert.deepEqual(sent, [models[1].id, models[1].id]);
   await page.waitForSelector(stopButton, { visible: true });
   const reply = session.messages.at(-1)!;
   reply.content = 'First fragment';
