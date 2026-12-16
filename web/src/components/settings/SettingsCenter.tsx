@@ -166,6 +166,7 @@ export function SettingsCenter() {
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginPolling = useAppStore((s) => s.loginPolling);
+  const loginIncomplete = useAppStore((s) => s.loginIncomplete);
   const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
   const accountAction = useAppStore(showAccountAction);
   const pricing = useAppStore(showPricing);
@@ -328,7 +329,9 @@ export function SettingsCenter() {
                           ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
                           : loginPolling
                             ? (isZh ? '正在同步登录状态…' : 'Checking sign-in status…')
-                            : (isZh ? '未登录 OpenDesign' : 'Not signed in')}
+                            : accountStatus?.reauthRequired
+                              ? (isZh ? '授权已失效，请重新登录' : 'Authorization expired. Sign in again.')
+                              : (isZh ? '未登录 OpenDesign' : 'Not signed in')}
                       </span>
                       <span
                         className={
@@ -357,9 +360,11 @@ export function SettingsCenter() {
                           ]
                             .filter(Boolean)
                             .join(' · ')
-                        : isZh
-                          ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
-                          : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
+                        : loginIncomplete
+                          ? (isZh ? '登录未完成，请重试。' : 'Sign-in incomplete. Please try again.')
+                          : isZh
+                            ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
+                            : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
                     </div>
                   </div>
                 </div>

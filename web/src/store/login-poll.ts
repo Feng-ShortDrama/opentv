@@ -47,18 +47,19 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   return Object.assign(stop, { isActive: () => !stopped });
 }
 
-export interface BrowserLoginPollCheck<TStatus extends { signedIn?: boolean; error?: string }> {
+export interface BrowserLoginPollCheck<TStatus extends { signedIn?: boolean; loginPending?: boolean; error?: string }> {
   attempt: number;
   getLoginAttempt: () => number;
   nextAccountRequest: () => number;
   getAccountRequest: () => number;
   isSignedIn: () => boolean;
   fetchStatus: () => Promise<TStatus | null>;
+  onIncomplete?: (status: TStatus) => void;
   onSignedIn: (status: TStatus) => Promise<void> | void;
 }
 
 // Run one browser-login poll check. Returns true only when polling should stop.
-export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean; error?: string }>(
+export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean; loginPending?: boolean; error?: string }>(
   params: BrowserLoginPollCheck<TStatus>,
 ): Promise<boolean> {
   if (params.attempt !== params.getLoginAttempt() || params.isSignedIn()) return true;
@@ -68,7 +69,12 @@ export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean
   // A concurrent account refresh bumped accountRequest. Ignore only this stale response and
   // keep polling so browser authorization can still complete.
   if (pollReq !== params.getAccountRequest()) return false;
-  if (!status?.signedIn) return Boolean(status?.error);
+  if (!status) return false;
+  if (!status.signedIn) {
+    if (status.loginPending && !status.error) return false;
+    params.onIncomplete?.(status);
+    return true;
+  }
   await params.onSignedIn(status);
   return true;
 }

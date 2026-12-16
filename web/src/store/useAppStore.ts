@@ -745,6 +745,7 @@ export interface AppState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   loginPolling: boolean;
+  loginIncomplete: boolean;
   billing: BillingSummary;
   standalone: boolean;
   canLogin: boolean;
@@ -1095,6 +1096,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
   const changed = accountAccessChanged(state.accountStatus, accountStatus);
   return {
     accountStatus,
+    loginIncomplete: false,
     sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
     ...(changed ? {
       models: state.models.filter((model) => model.providerKind !== 'opendesign-account'),
@@ -1390,6 +1392,7 @@ function createAppStore(
       canLogin: Boolean(next.auth?.login),
       canLogout: Boolean(next.auth?.logout),
       accountStatus: null,
+      loginIncomplete: false,
       billing: { available: false },
       modelsLoaded: false,
       modelsStatus: 'idle',
@@ -1457,6 +1460,9 @@ function createAppStore(
           const result = await accountSnapshot(capabilities, true);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
+        onIncomplete: ({ summary, ...status }) => {
+          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true }));
+        },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
           syncTrackingIdentity(status);
@@ -1466,7 +1472,7 @@ function createAppStore(
       }),
       window, document, () => set({ loginPolling: false }),
     );
-    set({ loginPolling: true });
+    set({ loginPolling: true, loginIncomplete: false });
   }
 
   // Polling also drives the jobs menu when SSE is disconnected. A delayed
@@ -1554,6 +1560,7 @@ function createAppStore(
   modelWarnings: [],
   accountStatus: null,
   loginPolling: false,
+  loginIncomplete: false,
   standalone: true,
   canLogin: true,
   canLogout: true,
@@ -3824,6 +3831,11 @@ function createAppStore(
       modelDefaults: catalog.defaults,
       modelWarnings: catalog.warnings ?? [],
     });
+    // Account refresh obtains the identity before fetching the catalogs. Recheck
+    // once if this catalog supplied new evidence that the session was rejected.
+    if (get().standalone && !get().loginPolling && catalog.warnings?.some(w => w.recheckAccount)) {
+      await get().refreshAccount(true, { skipModels: true });
+    }
     return true;
   },
 
