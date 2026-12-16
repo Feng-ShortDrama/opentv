@@ -36,6 +36,7 @@ import type {
   MaterialCategory,
   MaterialPreset,
   NodeType,
+  VideoOrder,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
@@ -387,6 +388,16 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.map(({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd }) =>
+      ({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd })),
+  };
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -660,6 +671,7 @@ export class ProjectStore {
         ...patch,
         archivedTakeUsage: project.archivedTakeUsage,
         totalCostUsd: project.totalCostUsd,
+        videoOrders: project.videoOrders,
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: project.id,
         rootDir: project.rootDir,
@@ -671,12 +683,22 @@ export class ProjectStore {
     });
   }
 
-  async addProjectCost(projectId: string, deltaUsd: number): Promise<ProjectMetadata> {
-    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
-      return this.getProject(projectId);
-    }
+  // Keep the receipt and its first settlement in one atomic project write.
+  async addProjectCost(projectId: string, deltaUsd: number, order?: VideoOrder): Promise<ProjectMetadata> {
+    if (!order && (!Number.isFinite(deltaUsd) || deltaUsd <= 0)) return this.getProject(projectId);
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (order) {
+        const orders = (project.videoOrders ??= []);
+        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
+          && o.workspaceId === order.workspaceId);
+        const previous = orders[index];
+        if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
+        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
+        if (previous) orders[index] = order;
+        else orders.push(order);
+      }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
       project.updatedAt = new Date().toISOString();
       this.notifyWrite(project.id);
@@ -1311,14 +1333,20 @@ export class ProjectStore {
     return readProjectFile('assets', indexPath);
   }
 
-  private async writeAssetIndex(
-    projectRoot: string,
-    index: Record<string, AssetItem>,
+  /** Serialize index edits for one project. Return false to skip an unchanged write. */
+  async updateAssetIndex(
+    project: ProjectMetadata,
+    mutate: (index: Record<string, AssetItem>) => boolean | void | Promise<boolean | void>,
   ): Promise<void> {
-    await writeJsonAtomic(
-      path.join(projectRoot, 'assets-index.json'),
-      assetIndexDocument(storedAssetIndex(index)),
-    );
+    // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
+    await this.withProjectLock(project.id, async () => {
+      const index = await this.readAssetIndex(project.rootDir);
+      if (await mutate(index) === false) return;
+      await writeJsonAtomic(
+        path.join(project.rootDir, 'assets-index.json'),
+        assetIndexDocument(storedAssetIndex(index)),
+      );
+    });
   }
 
   private async walkAssetFiles(
@@ -1571,10 +1599,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1698,10 +1725,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1757,9 +1783,9 @@ export class ProjectStore {
       createdAt: meta.createdAt ?? new Date().toISOString(),
     };
 
-    const index = await this.readAssetIndex(project.rootDir);
-    index[normalizedRel] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
     await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
   }
@@ -1768,11 +1794,11 @@ export class ProjectStore {
     const project = await this.getProject(projectId);
     const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
-    const index = await this.readAssetIndex(project.rootDir);
-    this.notifyWrite(project.id);
-    await rm(absPath, { force: true });
-    delete index[normalizedRel];
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, async (index) => {
+      this.notifyWrite(project.id);
+      await rm(absPath, { force: true });
+      delete index[normalizedRel];
+    });
   }
 
   async resolveAssetAbsolutePath(

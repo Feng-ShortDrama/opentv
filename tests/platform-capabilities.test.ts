@@ -71,6 +71,18 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
 });
 
+test('an unavailable explicit text pin stays actionable in Settings and native selection', () => {
+  const saved = { ...cloud, id: 'opendesign:previous' };
+  const preferred = { text: saved.id };
+  rememberProvider(saved);
+  assert.equal(modelDefaults([cloud, saved], preferred).text, modelKey(saved));
+  for (const models of [[cloud, { ...saved, available: false }], [cloud]]) {
+    assert.equal(modelDefaults(models, preferred).text, undefined);
+    assert.equal(selectTextModels(models, [], true, saved.id).unavailable, true);
+  }
+  assert.equal(modelDefaults([{ ...cloud, available: false }, byok], preferred).text, undefined);
+});
+
 test('signed-out standalone pickers preview keyless presets without mutating the live catalog', () => {
   const preset = { ...byok, id: DEFAULT_MODEL_BY_MODALITY.text, providerId: 'atlascloud', providerKind: 'atlascloud', available: false } as const;
   const other = { ...preset, id: 'other' };
@@ -81,6 +93,8 @@ test('signed-out standalone pickers preview keyless presets without mutating the
   assert.equal(preset.available, false);
   assert.equal(selectTextModels([other, preset], [], false, other.id).selectedKey, modelKey(other));
   assert.equal(selectTextModels([other, preset, byok], [], false).selectedKey, modelKey(byok));
+  assert.equal(modelDefaults([preset, byok], DEFAULT_MODEL_BY_MODALITY).text, modelKey(byok));
+  assert.equal(modelDefaults([preset], DEFAULT_MODEL_BY_MODALITY).text, undefined);
 });
 
 test('filtered account and AtlasCloud text nodes keep their saved model', () => {
@@ -99,7 +113,8 @@ test('provider selections survive reordering, missing providers and same-id coll
   assert.equal(modelDefaults([duplicate, byok], preferred).text, undefined);
   rememberProvider(byok);
   assert.equal(modelDefaults([duplicate, byok], preferred).text, modelKey(byok));
-  assert.equal(modelDefaults([duplicate], preferred).text, undefined);
+  assert.equal(modelDefaults([duplicate, cloud], preferred).text, undefined);
+  assert.equal(modelDefaults([{ ...byok, available: false }, cloud], preferred).text, undefined);
   const missing = selectTextModels([cloud], [], true, byok.id);
   assert.equal(missing.unavailable, true);
   assert.equal(missing.selectedKey, modelKey(byok));
@@ -165,6 +180,31 @@ test('mounted builds start without standalone model presets', async (t) => {
   t.after(() => vite.close());
   const { initialModels } = await vite.ssrLoadModule('/web/src/platform/initialModels.ts');
   assert.deepEqual(initialModels, []);
+});
+
+test('OPEND-7290: Pro login resolves all four keyless presets to available workspace models', async (t) => {
+  const { store, apiUrl } = await storeFixture(t);
+  const kinds = ['text', 'image', 'video', 'audio'] as const;
+  const models = kinds.flatMap((modality) => [
+    { ...byok, modality, id: DEFAULT_MODEL_BY_MODALITY[modality], providerId: 'atlascloud', providerKind: 'atlascloud', available: false },
+    { ...cloud, modality, id: 'opendesign:restricted', available: false, isDefault: true },
+    { ...cloud, modality, id: 'opendesign:' + modality, available: true, isDefault: false },
+  ]);
+  models.push({ ...cloud, modality: 'text', id: 'opendesign:recommended', available: true, isDefault: true });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === apiUrl('/account/login')) return Response.json({ account: signedIn });
+    if (url.startsWith(apiUrl('/models'))) return Response.json({ models });
+    throw new Error('Unexpected request');
+  });
+  const state = store.useAppStore.getState;
+  await state().loginOpenDesign();
+  assert.deepEqual(state().modelDefaults, {
+    text: 'opendesign-account:opendesign:recommended',
+    image: 'opendesign-account:opendesign:image',
+    video: 'opendesign-account:opendesign:video',
+    audio: 'opendesign-account:opendesign:audio',
+  });
+  assert.deepEqual(state().userSettings.defaultModels, DEFAULT_MODEL_BY_MODALITY);
 });
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {

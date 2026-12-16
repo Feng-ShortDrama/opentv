@@ -152,3 +152,69 @@ test('independent stores preserve concurrent folder registrations and unlinks', 
   assert.equal(await store.resolveProjectRoot(b.project.id), b.project.rootDir);
   assert.equal(await store.resolveProjectRoot(c.project.id), c.project.rootDir);
 });
+
+test('OPEND-7134: library assets add no usage until a successful generation', async t => {
+  const { store, ids, usage } = await setup(t);
+  const before = await usage();
+  const model = 'google/gemini-3.1-flash-tts';
+  for (const kind of ['image', 'audio', 'audio'] as const) {
+    const name = kind === 'image' ? 'still.png' : 'voice.mp3';
+    await store.addNode(...ids, { type: kind, data: {
+      status: 'completed', model: kind === 'audio' ? model : 'opendesign:gpt-image-2',
+      outputAssets: [{ id: name, name, relativePath: name, createdAt: new Date().toISOString(), kind }],
+      dialogueText: '列车即将进站',
+    } });
+  }
+  const { nodes } = await store.getCanvas(...ids);
+  assert.equal(nodes.length, 3);
+  assert.deepEqual(await usage(), before);
+
+  const executor = new WorkflowExecutor(store, {
+    async generateText() { throw new Error('unexpected text'); },
+    async generateImage() { throw new Error('unexpected image'); },
+    async generateVideo() { throw new Error('unexpected video'); },
+    async generateAudio() { return { outputs: [], model, costUsd: 0.0006 }; },
+  });
+  await executor.runNode(...ids, nodes[1].id, { guarded: true });
+  const after = await usage();
+  assert.equal(after.totalGenerations, 1);
+  assert.equal(after.totalCostUsd, 0.0006);
+  assert.deepEqual(after.byModel, [{ modelId: model, count: 1, costUsd: 0.0006 }]);
+});
+
+test('OPEND-7143: unverified local costs and missing speech costs are not settlements', async t => {
+  const { store, ids, usage } = await setup(t);
+  const take = { id: 'speech', createdAt: new Date().toISOString(), modelId: 'tts', costUsd: 0, prompt: '' };
+  await store.addNode(...ids, { type: 'audio', data: { takeHistory: [take] } });
+  await store.addNode(...ids, { type: 'image', data: { lastCostUsd: 0.015 } });
+  const summary = await usage();
+  assert.equal(summary.settledCostUsd, undefined);
+  assert.equal(summary.unknownCostCount, 1);
+  assert.equal(summary.byModality.audio.unknownCostCount, 1);
+  assert.equal(summary.byModality.audio.settledCostUsd, undefined);
+  assert.equal(summary.byProject[0].unknownCostCount, 1);
+  assert.equal(summary.byModel.find(m => m.modelId === 'tts')?.unknownCostCount, 1);
+  assert.equal(summary.totalCostUsd, 0.015);
+  assert.equal(summary.totalGenerations, 2);
+});
+
+test('OPEND-7143: a zero receipt replaces the recorded estimate without erasing legacy spend', async t => {
+  const { store, ids, usage } = await setup(t);
+  const take = {
+    id: 'take-video', createdAt: new Date().toISOString(), modelId: 'opendesign:happywan',
+    costUsd: 0.225, durationSec: 5, prompt: '',
+  };
+  const { node } = await store.addNode(...ids, { type: 'video', data: { takeHistory: [take] } });
+  await store.addProjectCost(ids[0], take.costUsd, {
+    id: 'job', taskId: 'task', accountHash: 'mock', canvasId: ids[1], nodeId: node.id,
+    status: 'succeeded', actualCostUsd: 0, take,
+  });
+  const summary = await usage();
+  assert.equal(summary.totalCostUsd, 0);
+  assert.equal(summary.settledCostUsd, 0);
+  assert.equal(summary.byProject[0].costUsd, 0);
+  assert.equal(summary.byModality.video.costUsd, 0);
+  assert.equal(summary.byModel[0].costUsd, 0);
+  await store.addProjectCost(ids[0], 0.015);
+  assert.equal((await usage()).totalCostUsd, 0.015);
+});

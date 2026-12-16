@@ -7,8 +7,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
@@ -16,6 +17,7 @@ import {
   type OpenTvHookId,
 } from '../../shared/tracking-config.ts';
 import type {
+  VideoOrder,
   AccountStatus,
   ModelCapabilities,
   ModelCatalogWarning,
@@ -130,6 +132,9 @@ let cacheEpoch = 0;
 let statusRequest = 0;
 let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
+// Only paired catalog 401s from the same account can disprove the local fallback.
+// Keep this evidence in memory, scoped to the credentials that were rejected.
+let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
 
 let loadCatalog = createLinkCatalog();
 
@@ -141,6 +146,7 @@ export function clearOpenDesignCaches(): void {
   appliedStatusRequest = ++statusRequest;
   cacheEpoch += 1;
   cachedStatus = null;
+  rejectedCatalog = undefined;
   cachedModels = null;
   pendingBalance = null;
   loadCatalog = createLinkCatalog();
@@ -528,6 +534,7 @@ async function fetchWorkspaceAndBillingState(params: {
     if (snapshot) {
       billing = {
         ...snapshot,
+        ...(summary?.planTier && !snapshot.planTier ? { planTier: summary.planTier } : {}),
         ...(summary?.subscriptionCreditsUsd !== undefined && snapshot.subscriptionCreditsUsd === undefined
           ? { subscriptionCreditsUsd: summary.subscriptionCreditsUsd }
           : {}),
@@ -655,12 +662,22 @@ async function resolveActiveCredentials(): Promise<{
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
 }
 
+// Workspace changes within an account are handled by charge confirmation.
+// A different login must never inherit an in-flight agent conversation.
+export async function agentLoginIdentity() {
+  const { profile } = await resolveActiveCredentials();
+  if (!profile || profile.pendingLogin || !nonEmptyString(profile.controlKey)) return undefined;
+  return hashToken(JSON.stringify([profile.user?.id, profile.controlKey, profile.runtimeKey, profile.linkBaseUrl, profile.linkUrl]));
+}
+
 // Read the active profile again on enable so rotation invalidates old previews.
 export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   const { profile } = await resolveActiveCredentials();
   const controlKey = nonEmptyString(profile?.controlKey);
   if (!controlKey || profile?.pendingLogin) return null;
   const tokenHash = hashToken(controlKey);
+  if (rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
+      rejectedCatalog.runtimeHash === hashToken(nonEmptyString(profile?.runtimeKey))) return null;
   const userId = nonEmptyString(profile?.user?.id);
   const selectionKey = buildSelectionKey(options);
   const sameTokenCachedStatus =
@@ -684,7 +701,7 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
     // When neither exists, avoid an unnecessary outbound call to the AMR API.
     if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
       const validatedStatus = await getAccountStatus(true, options);
-      if (!cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
+      if (!validatedStatus.signedIn || !cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
       workspaceId = validatedStatus.activeWorkspace?.workspaceId;
     }
   }
@@ -721,7 +738,7 @@ function parseWhoamiOutput(stdout: string): { email?: string; userId?: string } 
 async function runVelaWhoami(
   bin: string,
   amrHome?: string,
-): Promise<{ ok: boolean; email?: string; userId?: string; error?: string }> {
+): Promise<{ ok: boolean; email?: string; userId?: string; failed?: boolean }> {
   try {
     const env = amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env;
     const { stdout } = await execFileAsync(bin, ['whoami'], {
@@ -732,7 +749,9 @@ async function runVelaWhoami(
     const parsed = parseWhoamiOutput(stdout);
     return { ok: Boolean(parsed.email || parsed.userId), ...parsed };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    // Spawn errors, signals and timeouts are not identity rejections.
+    const exit = error as { code?: unknown; killed?: boolean };
+    return { ok: false, failed: typeof exit.code === 'number' && exit.code > 0 && !exit.killed };
   }
 }
 
@@ -856,6 +875,9 @@ export async function getAccountStatus(
   let userId: string | undefined;
   let displayName: string | undefined;
   let connectorInstalled = false;
+  let identityFailed = false;
+  let identityVerified = false;
+  let runtimeHash: string | undefined;
   let connectorVersion: string | undefined;
   let token: string | undefined;
   let apiUrl = OPENDESIGN_API_URL;
@@ -878,6 +900,9 @@ export async function getAccountStatus(
     connectorVersion = version;
     const controlKey = nonEmptyString(profile?.controlKey);
     const whoami = await runVelaWhoami(bin, amrHome);
+    identityFailed = Boolean(whoami.failed);
+    identityVerified = whoami.ok;
+    runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     const profileEmail = nonEmptyString(profile?.user?.email);
     if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
         (whoami.email && profileEmail && whoami.email.toLowerCase() !== profileEmail.toLowerCase())) {
@@ -890,6 +915,12 @@ export async function getAccountStatus(
     token = signedIn ? controlKey : undefined;
     apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
   }
+
+  const nextTokenHash = hashToken(token);
+  const rejection = rejectedCatalog;
+  const sameCredentials = rejection && rejection.tokenHash === nextTokenHash && rejection.runtimeHash === runtimeHash;
+  const reauthRequired = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  if (reauthRequired) signedIn = false;
 
   const preferredWorkspaceId = signedIn ? resolvePreferredWorkspaceId(userId, options) : undefined;
   const remoteState =
@@ -921,6 +952,7 @@ export async function getAccountStatus(
     ...(remoteState.billing ? { billing: remoteState.billing } : {}),
     ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
     connectorInstalled,
+    ...(reauthRequired ? { reauthRequired: true } : {}),
     ...(!signedIn && pendingLogin ? { loginPending: true } : {}),
     ...(connectorVersion ? { connectorVersion } : {}),
     ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
@@ -929,7 +961,6 @@ export async function getAccountStatus(
   };
 
   const current = await resolveActiveCredentials();
-  const nextTokenHash = hashToken(token);
   const prevStatus = cachedStatus;
   if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
@@ -941,6 +972,10 @@ export async function getAccountStatus(
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
+  if (rejection && rejection === rejectedCatalog) {
+    if (reauthRequired) rejection.confirmed = true;
+    else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
+  }
   const identityOrScopeChanged =
     Boolean(prevStatus) &&
     (prevStatus?.status.userId !== status.userId ||
@@ -1102,7 +1137,10 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   function release() {
     clearTimeout(expiry);
     if (pendingLogin === state) pendingLogin = null;
+    // A connector exit alone cannot revive the same rejected credentials.
+    const previous = rejectedCatalog;
     clearOpenDesignCaches();
+    if (previous?.confirmed) rejectedCatalog = previous;
     initialUrl.resolve();
   }
 
@@ -1163,7 +1201,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     waitAbort.abort();
   }
 
-  if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
+  if (pendingLogin === state && state.authUrl) return { ...current, loginPending: true, authUrl: state.authUrl };
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
   if (state.error) return { ...current, error: state.error };
   const refreshed = await getAccountStatus(true, options?.accountScope);
@@ -1746,7 +1784,8 @@ export async function listOpenDesignModelsWithWarnings(
 
   // Warm validated account & active workspace before running media + Link fetches in parallel
   // so Link `/v1/models` receives the reconciled `x-vela-workspace-id` even on cold start.
-  await getAccountStatus(false, options);
+  const account = await getAccountStatus(false, options);
+  let rejectedRuntimeHash: string | undefined;
 
   const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh, options);
   const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
@@ -1770,6 +1809,7 @@ export async function listOpenDesignModelsWithWarnings(
           return data;
         } catch (error) {
           signal?.throwIfAborted();
+          if (error instanceof LinkError && error.status === 401) rejectedRuntimeHash = hashToken(profile.runtimeKey);
           warnings.push({
             providerId: 'opendesign-account',
             modality: 'text',
@@ -1782,6 +1822,15 @@ export async function listOpenDesignModelsWithWarnings(
     : Promise.resolve(null);
 
   const [mediaResult, linkData] = await Promise.all([mediaPromise, linkDataPromise]);
+  if (account.accountScope && account.accountScope === cachedStatus?.status.accountScope && cachedStatus.tokenHash) {
+    if (mediaResult.status === 401 && rejectedRuntimeHash) {
+      rejectedCatalog = { tokenHash: cachedStatus.tokenHash, runtimeHash: rejectedRuntimeHash, confirmed: false };
+      invalidateOpenDesignStatusCache();
+      if (mediaResult.warning) mediaResult.warning.recheckAccount = true;
+    } else if (linkData || !mediaResult.warning) {
+      rejectedCatalog = undefined;
+    }
+  }
   if (mediaResult.warning) {
     warnings.push(mediaResult.warning);
   }
@@ -2053,14 +2102,28 @@ async function uploadOpenDesignReference(
   return created.asset_id;
 }
 
+function mediaLimitCode(body: string): MediaLimit {
+  try {
+    const data = JSON.parse(body);
+    const code = data?.error?.code ?? data?.code ?? data?.error;
+    if (code === 'video_concurrency_limit_exceeded' || code === 'tier_limit_exceeded') {
+      return code;
+    }
+  } catch { /* A proxy may send HTML instead. */ }
+  return 'rate_limited';
+}
+
 export class OpenDesignMediaError extends Error {
+  readonly limitCode?: MediaLimit;
   readonly status: number;
   readonly billing?: LinkBilling;
   readonly authExpired?: boolean;
 
   constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
-    const summary = errText.slice(0, 300);
-    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    const limit = status === 429 ? mediaLimitCode(errText) : undefined;
+    const code = status === 402 ? 'insufficient_balance' : status === 403 ? 'tier_limit_exceeded' : limit;
+    super(mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    this.limitCode = limit;
     this.status = status;
     if (status === 402) {
       this.billing = {
@@ -2088,6 +2151,7 @@ async function pollOpenDesignTask(
   timeoutMs: number,
   signal?: AbortSignal,
   workspaceId?: string,
+  onFailed?: () => Promise<void>,
 ): Promise<Record<string, any>> {
   const deadline = Date.now() + timeoutMs;
   const pollHeaders = {
@@ -2108,6 +2172,7 @@ async function pollOpenDesignTask(
     const task = (await res.json()) as Record<string, any>;
     if (task.status === 'succeeded') return task;
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
+      await onFailed?.();
       throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}`);
     }
   }
@@ -2336,7 +2401,11 @@ export function buildOpenDesignVideoPayload(
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  // Keep the Director's cinema frame on the node. For restyle models without
+  // that exact ratio, follow the source video instead of forcing a 16:9 default.
+  const followsCinemaSource = trimmedAspect === '2.39:1' && videos.length > 0 &&
+    canonicalizeVideoMode(opts.mode) === 'video-to-video' && !caps?.aspectRatios?.includes(trimmedAspect);
+  if (isExtension || followsFrame || followsCinemaSource || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
@@ -2393,8 +2462,72 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
   return deduped;
 }
 
+type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
+export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'workspaceId' | 'accountHash' | 'status' | 'actualCostUsd'> & {
+  modelId: string;
+  estimatedCostUsd?: number;
+};
+
+function videoAccountHash(auth: VideoAuth) {
+  return createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.userId ?? auth.email])).digest('hex');
+}
+
+function videoCost(task: Record<string, unknown>) {
+  return parseFiniteUsd(task.actual_cost_usd) ?? parseFiniteUsd(task.actualCostUsd) ?? extractUpstreamCostUsd(task);
+}
+
+async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal) {
+  const download = () => fetch(`${taskUrl}/content`, {
+    headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+    signal: signal ?? AbortSignal.timeout(120_000),
+  });
+  // The task has already settled. Only retry its content GET.
+  let res = await download();
+  if (res.status >= 500) {
+    await res.body?.cancel();
+    await delay(500, undefined, { signal });
+    res = await download();
+  }
+  if (!res.ok) throw new Error(`OpenDesign video download HTTP ${res.status}`);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (!buffer.length) throw new Error('OpenDesign video download empty');
+  return buffer;
+}
+
+export async function recoverOpenDesignVideo(
+  order: VideoOrder, scope: GetAccountStatusOptions,
+  update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>,
+) {
+  const auth = await getOpenDesignBearer(scope);
+  if (!auth) throw new VideoRecoveryAccessError(401);
+  if (!(auth.userId || auth.email) || auth.workspaceId !== order.workspaceId ||
+      videoAccountHash(auth) !== order.accountHash) {
+    throw new VideoRecoveryAccessError(403);
+  }
+  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(order.taskId)}`;
+  if (order.status === 'pending') {
+    const res = await fetch(taskUrl, {
+      headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
+    const task = await res.json();
+    if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
+      await update('failed');
+      return;
+    }
+    if (task.status !== 'succeeded') return;
+    invalidateOpenDesignStatusCache();
+    await update('succeeded', videoCost(task));
+  }
+  return downloadVideo(taskUrl, auth);
+}
+
+export type BeforeVideoDispatch = (submission?: { workspaceId?: string }) => Promise<void>;
+
 export async function generateOpenDesignVideo(opts: {
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: BeforeVideoDispatch;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model: string;
   mode?: string;
   prompt: string;
@@ -2519,37 +2652,37 @@ export async function generateOpenDesignVideo(opts: {
     modelDesc,
   );
 
-  await opts.beforeDispatch?.();
+  // Without a task ID the gateway cannot be queried here. Keep the guarded
+  // receipt pending and never replace this POST with a fresh order.
+  const unknownSubmission = (): never => {
+    opts.signal?.throwIfAborted();
+    throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+  };
+  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId });
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
-  });
+  }).catch(unknownSubmission);
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
     throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
-  const submitted = (await submitRes.json()) as { task_id?: string };
-  if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
+  const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
+  if (!submitted?.task_id) return unknownSubmission();
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId);
-
-  const contentRes = await fetch(`${taskUrl}/content`, {
-    headers: {
-      Authorization: `Bearer ${auth.token}`,
-      ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
-    },
-    redirect: 'follow',
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
-  });
-  if (!contentRes.ok) {
-    throw new Error(`OpenDesign video download HTTP ${contentRes.status}`);
-  }
-  const buf = Buffer.from(await contentRes.arrayBuffer());
+  const receipt = {
+    taskId: submitted.task_id, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
+  };
+  await opts.onReceipt?.({ ...receipt, status: 'pending' });
+  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId,
+    async () => opts.onReceipt?.({ ...receipt, status: 'failed' }));
   invalidateOpenDesignStatusCache();
-  const actualCostUsd = extractUpstreamCostUsd(task);
+  const actualCostUsd = videoCost(task);
+  await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd });
+  const buf = await downloadVideo(taskUrl, auth, opts.signal);
   return {
     buffers: [buf],
     taskId: submitted.task_id,

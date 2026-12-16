@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promise
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
@@ -42,6 +42,26 @@ function decodeDataUrlSha256(value: unknown): string | undefined {
   return sha256(Buffer.from(match[1], 'base64'));
 }
 
+async function remuxMp3Fixture(
+  ffmpeg: string,
+  dir: string,
+  name: string,
+  options: { loops?: number; unindexed?: boolean; stripId3?: boolean } = {},
+): Promise<string> {
+  const basePath = path.join(dir, 'valid-base.mp3');
+  await writeFile(basePath, VALID_MP3_BUFFER);
+  const outputPath = path.join(dir, name);
+  const args = [
+    '-y', '-stream_loop', String(options.loops ?? 38), '-i', basePath,
+    '-map_metadata', '-1', '-c', 'copy',
+  ];
+  if (options.unindexed) args.push('-write_xing', '0');
+  if (options.stripId3) args.push('-id3v2_version', '0');
+  args.push(outputPath);
+  await execFileAsync(ffmpeg, args);
+  return outputPath;
+}
+
 async function createRealMediaFixtures(dir: string) {
   const { ffmpeg } = await resolveMediaBinaries();
   assert.ok(ffmpeg, 'ffmpeg binary must be available for media validation tests');
@@ -54,13 +74,11 @@ async function createRealMediaFixtures(dir: string) {
     '-y', '-f', 'lavfi', '-i', 'color=c=#224466:s=64x64:d=0.1', '-frames:v', '1', pngPath,
   ]);
   await execFileAsync(ffmpeg, [
-    '-y', '-f', 'lavfi', '-i', 'color=c=#662244:s=64x64:d=0.5:r=12',
-    ...(await videoEncoderArgs(ffmpeg, 64, 64, 12)),
-    '-pix_fmt', 'yuv420p', mp4Path,
+    '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:d=4:r=24',
+    ...(await videoEncoderArgs(ffmpeg, 160, 90, 24)),
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4Path,
   ]);
-  await execFileAsync(ffmpeg, [
-    '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', mp3Path,
-  ]);
+  await writeFile(mp3Path, VALID_MP3_BUFFER);
 
   const pngBytes = await readFile(pngPath);
   const mp4Bytes = await readFile(mp4Path);
@@ -80,7 +98,7 @@ async function createRealMediaFixtures(dir: string) {
 }
 
 describe('OPEND-7239: media input preflight blocks empty and corrupt files before outbound model calls', () => {
-  it('blocks 0-byte and 16-byte corrupt inputs for image upscale, video upscale, and lipsync video/audio across HTTP and MCP, and resumes after restore', async (t) => {
+  it('blocks empty, corrupt and half-truncated faststart inputs for upscale and lipsync across HTTP and MCP, and resumes after restore', async (t) => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-'));
     const fixtureDir = path.join(root, 'fixtures');
     await mkdir(fixtureDir, { recursive: true });
@@ -341,6 +359,24 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
 
       assert.equal(capturedPosts.length, beforeCorrupt, `${sc.id} 16-byte must produce 0 outbound POSTs`);
 
+      if (sc.diskPath === vidDiskPath) {
+        const base = `/api/projects/${project.id}/canvases/${canvas.id}`;
+        const half = fixtures.mp4Bytes.subarray(0, Math.floor(fixtures.mp4Bytes.length / 2));
+        assert.ok(half.indexOf('moov') > 0 && half.indexOf('mdat') > half.indexOf('moov'));
+        await writeFile(vidDiskPath, half);
+        const health = await handle.app.request(`${base}/media-health`);
+        const { mediaHealth } = await health.json() as { mediaHealth: MediaHealthMap };
+        assert.equal(mediaHealth[mediaHealthKey('video', vidAsset.relativePath)]?.reason, 'corrupt');
+        const response = await handle.app.request(`${base}/nodes/${sc.nodeId}/run?wait=1`, { method: 'POST' });
+        assert.equal(response.status, 400);
+        const problem = await response.json() as { reason: string; error: string };
+        assert.equal(problem.reason, 'media_input_corrupt');
+        assert.ok(problem.error.includes(sc.expectedFileHint));
+        await assert.rejects(validateProviderMediaInput(half, 'video'),
+          (error) => error instanceof NodeValidationError && error.code === 'media_input_corrupt');
+        assert.equal(capturedPosts.length, beforeCorrupt, `${sc.id} half MP4 must produce 0 outbound POSTs`);
+      }
+
       // 3. Removed file -> blocked with 0 outbound POSTs
       await unlink(sc.diskPath);
       const beforeMissing = capturedPosts.length;
@@ -380,6 +416,192 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
       );
     }
   });
+
+  it('checks every ISO box, including large, final, and out-of-header boxes without FFmpeg', async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-boxes-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'boxes.mov');
+    const check = async (data: Buffer, expected: boolean) => {
+      await writeFile(file, data);
+      const result = await validateMediaFile(file, 'video', { binaries: {} });
+      assert.equal(result.ok, expected, JSON.stringify(result));
+      if (!expected) assert.equal(result.reason, 'corrupt');
+    };
+    const large = Buffer.alloc(16);
+    large.writeUInt32BE(1);
+    large.write('free', 4);
+    large.writeBigUInt64BE(16n, 8);
+    const padding = Buffer.alloc(72 * 1024);
+    padding.writeUInt32BE(padding.length);
+    padding.write('free', 4);
+    const prefix = Buffer.concat([VALID_MP4_BUFFER, padding]);
+    await check(Buffer.concat([prefix, large]), true);
+    await check(Buffer.concat([prefix, large.subarray(0, 12)]), false);
+    for (const length of [8n, 17n, 2n ** 53n + 1n]) {
+      large.writeBigUInt64BE(length, 8);
+      await check(Buffer.concat([prefix, large]), false);
+    }
+    await check(Buffer.concat([prefix, Buffer.from('0000000066726565aa', 'hex')]), true);
+    await check(Buffer.concat([prefix, Buffer.from('000000106d6f6f76', 'hex')]), false);
+    await check(prefix.subarray(0, -1), false);
+    await check(VALID_MP4_BUFFER.subarray(0, -1), false);
+  });
+
+  async function setupMediaTest(t: TestContext) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-tail-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { ffmpeg, ffprobe } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    return { dir, ffmpeg, ffprobe };
+  }
+
+  it('rejects late damage even when the first frame and the container lengths look valid', async (t) => {
+    const { dir, ffmpeg } = await setupMediaTest(t);
+    const { mp4Path, mp4Bytes } = await createRealMediaFixtures(dir);
+    const mdat = mp4Bytes.indexOf('mdat') - 4;
+    assert.ok(mdat > 0 && mdat + mp4Bytes.readUInt32BE(mdat) === mp4Bytes.length);
+    const half = mp4Bytes.subarray(0, Math.floor(mp4Bytes.length / 2));
+    await writeFile(mp4Path, half);
+    await execFileAsync(ffmpeg, ['-i', mp4Path, '-frames:v', '1', '-abort_on', 'empty_output', '-f', 'null', '-']);
+    for (const binaries of [undefined, {}, { ffmpeg }]) {
+      assert.equal((await validateMediaFile(mp4Path, 'video', { binaries })).reason, 'corrupt');
+    }
+    mp4Bytes.writeUInt32BE(0, mdat);
+    await writeFile(mp4Path, mp4Bytes);
+    assert.equal((await validateMediaFile(mp4Path, 'video')).ok, true);
+    await writeFile(mp4Path, half);
+    assert.equal((await validateMediaFile(mp4Path, 'video')).reason, 'corrupt');
+    mp4Bytes.fill(0xff, Math.floor(mp4Bytes.length * 0.6), Math.floor(mp4Bytes.length * 0.8));
+    await writeFile(mp4Path, mp4Bytes);
+    assert.equal((await validateMediaFile(mp4Path, 'video')).reason, 'corrupt');
+  });
+
+  it('checks declared samples and final pages when EOF lands on an intact packet', async (t) => {
+    const { dir, ffmpeg, ffprobe } = await setupMediaTest(t);
+    assert.ok(ffprobe);
+    const { mp4Path, mp4Bytes } = await createRealMediaFixtures(dir);
+    mp4Bytes.writeUInt32BE(0, mp4Bytes.indexOf('mdat') - 4);
+    await writeFile(mp4Path, mp4Bytes);
+    for (const ext of ['mp4', 'flac', 'ogg']) {
+      const file = ext === 'mp4' ? mp4Path : path.join(dir, `voice.${ext}`);
+      const kind = ext === 'mp4' ? 'video' : 'audio';
+      if (kind === 'audio') {
+        await execFileAsync(ffmpeg, [
+          '-f', 'lavfi', '-i', 'sine=duration=4',
+          ...(ext === 'ogg' ? ['-c:a', 'opus', '-strict', '-2'] : ['-c:a', 'flac']),
+          file,
+        ]);
+      }
+      const { stdout } = await execFileAsync(ffprobe, ['-v', 'error', '-show_entries', 'packet=pos', '-of', 'json', file]);
+      const { packets } = JSON.parse(stdout) as { packets: Array<{ pos: string }> };
+      const cut = Number(packets[Math.floor(packets.length / 2)]!.pos);
+      const bytes = await readFile(file);
+      assert.ok(cut > 0 && cut < bytes.length);
+      assert.equal((await validateMediaFile(file, kind)).ok, true, ext);
+      await writeFile(file, bytes.subarray(0, cut));
+      assert.equal((await validateMediaFile(file, kind)).reason, 'corrupt', ext);
+      if (ext === 'mp4') {
+        for (const binaries of [{}, { ffmpeg }]) {
+          assert.equal((await validateMediaFile(file, kind, { binaries })).reason, 'corrupt');
+        }
+        bytes.writeUInt32BE(cut - bytes.indexOf('mdat') + 4, bytes.indexOf('mdat') - 4);
+        await writeFile(file, bytes.subarray(0, cut));
+        assert.equal((await validateMediaFile(file, kind)).reason, 'corrupt');
+      }
+    }
+  });
+
+  it('preserves closely spaced VFR presentation timestamps during decode', async (t) => {
+    const { dir, ffmpeg } = await setupMediaTest(t);
+    const file = path.join(dir, 'variable.mp4');
+    await execFileAsync(ffmpeg, [
+      '-f', 'lavfi', '-i', 'testsrc2=s=160x90:d=4:r=30',
+      '-vf', 'settb=1/1000,setpts=PTS+if(eq(N\\,15)\\,23\\,0)', '-enc_time_base:v', '1/1000',
+      '-fps_mode', 'passthrough', ...(await videoEncoderArgs(ffmpeg, 160, 90, 30)), file,
+    ]);
+    assert.equal((await validateMediaFile(file, 'video')).ok, true);
+  });
+
+  it('counts all samples in complete 16 kHz FLAC audio', async (t) => {
+    const { dir, ffmpeg } = await setupMediaTest(t);
+    const file = path.join(dir, 'speech.flac');
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'sine=sample_rate=16000:duration=2.8', '-frame_size', '1024', file]);
+    assert.equal((await validateMediaFile(file, 'audio')).ok, true);
+  });
+
+  it('counts rear-channel FLAC samples without requiring a mono downmix', async (t) => {
+    const { dir, ffmpeg, ffprobe } = await setupMediaTest(t);
+    assert.ok(ffprobe);
+    const file = path.join(dir, 'rear.flac');
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'anullsrc=cl=BL+BR:r=48000:d=0.5', file]);
+    assert.equal((await validateMediaFile(file, 'audio')).ok, true);
+    const { stdout } = await execFileAsync(ffprobe, ['-v', 'error', '-show_entries', 'packet=pos', '-of', 'json', file]);
+    const { packets } = JSON.parse(stdout) as { packets: Array<{ pos: string }> };
+    const startOfLastFrame = Number(packets.at(-1)?.pos);
+    const bytes = await readFile(file);
+    assert.ok(startOfLastFrame > 0 && startOfLastFrame < bytes.length);
+    await writeFile(file, bytes.subarray(0, startOfLastFrame));
+    assert.equal((await validateMediaFile(file, 'audio')).reason, 'corrupt');
+  });
+
+  it('recognizes JPEG-LS stuffed bits while still requiring the outer EOI', async (t) => {
+    const { dir, ffmpeg } = await setupMediaTest(t);
+    const file = path.join(dir, 'lossless.jpg');
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'testsrc2=s=160x90', '-c:v', 'jpegls', '-frames:v', '1', file]);
+    assert.equal((await validateMediaFile(file, 'image')).ok, true);
+    const bytes = await readFile(file);
+    assert.equal(bytes.readUInt16BE(bytes.length - 2), 0xffd9);
+    await writeFile(file, bytes.subarray(0, -2));
+    assert.equal((await validateMediaFile(file, 'image')).reason, 'corrupt');
+  });
+
+  it('reads the MP3 length after ID3 metadata larger than the header window', async (t) => {
+    const { dir, ffmpeg } = await setupMediaTest(t);
+    const file = path.join(dir, 'cover.mp3');
+    const source = await remuxMp3Fixture(ffmpeg, dir, 'source-indexed.mp3', { stripId3: true });
+    const bytes = Buffer.concat([Buffer.from('49443304000000040000', 'hex'), Buffer.alloc(65536), await readFile(source)]);
+    await writeFile(file, bytes);
+    assert.equal((await validateMediaFile(file, 'audio')).ok, true);
+    await writeFile(file, bytes.subarray(0, -1500));
+    assert.equal((await validateMediaFile(file, 'audio')).reason, 'corrupt');
+  });
+
+  for (const [ext, kind] of [
+    ['webm', 'video'], ['gif', 'image'], ['jpg', 'image'], ['png', 'image'],
+    ['wav', 'audio'], ['mp3', 'audio'], ['unindexed.mp3', 'audio'], ['m4a', 'audio'], ['ogg', 'audio'],
+  ] as const) {
+    it(`rejects a truncated ${ext} and accepts the restored original`, async (t) => {
+      const { dir, ffmpeg } = await setupMediaTest(t);
+      const file = path.join(dir, `original.${ext}`);
+      if (ext === 'webm') {
+        const vp8 = path.join(dir, 'black-16x16.ivf');
+        await writeFile(vp8, Buffer.from(
+          'REtJRgAAIABWUDgwEAAQAAwAAAABAAAA/////wAAAAAfAAAAAAAAAAAAAAAQAgCdASoQABAAAEcIhYWIhYSIAgIADA1gAP7/q1CA',
+          'base64',
+        ));
+        await execFileAsync(ffmpeg, ['-stream_loop', '23', '-i', vp8, '-c:v', 'copy', file]);
+      } else if (ext === 'mp3' || ext === 'unindexed.mp3') {
+        await remuxMp3Fixture(ffmpeg, dir, `original.${ext}`, {
+          unindexed: ext === 'unindexed.mp3',
+          stripId3: ext === 'unindexed.mp3',
+        });
+      } else {
+        const source = kind === 'audio' ? 'sine=frequency=440:duration=4' : 'testsrc2=s=160x90:d=2:r=12';
+        const options = ext === 'm4a' ? ['-movflags', '+faststart']
+          : ext === 'ogg' ? ['-c:a', 'opus', '-strict', '-2']
+          : ext === 'jpg' || ext === 'png' ? ['-frames:v', '1'] : [];
+        await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', source, ...options, file]);
+      }
+      const bytes = await readFile(file);
+      for (const cut of [Math.floor(bytes.length / 2), bytes.length - 1]) {
+        await writeFile(file, bytes.subarray(0, cut));
+        assert.equal((await validateMediaFile(file, kind)).reason, 'corrupt', `${ext} cut at ${cut}/${bytes.length}`);
+        assert.equal((await validateMediaFile(file, kind, { binaries: {} })).reason, 'corrupt', `${ext} without binaries`);
+      }
+      await writeFile(file, bytes);
+      assert.equal((await validateMediaFile(file, kind)).ok, true);
+    });
+  }
 
   it('exposes GET/POST canvas media-health endpoint for empty, corrupt, missing, restored, and rejects path traversal', async (t) => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-health-'));
@@ -572,6 +794,79 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
     const largeExifPath = path.join(dir, 'large-exif.jpg');
     await writeFile(largeExifPath, largeExifJpg);
     assert.equal((await validateMediaFile(largeExifPath, 'image')).ok, true, 'valid large-EXIF JPEG must pass');
+  });
+
+  it('requires an outer JPEG EOI instead of accepting FF D9 inside metadata segments', async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-jpeg-eoi-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+
+    const base = makeValidJpeg(1);
+    const thumbnail = makeValidJpeg(2);
+    const tiff = Buffer.alloc(38);
+    tiff.write('II', 0, 'latin1');
+    tiff.writeUInt16LE(42, 2);
+    tiff.writeUInt32LE(8, 4);
+    tiff.writeUInt16LE(2, 8);
+    tiff.writeUInt16LE(0x0201, 10);
+    tiff.writeUInt16LE(4, 12);
+    tiff.writeUInt32LE(1, 14);
+    tiff.writeUInt32LE(38, 18);
+    tiff.writeUInt16LE(0x0202, 22);
+    tiff.writeUInt16LE(4, 24);
+    tiff.writeUInt32LE(1, 26);
+    tiff.writeUInt32LE(thumbnail.length, 30);
+    tiff.writeUInt32LE(0, 34);
+    const exifPayload = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff, thumbnail]);
+    const app1 = Buffer.alloc(4 + exifPayload.length);
+    app1[0] = 0xff;
+    app1[1] = 0xe1;
+    app1.writeUInt16BE(2 + exifPayload.length, 2);
+    exifPayload.copy(app1, 4);
+    const comPayload = Buffer.from([0x41, 0x41, 0xff, 0xd9, 0x41, 0x41]);
+    const com = Buffer.alloc(4 + comPayload.length);
+    com[0] = 0xff;
+    com[1] = 0xfe;
+    com.writeUInt16BE(2 + comPayload.length, 2);
+    comPayload.copy(com, 4);
+    const withMetadata = Buffer.concat([base.subarray(0, 2), app1, base.subarray(2, base.length - 2), com, base.subarray(base.length - 2)]);
+
+    const validPath = path.join(dir, 'valid-with-ffd9-metadata.jpg');
+    await writeFile(validPath, withMetadata);
+    assert.equal((await validateMediaFile(validPath, 'image')).ok, true, 'valid JPEG with FF D9 in metadata must pass');
+    assert.equal((await validateMediaFile(validPath, 'image', { binaries: {} })).ok, true, 'valid JPEG must pass without binaries');
+
+    const truncatedPath = path.join(dir, 'truncated-final-eoi.jpg');
+    await writeFile(truncatedPath, withMetadata.subarray(0, withMetadata.length - 2));
+    const decoded = await validateMediaFile(truncatedPath, 'image');
+    assert.equal(decoded.ok, false, 'missing outer EOI must be rejected');
+    if (!decoded.ok) assert.equal(decoded.reason, 'corrupt');
+    const fallback = await validateMediaFile(truncatedPath, 'image', { binaries: {} });
+    assert.equal(fallback.ok, false, 'missing outer EOI must be rejected without binaries');
+    if (!fallback.ok) assert.equal(fallback.reason, 'corrupt');
+
+    const trailingPath = path.join(dir, 'valid-trailing-data.jpg');
+    await writeFile(trailingPath, Buffer.concat([withMetadata, Buffer.from('trailing-data')]));
+    assert.equal((await validateMediaFile(trailingPath, 'image')).ok, true, 'legal trailing data after EOI must pass');
+    assert.equal((await validateMediaFile(trailingPath, 'image', { binaries: {} })).ok, true, 'legal trailing data must pass without binaries');
+
+    // Multi-scan / progressive-shaped structure: an extra SOS scan before the outer EOI must pass fallback parsing.
+    let sosStart = -1;
+    for (let i = 2; i + 3 < base.length; i += 1) {
+      if (base[i] === 0xff && base[i + 1] === 0xda) {
+        sosStart = i;
+        break;
+      }
+      if (base[i] === 0xff && base[i + 1] !== 0xff && base[i + 1] !== 0x00) {
+        const segLen = base.readUInt16BE(i + 2);
+        i += 1 + segLen;
+      }
+    }
+    assert.ok(sosStart > 0, 'SOS marker must exist in fixture');
+    const eoi = base.length - 2;
+    const multiScan = Buffer.concat([base.subarray(0, eoi), base.subarray(sosStart, eoi), base.subarray(eoi)]);
+    const multiScanPath = path.join(dir, 'multi-scan.jpg');
+    await writeFile(multiScanPath, multiScan);
+    assert.equal((await validateMediaFile(multiScanPath, 'image', { binaries: {} })).ok, true, 'multi-scan JPEG must pass without binaries');
   });
 
   it('protects other media-input modes, stitch routes, and direct provider calls without blocking text-to-video or planned upstream regeneration', async (t) => {
@@ -913,7 +1208,7 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
     ]);
     const opusPath = path.join(dir, 'valid.opus');
     await execFileAsync(ffmpeg, [
-      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'libopus', opusPath,
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'opus', '-strict', '-2', opusPath,
     ]);
     const vorbisPath = path.join(dir, 'valid-vorbis.ogg');
     await execFileAsync(ffmpeg, [

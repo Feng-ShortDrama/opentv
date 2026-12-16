@@ -50,6 +50,7 @@ export interface Director3DViewportController {
   recordCameraMove: (
     from: Stage3DCameraPose,
     to: Stage3DCameraPose,
+    aspectRatio: DirectorAspectRatio,
     durationMs?: number,
   ) => Promise<{ blob: Blob; mimeType: string } | null>;
   resetView: () => void;
@@ -308,10 +309,18 @@ export const Director3DViewport = React.forwardRef<
       [cameras, activeCameraId],
     );
 
+    const activeAspect: DirectorAspectRatio = activeCamera?.aspectRatio ?? '16:9';
+    const previewAspectRef = useRef<DirectorAspectRatio | null>(null);
+    previewAspectRef.current = viewMode === 'camera' ? activeAspect : null;
+    const recordingRef = useRef<{
+      aspectRatio: DirectorAspectRatio;
+      drawFrame: (width: number, height: number) => void;
+    } | null>(null);
     const engineRef = useRef<{
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
       renderer: THREE.WebGLRenderer;
+      renderGate: (aspect: DirectorAspectRatio) => { width: number; height: number };
       orbit: OrbitControls;
       transform: TransformControls;
       hemi: THREE.HemisphereLight;
@@ -459,7 +468,39 @@ export const Director3DViewport = React.forwardRef<
       const actorRigs = new Map<string, MannequinRig>();
       const propObjects = new Map<string, { sig: string; obj: THREE.Group }>();
 
+      const gateCamera = new THREE.PerspectiveCamera();
+      const size = new THREE.Vector2();
+      const renderGate = (aspect: DirectorAspectRatio) => {
+        // The lens FOV belongs to the gate. Extend the frustum to fill the margins
+        // around it without changing the subject's size inside the recorded frame.
+        renderer.getSize(size);
+        const gate = computeCameraGateSize(size.x, size.y, aspect);
+        gateCamera.copy(camera, false);
+        gateCamera.setViewOffset(
+          gate.width, gate.height,
+          (gate.width - size.x) / 2, (gate.height - size.y) / 2,
+          size.x, size.y,
+        );
+        renderer.render(scene, gateCamera);
+        return {
+          width: gate.width * renderer.domElement.width / size.x,
+          height: gate.height * renderer.domElement.height / size.y,
+        };
+      };
+
+      const renderViewport = () => {
+        const recording = recordingRef.current;
+        const aspect = recording?.aspectRatio ?? previewAspectRef.current;
+        if (aspect) {
+          const gate = renderGate(aspect);
+          recording?.drawFrame(gate.width, gate.height);
+        } else {
+          renderer.render(scene, camera);
+        }
+      };
+
       const engine = {
+        renderGate,
         scene,
         camera,
         renderer,
@@ -530,7 +571,8 @@ export const Director3DViewport = React.forwardRef<
               camera.updateProjectionMatrix();
             }
             orbit.update();
-            renderer.render(scene, camera);
+            if (recordingRef.current) renderViewport();
+            else renderer.render(scene, camera);
             return Promise.resolve();
           }
 
@@ -730,7 +772,7 @@ export const Director3DViewport = React.forwardRef<
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
-        renderer.render(scene, camera);
+        renderViewport();
       });
       resizeObserver.observe(container);
 
@@ -779,7 +821,7 @@ export const Director3DViewport = React.forwardRef<
               isAttached || camObj.position.distanceTo(camera.position) > 2.0;
           }
         }
-        renderer.render(scene, camera);
+        renderViewport();
       };
       rafId = requestAnimationFrame(animate);
 
@@ -1185,11 +1227,14 @@ export const Director3DViewport = React.forwardRef<
             await engine.setPose(options.pose, false);
           } else {
             engine.orbit.update();
-            engine.renderer.render(engine.scene, engine.camera);
           }
 
           const srcCanvas = engine.renderer.domElement;
           const targetAspect = options?.aspectRatio;
+          const gate = targetAspect && (options?.pose || previewAspectRef.current)
+            ? engine.renderGate(targetAspect)
+            : null;
+          if (!gate) engine.renderer.render(engine.scene, engine.camera);
           let blob: Blob | null = null;
 
           if (targetAspect) {
@@ -1199,13 +1244,8 @@ export const Director3DViewport = React.forwardRef<
             const srcW = srcCanvas.width;
             const srcH = srcCanvas.height;
             const srcRatio = srcW / Math.max(1, srcH);
-            let cropW = srcW;
-            let cropH = srcH;
-            if (srcRatio > spec.ratio) {
-              cropW = Math.round(srcH * spec.ratio);
-            } else {
-              cropH = Math.round(srcW / spec.ratio);
-            }
+            const cropW = gate?.width ?? (srcRatio > spec.ratio ? Math.round(srcH * spec.ratio) : srcW);
+            const cropH = gate?.height ?? (srcRatio > spec.ratio ? srcH : Math.round(srcW / spec.ratio));
             const sx = Math.round((srcW - cropW) / 2);
             const sy = Math.round((srcH - cropH) / 2);
 
@@ -1241,7 +1281,7 @@ export const Director3DViewport = React.forwardRef<
           engine.renderer.render(engine.scene, engine.camera);
           return blob;
         },
-        async recordCameraMove(from, to, durationMs = 2800) {
+        async recordCameraMove(from, to, aspectRatio, durationMs = 2800) {
           const engine = engineRef.current;
           if (!engine) return null;
           const canvas = engine.renderer.domElement;
@@ -1249,11 +1289,23 @@ export const Director3DViewport = React.forwardRef<
             return null;
           }
 
-          const prevPose = engine.getPose();
-          const prevCamGroupVisible = engine.camerasGroup.visible;
-          const prevTcVisible = engine.transform.getHelper().visible;
-          engine.camerasGroup.visible = false;
-          engine.transform.getHelper().visible = false;
+          // Keep a fixed, even encoder size while the WebGL viewport can resize or change DPR.
+          const spec =
+            ASPECT_RATIO_OPTIONS.find((o) => o.value === aspectRatio) ?? ASPECT_RATIO_OPTIONS[0];
+          // The upload transcoder scales widths below 1280. Avoid a second resize,
+          // especially for portrait clips (1296 is the first even multiple of 9 >= 1280).
+          const output = document.createElement('canvas');
+          output.width = spec.value === '9:16' ? 1296 : 1280;
+          output.height = 2 * Math.round(output.width / spec.ratio / 2);
+          const ctx = output.getContext('2d', { alpha: false });
+          if (!ctx) return null;
+
+          const drawFrame = (w: number, h: number) => {
+            ctx.drawImage(
+              canvas, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h,
+              0, 0, output.width, output.height,
+            );
+          };
 
           const preferredTypes = [
             'video/mp4;codecs=avc1',
@@ -1270,50 +1322,54 @@ export const Director3DViewport = React.forwardRef<
               }
             }) || '';
 
-          const stream = canvas.captureStream(30);
-          const chunks: BlobPart[] = [];
-          const recorder = chosenMime
-            ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 4_000_000 })
-            : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
-          recorder.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-          };
-
-          const stopped = new Promise<Blob | null>((resolve) => {
-            recorder.onstop = () => {
-              for (const track of stream.getTracks()) track.stop();
-              if (chunks.length === 0) {
-                resolve(null);
-                return;
-              }
-              resolve(
-                new Blob(chunks, {
-                  type: recorder.mimeType || chosenMime || 'video/webm',
-                }),
-              );
+          const stream = output.captureStream(30);
+          const prevPose = engine.getPose();
+          const prevCamGroupVisible = engine.camerasGroup.visible;
+          const prevTcVisible = engine.transform.getHelper().visible;
+          try {
+            const chunks: BlobPart[] = [];
+            const recorder = chosenMime
+              ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 4_000_000 })
+              : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
+            recorder.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
             };
-            recorder.onerror = () => {
-              for (const track of stream.getTracks()) track.stop();
-              resolve(null);
-            };
-          });
 
-          await engine.setPose(from, false);
-          recorder.start(100);
-          await new Promise<void>((r) => window.setTimeout(r, 120));
-          await engine.setPose(to, true, durationMs);
-          await new Promise<void>((r) => window.setTimeout(r, 180));
-          if (recorder.state !== 'inactive') {
-            recorder.stop();
+            const stopped = new Promise<Blob | null>((resolve) => {
+              recorder.onstop = () => {
+                if (chunks.length === 0) {
+                  resolve(null);
+                  return;
+                }
+                resolve(
+                  new Blob(chunks, {
+                    type: recorder.mimeType || chosenMime || 'video/webm',
+                  }),
+                );
+              };
+              recorder.onerror = () => resolve(null);
+            });
+
+            engine.camerasGroup.visible = false;
+            engine.transform.getHelper().visible = false;
+            recordingRef.current = { aspectRatio: spec.value, drawFrame };
+            await engine.setPose(from, false);
+            recorder.start(100);
+            await new Promise<void>((r) => window.setTimeout(r, 120));
+            await engine.setPose(to, true, durationMs);
+            await new Promise<void>((r) => window.setTimeout(r, 180));
+            if (recorder.state !== 'inactive') recorder.stop();
+            const blob = await stopped;
+            return blob ? { blob, mimeType: blob.type || chosenMime || 'video/webm' } : null;
+          } finally {
+            recordingRef.current = null;
+            for (const track of stream.getTracks()) track.stop();
+            if (engineRef.current === engine) {
+              engine.camerasGroup.visible = prevCamGroupVisible;
+              engine.transform.getHelper().visible = prevTcVisible;
+              await engine.setPose(prevPose, false);
+            }
           }
-          const blob = await stopped;
-
-          await engine.setPose(prevPose, false);
-          engine.camerasGroup.visible = prevCamGroupVisible;
-          engine.transform.getHelper().visible = prevTcVisible;
-          engine.renderer.render(engine.scene, engine.camera);
-
-          return blob ? { blob, mimeType: blob.type || chosenMime || 'video/webm' } : null;
         },
         resetView() {
           const engine = engineRef.current;
@@ -1417,7 +1473,6 @@ export const Director3DViewport = React.forwardRef<
       void engine.setPose(pose, true, 300);
     };
 
-    const activeAspect: DirectorAspectRatio = activeCamera?.aspectRatio ?? '16:9';
     const gateSize = useMemo(
       () => computeCameraGateSize(viewportSize.width, viewportSize.height, activeAspect),
       [viewportSize.width, viewportSize.height, activeAspect],

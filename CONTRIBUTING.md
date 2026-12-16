@@ -6,7 +6,7 @@ For sensitive issues follow [the security policy](SECURITY.md). Please
 observe the [code of conduct](CODE_OF_CONDUCT.md).
 
 Fork the repository and create a topic branch from the latest main.
-Use Node.js 22.18 or newer, npm, FFmpeg and ffprobe. See [the README](README.md)
+Use Node.js 22.19 or newer, npm, FFmpeg and ffprobe. See [the README](README.md)
 for local development and [desktop setup](desktop/README.md) for packaging.
 
 ```sh

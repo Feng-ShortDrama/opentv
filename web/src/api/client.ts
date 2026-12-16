@@ -53,6 +53,7 @@ import {
 } from '../tracking/tracert';
 
 export interface AgentTurnInput {
+  stagePrompt?: string;
   canvasId: string;
   content: string;
   agentId?: string;
@@ -428,6 +429,14 @@ export const api = {
     return unwrap<import('@shared/node-validation').MediaHealthMap>(data, 'mediaHealth');
   },
 
+  async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
+      { method: 'PUT', signal: AbortSignal.timeout(6000), body: JSON.stringify({ name, expectedRevision }) },
+    );
+    return unwrap<CanvasDocument>(data, 'canvas');
+  },
+
   async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
@@ -558,6 +567,12 @@ export const api = {
   async listJobs(projectId: string): Promise<WorkflowJob[]> {
     const data = await request<unknown>(`/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
     return unwrap<WorkflowJob[]>(data, 'jobs');
+  },
+
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+    return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
+      method: 'POST', body: '{}',
+    });
   },
 
   async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
@@ -1062,11 +1077,12 @@ export const api = {
     projectId: string,
     sessionId: string,
     payload: AgentTurnRequest,
+    onAccepted?: () => void,
   ): Promise<{ session: AgentSession }> {
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
+    }, reportJob, undefined, onAccepted);
   },
 
   async getMcpConfig(): Promise<McpConfigResponse> {
