@@ -266,13 +266,20 @@ jobs:
           capture_notarization() {
             tee -a "$RUNNER_TEMP/notarize.log" | sed '/Diagnostics from notarytool log:/,$d'
           }
-          # Stapling changes the DMG checksum. Keep the ZIP as the updater payload.
-          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true \
-            -c.mac.notarize=true -c.dmg.sign=true -c.dmg.writeUpdateInfo=false --publish never 2>&1 | capture_notarization
+          # Build and sign the app + DMG without notarizing the app separately.
+          # Apple Notary Service recursively notarizes the app bundle inside the DMG,
+          # avoiding two sequential Apple waits while keeping the ZIP as the updater payload.
+          ./node_modules/.bin/electron-builder --mac dmg --${{ matrix.arch }} -c.forceCodeSigning=true \
+            -c.mac.notarize=false -c.dmg.sign=true -c.dmg.writeUpdateInfo=false --publish never 2>&1 | capture_notarization
           shopt -s nullglob
           images=("$PWD"/release/*.dmg)
           if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" ]]; then
             echo "::error::Expected exactly one non-empty DMG in desktop/release"
+            exit 1
+          fi
+          apps=("$PWD"/release/mac*/OpenTV.app)
+          if [[ ${#apps[@]} -ne 1 || ! -d "${apps[0]}" ]]; then
+            echo "::error::Expected exactly one OpenTV.app bundle in desktop/release"
             exit 1
           fi
           # notarize() resolves relative paths in a temporary directory and runs
@@ -287,6 +294,23 @@ jobs:
           });
           NODE
           xcrun stapler validate "${images[0]}"
+          # Apple's ticket database now holds the ticket for the inner .app as well.
+          # Staple it before packaging the updater ZIP so offline validation succeeds.
+          for attempt in 1 2 3 4 5; do
+            if xcrun stapler staple "${apps[0]}"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              exit 1
+            fi
+            sleep 5
+          done
+          xcrun stapler validate "${apps[0]}"
+          # Package the updater ZIP, blockmap, and latest-mac.yml from the stapled app
+          # without re-signing or modifying the sealed bundle.
+          CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder \
+            --prepackaged "${apps[0]}" --mac zip --${{ matrix.arch }} \
+            -c.mac.notarize=false --publish never 2>&1 | capture_notarization
       - name: Diagnose rejected macOS submission
         if: failure() && steps.notarize.outcome == 'failure'
         shell: bash

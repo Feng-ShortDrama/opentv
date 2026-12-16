@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
 import { plan, sums, verify } from '../scripts/release/manifest.ts';
-import { latestKey, publish, type Store } from '../scripts/release/r2.ts';
+import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
 const installers = [
   'OpenTV-0.1.0-mac-arm64.dmg', 'OpenTV-0.1.0-mac-x64.dmg',
@@ -61,11 +61,24 @@ test('verifies a release without Linux and only shows available downloads', asyn
   for (const synced of [true, false]) {
     const { card } = buildCard(manifest, synced);
     const buttons = card.body.elements.filter(e => 'behaviors' in e);
-    assert.deepEqual(buttons.map(b => b.behaviors[0].default_url.split('/').at(-1)), names);
+    const expectedButtons = synced ? names.filter(name => !name.includes('-mac-')) : names;
+    assert.deepEqual(buttons.map(b => b.behaviors[0].default_url.split('/').at(-1)), expectedButtons);
     const text = JSON.stringify(card);
     for (const name of names) assert.ok(text.includes(`/f/opentv/prerelease/${manifest.version}/${name}`));
+    assert.equal(text.includes('opentv/desktop/test/install.sh'), synced);
     assert.doesNotMatch(text, /linux|AppImage|chmod/i);
   }
+});
+
+test('allows test channel to omit mac-x64 while keeping it required for stable', async t => {
+  const dir = temp(t);
+  const armAndWin = installers.filter(name => !name.includes('mac-x64') && !name.endsWith('.AppImage'));
+  const { release, checksums } = fixture(armAndWin);
+  const testManifest = plan(release);
+  for (const name of armAndWin) writeFileSync(join(dir, name), name);
+  writeFileSync(join(dir, sums), checksums);
+  await verify(testManifest, dir);
+  assert.throws(() => plan({ ...release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
 });
 
 test('includes signed Mac ZIPs in checksum verification without adding download buttons', async t => {
@@ -78,7 +91,8 @@ test('includes signed Mac ZIPs in checksum verification without adding download 
   writeFileSync(join(dir, sums), checksums);
   await verify(manifest, dir);
   assert.deepEqual(manifest.files.filter(f => f.name.endsWith('.zip')).map(f => f.name), zips);
-  assert.equal(buildCard(manifest, true).card.body.elements.filter(e => e.tag === 'button').length, 4);
+  assert.equal(buildCard(manifest, false).card.body.elements.filter(e => e.tag === 'button').length, 4);
+  assert.equal(buildCard(manifest, true).card.body.elements.filter(e => e.tag === 'button').length, 2);
   const missingZip = fixture(names, names.length - 1);
   writeFileSync(join(dir, sums), missingZip.checksums);
   await assert.rejects(verify(plan(missingZip.release), dir), /Missing checksum: OpenTV-0.1.0-mac-x64.zip/);
@@ -88,10 +102,12 @@ test('rejects incomplete, ambiguous and unsafe releases', () => {
   const { release } = fixture();
   assert.throws(() => plan({ ...release, draft: true }));
   assert.throws(() => plan({ ...release, tag_name: 'v1.0.0/../../' }));
-  for (const id of ['mac-arm64', 'mac-x64', 'win-x64']) {
+  for (const id of ['mac-arm64', 'win-x64']) {
     const missing = installers.filter(name => !name.includes(id));
     assert.throws(() => plan(fixture(missing).release), new RegExp(id));
   }
+  const missingMacIntel = installers.filter(name => !name.includes('mac-x64'));
+  assert.throws(() => plan({ ...fixture(missingMacIntel).release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
   assert.throws(() => plan(fixture([...installers, 'OpenTV-other-linux-x86_64.AppImage']).release), /linux-x64/);
   assert.throws(() => plan(fixture([...installers, '../latest.yml']).release), /Invalid/);
   assert.throws(() => plan(fixture([...installers, installers[0]]).release), /Duplicate/);
@@ -110,17 +126,32 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(card.schema, '2.0');
       assert.equal(card.header.title.content, prerelease ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布');
       const buttons = card.body.elements.filter(b => 'behaviors' in b);
-      assert.equal(buttons.length, 4);
       const text = JSON.stringify(card);
       assert.ok(text.includes('Linux 运行 `chmod +x OpenTV-*.AppImage`'));
       assert.equal(text.includes('测试版不自动更新'), prerelease);
+      assert.equal(text.includes('跳过 Apple 公证'), prerelease);
+      assert.equal(text.includes('macOS 已签名并公证'), !prerelease);
       assert.ok(text.includes('https://ops.inner.nexu.space/mirror/search?q=opentv'));
-      buttons.forEach((button, i) => {
-        const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-          : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
-        assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
-        assert.equal(button.type, i ? 'default' : 'primary_filled');
-        assert.ok(text.includes(`/f/opentv/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${installers[i]}`));
+      const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
+        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
+      if (prerelease && synced) {
+        assert.equal(buttons.length, 2);
+        assert.ok(text.includes('curl -fsSL https://cdn.example.org/opentv/desktop/test/install.sh | bash'));
+        const nonMac = installers.filter(name => !name.includes('-mac-'));
+        buttons.forEach((button, i) => {
+          assert.equal(button.behaviors[0].default_url, base + '/' + nonMac[i]);
+          assert.equal(button.type, 'default');
+        });
+      } else {
+        assert.equal(buttons.length, 4);
+        assert.ok(!text.includes('install.sh'));
+        buttons.forEach((button, i) => {
+          assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
+          assert.equal(button.type, i ? 'default' : 'primary_filled');
+        });
+      }
+      installers.forEach(name => {
+        assert.ok(text.includes(`/f/opentv/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${name}`));
       });
     }
   }
@@ -130,6 +161,7 @@ test('R2 rejects conflicting bytes and failed HEAD checks before committing late
   const dir = temp(t);
   const manifest = plan(fixture().release);
   const latest = latestKey(manifest);
+  const installScript = installScriptKey(manifest);
   const writes: string[] = [];
   const store: Store = {
     get(_key, path) { writeFileSync(path, 'different'); return 'etag'; },
@@ -143,16 +175,17 @@ test('R2 rejects conflicting bytes and failed HEAD checks before committing late
   await assert.rejects(publish(manifest, dir, store), /wrong size/);
   assert.equal(writes.length, manifest.files.length);
   assert.ok(!writes.includes(latest));
+  assert.ok(!writes.includes(installScript));
   store.check = async () => {};
   store.get = (key, path) => {
-    if (key === latest) return;
+    if (key === latest || key === installScript) return;
     const name = key.split('/').at(-1)!;
     writeFileSync(path, name === sums ? fixture().checksums : name);
     return 'etag';
   };
   writes.length = 0;
   await publish(manifest, dir, store);
-  assert.deepEqual(writes, [latest]);
+  assert.deepEqual(writes, [installScript, latest]);
   writes.length = 0;
   store.get = (key, path) => {
     if (key !== latest) return;
@@ -161,4 +194,17 @@ test('R2 rejects conflicting bytes and failed HEAD checks before committing late
   };
   await publish(manifest, dir, store);
   assert.ok(!writes.includes(latest));
+  assert.ok(!writes.includes(installScript));
+
+  const stableManifest = plan({ ...fixture().release, tag_name: 'v0.1.0', prerelease: false });
+  const stableLatest = latestKey(stableManifest);
+  store.get = (key, path) => {
+    if (key === stableLatest) return;
+    const name = key.split('/').at(-1)!;
+    writeFileSync(path, name === sums ? fixture().checksums : name);
+    return 'etag';
+  };
+  writes.length = 0;
+  await publish(stableManifest, dir, store);
+  assert.deepEqual(writes, [stableLatest]);
 });
