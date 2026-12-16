@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 
 const owners = new AsyncLocalStorage<ChildProcessRegistry>();
 const jobSignals = new AsyncLocalStorage<AbortSignal>();
@@ -16,33 +16,42 @@ function publishGroup(pid: number, active: boolean) {
   process.send?.({ type: 'opentv:process-group', pid, active }, () => {});
 }
 
-function signalTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL') {
+function signalGroup(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL') {
   const pid = child.pid;
   if (!pid || pid <= 1 || child.exitCode !== null || child.signalCode !== null) return;
   try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
-        windowsHide: true, stdio: 'ignore', timeout: 2000,
-      });
-    } else {
-      process.kill(-pid, signal);
-    }
+    process.kill(-pid, signal);
   } catch {
     child.kill(signal);
   }
 }
 
+function stopWindowsTree(child: ChildProcess) {
+  // /F is already a forced stop. Run one taskkill per tree in parallel and
+  // wait for both the helper and the child, which may exit in either order.
+  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+  const killed = new Promise<void>(resolve => {
+    execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      windowsHide: true, timeout: 2000,
+    }, error => {
+      if (error && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      resolve();
+    });
+  });
+  return Promise.all([exited, killed]).then(() => {});
+}
+
 export function stopChild(child: ChildProcess): Promise<void> {
   const pending = stopping.get(child);
   if (pending) return pending;
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  const stopped = new Promise<void>(resolve => {
-    const grace = setTimeout(() => signalTree(child, 'SIGKILL'), 350);
+  if (!child.pid || child.pid <= 1 || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  const stopped = process.platform === 'win32' ? stopWindowsTree(child) : new Promise<void>(resolve => {
+    const grace = setTimeout(() => signalGroup(child, 'SIGKILL'), 350);
     child.once('exit', () => {
       clearTimeout(grace);
       resolve();
     });
-    signalTree(child, 'SIGTERM');
+    signalGroup(child, 'SIGTERM');
   });
   stopping.set(child, stopped);
   return stopped;
@@ -114,7 +123,7 @@ export async function runCommand(file: string, args: string[], options: CommandO
   let failure: Error | undefined;
   function stop(error: Error) {
     failure ??= error;
-    if (options.killSignal === 'SIGKILL') signalTree(child, 'SIGKILL');
+    if (options.killSignal === 'SIGKILL' && process.platform !== 'win32') signalGroup(child, 'SIGKILL');
     else void stopChild(child);
   }
   function collect(chunks: Buffer[]) {

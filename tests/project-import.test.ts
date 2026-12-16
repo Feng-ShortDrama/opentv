@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { mkdtemp, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
+import { importCanvasFromZip } from '../server/projects/archive.ts';
 import { createServer } from './fixtures/server.ts';
 import type { AssetRef, CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
@@ -222,4 +224,54 @@ test('stream and multipart byte limits include bodies without a Content-Length',
     const request = new Request('http://localhost/', { method: 'POST', body, duplex: 'half' } as RequestInit);
     await assert.rejects(receiveArchive(request, 4), ArchiveTooLarge);
   }
+});
+
+test('canvas imports support volumes without hard links and never replace a racing writer', async t => {
+  const { store, external } = await fixture(t);
+  const { project, canvas } = await store.linkFolder(external);
+  const dir = path.join(external, 'assets', 'images');
+  let failure = 'ENOTSUP';
+  let competitor = false;
+  const mock = t.mock.method(fs, 'link', async (_source: string, target: string) => {
+    if (competitor) await fs.writeFile(target, 'other writer', { flag: 'wx' });
+    throw Object.assign(new Error(failure), { code: failure });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const add = async (name: string) => {
+    const zip = new JSZip();
+    zip.file('project.json', JSON.stringify(project));
+    zip.file(project.canvases[0].file, JSON.stringify(canvas));
+    zip.file('assets/images/' + name, 'imported');
+    await importCanvasFromZip(store, project.id, await zip.generateAsync({ type: 'nodebuffer' }));
+    return fs.readFile(path.join(dir, name), 'utf8');
+  };
+  for (failure of ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EMLINK']) {
+    assert.equal(await add(failure + '.png'), 'imported');
+  }
+  competitor = true;
+  for (failure of ['EEXIST', 'EPERM']) {
+    assert.equal(await add('race-' + failure + '.png'), 'other writer');
+  }
+  competitor = false;
+  failure = 'EIO';
+  await assert.rejects(add('broken.png'), { code: 'EIO' });
+  assert.equal((await fs.readdir(dir)).some(name => name.includes('.tmp-') || name === 'broken.png'), false);
+});
+
+test('hand-packed Windows bundles skip Explorer metadata while rejecting unknown files', async t => {
+  const { store, importZip } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Windows' });
+  const zip = new JSZip();
+  zip.file('bundle/project.json', JSON.stringify(project));
+  zip.file('bundle/' + project.canvases[0].file, JSON.stringify(canvas));
+  zip.file('bundle/THUMBS.DB', 'cache');
+  zip.file('bundle/Desktop.ini', 'settings');
+  zip.file('bundle/assets/images/Thumbs.db', 'cache');
+  const imported = await importZip(await zip.generateAsync({ type: 'arraybuffer' }));
+  const root = await store.resolveProjectRoot(imported.id);
+  await assert.rejects(fs.stat(path.join(root, 'assets/images/Thumbs.db')), { code: 'ENOENT' });
+  zip.file('bundle/unknown.bin', 'other');
+  const { importProjectZip } = await import('../server/projects/archive.ts');
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), /Unsupported path/);
 });

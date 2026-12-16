@@ -34,7 +34,8 @@ export async function archiveEntries(zip: ZipFile) {
     if (zip.entriesRead > 50_000 || directoryBytes > MAX_METADATA_BYTES || expanded > 4 * 1024 ** 3) {
       throw new Error('Archive exceeds extraction limits');
     }
-    if (entry.fileName.endsWith('/') || entry.fileName.split('/').some(p => p === '__MACOSX' || p === '.DS_Store')) continue;
+    if (entry.fileName.endsWith('/') || /(?:^|\/)(?:thumbs\.db|desktop\.ini)$/i.test(entry.fileName) ||
+        entry.fileName.split('/').some(p => p === '__MACOSX' || p === '.DS_Store')) continue;
     entries.push(entry);
   }
   if (!entries.length) throw new Error('Invalid OpenDesign TV archive: no files found');

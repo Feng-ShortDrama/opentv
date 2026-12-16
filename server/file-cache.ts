@@ -28,6 +28,7 @@ export class FileCache<T> {
     }
     const value = await load();
     if (this.cacheable && !this.cacheable(value)) return value;
+    this.entries.delete(key);
     this.entries.set(key, { version, value: structuredClone(value) });
     if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
     return value;

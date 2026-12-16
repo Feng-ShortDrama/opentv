@@ -3,8 +3,8 @@ import { archiveEntries, extractFile, readDocument, withArchive } from './archiv
 export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { createReadStream, existsSync } from 'node:fs';
-import { link, mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
+import { constants, createReadStream, existsSync } from 'node:fs';
+import { copyFile, link, mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -797,6 +797,23 @@ export async function importCanvasFromZip(
   return withArchive(zipBuffer, zip => importCanvas(store, projectId, zip, opts));
 }
 
+async function publishCanvasAsset(temporary: string, target: string) {
+  try {
+    await link(temporary, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return;
+    if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) throw error;
+    // External volumes may lack hard links. An exclusive copy of the verified
+    // file cannot overwrite another import that won the race to this name.
+    try {
+      await copyFile(temporary, target, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') throw copyError;
+    }
+  }
+}
+
 async function importCanvas(
   store: ProjectStore, projectId: string, zip: ZipFile,
   opts: { name?: string; agentSource?: { canvasId: string; revision: string } },
@@ -822,7 +839,7 @@ async function importCanvas(
     const temporary = targetPath + '.tmp-' + randomUUID();
     try {
       await extractFile(zip, data, temporary);
-      await link(temporary, targetPath);
+      await publishCanvasAsset(temporary, targetPath);
     } finally {
       await rm(temporary, { force: true });
     }

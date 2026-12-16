@@ -177,3 +177,17 @@ test('media health reuses successful probes while execution and edited files sti
   await writeFile(file, 'not an image');
   assert.equal((await check()).ok, false);
 });
+
+test('a changed file is the most recently used cache entry', async t => {
+  const { FileCache } = await import('../server/file-cache.ts');
+  const cache = new FileCache<string>(2);
+  const dir = await temp(t);
+  const load = t.mock.fn(async () => 'loaded');
+  for (const name of ['a', 'b', 'changed', 'c']) {
+    const file = path.join(dir, name === 'changed' ? 'a' : name);
+    await writeFile(file, name);
+    await cache.read(file, load);
+  }
+  await cache.read(path.join(dir, 'a'), load);
+  assert.equal(load.mock.callCount(), 4);
+});
