@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { DEFAULT_MIN_CUSTOM_USD } from '../shared/prism-pricing.ts';
 import { getRechargeCredentials, resolveAmrProfile, fetchOpenDesignJson } from './providers/opendesign.ts';
 import { readRechargeWallet } from './recharge-wallet.ts';
 
 const selection = z.object({
   workspaceId: z.string().min(1),
-  amountUsd: z.number().int().min(10).max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
+  amountUsd: z.number().int().min(DEFAULT_MIN_CUSTOM_USD).max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
 }).strict();
 
 type AccountReader = () => Promise<{

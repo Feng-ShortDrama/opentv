@@ -4,6 +4,7 @@ import {
   buildFallbackPricingConfig,
   DEFAULT_FIRST_TOPUP_BONUS_PERCENT,
   DEFAULT_PRESETS_USD,
+  DEFAULT_MIN_CUSTOM_USD,
   type OpenTvPricingCmsConfig,
   type RepeatBonusTier,
 } from '@shared/prism-pricing';
@@ -77,14 +78,14 @@ export function useOffers(wallet?: Wallet, options?: OfferOptions) {
 }
 
 export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
-  const [config, setConfig] = useState<OpenTvPricingCmsConfig>(() => buildFallbackPricingConfig('prod', locale));
+  const [loaded, setLoaded] = useState<{ locale: string; config: OpenTvPricingCmsConfig }>();
   useEffect(() => {
     const controller = new AbortController();
     apiFetch(`/pricing/config?locale=${encodeURIComponent(locale)}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: OpenTvPricingCmsConfig | null) => {
         if (!controller.signal.aborted && data && Array.isArray(data.presetsUsd) && data.presetsUsd.length > 0) {
-          setConfig(data);
+          setLoaded({ locale, config: data });
         }
       })
       .catch(() => {
@@ -92,7 +93,7 @@ export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
       });
     return () => controller.abort();
   }, [locale]);
-  return config;
+  return loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale);
 }
 
 function useWallet() {
@@ -152,7 +153,7 @@ function useWallet() {
   }, [enabled, scope, workspaceId, workspaceConfirmationRequired]);
 
   async function checkout(amount: number) {
-    if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < 10) return;
+    if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < DEFAULT_MIN_CUSTOM_USD) return;
     if (guestPreview) return toast(t.guest);
     if (preview) return toast(t.demo.replace('{amount}', usd(amount)));
     if (!signedIn) return useAppStore.getState().loginOpenDesign({ hookId: 'pricing_modal_signin' });

@@ -4,9 +4,15 @@ import { getOpenTvPricingConfig, resetPricingCmsCache } from '../server/pricing-
 import { resetGoPricingCache } from '../server/go-pricing.ts';
 import {
   DEFAULT_REPEAT_TIERS,
+  desktopPricingResourceSchema,
   PRISM_COROUTER_MODELS_RESOURCE_ID,
   PRISM_SHARED_PRICING_RESOURCE_ID,
 } from '../shared/prism-pricing.ts';
+
+test('Prism cannot lower the AMR checkout minimum or discard valid custom limits', () => {
+  assert.equal(desktopPricingResourceSchema.parse({ minCustomUsd: 5 }).minCustomUsd, 10);
+  assert.equal(desktopPricingResourceSchema.parse({ minCustomUsd: 15 }).minCustomUsd, 15);
+});
 
 function envelope(
   resourceId: string,

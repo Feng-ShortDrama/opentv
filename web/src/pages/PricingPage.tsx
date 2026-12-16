@@ -20,7 +20,9 @@ export default function PricingPage() {
   const minCustomUsd = cmsConfig.minCustomUsd;
   const largeAmountThresholdUsd = cmsConfig.largeAmountThresholdUsd;
   const [category, select] = useState('all');
-  const [custom, setCustom] = useState(String(minCustomUsd));
+  const [editedAmount, setCustom] = useState<string>();
+  const custom = editedAmount ?? String(minCustomUsd);
+  const minimumLabel = t.min.replace('{minimum}', usd(minCustomUsd));
   const amount = Number(custom);
   const forbidden = wallet?.canRecharge === false;
   const disabled = busy || stale || forbidden || (signedIn && !wallet);
@@ -141,7 +143,7 @@ export default function PricingPage() {
     </div>
     <form className="tv-custom" onSubmit={e => { e.preventDefault(); if (valid && !disabled) void checkout(amount); }}>
       <label htmlFor="tv-amount">{t.custom}</label> $
-      <input id="tv-amount" placeholder={t.min} inputMode="numeric" value={custom} aria-invalid={!!custom && !valid}
+      <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!!custom && !valid}
         onChange={e => setCustom(e.target.value)} aria-describedby="tv-min" />
       {valid && examples.length > 0 && <output className="tv-examples" htmlFor="tv-amount">
         {examples.map(m => <span key={m.slug} title={m.label + ' · ' + m.cost}>
@@ -151,11 +153,11 @@ export default function PricingPage() {
         </span>)}
       </output>}
       <span id="tv-min" aria-live="polite">{aboveLimit ? (t.cap + ' ') + usd(max) :
-        !valid ? t.invalid :
-        !signedIn ? (preview ? t.bonusLogin : t.min) :
+        !valid ? t.invalid.replace('{minimum}', usd(minCustomUsd)) :
+        !signedIn ? (preview ? t.bonusLogin : minimumLabel) :
             first ? t.firstCustom :
             customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
-            repeat ? t.threshold : t.min}</span>
+            repeat ? t.threshold : minimumLabel}</span>
       <Button type="submit" variant="plain" className="tv-pay" disabled={!valid || disabled}>{pay}</Button>
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>

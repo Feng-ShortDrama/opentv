@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { build } from 'vite';
 import path from 'node:path';
 import { test } from 'node:test';
+import { buildFallbackPricingConfig } from '../shared/prism-pricing.ts';
 import { createServer } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
@@ -60,7 +61,19 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   await page.setRequestInterception(true);
+  let holdConfig = true;
+  let releaseConfig!: () => void;
+  const configReady = new Promise<void>(resolve => { releaseConfig = resolve; });
   page.on('request', req => {
+    const target = new URL(req.url());
+    if (holdConfig && target.origin === url && target.pathname === '/api/pricing/config') {
+      if (target.searchParams.get('locale') !== 'en-US') return void req.abort();
+      void configReady.then(() => req.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ ...buildFallbackPricingConfig(), minCustomUsd: 15, copyOverrides: { title: 'CMS English' } }),
+      }));
+      return;
+    }
     if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
     else void req.abort();
   });
@@ -73,8 +86,25 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
       },
     } });
   });
-  await page.goto(url + '/pricing?lang=en');
+  await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  const fieldValue = () => page.$eval('#tv-amount', input => (input as HTMLInputElement).value);
+  assert.equal(await fieldValue(), '10');
+  releaseConfig();
+  await page.waitForFunction(() => document.querySelector('.tv-title h1')?.textContent === 'CMS English');
+  assert.equal(await fieldValue(), '15');
+  await page.focus('#tv-amount');
+  await page.keyboard.press('Backspace');
+  await page.type('#tv-amount', '2');
+  assert.equal(await fieldValue(), '12');
+  assert.match(await page.$eval('#tv-min', el => el.textContent ?? ''), /minimum \$15/);
+  assert.ok(await page.$('.tv-custom .tv-pay:disabled'));
+  await page.click('[data-testid="sidebar-user-btn"]');
+  await page.click('[data-testid="locale-zh-btn"]');
+  await page.waitForFunction(() => document.querySelector('.tv-title h1')?.textContent === '充值余额');
+  assert.equal(await fieldValue(), '12');
+  await page.keyboard.press('Escape');
+  holdConfig = false;
   await page.evaluate(() => {
     const button = document.querySelector<HTMLButtonElement>('.tv-packs .tv-pay')!;
     button.click();

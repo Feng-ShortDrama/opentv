@@ -301,8 +301,8 @@ const desktopModelRateSchema = z.object({
  * Prism resource hosted under the `od-motion` workspace.
  */
 export const desktopPricingResourceSchema = z.object({
-  presetsUsd: z.array(z.number().int().min(10)).min(1).max(10).optional(),
-  minCustomUsd: z.number().int().min(1).max(10_000).optional(),
+  presetsUsd: z.array(z.number().int().min(DEFAULT_MIN_CUSTOM_USD)).min(1).max(10).optional(),
+  minCustomUsd: z.number().int().min(1).max(10_000).transform(value => Math.max(DEFAULT_MIN_CUSTOM_USD, value)).optional(),
   largeAmountThresholdUsd: z.number().int().min(100).optional(),
   firstTopUpBonusPercent: z.number().int().min(1).max(200).optional(),
   salesContactEmail: z.string().email().optional(),
