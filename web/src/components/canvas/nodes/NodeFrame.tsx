@@ -11,6 +11,7 @@ import {
   getNodeOutputPorts,
   type PortSpec,
 } from '@shared/canvas-ports';
+import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
@@ -49,6 +50,21 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
+  const activeCanvas = useAppStore((s) =>
+    s.activeProjectId && s.activeCanvasId
+      ? s.canvases[`${s.activeProjectId}:${s.activeCanvasId}`]
+      : undefined,
+  );
+  const activeEntities = useAppStore((s) =>
+    s.activeProjectId
+      ? s.projects.find((p) => p.id === s.activeProjectId)?.entities
+      : undefined,
+  );
+  const canvasMediaHealth = useAppStore((s) =>
+    s.activeProjectId && s.activeCanvasId
+      ? s.canvasMediaHealth[`${s.activeProjectId}:${s.activeCanvasId}`]
+      : undefined,
+  );
   const openSettings = useAppStore((s) => s.openSettings);
   const canLogin = useAppStore(s => s.canLogin);
   const t = useI18n();
@@ -78,7 +94,18 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     [id, nodeType, data],
   );
   const modelAvailability = useNodeModelAvailability(nodeSnapshot);
-  const runDisabledReason = !modelAvailability.ready ? modelAvailability.reason : undefined;
+  const mediaIssue = useMemo(
+    () =>
+      validateCanvasNodeMediaHealth(activeCanvas, nodeSnapshot, {
+        locale,
+        entities: activeEntities,
+        mediaHealth: canvasMediaHealth,
+      }),
+    [activeCanvas, nodeSnapshot, locale, activeEntities, canvasMediaHealth],
+  );
+  const runDisabledReason = !modelAvailability.ready
+    ? modelAvailability.reason
+    : mediaIssue?.message;
 
   const portMode = canvasPortMode(nodeSnapshot);
   const inputPorts = useMemo(

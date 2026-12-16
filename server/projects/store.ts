@@ -1142,6 +1142,7 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
+      if (!canvas.nodes.some(node => node.id === nodeId)) throw new Error(`Node not found: ${nodeId}`);
       return this.updateCanvasUnlocked(
         projectId,
         canvas.id,
@@ -1230,6 +1231,7 @@ export class ProjectStore {
         }
         return true;
       });
+      if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);
     });
   }

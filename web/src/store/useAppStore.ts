@@ -1,3 +1,4 @@
+import type { MediaHealthMap } from '@shared/media-refs';
 import type { AgentContext, PendingSelection, SendOptions } from './agentSend';
 import { getHost, nativeTheme } from '../host';
 import type { BillingSummary, HostError } from '@opendesignai/contracts';
@@ -16,7 +17,7 @@ import {
   resolveLegacyCanvasId,
   sessionBelongsToCanvas,
   summarizeAgentSession,
-} from '@shared/agent-utils';
+} from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { parseWorkflowScope, type WorkflowScope } from '@shared/workflow-scope';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
@@ -735,6 +736,7 @@ export interface AppState {
   minimapVisible: boolean;
 
   projectAssets: Record<string, AssetItem[]>;
+  canvasMediaHealth: Record<string, MediaHealthMap>;
   allAssets: AssetItem[];
   userPresets: MaterialPreset[];
 
@@ -870,7 +872,7 @@ export interface AppState {
       targetHandle?: string | null;
     },
   ) => CanvasNode | undefined;
-  updateNode: (nodeId: string, dataPatch: Partial<CanvasNodeData>, persist?: boolean) => void;
+  updateNode: (nodeId: string, dataPatch: Partial<CanvasNodeData>, persist?: boolean, recordHistory?: boolean) => void;
   deleteNode: (nodeId: string) => void;
   deleteNodes: (nodeIds: string[]) => void;
   deleteEdges: (edgeIds: string[]) => void;
@@ -934,6 +936,11 @@ export interface AppState {
   refreshUsageAnalytics: () => Promise<void>;
 
   refreshProjectAssets: (projectId: string) => Promise<void>;
+  refreshCanvasMediaHealth: (
+    projectId: string,
+    canvasId: string,
+    canvasOverride?: CanvasDocument,
+  ) => Promise<MediaHealthMap>;
   refreshAllAssets: () => Promise<void>;
   uploadAsset: (
     projectId: string,
@@ -1277,6 +1284,10 @@ function createAppStore(
     const current = store.getState().canvases[key];
     if (current && canvas.updatedAt < current.updatedAt) return;
     store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+    const active = store.getState();
+    if (active.activeProjectId === projectId && active.activeCanvasId === canvasId) {
+      void active.refreshCanvasMediaHealth(projectId, canvasId, canvas);
+    }
   }
 
   function refreshRemoteCanvas(projectId: string, canvasId: string, discard = false) {
@@ -1344,6 +1355,42 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
+  const mediaHealthSeq = new Map<string, number>();
+  const hasCanvasMediaRef = (doc?: CanvasDocument) =>
+    Boolean(
+      doc &&
+        (doc.consistencyLock?.locked ||
+          doc.nodes.some(
+            (n) =>
+              n?.data &&
+              ((n.data.inputAssets?.length ?? 0) > 0 ||
+                (n.data.outputAssets?.length ?? 0) > 0 ||
+                (n.data.stage3d?.cameras?.length ?? 0) > 0),
+          )),
+    );
+  async function probeCanvasMediaHealth(
+    projectId: string,
+    canvasId: string,
+    doc: CanvasDocument | undefined,
+    timeoutMs: number,
+    postCanvas: boolean,
+  ): Promise<{ seq: number; health: MediaHealthMap | undefined }> {
+    const key = canvasKey(projectId, canvasId);
+    const seq = (mediaHealthSeq.get(key) ?? 0) + 1;
+    mediaHealthSeq.set(key, seq);
+    if (signal.aborted || (doc && !hasCanvasMediaRef(doc))) return { seq, health: {} };
+    try {
+      const health = await api.checkCanvasMediaHealth(
+        projectId,
+        canvasId,
+        postCanvas && doc ? { canvas: doc } : undefined,
+        AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      );
+      return { seq, health };
+    } catch {
+      return { seq, health: undefined };
+    }
+  }
   let modelRequest = 0;
   let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   function cancelCloudBalanceRefresh(): void {
@@ -1544,6 +1591,7 @@ function createAppStore(
   minimapVisible: readStoredMinimapVisible(preferences),
 
   projectAssets: {},
+  canvasMediaHealth: {},
   allAssets: [],
   userPresets: readStoredPresets(preferences),
 
@@ -1814,6 +1862,15 @@ function createAppStore(
         return { ok: false, stale: true };
       }
 
+      const targetCanvasDoc = canvasMap[canvasKey(projectId, targetCanvasId)];
+      // fail-open: clear stale health cache if check fails on reopen so repaired files are not stuck locked
+      const healthProbe = targetCanvasDoc
+        ? await probeCanvasMediaHealth(projectId, targetCanvasId, targetCanvasDoc, 4000, false)
+        : undefined;
+      if (navSeq !== workspaceNavSeq || signal.aborted) {
+        return { ok: false, stale: true };
+      }
+
       set((state) => {
         const key = canvasKey(projectId, targetCanvasId);
         return {
@@ -1828,6 +1885,9 @@ function createAppStore(
           activeCanvasId: targetCanvasId,
           viewMode: 'canvas',
           canvases: canvasMap,
+          ...(healthProbe && mediaHealthSeq.get(key) === healthProbe.seq
+            ? { canvasMediaHealth: { ...state.canvasMediaHealth, [key]: healthProbe.health ?? {} } }
+            : {}),
           selectedNodeId: null,
           selectedNodeIds: [],
           selectedEdgeIds: [],
@@ -2041,6 +2101,11 @@ function createAppStore(
       if (navSeq !== workspaceNavSeq) {
         return { ok: false, stale: true };
       }
+      // fail-open: clear stale health cache if check fails on reopen so repaired files are not stuck locked
+      const healthProbe = await probeCanvasMediaHealth(projectId, canvasId, canvas, 4000, false);
+      if (navSeq !== workspaceNavSeq || signal.aborted) {
+        return { ok: false, stale: true };
+      }
       set((state) => {
         const key = canvasKey(projectId, canvasId);
         return {
@@ -2050,6 +2115,9 @@ function createAppStore(
           projects: state.projects.map(p => p.id === projectId ? { ...p, activeCanvasId: canvasId } : p),
           viewMode: opts?.preserveViewMode ? state.viewMode : 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
+          ...(mediaHealthSeq.get(key) === healthProbe.seq
+            ? { canvasMediaHealth: { ...state.canvasMediaHealth, [key]: healthProbe.health ?? {} } }
+            : {}),
           selectedNodeId: null,
           selectedNodeIds: [],
           selectedEdgeIds: [],
@@ -2121,9 +2189,13 @@ function createAppStore(
         delete nextHistoryPast[key];
         const nextHistoryFuture = { ...state.historyFuture };
         delete nextHistoryFuture[key];
+        const nextMediaHealth = { ...state.canvasMediaHealth };
+        delete nextMediaHealth[key];
+        mediaHealthSeq.delete(key);
         return {
           projects: state.projects.map((p) => (p.id === projectId ? project : p)),
           canvases: nextMap,
+          canvasMediaHealth: nextMediaHealth,
           activeSessionId: nextActiveSessions,
           historyPast: nextHistoryPast,
           historyFuture: nextHistoryFuture,
@@ -2433,25 +2505,29 @@ function createAppStore(
       nextNodes = marked.nodes;
     }
 
+    const nextCanvasDoc: CanvasDocument = {
+      ...current,
+      nodes: nextNodes,
+      edges: nextEdges,
+      updatedAt: new Date().toISOString(),
+    };
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: {
-          ...current,
-          nodes: nextNodes,
-          edges: nextEdges,
-          updatedAt: new Date().toISOString(),
-        },
+        [key]: nextCanvasDoc,
       },
       selectedNodeId: id,
       selectedNodeIds: [id],
       selectedEdgeIds: [],
     }));
     void get().saveActiveCanvas();
+    if ((newNode.data.inputAssets?.length ?? 0) > 0 || (newNode.data.outputAssets?.length ?? 0) > 0) {
+      void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId, nextCanvasDoc);
+    }
     return newNode;
   },
 
-  updateNode: (nodeId, dataPatch, persist = true) => {
+  updateNode: (nodeId, dataPatch, persist = true, recordHistory = false) => {
     const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
@@ -2485,6 +2561,7 @@ function createAppStore(
     const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
     const anyChanged = patchKeys.some((k) => !isFieldEqual(existingNode.data[k], dataPatch[k]));
     if (!anyChanged) return;
+    if (recordHistory) get().pushHistorySnapshot();
 
     const { changed: staleChanged, isInputEdit } = patchChangesStaleKeys(
       existingNode.data,
@@ -2559,6 +2636,14 @@ function createAppStore(
           : `Removed ${removedIncompatible} incompatible connection(s) for new mode`,
         'info',
       );
+    }
+    if (
+      dataPatch.inputAssets !== undefined ||
+      dataPatch.outputAssets !== undefined ||
+      dataPatch.stage3d !== undefined
+    ) {
+      const updatedDoc = get().canvases[key];
+      if (updatedDoc) void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId, updatedDoc);
     }
     if (persist) void get().saveActiveCanvas();
   },
@@ -2724,21 +2809,25 @@ function createAppStore(
       .filter((e): e is CanvasEdge => e !== null);
 
     const pastedIds = pastedNodes.map((n) => n.id);
+    const nextCanvasDoc: CanvasDocument = {
+      ...current,
+      nodes: [...current.nodes, ...pastedNodes],
+      edges: [...current.edges, ...pastedEdges],
+      updatedAt: new Date().toISOString(),
+    };
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: {
-          ...current,
-          nodes: [...current.nodes, ...pastedNodes],
-          edges: [...current.edges, ...pastedEdges],
-          updatedAt: new Date().toISOString(),
-        },
+        [key]: nextCanvasDoc,
       },
       selectedNodeId: pastedIds[0] ?? null,
       selectedNodeIds: pastedIds,
       selectedEdgeIds: [],
     }));
     void get().saveActiveCanvas();
+    if (pastedNodes.some((n) => (n.data.inputAssets?.length ?? 0) > 0 || (n.data.outputAssets?.length ?? 0) > 0)) {
+      void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId, nextCanvasDoc);
+    }
     return pastedNodes;
   },
 
@@ -3122,12 +3211,14 @@ function createAppStore(
     // Validate required inputs by nodeType + mode BEFORE provider setup modal,
     // saving canvas, optimistic running state, or creating any job.
     const activeEntities = get().getActiveProject()?.entities;
+    const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
     if (targetNode) {
       const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
         overrides,
         locale,
         entities: activeEntities,
         models,
+        mediaHealth,
       });
       if (validationIssue) {
         get().pushToast(validationIssue.message, 'warning');
@@ -3243,6 +3334,7 @@ function createAppStore(
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as {
               code?: string;
+              reason?: string;
               modality?: ModelDescriptor['modality'];
               providerId?: string;
               providerName?: string;
@@ -3253,6 +3345,9 @@ function createAppStore(
       const isModelUnavailable =
         detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality';
       if (isModelUnavailable) void get().refreshModels({ refresh: true });
+      if (detail?.code === 'node_validation_error' && detail.reason?.startsWith('media_input_')) {
+        void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
+      }
       const msg = missing
         ? (await import('@shared/account-models')).missingAccountModelMessage(
             missing,
@@ -3310,7 +3405,8 @@ function createAppStore(
     const activeNodes = canvas?.nodes ?? [];
     const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
     const activeEntities = get().getActiveProject()?.entities;
-    const validationIssue = validateCanvasWorkflowInputs(canvas, nodeIds, locale, activeEntities, models);
+    const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
+    const validationIssue = validateCanvasWorkflowInputs(canvas, nodeIds, locale, activeEntities, models, mediaHealth);
     if (validationIssue) {
       get().pushToast(validationIssue.message, 'warning');
       return;
@@ -3398,6 +3494,7 @@ function createAppStore(
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as {
               code?: string;
+              reason?: string;
               modality?: ModelDescriptor['modality'];
               providerId?: string;
               providerName?: string;
@@ -3407,6 +3504,13 @@ function createAppStore(
       if (err instanceof ApiError && err.status === 409) {
         if (detail?.code === 'account_changed') void get().refreshAccount(true);
         else refreshRemoteCanvas(activeProjectId, activeCanvasId);
+      }
+      if (detail?.code === 'node_validation_error') {
+        if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
+          void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
+        }
+        get().pushToast(msg, 'warning');
+        return;
       }
       if (detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality') {
         void get().refreshModels({ refresh: true });
@@ -3470,6 +3574,13 @@ function createAppStore(
       return res.asset;
     } catch (err) {
       if (err instanceof JobCancelledError) return undefined;
+      const detail =
+        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
+          ? (err.body as { code?: string; reason?: string })
+          : undefined;
+      if (detail?.code === 'node_validation_error' && detail.reason?.startsWith('media_input_')) {
+        void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
+      }
       get().pushToast(err instanceof Error ? err.message : 'FFmpeg stitch failed', 'error');
       return undefined;
     }
@@ -3571,12 +3682,18 @@ function createAppStore(
       stylePrompt: current.consistencyLock?.stylePrompt,
       ...patch,
     };
+    const nextCanvasDoc: CanvasDocument = {
+      ...current,
+      consistencyLock: nextLock,
+      updatedAt: new Date().toISOString(),
+    };
     set({
       canvases: {
         ...canvases,
-        [key]: { ...current, consistencyLock: nextLock, updatedAt: new Date().toISOString() },
+        [key]: nextCanvasDoc,
       },
     });
+    void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId, nextCanvasDoc);
     await get().saveActiveCanvas();
   },
 
@@ -3704,6 +3821,24 @@ function createAppStore(
     } catch {
       // ignore if empty
     }
+  },
+
+  refreshCanvasMediaHealth: async (projectId, canvasId, canvasOverride) => {
+    if (signal.aborted) return {};
+    const key = canvasKey(projectId, canvasId);
+    const targetCanvas = canvasOverride ?? get().canvases[key];
+    const { seq, health } = await probeCanvasMediaHealth(
+      projectId,
+      canvasId,
+      targetCanvas,
+      6000,
+      Boolean(canvasOverride),
+    );
+    if (health === undefined) return get().canvasMediaHealth[key] ?? {};
+    if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
+      set((state) => ({ canvasMediaHealth: { ...state.canvasMediaHealth, [key]: health } }));
+    }
+    return health;
   },
 
   refreshAllAssets: async () => {
@@ -4775,6 +4910,9 @@ function createAppStore(
 
     if (event.type === 'assets:updated' && event.projectId) {
       void state.refreshProjectAssets(event.projectId);
+      if (state.activeProjectId === event.projectId && state.activeCanvasId) {
+        void state.refreshCanvasMediaHealth(event.projectId, state.activeCanvasId);
+      }
       return;
     }
 

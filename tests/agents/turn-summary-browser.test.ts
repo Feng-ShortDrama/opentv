@@ -109,7 +109,14 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
       await page.setViewport({ width: 1600, height: 980 });
       page.setDefaultTimeout(12000);
       await page.setRequestInterception(true);
-      page.on('request', request => new URL(request.url()).origin === url ? request.continue() : request.abort());
+      page.on('request', request => {
+        const target = new URL(request.url());
+        if (target.origin !== url) return request.abort();
+        if (target.pathname === '/api/agents') {
+          return request.respond({ contentType: 'application/json', body: '{"agents":[]}' });
+        }
+        return request.continue();
+      });
       try {
         const { project } = await store.createProject({ name: '两镜雨夜 · ' + scenario });
         await page.goto(url + '/projects/' + project.id + '/canvas/canvas-1?lang=zh-CN', { waitUntil: 'domcontentloaded' });

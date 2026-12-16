@@ -19,6 +19,7 @@ import {
 } from '../server/providers/store.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -876,7 +877,7 @@ esac
     try {
       const { project, canvas } = await store.createProject({ name: 'Editor commit' });
       const image = await store.saveAssetBuffer(project.id, {
-        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
       });
       const { node } = await store.addNode(project.id, canvas.id, {
         type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
@@ -929,7 +930,7 @@ esac
     try {
       const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
       const image = await handle.store.saveAssetBuffer(project.id, {
-        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
       });
       const register = t.mock.method(handle.store, 'registerExistingAsset');
       let files: string[] = [];

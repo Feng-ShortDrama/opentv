@@ -30,6 +30,7 @@ import {
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
   AspectRatio,
@@ -2465,6 +2466,12 @@ export class ProviderService {
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
 
+    if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
+      for (const ref of req.referenceImages) {
+        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      }
+    }
+
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasImage({
@@ -2630,6 +2637,17 @@ export class ProviderService {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
+
+    if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
+    if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
+    if (req.referenceImages?.length) {
+      for (const ref of req.referenceImages) {
+        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      }
+    }
+    if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
+    if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
+
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);

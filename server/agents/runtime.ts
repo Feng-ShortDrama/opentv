@@ -1,5 +1,6 @@
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
+import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -453,6 +454,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
         type: 'object',
         required: ['nodeId'],
         properties: {
+          canvasId: { type: 'string' },
           nodeId: { type: 'string' },
         },
       },
@@ -501,6 +503,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          canvasId: { type: 'string' },
           edgeId: { type: 'string' },
           source: { type: 'string' },
           target: { type: 'string' },
@@ -1245,6 +1248,8 @@ export class AgentRuntime {
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
   private closing = false;
+  // Direct tool chains can follow a template without moving the persisted conversation.
+  private readonly templateTargets = new WeakMap<AgentSession, string>();
   private readonly removed = new Map<string, DeletedNode[]>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
@@ -2179,7 +2184,8 @@ ${choiceHint}
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
-    const defaultCanvasId = String(args.canvasId || session.canvasId || project.activeCanvasId || 'canvas-1');
+    const target = guard ? guard.binding.canvasId : this.templateTargets.get(session);
+    const defaultCanvasId = String(args.canvasId || target || session.canvasId || project.activeCanvasId || 'canvas-1');
 
     if (
       session.mode === 'plan' &&
@@ -2408,7 +2414,7 @@ ${choiceHint}
         );
         if (name === 'update_node') {
           emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
-          return { result: { updatedNode: summarizeNode(node), canvasRevision: updatedCanvas.revision }, nodeId: node.id };
+          return { result: { updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
         }
         emitEvent({
           type: 'canvas:updated',
@@ -2418,7 +2424,7 @@ ${choiceHint}
           payload: { reason: 'agent-update-node', node },
         });
         return {
-          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasRevision: updatedCanvas.revision },
+          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
           nodeId: node.id,
         };
       }
@@ -2522,6 +2528,23 @@ ${choiceHint}
           item.path = path.join(root, rel);
         }
         await checkProjectPath(root, 'assets/videos');
+        const stitchValidationItems = [
+          ...clips.map((clip) => ({
+            absPath: clip.path,
+            kind: /\.(?:png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif)$/i.test(clip.path) ? 'image' as const : 'video' as const,
+            label: path.basename(clip.path),
+            relativePath: path.relative(root, clip.path).split(path.sep).join('/'),
+          })),
+          ...(audioTracks ?? []).map((track) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(track.path),
+            relativePath: path.relative(root, track.path).split(path.sep).join('/'),
+          })),
+        ];
+        await assertValidMediaInputs(stitchValidationItems, {
+          signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
+        });
         const filename = `final-${randomUUID()}.mp4`;
         const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
@@ -2938,6 +2961,23 @@ ${choiceHint}
         const { canonicalProjectRoot, checkProjectPath } = await import('./pi-tools.ts');
         const root = await canonicalProjectRoot(projectDir);
         await checkProjectPath(root, 'assets/videos');
+        await assertValidMediaInputs(
+          [
+            ...resolvedClips.map((clip, i) => ({
+              absPath: clip.path,
+              kind: /\.(?:png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif)$/i.test(clip.path) ? 'image' as const : 'video' as const,
+              label: path.basename(clipPaths[i] ?? clip.path),
+              relativePath: clipPaths[i] ?? path.basename(clip.path),
+            })),
+            ...resolvedAudio.map((track, i) => ({
+              absPath: track.path,
+              kind: 'audio' as const,
+              label: path.basename(audioPaths[i] ?? track.path),
+              relativePath: audioPaths[i] ?? path.basename(track.path),
+            })),
+          ],
+          { signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal },
+        );
         const outName = `final-${randomUUID()}.mp4`;
         const outAbs = path.join(root, 'assets', 'videos', outName);
         const stitched = await ffmpegMedia.stitchClips({
@@ -3041,6 +3081,7 @@ ${choiceHint}
           templateId,
           { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined },
         );
+        if (!guard) this.templateTargets.set(session, res.canvas.id);
         emitEvent({
           type: 'canvas:updated',
           projectId: res.canvas.projectId,

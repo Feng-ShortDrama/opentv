@@ -72,6 +72,8 @@ import {
   type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
+import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -859,6 +861,52 @@ export async function createServer(
     return c.json({ canvas });
   });
 
+  api.on(['GET', 'POST'], '/projects/:id/canvases/:cid/media-health', async (c) => {
+    const projectId = c.req.param('id');
+    const canvasId = c.req.param('cid');
+    const project = await store.getProject(projectId);
+    let canvas = await store.getCanvas(projectId, canvasId);
+    let assets: ConsumedMediaRef[] | undefined;
+    if (c.req.method === 'POST') {
+      // fail-open: request body is optional; fall back to scanning canvas assets when omitted or non-JSON
+      const body = (await c.req.json().catch(() => ({}))) as {
+        canvas?: CanvasDocument;
+        assets?: Array<{ kind?: unknown; relativePath?: unknown; label?: unknown }>;
+      };
+      if (body.canvas && typeof body.canvas === 'object' && Array.isArray(body.canvas.nodes)) {
+        canvas = body.canvas;
+      }
+      if (Array.isArray(body.assets) && body.assets.length <= 1000) {
+        const validKinds = new Set<MediaInputKind>(['image', 'video', 'audio']);
+        assets = [];
+        for (const item of body.assets) {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.kind !== 'string' ||
+            !validKinds.has(item.kind as MediaInputKind) ||
+            typeof item.relativePath !== 'string' ||
+            !item.relativePath.trim()
+          ) {
+            continue;
+          }
+          assets.push({
+            kind: item.kind as MediaInputKind,
+            relativePath: item.relativePath.trim(),
+            label: typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim()
+              : path.basename(item.relativePath.trim()),
+          });
+        }
+      }
+    }
+    const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
+      signal: c.req.raw.signal,
+      assets,
+    });
+    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -1310,6 +1358,7 @@ export async function createServer(
           idempotencyKey,
           expectedRevision,
           overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1395,6 +1444,7 @@ export async function createServer(
           expectedRevision: body.expectedRevision,
           concurrency: body.concurrency,
           stopOnError: body.stopOnError,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1590,6 +1640,26 @@ export async function createServer(
           signal,
         );
       }
+
+      signal?.throwIfAborted();
+      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif']);
+      await assertValidMediaInputs(
+        [
+          ...absClips.map((clip) => ({
+            absPath: clip.path,
+            kind: (imageExts.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as MediaInputKind,
+            label: path.basename(clip.path),
+            relativePath: path.relative(project.rootDir, clip.path) || path.basename(clip.path),
+          })),
+          ...absAudios.map((track) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(track.path),
+            relativePath: path.relative(project.rootDir, track.path) || path.basename(track.path),
+          })),
+        ],
+        { signal },
+      );
 
       const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
       const effectiveResolution = timeline?.resolution ?? body.resolution;
