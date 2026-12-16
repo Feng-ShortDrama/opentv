@@ -19,6 +19,7 @@ import {
   readTrackingIdentitySync,
   saveInstallationAttribution,
 } from '../server/tracking.ts';
+import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
   buildOpenDesignOutboundUrl,
   buildUtmContextAttribution,
@@ -2038,5 +2039,26 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     } finally {
       await browser.close();
     }
+  });
+
+  it('redacts custom and unresolved skill IDs in skill_marketplace telemetry (fail closed)', () => {
+    assert.equal(publicSkillTrackingId({ id: 'cinematic-shot-designer', origin: 'official' }), 'cinematic-shot-designer');
+    assert.equal(publicSkillTrackingId({ id: 'opentv-director', origin: 'hosted' }), 'opentv-director');
+    assert.equal(publicSkillTrackingId({ id: 'my-secret-client-playbook', origin: 'custom' }), 'custom');
+    assert.equal(publicSkillTrackingId(undefined), 'custom');
+    assert.equal(publicSkillTrackingId(null), 'custom');
+
+    const sanitized = sanitizeTrackingProperties({
+      skill_id: publicSkillTrackingId({ id: 'private-name', origin: 'custom' }),
+      category: 'film-directing',
+      file_count: 2,
+      sourceDir: '/Users/alice/secret/skill',
+      prompt: 'secret',
+    });
+    assert.equal(sanitized.skill_id, 'custom');
+    assert.equal(sanitized.category, 'film-directing');
+    assert.equal(sanitized.file_count, 2);
+    assert.equal('sourceDir' in sanitized, false);
+    assert.equal('prompt' in sanitized, false);
   });
 });
