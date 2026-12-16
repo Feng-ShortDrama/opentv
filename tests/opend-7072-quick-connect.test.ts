@@ -1361,7 +1361,8 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       );
 
       // Re-select target video -> erase the reference chip -> corresponding edge is deleted
-      await page.click('.react-flow__node[data-id="n-tgt-video"]');
+      // Locate animates the viewport. Wait for the target to stop moving before clicking.
+      await page.locator('.react-flow__node[data-id="n-tgt-video"]').setTimeout(5000).click();
       await page.waitForSelector('.otv-dock-ref-thumb[data-ref-kind="video"] [data-testid="dock-ref-remove-btn"]', {
         timeout: 5000,
       });
