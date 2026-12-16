@@ -416,7 +416,7 @@ export function SkillsView() {
         </div>
       </header>
 
-      <PillRail variant="categories">
+      <PillRail>
         {FILTER_GROUPS.map((item) => (
           <Button
             key={item.id}
