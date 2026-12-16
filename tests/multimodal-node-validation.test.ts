@@ -26,7 +26,7 @@ import type {
   ProviderConfig,
   UsageAnalyticsSummary,
 } from '../shared/types.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { computeUsageAnalytics } from '../server/projects/analytics.ts';
@@ -257,7 +257,7 @@ describe('OPEND-7202: lipsync input binding', () => {
     const moved = nodes.map(node => ({ ...node, position: { x: 0, y: node.id === clip.id ? 420 : 0 } }));
     assert.equal((await put({ nodes: moved, edges: conflict })).status, 200);
     assert.deepEqual((await handle.store.getCanvas(project.id, canvas.id)).edges, conflict);
-    const blocked = await handle.app.request(`${api}/nodes/lip/run?wait=1`, { method: 'POST' });
+    const blocked = await handle.app.request(`${api}/nodes/lip/run?wait=1`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(blocked.status, 400);
     assert.equal((await blocked.json() as { reason: string }).reason, reason);
     assert.equal((await call('opentv_run_node', { nodeId: lip.id })).structuredContent?.reason, reason);
