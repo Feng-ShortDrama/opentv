@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { parse } from 'yaml';
 
 const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-candidate.yml', import.meta.url), 'utf8'));
@@ -67,4 +68,28 @@ test('only branch builds outside main supersede each other and pending signers q
   assert.equal(workflow.concurrency.group, 'desktop-candidate-${{ ' + condition + ' && github.ref || github.run_id }}');
   assert.equal(workflow.concurrency['cancel-in-progress'], '${{ ' + condition + ' }}');
   assert.equal(pkg.concurrency.queue, 'max');
+});
+
+test('Linux test builds skip screenshot collection while Windows and Mac require screenshots', () => {
+  const { screenshots } = workflow.jobs;
+  // This job condition uses boolean operators shared by Actions and JavaScript.
+  const condition = screenshots.if.slice(3, -2);
+  const collect = (profile: string, platform: string, result = 'success', cancelled = false) =>
+    runInNewContext(condition, {
+      inputs: { profile, test_platform: platform },
+      needs: { package: { result } },
+      cancelled: () => cancelled,
+    });
+  assert.equal(collect('test', 'linux'), false);
+  assert.equal(collect('test', 'windows'), true);
+  assert.equal(collect('test', 'mac-arm64'), true);
+  assert.equal(collect('release', 'linux'), true);
+  assert.equal(collect('test', 'windows', 'failure'), true);
+  assert.equal(collect('test', 'mac-arm64', 'skipped'), false);
+  assert.equal(collect('release', 'windows', 'failure', true), false);
+
+  const stage = pkg.steps.find((step: { with?: { name?: string } }) =>
+    step.with?.name?.startsWith('ui-smoke-screenshots-stage-'));
+  assert.equal(stage.with['if-no-files-found'], 'error');
+  assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
 });

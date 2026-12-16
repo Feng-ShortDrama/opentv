@@ -167,6 +167,22 @@ for (const prerelease of [false, true]) {
   });
 }
 
+test('skips only UI screenshot artifacts alongside OpenTV and OpenDesign-TV candidates', async t => {
+  const { source, output, win, expected, build } = fixture(t);
+  renameSync(win.path, join(source, 'OpenTV-windows-2025-x64'));
+  for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined']) {
+    const dir = join(source, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'windows-home.png'), 'screenshot');
+  }
+  const unexpected = join(source, 'unrelated-artifact');
+  mkdirSync(unexpected);
+  await assert.rejects(build(), /Missing candidate-api-env.txt in unrelated-artifact/);
+  rmSync(unexpected, { recursive: true });
+  await build();
+  assert.deepEqual(readdirSync(output).sort(), expected.sort());
+});
+
 test('rejects missing installers, updater payloads and blockmaps', async t => {
   for (const suffix of ['x64.dmg', 'arm64.zip', 'x64.zip.blockmap', 'setup.exe', 'setup.exe.blockmap']) {
     const { source, build } = fixture(t);

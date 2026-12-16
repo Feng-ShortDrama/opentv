@@ -363,6 +363,29 @@ jobs:
           WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
           SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
         run: ./scripts/windows-signing/Verify-Installer.ps1
+      - name: Smoke test the installed Windows UI
+        id: windows_ui
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          SIGNED: ${{ matrix.certum }}
+        run: |
+          # Verify-Installer.ps1 already installed and verified the signed build here.
+          $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
+          if ($env:SIGNED -ne 'true') {
+            $installer = @(Get-ChildItem -File desktop/release/*-setup.exe)
+            if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }
+            $install = Start-Process $installer[0].FullName -ArgumentList "/S /currentuser /D=$root" -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "NSIS installation failed (exit $($install.ExitCode))." }
+          }
+          node desktop/e2e/smoke.mjs "$root/OpenTV.exe" "$env:RUNNER_TEMP/ui-screenshots"
+      - name: Clean up temporary Windows installation
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
       - name: Package unsigned macOS app
         if: runner.os == 'macOS' && !inputs.sign
         working-directory: desktop
@@ -497,6 +520,26 @@ jobs:
           done
           node scripts/smoke-pi.cjs "$app"
           node scripts/smoke-mac-update.mjs release/*.zip
+      - name: Smoke test the packaged macOS UI
+        id: mac_ui
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apps=(desktop/release/mac*/"OpenDesign TV.app/Contents/MacOS/OpenTV")
+          [[ ${#apps[@]} -eq 1 && -x "${apps[0]}" ]]
+          node desktop/e2e/smoke.mjs "${apps[0]}" "$RUNNER_TEMP/ui-screenshots"
+      - name: Stage UI screenshots even on smoke failure
+        if: always() && (steps.windows_ui.outcome != 'skipped' || steps.mac_ui.outcome != 'skipped')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-smoke-screenshots-stage-${{ runner.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ui-screenshots/*.png
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 1
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release
@@ -589,3 +632,23 @@ jobs:
           - macOS 包未经公证，首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
           - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
           EOF
+
+  screenshots:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result != 'skipped' && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - name: Collect UI screenshots from the package matrix
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ui-smoke-screenshots-stage-*
+          merge-multiple: true
+          path: screenshots
+      - name: Upload combined Windows and macOS screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-smoke-screenshots-combined
+          path: screenshots/*.png
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
