@@ -7,7 +7,7 @@ $env:LOCALAPPDATA = $env:USERPROFILE = $Work
 $env:OPENTV_REQUIRE_NSIS_LOG = '1'
 $staged = Join-Path $Work 'pending/setup.exe'
 function Test-Path([Alias('LiteralPath')]$Path) {
-  if ($Path -like 'HK*:*') { return $false }
+  if ($Path -like 'HK*:*') { return $Path -in $protocolKeys }
   Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
 function Get-ItemProperty { throw 'Queried a missing registry key' }
@@ -52,3 +52,30 @@ $running = $staged
 Assert-Failure { & $driver VerifyUpdate -Root $target -Installer $staged } 'still running'
 $running = Join-Path $Work 'unrelated/setup.exe'
 Assert-Failure { & $driver VerifyUpdate -Root $target -Installer $staged } 'incomplete resources'
+
+# Simulate a clean user install, a switch to all users, then uninstall.
+$userKey = 'HKCU:\Software\Classes\opentv-update'
+$machineKey = 'HKLM:\Software\Classes\opentv-update'
+$expected = '"' + (Join-Path $target 'OpenTV.exe') + '" -- "%1"'
+function Get-ItemPropertyValue($LiteralPath, $Name) {
+  if ($LiteralPath -in $protocolKeys -and $Name -eq 'URL Protocol') { return '' }
+  throw 'Unknown protocol registration'
+}
+function Get-Item($LiteralPath) {
+  if ($LiteralPath -notin @($protocolKeys | ForEach-Object { "$_\shell\open\command" })) { throw 'Unknown command key' }
+  $key = [pscustomobject]@{ Command = $command }
+  $key | Add-Member ScriptMethod GetValue { param($name) if ($name -eq '') { return $this.Command } }
+  return $key
+}
+$command = $expected
+$protocolKeys = @($userKey)
+& $driver VerifyProtocol -Root $target -Scope HKCU
+$protocolKeys = @($userKey, $machineKey)
+Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } 'Stale update protocol in HKCU'
+$protocolKeys = @($machineKey)
+& $driver VerifyProtocol -Root $target -Scope HKLM
+$command = $expected + ' --extra'
+Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } 'Wrong update protocol command'
+Assert-Failure { & $driver Preflight -Root $target } 'Expected a clean disposable Windows user'
+$protocolKeys = @()
+& $driver Preflight -Root $target

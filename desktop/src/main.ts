@@ -10,6 +10,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { ownsUpdateProtocol, toastRequest, updateProtocol } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { createUpdateTracking } from './updateTracking.ts';
@@ -64,8 +65,12 @@ function resolveProjectsDir(): string {
   return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 }
 
-const singleLock = app.requestSingleInstanceLock();
-if (!singleLock) {
+const initialArgs = process.argv.slice(1);
+const toastLaunch = platform === 'win32' ? toastRequest(initialArgs) : undefined;
+const singleLock = toastLaunch ? app.requestSingleInstanceLock(toastLaunch) : app.requestSingleInstanceLock();
+// Only an existing instance can own this card. Exit after forwarding even
+// if we acquired the lock, before creating a sidecar, window or updater.
+if (!singleLock || toastLaunch) {
   app.quit();
   process.exit(0);
 }
@@ -125,15 +130,6 @@ function buildDesktopTargetUrl(baseUrl: string, target: DesktopOpenTarget): stri
   return `${origin}${viewPaths[target.view ?? 'home'] ?? '/'}`;
 }
 
-const updateProtocol = 'opentv-update';
-
-function updateToastUri(argv: readonly string[]) {
-  if (platform === 'win32') return argv.find(arg => arg.startsWith(updateProtocol + ':'));
-}
-
-// Only a running instance can own the toast. Never queue a cold-start URI
-// for a later download or interpret its arguments as projects or bundles.
-const initialArgs = updateToastUri(process.argv) ? [] : process.argv.slice(1);
 let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArgs);
 
 function navigateToOpenTarget(target: DesktopOpenTarget): void {
@@ -740,13 +736,18 @@ function focusMainWindow(win: BrowserWindow): void {
 // Retain the Electron object too, so GC cannot detach live banner events.
 let windowsUpdateToast: { notification: Notification; uri?: string; restart: () => void } | undefined;
 
-app.on('second-instance', (_event, argv) => {
-  // Windows may add switches or reorder argv. Never treat a generic launch
-  // (including COM -Embedding) or a stale notification as an install request.
-  const uri = updateToastUri(argv);
-  if (uri) {
-    if (windowsUpdateToast?.uri === uri) windowsUpdateToast.restart();
-    return;
+app.on('second-instance', (_event, argv, _cwd, data) => {
+  if (platform === 'win32') {
+    // Electron 43 adds this switch in PreSandboxStartup. Check both the
+    // original payload and forwarded argv, including any extra arguments.
+    const args = argv.slice(argv[1] === '--allow-file-access-from-files' ? 2 : 1);
+    const received = toastRequest(args);
+    const forwarded = data && typeof data === 'object' && 'updateToast' in data;
+    if (received || forwarded) {
+      if (forwarded && windowsUpdateToast?.uri && received?.updateToast === windowsUpdateToast.uri &&
+          data.updateToast === windowsUpdateToast.uri) windowsUpdateToast.restart();
+      return;
+    }
   }
   const openTarget = parseOpenTargetArgs(argv);
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -937,7 +938,7 @@ function createUpdates() {
       return response === 2 ? 'skip' : 'later';
     },
     nativeMacUpdater: autoUpdater,
-    showReady(version, restart, shown, failed) {
+    async showReady(version, restart, shown, failed) {
       if (shutdown.active) return;
       // On macOS isSupported() can be true even when the user hasn't granted
       // permission. Keep a passive command available even with no window open.
@@ -958,7 +959,8 @@ function createUpdates() {
         // Use Windows protocol activation for both the banner and its retained
         // card. Electron generates a fresh UUID for each Notification. Only
         // this running instance can match it to the current staged update.
-        const useProtocol = app.isDefaultProtocolClient(updateProtocol, process.execPath, ['--']);
+        const useProtocol = await ownsUpdateProtocol(app, process.execPath);
+        if (shutdown.active || updates.staged?.target !== version) return;
         const launch = useProtocol ? `${updateProtocol}://restart/${notification.id}` : `type=click&tag=${notification.id}`;
         activate = () => {
           if (windowsUpdateToast?.notification === notification &&

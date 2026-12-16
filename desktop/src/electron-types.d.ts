@@ -86,7 +86,8 @@ declare module 'electron' {
     getPath(name: 'home' | 'appData' | 'userData' | 'downloads' | 'logs'): string;
     setPath(name: string, path: string): void;
     isDefaultProtocolClient(protocol: string, path?: string, args?: string[]): boolean;
-    requestSingleInstanceLock(): boolean;
+    getApplicationInfoForProtocol(url: string): Promise<{ path: string }>;
+    requestSingleInstanceLock(additionalData?: object): boolean;
     isReady(): boolean;
     whenReady(): Promise<void>;
     relaunch(): void;
@@ -97,7 +98,7 @@ declare module 'electron' {
     on(event: 'child-process-gone', listener: (event: unknown, details: { type: string; reason: string; exitCode: number }) => void): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
     on(event: 'open-file', listener: (event: { preventDefault(): void }, path: string) => void): void;
-    on(event: 'second-instance', listener: (event: unknown, argv: string[]) => void): void;
+    on(event: 'second-instance', listener: (event: unknown, argv: string[], cwd: string, data: unknown) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 

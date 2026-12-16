@@ -1,6 +1,7 @@
 param(
-  [ValidateSet('Preflight','Install','Overwrite','Verify','VerifyUpdate','Uninstall','Window','Close')]
-  [string]$Action, [string]$Root, [string]$Installer, [string]$Report, [int]$Sidecar
+  [ValidateSet('Preflight','VerifyProtocol','Install','Overwrite','Verify','VerifyUpdate','Uninstall','Window','Close')]
+  [string]$Action, [string]$Root, [string]$Installer, [string]$Report, [int]$Sidecar,
+  [ValidateSet('HKCU','HKLM')][string]$Scope = 'HKCU'
 )
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $Root 'OpenTV.exe'
@@ -20,9 +21,24 @@ function Get-Links([string]$Folder) {
   Get-ChildItem -LiteralPath ([Environment]::GetFolderPath($Folder)) -Filter '*.lnk' -Recurse |
     Where-Object { $_.BaseName -match $names }
 }
+$protocol = 'Software\Classes\opentv-update'
+if ($Action -eq 'VerifyProtocol') {
+  foreach ($hive in 'HKCU', 'HKLM') {
+    $base = "${hive}:\$protocol"
+    if ($hive -eq $Scope) {
+      if ((Get-ItemPropertyValue -LiteralPath $base -Name 'URL Protocol') -ne '' -or
+          (Get-Item -LiteralPath "$base\shell\open\command").GetValue('') -ne ('"' + $exe + '" -- "%1"')) {
+        throw "Wrong update protocol command in $hive"
+      }
+    } elseif (Test-Path -LiteralPath $base) {
+      throw "Stale update protocol in $hive"
+    }
+  }
+  return
+}
 function Assert-Clean {
   if ((Get-Installs) -or (Test-Path "HKCU:\$key") -or (Test-Path "HKLM:\$key") -or
-      (Test-Path 'HKCU:\Software\Classes\opentv-update') -or
+      (Test-Path "HKCU:\$protocol") -or (Test-Path "HKLM:\$protocol") -or
       (Get-Links DesktopDirectory) -or (Get-Links Programs) -or (Test-Path $Root) -or
       (Get-Process OpenTV -ErrorAction SilentlyContinue)) { throw 'Expected a clean disposable Windows user' }
 }

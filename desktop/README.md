@@ -258,19 +258,22 @@ The optional portable target has its own filename and only prompts for updates.
   version using the manually downloaded NSIS installer. Confirm shortcuts,
   the chosen install path and projects survive without duplicate entries.
 - Start with the new NSIS build installed as the **running** version and
-  stage a higher version in the background. Verify the per-user
-  `HKCU\Software\Classes\opentv-update\shell\open\command` value is
-  `"<install directory>\OpenTV.exe" -- "%1"`. Let the banner expire, then
+  stage a higher version in the background. Check registration with
+  `pwsh -File desktop/e2e/windows.ps1 VerifyProtocol -Root "<install directory>" -Scope HKCU`.
+  Repeat with `-Scope HKLM` after switching to an all-users install. Verify
+  that only the selected hive contains the command. Let the banner expire, then
   click the retained card in Notification Center. Expect a brief second
   OpenTV process with an `opentv-update://restart/` URI, one canvas save
-  and one restart into the new version. A stale URI or a normal second
-  launch must never trigger installation. Repeat with the live banner.
-  If the handler is missing, Electron's foreground/COM behavior applies.
+  and one restart into the new version. Repeat with the live banner.
+  Check that stale, mixed-case and multi-argument protocol launches never
+  focus the window, navigate or install. With the app closed, a protocol
+  launch must exit without a window or sidecar. If the handler cannot be
+  verified, Electron's foreground/COM behavior applies.
   Use the default project directory
   for the relaunch check. A process-local `OPENTV_PROJECTS_DIR` override is
   not a saved preference and may be absent from the installer-launched app.
 - Uninstall while open and after a normal exit. Confirm shortcuts and
-  program files are removed, projects survive and no sidecar remains.
+  program files and both protocol keys are removed, projects survive and no sidecar remains.
 
 ## Manual candidate workflow
 

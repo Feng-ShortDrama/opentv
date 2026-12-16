@@ -206,7 +206,7 @@ interface UpdateOptions {
   promptRelease: (version: string, shown: () => void) => Promise<'open' | 'skip' | 'later' | undefined>;
   openExternal: (url: string) => Promise<void>;
   nativeMacUpdater: NodeJS.EventEmitter & { checkForUpdates?: () => void };
-  showReady: (version: string, restart: () => void, shown: () => void, failed: () => void) => void;
+  showReady: (version: string, restart: () => void, shown: () => void, failed: () => void) => void | Promise<void>;
   confirmRestart: (version: string, shown: () => void) => Promise<boolean | undefined>;
   restartAndInstall: (updater: Updater, version: string) => Promise<void>;
   platform?: NodeJS.Platform;
@@ -326,7 +326,7 @@ export function createDesktopUpdates({
     if (restart) await restartAndInstall(ready, target);
   }
 
-  function notifyReady(ready: Updater, target: string) {
+  async function notifyReady(ready: Updater, target: string) {
     const prompt = { target, prompt: 'notification' } as const;
     let clicked = false;
     const restart = () => {
@@ -337,7 +337,7 @@ export function createDesktopUpdates({
     };
     const failed = () => report?.({ type: 'prompt_failed', ...prompt, action: 'show', ...failure() });
     try {
-      showReady(target, restart, () => report?.({ type: 'prompt_shown', ...prompt }), failed);
+      await showReady(target, restart, () => report?.({ type: 'prompt_shown', ...prompt }), failed);
     } catch {
       failed();
     }

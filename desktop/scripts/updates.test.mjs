@@ -22,6 +22,10 @@ import { guardCanvasLeave } from '../src/canvasLeave.ts';
 import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from '../src/updates.ts';
+import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
+
+const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
+const toastUri = 'opentv-update://restart/' + toastId;
 
 const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
 
@@ -619,16 +623,19 @@ describe('desktop update entry points', () => {
       await writeFile(path.join(profile, 'Preferences'), 'existing');
     }
     const names = [];
+    const exited = new Error('mock process exit');
+    const lockRequests = [];
     const electron = {
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
-        requestSingleInstanceLock() {
+        requestSingleInstanceLock(data) {
+          lockRequests.push(data);
           assert.equal(paths.get('userData'), profile);
           assert.equal(paths.get('sessionData'), profile);
           assert.equal(paths.get('crashDumps'), path.join(profile, 'Crashpad'));
           assert.equal(paths.get('logs'), platform === 'darwin'
             ? path.join(home, 'Library', 'Logs', profileName) : path.join(profile, 'logs'));
-          return true;
+          return startup.lock ?? true;
         },
         quit() {
           let cancelled = false;
@@ -645,6 +652,10 @@ describe('desktop update entry points', () => {
           paths.set(key, value);
         },
         setName(name) { names.push(name); }, setAppUserModelId(id) { assert.equal(id, 'io.opentv.desktop'); },
+        async getApplicationInfoForProtocol() {
+          if (startup.protocol === false) throw new Error('not registered');
+          return { path: 'C:\\Open TV\\OpenTV.exe' };
+        },
         isDefaultProtocolClient(scheme, exe, args) {
           assert.equal(platform, 'win32');
           assert.equal(scheme, 'opentv-update');
@@ -681,7 +692,7 @@ describe('desktop update entry points', () => {
         static handleActivation(callback) { activate = callback; }
         constructor(options) {
           super();
-          Object.assign(this, options, { id: 'current-toast' });
+          Object.assign(this, options, { id: toastId });
           toast = this;
         }
         static isSupported() { return notification !== 'unsupported'; }
@@ -748,10 +759,26 @@ describe('desktop update entry points', () => {
         loader: 'ts', format: 'cjs', platform: 'node',
         define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false', __OPENTV_UPDATE_CHANNEL__: JSON.stringify(channel) },
       });
-      runInNewContext(code, {
-        module: {}, require: id => mocks[id] ?? require(id), URL,
-        process: { platform, versions: {}, env, argv: startup.argv ?? [], execPath: 'C:\\Open TV\\OpenTV.exe' },
-      });
+      try {
+        runInNewContext(code, {
+          module: {}, require: id => mocks[id] ?? require(id), URL,
+          process: {
+            platform, versions: {}, env, argv: startup.argv ?? [], execPath: 'C:\\Open TV\\OpenTV.exe',
+            exit(code) { assert.equal(code, 0); throw exited; },
+          },
+        });
+      } catch (error) {
+        if (error !== exited) throw error;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(window, undefined);
+        assert.equal(sidecarDir, undefined);
+        assert.equal(updates, undefined);
+        assert.equal(checks, 0);
+        assert.deepEqual(actions, ['quit']);
+        assert.deepEqual(navigations, []);
+        assert.equal(lockRequests.length, 1);
+        return { forwarded: lockRequests[0] };
+      }
     }
     await new Promise(resolve => setImmediate(resolve));
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
@@ -1182,8 +1209,9 @@ describe('desktop update entry points', () => {
     for (const first of ['history', 'banner']) {
       const fixture = await desktopFixture(t, 'win32', false, 'show');
       const { app, result, actions } = fixture;
-      const second = (...args) => app.emit('second-instance', {}, ['OpenTV.exe', '--', ...args]);
-      second('opentv-update://restart/current-toast');
+      const second = (...args) => app.emit('second-instance', {},
+        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', toastRequest(['--', ...args]));
+      second(toastUri);
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
       await new Promise(resolve => setImmediate(resolve));
       const { toast, activate } = fixture;
@@ -1193,13 +1221,27 @@ describe('desktop update entry points', () => {
       second('opentv-update://restart/stale');
       second(uri + '?other');
       second('opentv-update://open/' + toast.id);
+      second(uri + '#extra');
+      second(uri, uri);
+      second(uri, 'opentv-update://restart/stale');
+      second('--extra-switch', uri);
+      second(uri, '--open-project=other');
+      second(uri, 'bundle.opentv.zip');
+      second(uri.replace('opentv', 'OpenTV'), '--open-view=home');
+      second(uri.toUpperCase());
+      second('--', uri);
+      app.emit('second-instance', {}, ['OpenTV.exe', 'OpenTV-Update:bad', '--open-project=other']);
+      app.emit('second-instance', {}, ['OpenTV.exe', '--extra', '--', uri], '', { updateToast: uri });
+      app.emit('second-instance', {}, ['OpenTV.exe', '--', uri], '', { updateToast: null });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(fixture.navigations, ['http://localhost/']);
       assert.deepEqual(actions, ['notify']);
       second('-Embedding');
       second();
       assert.deepEqual(actions.splice(1), ['focus', 'focus']);
       if (first === 'history') {
         toast.emit('close', { reason: 'timedOut' });
-        second('--extra-switch', uri);
+        second(uri);
       } else {
         toast.emit('click');
       }
@@ -1213,17 +1255,27 @@ describe('desktop update entry points', () => {
     }
   });
 
-  test('Windows never queues a cold-start URI or installs a withdrawn update from a retained card', async t => {
-    const argv = ['OpenTV.exe', '--', 'opentv-update://restart/current-toast'];
-    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { argv: [...argv, '--open-project=other'] });
-    assert.deepEqual(f.navigations, ['http://localhost/']);
+  test('Windows protocol processes exit after the lock without starting the app, including cold starts', async t => {
+    for (const lock of [true, false]) {
+      for (const args of [[toastUri], [toastUri, toastUri], [toastUri, '--open-project=other'],
+        ['--extra', toastUri], ['OpenTV-UpDate:bad'], ['opentv-update:'], ['opentv-update://restart/stale']]) {
+        const argv = ['OpenTV.exe', '--', ...args];
+        const { forwarded } = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { argv, lock });
+        assert.deepEqual(forwarded, { updateToast: args.length === 1 && args[0] === toastUri ? toastUri : null });
+      }
+    }
+  });
+
+  test('Windows never installs a withdrawn update from a retained card', async t => {
+    const argv = ['OpenTV.exe', '--', toastUri];
+    const f = await desktopFixture(t, 'win32', false, 'show');
     f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
     await f.updates.check('startup');
     assert.deepEqual(f.actions, ['notify']);
     f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
     await f.updates.check('scheduled');
     assert.equal(f.updates.staged, undefined);
-    f.app.emit('second-instance', {}, argv);
+    f.app.emit('second-instance', {}, argv, '', toastRequest(argv.slice(1)));
     f.toast.emit('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['notify']);
@@ -1234,12 +1286,33 @@ describe('desktop update entry points', () => {
     f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
     await f.updates.check('startup');
     const uri = f.toast.toastXml.match(/launch="([^"]+)"/)[1];
-    f.app.emit('second-instance', {}, ['OpenTV.exe', '--', uri]);
+    f.app.emit('second-instance', {}, ['OpenTV.exe', '--', uri], '', toastRequest(['--', uri]));
     f.toast.emit('click');
-    f.app.emit('second-instance', {}, ['OpenTV.exe', uri]);
+    f.app.emit('second-instance', {}, ['OpenTV.exe', uri], '', toastRequest([uri]));
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['notify', 'error']);
     assert.match(f.errors[0], /Wait for generation/);
+  });
+
+  test('Windows verifies the effective handler and exact command for user and machine installs', async () => {
+    const exe = 'C:\\Program Files\\安装 测试\\OpenTV.exe';
+    const command = '"' + exe + '" -- "%1"';
+    const handler = {
+      getApplicationInfoForProtocol: async () => ({ path: exe.toLowerCase() }),
+      isDefaultProtocolClient: () => true,
+    };
+    assert.equal(await ownsUpdateProtocol(handler, exe, async () => assert.fail('HKCU command matched')), true);
+    handler.isDefaultProtocolClient = () => false;
+    assert.equal(await ownsUpdateProtocol(handler, exe, async () => command), true);
+    for (const value of [command + ' --extra', command.replace(' -- ', ' '), command.replace('安装', 'other'), '']) {
+      assert.equal(await ownsUpdateProtocol(handler, exe, async () => value), false);
+    }
+    assert.equal(await ownsUpdateProtocol(handler, exe, async () => { throw new Error('denied'); }), false);
+    handler.getApplicationInfoForProtocol = async () => ({ path: 'C:\\Other\\OpenTV.exe' });
+    for (const user of [true, false]) {
+      handler.isDefaultProtocolClient = () => user;
+      assert.equal(await ownsUpdateProtocol(handler, exe, async () => command), false);
+    }
   });
 
   test('Windows falls back to COM and live clicks without the installed protocol', async t => {
