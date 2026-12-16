@@ -2086,9 +2086,9 @@ ${choiceHint}
         changed = true;
         continue;
       }
-      // A fresh approval may cover a settings-only edit. Never accept concurrent
-      // prompt, graph or other edits as a new baseline for the turn.
-      if (current.canvas.revision !== guard.binding.revision) {
+      // A fresh approval may cover a settings-only edit or transient background status drift.
+      // Never accept concurrent prompt, graph or other edits as a new baseline for the turn.
+      if (current.canvas.revision !== guard.binding.revision && !guard.acceptTransientDrift(current.canvas)) {
         if (!changed || original.revision !== guard.binding.revision ||
             !current.canvas.revision || canvas.revision !== current.canvas.revision ||
             computeCanvasRevision(withOriginalSettings(current.canvas, original, snapshot)) !== original.revision) {

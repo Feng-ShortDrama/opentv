@@ -47,22 +47,13 @@ export class ProjectWatcher {
     if (!existsSync(dir)) return;
     this.rootDir = dir;
 
-    const reconcile = async (alwaysEmit: boolean) => {
-      const projects = await store.listProjects().catch(() => null);
-      if (!projects) return;
-      const nextIds = new Set(projects.map((p) => p.id));
-      const changed =
-        nextIds.size !== this.knownProjectIds.size ||
-        [...nextIds].some((id) => !this.knownProjectIds.has(id));
+    const reconcile = async () => {
+      const changed = await this.syncProjects(store).catch(() => false);
       if (changed) {
-        this.knownProjectIds = nextIds;
-        await this.syncProjects(store).catch(() => undefined);
         emitEvent({
           type: 'project:updated',
           payload: { source: 'fs-watch', reason: 'projects-root-changed' },
         });
-      } else if (alwaysEmit) {
-        await this.syncProjects(store).catch(() => undefined);
       }
     };
 
@@ -73,7 +64,7 @@ export class ProjectWatcher {
         if (this.rootDebounceTimer) clearTimeout(this.rootDebounceTimer);
         this.rootDebounceTimer = setTimeout(() => {
           this.rootDebounceTimer = null;
-          void reconcile(true);
+          void reconcile();
         }, this.debounceMs);
       });
       watcher.on('error', () => {
@@ -89,15 +80,18 @@ export class ProjectWatcher {
 
     if (pollIntervalMs > 0) {
       this.rootPollTimer = setInterval(() => {
-        void reconcile(false);
+        void reconcile();
       }, pollIntervalMs);
       this.rootPollTimer.unref?.();
     }
   }
 
-  async syncProjects(store: ProjectStore): Promise<void> {
+  async syncProjects(store: ProjectStore): Promise<boolean> {
     const projects = await store.listProjects();
     const activeIds = new Set(projects.map((p) => p.id));
+    const changed =
+      activeIds.size !== this.knownProjectIds.size ||
+      [...activeIds].some((id) => !this.knownProjectIds.has(id));
     this.knownProjectIds = activeIds;
 
     for (const [id] of this.watchers) {
@@ -108,6 +102,7 @@ export class ProjectWatcher {
     for (const project of projects) {
       this.watchProject(project);
     }
+    return changed;
   }
 
   watchProject(project: ProjectMetadata): void {

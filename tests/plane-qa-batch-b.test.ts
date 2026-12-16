@@ -374,6 +374,7 @@ describe('Plane QA Batch B+C Regressions (#7118, #7121, #7177, #7212, #7231, #72
       },
     ];
     fakeProviders.listModels = async () => plusWithoutH3;
+    fakeProviders.listModelsWithWarnings = async () => ({ models: plusWithoutH3, warnings: [] });
 
     const result = await templates.instantiateCanvas(
       store,
@@ -387,7 +388,13 @@ describe('Plane QA Batch B+C Regressions (#7118, #7121, #7177, #7212, #7231, #72
       h3Blocked,
       `expected blockedNodes to include unavailable H3 node, got ${JSON.stringify(result.blockedNodes)}`,
     );
+    assert.equal(
+      result.blockedNodes?.length,
+      1,
+      `expected only unavailable H3 node to be blocked (available HappyWan/keyframe must not be blocked), got ${JSON.stringify(result.blockedNodes)}`,
+    );
     assert.equal(h3Blocked.modality, 'video');
+    assert.match(h3Blocked.reason, /OpenDesign/);
   });
 
   it('#7258: ProjectWatcher.watchProjectsRoot detects new externally created projects and emits project:updated', async () => {

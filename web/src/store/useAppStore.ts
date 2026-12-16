@@ -3483,11 +3483,15 @@ function createAppStore(
         get().pushToast(workspaceError ?? msg, 'warning');
         return;
       }
+      if (err instanceof ApiError && err.status === 409) {
+        refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
-      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
@@ -3627,7 +3631,11 @@ function createAppStore(
           : undefined;
       const workspaceError = workspaceFailure(detail?.code, msg);
       if (workspaceError) return get().pushToast(workspaceError, 'warning');
-      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
+      if (err instanceof ApiError && err.status === 409) {
+        refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (detail?.code === 'node_validation_error') {
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);

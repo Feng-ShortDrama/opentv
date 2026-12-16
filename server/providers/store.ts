@@ -3314,6 +3314,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       onProgress?: (progress: number, message?: string) => void;
       signal?: AbortSignal;
     }) {
+      let imgStatusPolls = 0;
+      let imgDirectProgress = false;
+      const imgStartedAt = Date.now();
       const res = await service.generateImage({
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
@@ -3329,7 +3332,21 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         consistencyImagePaths: input.consistencyImagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
         idempotencyKey: input.idempotencyKey,
-        onProgressUpdate: input.onProgress,
+        onProgressUpdate: input.onProgress
+          ? (pct, message) => {
+              imgDirectProgress = true;
+              input.onProgress?.(pct, message);
+            }
+          : undefined,
+        onProgress: input.onProgress
+          ? (status) => {
+              if (imgDirectProgress) return;
+              imgStatusPolls += 1;
+              const elapsedSec = Math.max(0, Math.round((Date.now() - imgStartedAt) / 1000));
+              const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 70) + Math.min(4, imgStatusPolls));
+              input.onProgress?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+            }
+          : undefined,
         signal: input.signal,
       });
       return {
@@ -3369,11 +3386,28 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       idempotencyKey?: string;
       signal?: AbortSignal;
     }) {
+      let vidStatusPolls = 0;
+      let vidDirectProgress = false;
+      const vidStartedAt = Date.now();
       const res = await service.generateVideo({
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
         onReceipt: input.onReceipt,
-        onProgressUpdate: input.onProgress,
+        onProgressUpdate: input.onProgress
+          ? (pct, message) => {
+              vidDirectProgress = true;
+              input.onProgress?.(pct, message);
+            }
+          : undefined,
+        onProgress: input.onProgress
+          ? (status) => {
+              if (vidDirectProgress) return;
+              vidStatusPolls += 1;
+              const elapsedSec = Math.max(0, Math.round((Date.now() - vidStartedAt) / 1000));
+              const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 70) + Math.min(4, vidStatusPolls));
+              input.onProgress?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+            }
+          : undefined,
         model: input.model,
         mode: input.mode,
         nodeMode: input.nodeMode,

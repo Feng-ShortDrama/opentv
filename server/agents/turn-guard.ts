@@ -113,6 +113,16 @@ export class TurnGuard {
     this.progress = new TurnProgress(turn);
   }
 
+  acceptTransientDrift(canvas: CanvasDocument): boolean {
+    const b = this.binding;
+    if (!canvas.revision || canvas.revision === b.revision) return false;
+    if (!this.structuralRevision) return false;
+    if (computeStructuralCanvasRevision(canvas) !== this.structuralRevision) return false;
+    this.transientRevisions.add(b.revision);
+    this.recordCommit(canvas.revision, canvas);
+    return true;
+  }
+
   hasPendingWrite() {
     return !!this.writing;
   }
@@ -284,18 +294,12 @@ export class TurnGuard {
     this.writing = { kind: 'tool', done: Promise.withResolvers<void>() };
     try {
       const canvas = await store.getCanvas(b.projectId, b.canvasId);
-      const currentStructural = computeStructuralCanvasRevision(canvas);
       if (canvas.revision !== b.revision) {
-        // Tolerate revision drift caused solely by concurrent background execution-status
-        // transitions (status/lastJobId/stale/error) when no graph structure, prompt, or output changed.
-        if (this.structuralRevision && currentStructural === this.structuralRevision && canvas.revision) {
-          this.transientRevisions.add(b.revision);
-          this.recordCommit(canvas.revision, canvas);
-        } else {
+        if (!this.acceptTransientDrift(canvas)) {
           throw new CanvasRevisionConflictError(b.revision, canvas.revision ?? '');
         }
       } else if (!this.structuralRevision) {
-        this.structuralRevision = currentStructural;
+        this.structuralRevision = computeStructuralCanvasRevision(canvas);
       }
       // A brand-new workflow may name every node it just built. Covering all
       // pre-existing nodes (including across several tool calls) needs a choice.

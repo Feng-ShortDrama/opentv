@@ -183,7 +183,18 @@ export async function loadGraphModels(
       const request = (type === 'image' || type === 'video' || type === 'audio') && mediaRequest(providers, type, data.model, data.providerId);
       if (request) {
         const media = select(type, request);
+        const explicitCompatibleProvider = Boolean(
+          request.prefix ||
+          (request.providerId &&
+            (isArkProvider(request.providerId, '') ||
+              providers.some(p => p.kind === 'openai-compatible' && p.id === request.providerId))),
+        );
         if (!isModelAvailable(media.entry)) {
+          // For signed-in OpenDesign accounts without an explicit compatible/BYOK provider,
+          // let unresolved preset/template models fall through to the OpenDesign catalog guidance below.
+          if (account && !explicitCompatibleProvider) {
+            // fall through to account catalog reporting
+          } else {
           const targetProviderId = media.providerId ?? request.providerId;
           const targetProvider = targetProviderId
             ? providers.find(provider => provider.id === targetProviderId)
@@ -207,14 +218,19 @@ export async function loadGraphModels(
                   ? `${targetProvider.name} is disabled. 请在模型供应商设置中启用 ${targetProvider.name}。`
                   : missingMediaModel(media.providerId, type, media.model),
           });
+          continue;
+          }
         } else if (type === 'audio' && media.entry) {
           checkVoice(id, data, media.entry);
+          continue;
         } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
           const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
           const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
           if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
+          continue;
+        } else {
+          continue;
         }
-        continue;
       }
       const modality = accountModality(type, data);
       if (!modality) continue;
