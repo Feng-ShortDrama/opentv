@@ -138,10 +138,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         const label = `${type} at ${width}x${height}`;
         const { project, canvas } = await handle.store.createProject({ name: label });
         await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
-        await page.waitForSelector('.react-flow__pane');
-        await page.evaluate(nodeType => {
-          window.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType } }));
-        }, type);
+        const add = type === 'stage3d'
+          ? '[data-testid="rail-sculta-3d-btn"]'
+          : `.otv-empty-card:nth-child(${type === 'image' ? 2 : 3})`;
+        await page.locator(add).click();
         const target = type === 'stage3d'
           ? '[data-testid="stage3d-record-move-footer-btn"]'
           : '.otv-node-actions button:nth-last-child(2)'; // Duplicate
