@@ -82,6 +82,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
   const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
@@ -121,6 +122,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const isZh = locale === 'zh-CN';
+  const hasLocalByokKey = providers.some(
+    (p) => p.enabled && p.kind !== 'opendesign-account' && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const accountPlan = accountStatus?.signedIn ? sidebarPlanLabel(plan, isZh) : null;
   const avatarInitial = accountStatus?.signedIn
@@ -128,7 +132,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : standalone ? t.app.byokMode : t.app.signIn;
+    : standalone
+      ? hasLocalByokKey
+        ? t.app.byokMode
+        : isZh
+          ? '未登录 / 配置模型'
+          : 'Not signed in · Connect models'
+      : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -259,7 +269,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     <Avatar className="otv-sidebar-avatar" size={28} variant="accent" fallback={avatarInitial} alt="" />
                     <span className="otv-sidebar-identity">
                       <span className="otv-sidebar-name" title={userLabel}>
-                        {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
+                        {accountStatus?.signedIn
+                          ? userLabel
+                          : standalone
+                            ? hasLocalByokKey
+                              ? t.app.localKeys
+                              : t.app.connectModels
+                            : userLabel}
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>

@@ -555,7 +555,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                     : undefined;
               const pathname =
                 contextPagePath ??
-                (typeof window !== 'undefined' ? window.location.pathname : undefined);
+                (typeof window !== 'undefined' ? window.location?.pathname : undefined);
               const derivedPage = parseTrackingPage(rawProps.page) ?? resolveTrackingPage(pathname);
               const derivedScene =
                 typeof rawProps.scene === 'string' && rawProps.scene.trim()
@@ -742,7 +742,7 @@ export function trackUiClick<A extends UiClickArea>(
 ): void {
   if (mounted) return;
   const spec = getUiClickSpec(area, element);
-  const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
+  const pathname = typeof window !== 'undefined' ? window.location?.pathname : undefined;
   const derivedWorkId =
     typeof properties?.work_id === 'string' && properties.work_id.trim()
       ? properties.work_id
@@ -766,7 +766,7 @@ export function trackElementViewed<A extends UiViewArea>(
 ): void {
   if (mounted) return;
   const spec = getUiViewSpec(area, element);
-  const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
+  const pathname = typeof window !== 'undefined' ? window.location?.pathname : undefined;
   const derivedWorkId =
     typeof properties?.work_id === 'string' && properties.work_id.trim()
       ? properties.work_id
@@ -856,7 +856,7 @@ export function trackOutboundClick<A extends UiClickArea>(input: {
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
   if (mounted || !input.link.attributed) return;
   const spec = getUiClickSpec(input.area, input.element);
-  const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
+  const pathname = typeof window !== 'undefined' ? window.location?.pathname : undefined;
   const derivedWorkId = input.workId ?? resolveTrackingWorkIdFromPath(pathname);
   trackEvent(
     'element_clicked',

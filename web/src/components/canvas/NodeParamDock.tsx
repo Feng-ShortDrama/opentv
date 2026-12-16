@@ -993,6 +993,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [effectiveModel],
   );
 
+  const [openedForPreflight] = useState(() => useAppStore.getState().workflowErrors?.numbers.has(node.id));
+
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
     const patch = reconcileNodeParamsForModel(node.type, data, model);
     // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
@@ -1004,6 +1006,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   }
 
   useEffect(() => {
+    if (openedForPreflight) return;
     if (node.type !== 'image' && node.type !== 'video') return;
     if (!effectiveModel && (node.type === 'image' || modelId)) return;
     const patch = reconcileDockParams(node.data, effectiveModel);
@@ -1016,6 +1019,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       updateNode(node.id, patch);
     }
   }, [
+    openedForPreflight,
     node.id,
     node.type,
     modelId,

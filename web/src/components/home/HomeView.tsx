@@ -257,6 +257,9 @@ export function HomeView() {
     [rememberAgentSelection, selectedAgentId, selectedModelId],
   );
 
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelsLoading = modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle');
   const noModels = isZh
     ? '暂无可用模型，请在设置中检查模型配置。'
     : 'No models available. Check model settings.';
@@ -588,7 +591,10 @@ export function HomeView() {
     }
     if (!canUseModel()) return;
     if (selectedAgentId === 'opentv-native' && !selectedModelId) {
-      return pushToast(noModels, 'warning');
+      return pushToast(
+        modelsLoading ? (isZh ? '正在加载模型…' : 'Loading models…') : noModels,
+        'warning',
+      );
     }
     setMentionOpen(false);
     setSlashOpen(false);

@@ -67,7 +67,8 @@ import type {
   StoryEntity,
 } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
-import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
+import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mcp/hosts.ts';
+import { mcpArgs } from '../paths.ts';
 import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
 import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
@@ -1322,6 +1323,47 @@ export async function stageAgySessionMcpPlugin(
   };
 
   return { pluginDir, cleanup };
+}
+
+export interface BuildAcpMcpServersOptions {
+  repoRoot: string;
+  projectsDir: string;
+  mcpUrl: string;
+  configPath?: string;
+  nodeRuntime?: { command: string; env?: Record<string, string> };
+  args?: string[];
+}
+
+function resolveAcpMcpNodeRuntime(): { command: string; env?: Record<string, string> } {
+  const runningInElectron = Boolean(
+    (process.versions as Record<string, string | undefined>).electron ||
+      process.env.ELECTRON_RUN_AS_NODE === '1',
+  );
+  if (runningInElectron) {
+    return {
+      command: resolveElectronHelperBinary(),
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    };
+  }
+  return { command: process.execPath };
+}
+
+export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpServerEntry[] {
+  const nodeRuntime = options.nodeRuntime ?? resolveAcpMcpNodeRuntime();
+  const envMap: Record<string, string> = {
+    ...(nodeRuntime.env ?? {}),
+    OPENTV_PROJECTS_DIR: options.projectsDir,
+    OPENTV_MCP_URL: options.mcpUrl,
+    ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
+  };
+  return [
+    {
+      name: 'opentv',
+      command: nodeRuntime.command,
+      args: options.args ?? mcpArgs(options.repoRoot),
+      env: Object.entries(envMap).map(([name, value]) => ({ name, value })),
+    },
+  ];
 }
 
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
@@ -3978,22 +4020,12 @@ ${choiceHint}
   }
 
   private buildMcpServersForAcp(mcpUrl: string): AcpMcpServerEntry[] {
-    const mcpEntry = path.join(this.repoRoot, 'mcp', 'index.ts');
-    const envList: Array<{ name: string; value: string }> = [
-      { name: 'OPENTV_PROJECTS_DIR', value: this.projectStore.projectsRoot },
-      { name: 'OPENTV_MCP_URL', value: mcpUrl },
-    ];
-    if (process.env.OPENTV_CONFIG_PATH) {
-      envList.push({ name: 'OPENTV_CONFIG_PATH', value: process.env.OPENTV_CONFIG_PATH });
-    }
-    return [
-      {
-        name: 'opentv',
-        command: process.execPath,
-        args: ['--experimental-strip-types', mcpEntry],
-        env: envList,
-      },
-    ];
+    return buildAcpMcpServers({
+      repoRoot: this.repoRoot,
+      projectsDir: this.projectStore.projectsRoot,
+      mcpUrl,
+      configPath: process.env.OPENTV_CONFIG_PATH,
+    });
   }
 
   private async runLocalCliTurn(
