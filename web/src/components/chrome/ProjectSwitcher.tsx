@@ -35,6 +35,7 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
         style={{ width: 240 }}
       >
         <DropdownItem
+          data-testid="tab-add-project-btn"
           disabled={creating}
           icon={<Plus size={14} aria-hidden="true" />}
           onClick={() => void handleQuickNew()}

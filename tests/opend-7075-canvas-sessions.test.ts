@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import {
@@ -15,6 +15,7 @@ import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AgentSession } from '../shared/types.ts';
 import { emitEvent } from '../server/events.ts';
 import { createServer } from '../server/index.ts';
+import { loadLocalEnvOnce } from '../server/providers/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,9 +35,7 @@ function resolveChromeBinary(): string | null {
 }
 
 describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
-  // These fixtures mock the native generateText adapter directly.
-  const previousBackend = process.env.OPENTV_PI_AGENT;
-  process.env.OPENTV_PI_AGENT = '0';
+  const previousEnv = process.env;
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -45,9 +44,20 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     return dir;
   }
 
+  before(async () => {
+    // Native history without an owner belongs only to the local, signed-out user.
+    // Never let a developer's Vela or shared OpenDesign login claim this fixture.
+    const home = await makeTempDir('opentv-7075-home-');
+    loadLocalEnvOnce(home);
+    process.env = {
+      ...previousEnv, HOME: home, USERPROFILE: home, LOCALAPPDATA: home,
+      AMR_HOME: path.join(home, '.amr'), OPENTV_HOME: home,
+      OPENTV_TELEMETRY: '0', OPENTV_PI_AGENT: '0',
+    };
+  });
+
   after(async () => {
-    if (previousBackend === undefined) delete process.env.OPENTV_PI_AGENT;
-    else process.env.OPENTV_PI_AGENT = previousBackend;
+    process.env = previousEnv;
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -403,6 +413,16 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     });
     const { url: baseUrl } = await handle.listen(0);
 
+    // A bound session can load before the slower account status response.
+    const accountReady = Promise.withResolvers<void>();
+    let userId = 'A';
+    t.mock.method(handle.providers, 'getAgentSessionIdentity', async () => ({
+      owner: userId + '/studio', login: 'login-' + userId,
+    }));
+    t.mock.method(handle.providers, 'getAccountStatus', async () => {
+      await accountReady.promise;
+      return { signedIn: true, userId, workspaceId: 'studio', accountScope: 'login-' + userId };
+    });
     // Deterministic offline mocks so native turns never wait on external model catalog fetches
     // The composer also checks configured providers before submitting the first turn.
     await handle.providers.upsertProvider({
@@ -492,7 +512,9 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         canvasId: 'canvas-1',
         title: '雨夜追踪分镜搭建',
         agentId: 'opentv-native',
+        modelId: 'byok:mock:' + offlineTextFallback.id,
       });
+      assert.equal(c1Session.textTarget?.providerId, 'mock');
       const nowIso = new Date().toISOString();
       c1Session.messages = [
         {
@@ -569,11 +591,22 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         await page.screenshot({ path: path.join(screenshotDir, '01-canvas1-agent-history.png') });
       }
 
-      // 2. Click '+' to create Canvas 2 -> right Agent panel MUST show empty state with ZERO Canvas 1 history
+      // 2. Create Canvas 2 from the switcher -> right Agent panel MUST show empty state with ZERO Canvas 1 history
       const composer = '.otv-agent-composer-box textarea';
+      const readDraft = () => page.$eval(composer, el => (el as HTMLTextAreaElement).value);
+      const waitForSessions = () => page.waitForResponse(
+        response => response.url().includes('/agent/sessions?canvasId=canvas-1'), { timeout: 10_000 },
+      );
       await page.type(composer, 'Unsent canvas 1 draft');
+      assert.equal(await readDraft(), 'Unsent canvas 1 draft');
+      const reloaded = waitForSessions();
+      accountReady.resolve();
+      await reloaded;
+      await page.waitForFunction(() => document.querySelector('[data-testid="agent-panel"]')?.textContent?.includes('node-8dff98a1'));
+      assert.equal(await readDraft(), 'Unsent canvas 1 draft');
       sessionRequests.length = 0;
-      await page.click('[data-testid="add-canvas-btn"]');
+      await page.click('[data-testid="canvas-switcher-btn"]');
+      await page.locator('[data-testid="add-canvas-btn"]').click();
       await page.waitForFunction(
         () => /\/projects\/[^/]+\/canvas\/canvas-2-/.test(window.location.pathname),
         { timeout: 10_000 },
@@ -583,7 +616,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
 
       await page.waitForSelector('[data-testid="agent-empty-state"]', { timeout: 10_000 });
       const c2PanelText = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
-      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
+      assert.equal(await readDraft(), '');
       assert.ok(!c2PanelText.includes('node-8dff98a1'), 'Canvas 2 must not display Canvas 1 node IDs');
       assert.ok(!c2PanelText.includes('雨夜追踪三镜短剧'), 'Canvas 2 must not display Canvas 1 prompt');
       assert.ok(
@@ -705,7 +738,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         { timeout: 10_000 },
       );
       const c1BackText = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
-      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'Unsent canvas 1 draft');
+      assert.equal(await readDraft(), 'Unsent canvas 1 draft');
       assert.ok(!c1BackText.includes('node-c2-shot01'), 'Canvas 1 must not show Canvas 2 reply');
 
       // 5b. Stale SSE snapshot for Canvas 1 MUST NOT overwrite newer Canvas 1 state
@@ -726,6 +759,26 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         c1AfterStale.includes('CANVAS_1_ASYNC_RECEIPT_999'),
         'Stale SSE snapshot must not overwrite newer Canvas 1 messages',
       );
+
+      // A bound conversation and an empty canvas must both keep drafts private.
+      const switchAccount = async (next: string) => {
+        userId = next;
+        const reload = waitForSessions();
+        await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'opentv.accountChanged' })));
+        await reload;
+      };
+      await switchAccount('B');
+      await page.waitForSelector('[data-testid="agent-empty-state"]', { timeout: 5_000 });
+      assert.equal(await readDraft(), '');
+      await page.type(composer, 'Private B draft');
+      assert.equal(await readDraft(), 'Private B draft');
+      await switchAccount('C');
+      await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === '', {}, composer);
+      await switchAccount('B');
+      await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === 'Private B draft', {}, composer);
+      await switchAccount('A');
+      await page.waitForFunction(() => document.querySelector('[data-testid="agent-panel"]')?.textContent?.includes('CANVAS_1_ASYNC_RECEIPT_999'));
+      assert.equal(await readDraft(), 'Unsent canvas 1 draft');
 
       // 6. Hard reload on Canvas 2 -> restores ONLY Canvas 2 session; SessionDrawer defaults to 本画布 and hydrates 本项目
       await page.goto(`${baseUrl}/projects/${project.id}/canvas/${encodeURIComponent(canvas2Id)}`, {
@@ -876,6 +929,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         'Clicking deleted-canvas session must keep current canvas intact',
       );
     } finally {
+      accountReady.resolve();
       await browser.close();
       await handle.close();
     }

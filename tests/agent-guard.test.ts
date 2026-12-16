@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
+import { buildLocalCliInvocation, SessionProviderMismatchError } from '../server/agents/runtime.ts';
 import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
 import { workflowPreflight } from '../server/agents/turn-policy.ts';
 import { createServer } from '../server/index.ts';
+import { eventBus } from '../server/events.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
 import { loadLocalEnvOnce, type TextGenerationRequest } from '../server/providers/store.ts';
-import type { AgentExecutionMode, AgentExplicitSettings } from '../shared/types.ts';
+import type { AgentExecutionMode, AgentExplicitSettings, AgentMessage } from '../shared/types.ts';
 
 async function fixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-guard-'));
@@ -59,6 +61,120 @@ async function templateFixture(t: TestContext) {
   return context;
 }
 
+test('OPEND-7254: signed-out native sessions and legacy drafts stay local across sign-in', async t => {
+  const { server, providers, projectId, canvasId, session, send } = await fixture(t);
+  const runtime = server.agentRuntime;
+  assert.equal(await providers.getAgentSessionIdentity(), undefined);
+  const draft = { content: 'private draft' };
+  session.messages.push({ id: 'local', role: 'user', content: 'private message', createdAt: session.createdAt });
+  await runtime.saveSession(session);
+  await runtime.updateSession(projectId, session.id, { localDraft: draft });
+  // An older installation wrote native conversations without an owner.
+  const legacy = { ...session, id: 'legacy', accountOwner: undefined, localDraft: draft };
+  await runtime.saveSession(legacy);
+  const cli = await runtime.createSession(projectId, { agentId: 'codex', canvasId });
+  const amr = path.join(process.env.HOME!, '.amr');
+  await mkdir(amr, { recursive: true });
+  const profile = { user: { id: 'A' }, controlKey: 'fixture', runtimeKey: 'fixture', apiUrl: 'https://mock.invalid' };
+  await writeFile(path.join(amr, 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
+  let unavailable = true;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [] }, { status: unavailable ? 503 : 200 }));
+  assert.equal(await runtime.getSession(projectId, session.id), null);
+  unavailable = false;
+  assert.ok(await providers.getAgentSessionIdentity());
+  assert.deepEqual((await runtime.listSessions(projectId, { canvasId })).map(s => s.id), [cli.id]);
+  for (const { id } of [session, legacy]) {
+    assert.equal(await runtime.getSession(projectId, id), null);
+    assert.equal((await server.app.request('/api/projects/' + projectId + '/agent/sessions/' + id)).status, 404);
+    assert.equal(await runtime.updateSession(projectId, id, { localDraft: null }), null);
+    assert.ok(!(await send({ content: 'private' }, id)).ok);
+    assert.equal(await runtime.deleteSession(projectId, id), false);
+    await assert.rejects(runtime.createSession(projectId, { id, canvasId }), SessionProviderMismatchError);
+  }
+  const signedIn = await runtime.createSession(projectId, { canvasId });
+  await rm(path.join(amr, 'config.json'));
+  assert.equal(await runtime.getSession(projectId, signedIn.id), null);
+  assert.ok(session.accountOwner);
+  for (const { id } of [session, legacy]) {
+    const local = await runtime.getSession(projectId, id);
+    assert.equal(local?.accountOwner, session.accountOwner);
+    assert.deepEqual(local?.localDraft, draft);
+    assert.deepEqual(local?.messages, session.messages);
+    assert.ok((await runtime.listSessions(projectId)).some(s => s.id === id));
+  }
+});
+
+test('OPEND-7254: signing out revokes a running turn and old cards stay with their original workspace', async t => {
+  const { server, providers, projectId, canvasId, send } = await fixture(t);
+  const runtime = server.agentRuntime;
+  let identity: { owner: string; login: string } | undefined = { owner: 'A/one', login: 'initial' };
+  t.mock.method(providers, 'getAgentSessionIdentity', async () => identity);
+  t.mock.method(providers, 'logoutAccount', async () => {
+    identity = undefined;
+    return { signedIn: false, mode: 'byok' };
+  });
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let count = 0;
+  let signal: AbortSignal | undefined;
+  t.mock.method(providers, 'generateText', async (req: TextGenerationRequest) => {
+    await req.beforeDispatch?.();
+    count++;
+    if (count === 2) {
+      signal = req.signal;
+      started.resolve();
+      await release.promise;
+      return { content: 'late private result', modelId: 'test' };
+    }
+    return { content: 'accepted', modelId: 'test' };
+  });
+  const old = await runtime.createSession(projectId, { canvasId, modelId: 'test' });
+  const turn = () => runtime.sendMessage(projectId, old.id, { content: 'manual', canvasId });
+  assert.equal((await turn()).messages.at(-1)?.content, 'accepted');
+  const inFlight = turn();
+  await started.promise;
+  const owner = identity;
+  identity = { owner: 'B/one', login: 'other' };
+  assert.equal(await runtime.stopSession(projectId, old.id), null);
+  assert.equal(signal?.aborted, false, 'another account cannot stop an active turn');
+  identity = owner;
+  const logout = await server.app.request('/api/account/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(logout.status, 200);
+  assert.equal(signal?.aborted, true);
+  release.resolve();
+  await inFlight.catch(() => undefined);
+  for (identity of [undefined, { owner: 'B/one', login: 'other' }, { owner: 'A/two', login: 'workspace' }]) {
+    assert.equal(await runtime.getSession(projectId, old.id), null);
+    assert.ok(!(await runtime.listSessions(projectId)).some(s => s.id === old.id));
+    assert.ok(!(await send({ content: 'old card' }, old.id)).ok);
+    assert.equal(count, 2);
+  }
+  identity = { owner: 'A/one', login: 'reauthorized' };
+  const restored = await runtime.getSession(projectId, old.id);
+  assert.ok(restored);
+  assert.doesNotMatch(JSON.stringify(restored), /late private result/);
+  assert.equal(count, 2);
+  assert.equal((await turn()).messages.at(-1)?.content, 'accepted');
+  assert.equal(count, 3);
+});
+
+test('changing workspace after model resolution blocks dispatch without another account request', async t => {
+  const { server, providers, projectId, canvasId } = await fixture(t);
+  let owner = 'A/one';
+  t.mock.method(providers, 'getAgentSessionIdentity', async () => ({ owner, login: 'same-login' }));
+  const session = await server.agentRuntime.createSession(projectId, { canvasId, modelId: 'test' });
+  let sent = false;
+  t.mock.method(providers, 'generateText', async (req: TextGenerationRequest) => {
+    owner = 'A/two';
+    await req.beforeDispatch?.();
+    sent = true;
+    return { content: 'must not send', modelId: 'test' };
+  });
+  await server.agentRuntime.sendMessage(projectId, session.id, { content: 'first' }).catch(() => undefined);
+  assert.equal(owner, 'A/two');
+  assert.equal(sent, false);
+});
+
 test('OPEND-7137 native template edits default to the new canvas without rebinding the conversation', async t => {
   const { server, session, canvasId, store, projectId, canvas } = await templateFixture(t);
   const call = (name: string, args: Record<string, unknown>) =>
@@ -102,7 +218,9 @@ test('OPEND-7137 a bound Studio turn explains how to switch and cannot implicitl
   const guard = bind('auto');
   const created = await mcp(guard, 'instantiate_template', { templateId: 'tpl-short-drama-9x16' });
   assert.equal(created.isError, undefined);
-  const target = (await store.getProject(projectId)).activeCanvasId;
+  const project = await store.getProject(projectId);
+  assert.equal(project.activeCanvasId, canvasId);
+  const target = project.canvases.find(ref => ref.agentSourceCanvasId === canvasId)!.id;
   assert.notEqual(target, canvasId);
   assert.match(String(created.structuredContent?.canvasGuidance), /switch/i);
   assert.ok(String(created.structuredContent?.canvasGuidance).includes(target));
@@ -118,6 +236,199 @@ test('OPEND-7137 a bound Studio turn explains how to switch and cannot implicitl
     { nodeId: 'one', prompt: 'wrong' }, guard), /switch/i);
   await assert.rejects(server.agentRuntime.executeNativeTool(session, 'get_canvas', { canvasId: target }, guard), /switch/i);
   assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
+
+test('OPEND-7137 creating B freezes every write in A, even an explicit target and full run', async t => {
+  const { server, session, canvasId, store, projectId, canvas, bind, mcp } = await fixture(t);
+  const turnA = bind('auto', 'all');
+  const created = await mcp(turnA, 'create_canvas', { name: 'B', activate: true });
+  assert.ok(!created.isError);
+  const b = (await store.getProject(projectId)).canvases.find(ref => ref.name === 'B')!;
+  assert.equal(b.agentSourceCanvasId, canvasId);
+  assert.equal((await store.getProject(projectId)).activeCanvasId, canvasId);
+  for (const [tool, args] of [
+    ['delete_node', { nodeId: 'one' }], ['run_workflow', { all: true }], ['create_canvas', {}],
+    ['add_node', { type: 'text', prompt: 'wrong' }], ['update_node', { nodeId: 'two', prompt: 'wrong' }],
+  ] as const) {
+    assert.ok((await mcp(turnA, tool, args)).isError);
+    assert.ok((await mcp(turnA, tool, { ...args, canvasId })).isError);
+  }
+  await assert.rejects(server.agentRuntime.executeNativeTool(session, 'create_story_entity', {
+    name: 'wrong', kind: 'character', canvasId,
+  }, turnA), /switch/i);
+  assert.equal(server.executor.listJobs(projectId).length, 0);
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+  assert.equal((await store.getCanvas(projectId, b.id)).nodes.length, 0);
+  assert.ok(!(await mcp(bind('canvas-only'), 'update_node', { nodeId: 'one', prompt: 'next turn' })).isError);
+});
+
+test('OPEND-7137 creating B closes writes on A even while login verification is pending', async t => {
+  const { bind, canvas, canvasId, mcp, projectId, store } = await fixture(t);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let checks = 0;
+  const turn = new TurnGuard(bind('auto').binding, 'create B', async () => {
+    if (++checks !== 1) return;
+    started.resolve();
+    await resume.promise;
+  });
+  const edit = mcp(turn, 'delete_node', { nodeId: 'one', canvasId });
+  await started.promise;
+  const created = await mcp(turn, 'create_canvas', { name: 'B' });
+  resume.resolve();
+  assert.ok(!created.isError);
+  assert.equal((await edit).isError, true);
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
+
+test('OPEND-7137 standalone stage writes cannot infer a target from the last active canvas', async t => {
+  const { server, store, projectId, canvasId } = await fixture(t);
+  const state = { currentProjectId: projectId, currentCanvasId: canvasId };
+  const stage = (args: object) => callOpenTvMcpTool('opentv_stage_update', args, {
+    projectStore: store, providers: server.providers, executor: server.executor, templateStore: server.templateStore, state,
+  });
+  assert.ok(!(await stage({ label: 'initial' })).isError);
+  const first = await store.getCanvas(projectId, canvasId);
+  const nodeId = first.nodes.find(n => n.type === 'stage3d')!.id;
+  const second = await store.createCanvas(projectId, { name: 'B', nodes: first.nodes });
+  for (const id of [first.id, second.id]) {
+    state.currentCanvasId = id;
+    const refused = await stage({ nodeId, label: 'ambiguous' });
+    assert.equal(refused.isError, true);
+    assert.match(JSON.stringify(refused.content), /Specify canvasId/);
+  }
+  assert.deepEqual(await store.getCanvas(projectId, first.id), first);
+  assert.deepEqual(await store.getCanvas(projectId, second.id), second);
+  assert.ok(!(await stage({ canvasId: second.id, nodeId, label: 'chosen' })).isError);
+  assert.deepEqual(await store.getCanvas(projectId, first.id), first);
+  assert.notEqual((await store.getCanvas(projectId, second.id)).revision, second.revision);
+});
+
+test('OPEND-7137 on B only the bound revision and matching edge are editable, no runs', async t => {
+  const { server, session, canvasId, store, projectId, canvas, bind, mcp, send } = await fixture(t);
+  const b = await store.createCanvas(projectId, { name: 'B', agentSource: bind('auto').binding, nodes: canvas.nodes,
+    edges: [{ id: 'e1', source: 'one', target: 'two' }, { id: 'e2', source: 'two', target: 'one' }] });
+  const fresh = await server.agentRuntime.createSession(projectId, { canvasId: b.id, mode: 'auto' });
+  assert.equal(fresh.mode, 'canvas-only');
+  assert.equal((await send({ canvasId: b.id, mode: 'auto' }, fresh.id)).status, 409);
+  const writes: string[] = [];
+  t.after(eventBus.subscribe(event => {
+    if (event.projectId === projectId && (event.type === 'canvas:updated' || event.type === 'node:updated')) {
+      writes.push(event.canvasId!);
+    }
+  }));
+  assert.ok((await mcp(undefined, 'update_node', { nodeId: 'one', prompt: 'unbound' })).isError);
+  const receipts: AgentMessage['canvasReceipt'][] = [];
+  const turn = new TurnGuard({ ...bind('canvas-only').binding, canvasId: b.id, revision: b.revision! },
+    'edit B', undefined, receipt => receipts.push(receipt));
+  const result = await mcp(turn, 'update_node', { nodeId: 'one', prompt: 'B only' });
+  assert.ok(!result.isError);
+  assert.deepEqual(receipts[0]?.changes?.updated, ['one']);
+  assert.equal(receipts[0]?.canvasId, b.id);
+  const before = await store.getCanvas(projectId, b.id);
+  assert.equal(before.nodes[0].data.prompt, 'B only');
+  assert.ok((await mcp(turn, 'update_node', { canvasId, nodeId: 'one', prompt: 'wrong' })).isError);
+  assert.ok((await mcp(turn, 'run_node', { nodeId: 'one' })).isError);
+  assert.ok((await mcp(turn, 'disconnect_nodes', { edgeId: 'e1', source: 'two', target: 'one' })).isError);
+  assert.deepEqual(await store.getCanvas(projectId, b.id), before);
+  assert.equal(receipts.length, 1);
+  const disconnect = await mcp(turn, 'disconnect_nodes', { edgeId: 'e1', source: 'one', target: 'two' });
+  assert.ok(!disconnect.isError);
+  assert.deepEqual(receipts.at(-1)?.changes?.disconnected, ['e1']);
+  await store.updateNode(projectId, b.id, 'two', { data: { prompt: 'outside' } });
+  assert.ok((await mcp(turn, 'delete_node', { nodeId: 'two' })).isError);
+  await store.deleteCanvas(projectId, b.id);
+  assert.ok((await mcp(turn, 'delete_node', { nodeId: 'one' })).isError);
+  await assert.rejects(server.agentRuntime.executeNativeTool({ ...session, canvasId: undefined },
+    'update_node', { nodeId: 'one', prompt: 'unbound' }), /choose a canvas/i);
+  assert.equal(receipts.length, 2);
+  assert.deepEqual(writes, [b.id, b.id, b.id]);
+  assert.equal(server.executor.listJobs(projectId).length, 0);
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
+
+test('OPEND-7137 Studio shows a creation receipt and previews only text, preserving A and B drafts', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  // The isolated agent fixture hides all host commands. Linux Chrome's launcher needs coreutils.
+  const browserPath = process.env.PATH;
+  const { server, providers, send, projectId, canvasId, store } = await templateFixture(t);
+  // Bind the original conversation to a configured local recipient, not a legacy unbound session.
+  const modelId = 'byok:mock:test';
+  await providers.upsertProvider({
+    id: 'mock', kind: 'openai-compatible', baseUrl: 'http://127.0.0.1:1', apiKey: 'mock', defaultTextModel: 'test',
+  });
+  t.mock.method(providers, 'listModelsWithWarnings', async () => ({
+    models: [{ id: modelId, name: 'Test', modality: 'text', providerId: 'mock', providerKind: 'openai-compatible' }],
+    warnings: [],
+  }));
+  const session = await server.agentRuntime.createSession(projectId, { agentId: 'opentv-native', modelId });
+  let requests = 0;
+  t.mock.method(providers, 'generateText', async () => ({
+    modelId, content: requests ? 'ok' : '',
+    toolCalls: requests++ ? [] : [{ id: 'create', type: 'function', function: {
+      name: 'instantiate_template', arguments: JSON.stringify({ templateId: 'tpl-short-drama-9x16', name: 'B' }),
+    } }],
+  }));
+  const response = await send({ content: '调整镜头 @node:one', selectedNodeIds: [],
+    explicitSettings: { executionScope: 'all' } }, session.id);
+  assert.equal(response.status, 200);
+  const saved = await server.agentRuntime.getSession(projectId, session.id);
+  const receipt = saved?.messages[0].canvasReceipt;
+  assert.equal(receipt?.kind, 'created');
+  assert.equal(receipt.name, 'B');
+  assert.equal((await store.getProject(projectId)).activeCanvasId, canvasId);
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and local Chrome');
+  const { default: puppeteer } = await import('puppeteer-core');
+  const browser = await puppeteer.launch({
+    executablePath, args: ['--no-sandbox', '--disable-gpu'], env: { ...process.env, PATH: browserPath },
+  });
+  try {
+    const { url } = await server.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    page.setDefaultTimeout(10000);
+    await page.setRequestInterception(true);
+    const sent: string[] = [];
+    page.on('request', request => {
+      const target = new URL(request.url());
+      if (target.origin !== url) return request.abort();
+      if (request.method() === 'POST' && /\/(turn|messages|run)$/.test(target.pathname)) sent.push(target.pathname);
+      if (target.pathname === '/api/agents') return request.respond({ contentType: 'application/json', body: '{"agents":[]}' });
+      return request.continue();
+    });
+    await page.goto(url + '/projects/' + projectId + '/canvas/' + canvasId + '?lang=zh-CN', { waitUntil: 'networkidle2' });
+    const input = '.otv-agent-composer textarea';
+    const draft = () => page.$eval(input, item => (item as HTMLTextAreaElement).value);
+    await page.waitForSelector('[data-testid="enter-created-canvas"]');
+    await page.type(input, 'draft A');
+    await store.addNode(projectId, receipt.canvasId, { type: 'text', data: { prompt: 'new' } });
+    await page.click('[data-testid="enter-created-canvas"]');
+    await page.waitForSelector('[data-testid="canvas-continuation"] [role="status"]');
+    assert.equal(await draft(), 'draft A');
+    await page.click('[data-testid="canvas-continuation"] button:last-child');
+    await page.waitForSelector('[data-testid="enter-created-canvas"]');
+    await page.click('[data-testid="enter-created-canvas"]');
+    await page.waitForSelector('[data-testid="preview-task"]');
+    assert.equal(await draft(), '');
+    assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
+    await page.click('.otv-composer-settings-btn');
+    page.once('dialog', prompt => void prompt.dismiss());
+    await page.click('button[data-composer-mode="auto"]');
+    await page.click('.otv-composer-settings-btn');
+    assert.match(await page.$eval('[data-testid="agent-canvas-scope"]', item => item.textContent), /仅修改画布/);
+    await page.click('[data-testid="preview-task"]');
+    assert.equal(await draft(), '');
+    assert.equal(await page.$eval('.otv-agent-task-preview', item => item.textContent), '调整镜头');
+    await page.click('[data-testid="insert-task"]');
+    assert.equal(await draft(), '调整镜头');
+    assert.deepEqual(sent, []);
+    await page.goBack();
+    await page.waitForSelector('[data-testid="enter-created-canvas"]');
+    assert.equal(await draft(), 'draft A');
+    assert.equal(server.executor.listJobs(projectId).length, 0);
+  } finally {
+    await browser.close();
+  }
 });
 
 test('a bound MCP failure reaches the next progress reminder without exposing credentials', async t => {

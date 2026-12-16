@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import { createServer } from '../server/index.ts';
-import { AgentRuntime } from '../server/agents/runtime.ts';
+import { AgentRuntime, SessionProviderMismatchError } from '../server/agents/runtime.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -248,11 +248,17 @@ async function legacySessions(t: TestContext) {
   await writeFile(source, raw);
   const providers = new ProviderService(path.join(root, 'config.json'));
   await stubAgentReply(t, 'Cut to the station.');
+  // Keep the old ownerless fixture local. Sign in only to test a separate new conversation.
+  const profile = path.join(process.env.AMR_HOME!, 'config.json');
+  const credentials = await readFile(profile);
+  const signIn = () => writeFile(profile, credentials);
+  const signOut = () => rm(profile);
+  await signOut();
   const runtime = new AgentRuntime({ projectStore: store, providers });
-  return { store, runtime, archive, source, original, raw, project: legacy.project };
+  return { store, runtime, archive, source, original, raw, project: legacy.project, signIn, signOut };
 }
 
-test('c8153df sessions open without writes and continue once in the current runtime', async (t) => {
+test('c8153df sessions open without writes and migrate on edit without forwarding history', async (t) => {
   const { runtime, project, source, original, raw } = await legacySessions(t);
   const { id } = original;
   const list = await runtime.listSessions(project.id);
@@ -269,27 +275,30 @@ test('c8153df sessions open without writes and continue once in the current runt
   assert.equal((await runtime.getSession(project.id, id))?.title, original.title);
   await rm(agentDir);
 
-  const continued = await runtime.sendMessage(project.id, id, { content: 'What happens next?' });
-  assert.deepEqual(continued.messages.slice(0, 2), original.messages);
-  assert.deepEqual(continued.messages.slice(2).map((m) => m.content), ['What happens next?', 'Cut to the station.']);
-  assert.deepEqual(await runtime.listSessions(project.id), [continued]);
+  await assert.rejects(runtime.sendMessage(project.id, id, { content: 'What happens next?' }), SessionProviderMismatchError);
+  await assert.rejects(readdir(agentDir), { code: 'ENOENT' });
+  const edited = await runtime.updateSession(project.id, id, { title: 'Renamed' });
+  assert.equal(edited?.title, 'Renamed');
+  assert.deepEqual(edited?.messages, original.messages);
+  assert.deepEqual(await runtime.listSessions(project.id), [edited]);
   assert.equal(await readFile(source, 'utf8'), raw);
   assert.ok(await runtime.deleteSession(project.id, id));
   assert.deepEqual(await runtime.listSessions(project.id), []);
   assert.equal(await runtime.getSession(project.id, id), null);
 });
 
-test('mixed projects export one portable copy per session and prefer continued turns', async (t) => {
+test('mixed projects export one portable copy per session and prefer the edited copy', async (t) => {
   const { store, runtime, project, original } = await legacySessions(t);
   const current = await runtime.createSession(project.id, { reasoning: 'medium', permissionMode: 'auto' });
   current.pinned = true;
   current.messages.push({ id: 'new', content: 'New shot', role: 'user', createdAt: current.createdAt });
   await runtime.saveSession(current);
-  for (const continued of [false, true]) {
-    if (continued) await runtime.sendMessage(project.id, original.id, { content: 'Next?' });
+  for (const edited of [false, true]) {
+    if (edited) await runtime.updateSession(project.id, original.id, { title: 'Edited legacy session' });
     const sessions = await runtime.listSessions(project.id);
     assert.deepEqual(sessions.map((s) => s.id), [current.id, original.id]);
-    assert.equal(sessions[1].messages.length, continued ? 4 : 2);
+    assert.equal(sessions[1].title, edited ? 'Edited legacy session' : original.title);
+    assert.deepEqual(sessions[1].messages, original.messages);
     const { buffer } = await exportProjectZip(store, project.id);
     const zip = await JSZip.loadAsync(buffer);
     assert.deepEqual(Object.keys(zip.files).filter((f) => f.includes('/sessions/') && f.endsWith('.json')).sort(),
@@ -301,14 +310,22 @@ test('mixed projects export one portable copy per session and prefer continued t
   }
 });
 
-test('a c8153df ZIP imported alongside its source can continue independently', async (t) => {
-  const { store, runtime, project, original, archive } = await legacySessions(t);
+test('a c8153df ZIP imported alongside its source can start a separate chat without inheriting history', async (t) => {
+  const { store, runtime, project, original, archive, signIn, signOut } = await legacySessions(t);
   const { project: imported } = await importProjectZip(store, archive);
   assert.notEqual(imported.id, project.id);
   const [session] = await runtime.listSessions(imported.id);
   assert.equal(session.projectId, imported.id);
   assert.deepEqual(session.messages, original.messages);
-  const continued = await runtime.sendMessage(imported.id, session.id, { content: 'Next?' });
-  assert.equal(continued.messages.at(-1)?.content, 'Cut to the station.');
+  await assert.rejects(runtime.sendMessage(imported.id, session.id, { content: 'Next?' }), SessionProviderMismatchError);
+  await signIn();
+  assert.deepEqual(await runtime.listSessions(imported.id), []);
+  assert.equal(await runtime.getSession(project.id, session.id), null);
+  const fresh = await runtime.createSession(imported.id);
+  const continued = await runtime.sendMessage(imported.id, fresh.id, { content: 'Next?' });
+  assert.deepEqual(continued.messages.map(m => m.content), ['Next?', 'Cut to the station.']);
+  await signOut();
+  assert.equal(await runtime.getSession(imported.id, fresh.id), null);
+  assert.deepEqual((await runtime.getSession(imported.id, session.id))?.messages, original.messages);
   assert.deepEqual((await runtime.getSession(project.id, session.id))?.messages, original.messages);
 });

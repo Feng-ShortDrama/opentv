@@ -49,6 +49,8 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
   if (!session || typeof session !== 'object' || Array.isArray(session)) return undefined;
   delete session.billing;
   delete session.turnError;
+  delete session.localDraft;
+  delete session.textTarget;
   for (const message of Array.isArray(session.messages) ? session.messages : []) {
     if (Array.isArray(message?.attachments)) {
       message.attachments = message.attachments.map((asset) => storedAsset(asset, session.projectId));
@@ -424,7 +426,7 @@ export async function importCanvasFromZip(
   store: ProjectStore,
   projectId: string,
   zipBuffer: Buffer,
-  opts: { name?: string } = {},
+  opts: { name?: string; agentSource?: { canvasId: string; revision: string } } = {},
 ): Promise<CanvasDocument> {
   const project = await store.getProject(projectId);
   const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
@@ -491,6 +493,6 @@ export async function importCanvasFromZip(
     name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
     nodes: remappedNodes,
     edges: remappedEdges,
-    activate: true,
+    agentSource: opts.agentSource,
   });
 }

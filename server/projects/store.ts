@@ -910,11 +910,18 @@ export class ProjectStore {
       edges?: CanvasEdge[];
       viewport?: CanvasViewport;
       activate?: boolean;
+      agentSource?: { canvasId: string; revision: string };
       preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (input.agentSource) {
+        const source = await this.getCanvas(projectId, input.agentSource.canvasId);
+        if (source.revision !== input.agentSource.revision) {
+          throw new CanvasRevisionConflictError(input.agentSource.revision, source.revision ?? '');
+        }
+      }
       const nextOrder =
         project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
       const id = input.id
@@ -950,6 +957,7 @@ export class ProjectStore {
           file,
           order: nextOrder,
           nodeCount: doc.nodes.length,
+          ...(input.agentSource ? { agentSourceCanvasId: input.agentSource.canvasId } : {}),
           updatedAt: now,
         },
       ];
@@ -958,7 +966,7 @@ export class ProjectStore {
       await writeNewCanvas(path.join(project.rootDir, file), doc);
       await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
         ...project,
-        activeCanvasId: input.activate === false ? project.activeCanvasId : id,
+        activeCanvasId: input.agentSource || input.activate === false ? project.activeCanvasId : id,
         canvases: nextCanvases,
         updatedAt: now,
       });
@@ -1324,12 +1332,11 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
-      const nextEdges = canvas.edges.filter((e) => {
-        if (opts.edgeId && e.id === opts.edgeId) return false;
-        if (opts.source && opts.target && e.source === opts.source && e.target === opts.target) {
-          return false;
-        }
-        return true;
+      // A supplied ID and endpoints must describe the same edge. Never remove their union.
+      const nextEdges = canvas.edges.filter(e => {
+        if (opts.edgeId) return e.id !== opts.edgeId || (opts.source !== undefined && opts.source !== e.source) ||
+          (opts.target !== undefined && opts.target !== e.target);
+        return !opts.source || !opts.target || e.source !== opts.source || e.target !== opts.target;
       });
       if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);
@@ -1836,6 +1843,19 @@ export class ProjectStore {
     // Compare native relative paths. Asset index keys use "/" on every platform.
     const expectedParent = path.relative(project.rootDir, parent);
     const root = await realpath(project.rootDir);
+    if (!existsSync(parent)) {
+      // Recursive mkdir could follow a symlink and create folders outside the indexed path.
+      let directory = root;
+      for (const segment of relativePath.split('/').slice(0, -1)) {
+        directory = path.join(directory, segment);
+        try {
+          await mkdir(directory);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!(await lstat(directory)).isDirectory()) return 'changed';
+        }
+      }
+    }
     if (path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
     const staging = path.join(parent, '.recover-' + randomUUID());
     const file = await open(staging, 'wx', 0o600);
@@ -1848,7 +1868,10 @@ export class ProjectStore {
           const { done, value } = await reader.read();
           if (done) break;
           received += value.byteLength;
-          if (entry.sizeBytes != null && received > entry.sizeBytes) return 'mismatch';
+          if (entry.sizeBytes != null && received > entry.sizeBytes) {
+            await reader.cancel().catch(() => {});
+            return 'mismatch';
+          }
           hash.update(value);
           await file.writeFile(value);
         }
@@ -1865,7 +1888,12 @@ export class ProjectStore {
           // Exclusive publication also protects a file restored manually during the upload.
           await link(staging, destination);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed';
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return 'changed';
+          // A direct copy can expose partial bytes and rename can replace a concurrent restore.
+          if (code && ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) {
+            return 'manual-restore';
+          }
           throw error;
         }
         this.notifyWrite(project.id);

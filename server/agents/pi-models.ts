@@ -7,6 +7,7 @@ import { SwitchError } from '../agent-models/error.ts';
 import { createLink } from '../agent-models/link.ts';
 import { isLinkTextOutputModel, linkRoot, parseUpstreamAvailability } from '../providers/link.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
+import { appendTextPath } from '../providers/text-url.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
@@ -59,7 +60,7 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
   return configs.filter((p) => p.enabled &&
     ((p.kind === 'atlascloud' && p.hasApiKey) || (p.kind === 'openai-compatible' && p.baseUrl && (p.hasApiKey || !KEY_REQUIRED_PRESETS.has(p.id)))))
     .map((p) => {
-      const base = (p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '');
+      const base = p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL;
       return {
         id: 'opentv-byok-' + p.id,
         providerId: p.id,
@@ -73,7 +74,7 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
           }
           return models;
         },
-        async baseUrl() { return p.kind === 'atlascloud' ? base + '/v1' : base; },
+        async baseUrl() { return appendTextPath(new URL(base), p.kind === 'atlascloud' ? 'v1' : '').href; },
         apiKey: () => providers.getAgentProviderApiKey(p),
       };
     });

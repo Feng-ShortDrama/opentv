@@ -1,8 +1,9 @@
+import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
-import type { WorkflowScope } from '@shared/workflow-scope';
+import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
@@ -57,6 +58,7 @@ import {
 } from '../tracking/tracert';
 
 export interface AgentTurnInput {
+  singleReference?: string;
   stagePrompt?: string;
   canvasId: string;
   content: string;
@@ -73,7 +75,7 @@ export interface AgentTurnInput {
   explicitSettings?: AgentExplicitSettings;
 }
 
-type AgentTurnRequest = AgentTurnInput & { expectedRevision: string };
+type AgentTurnRequest = AgentTurnInput & { expectedRevision: string; expectedAccountScope?: string };
 
 export interface AgentModel {
   id: string;
@@ -513,9 +515,15 @@ export const api = {
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
+  async reviewRun(projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string): Promise<RunReview> {
+    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run-review`, {
+      method: 'POST', body: JSON.stringify({ ...scope, expectedRevision }),
+    });
+  },
+
   async runNode(
     projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
-    expectedRevision: string, accountScope = 'local',
+    expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -523,12 +531,12 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...overrides, expectedRevision }),
+      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation }),
     });
   },
 
   async runWorkflow(
-    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local',
+    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -536,7 +544,7 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...scope, expectedRevision }),
+      body: JSON.stringify({ ...scope, expectedRevision, expectedVideoSpecs, confirmation }),
     });
   },
 
@@ -604,12 +612,16 @@ export const api = {
     nodeId: string,
     index: number,
     expectedRevision: string,
-  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
+    selectionSeq?: number,
+  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode; ignored?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({ expectedRevision }),
+        body: JSON.stringify({
+          expectedRevision,
+          ...(selectionSeq !== undefined ? { selectionSeq } : {}),
+        }),
       },
     );
   },
@@ -904,9 +916,18 @@ export const api = {
     return unwrap<AgentSession>(data, 'session');
   },
 
+  async getTextTarget(providerId: string) {
+    const data = await request<{ target: AgentSession['textTarget'] | null }>(
+      `/providers/${encodeURIComponent(providerId)}/text-target`,
+    );
+    return data.target;
+  },
+
   async createAgentSession(
     projectId: string,
     opts?: {
+      textOnlyTarget?: string;
+      returnSessionId?: string;
       title?: string;
       agentId?: string;
       modelId?: string;
@@ -915,9 +936,11 @@ export const api = {
       permissionMode?: AgentPermissionMode;
       canvasId?: string;
     },
+    expectedAccountScope?: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
       method: 'POST',
+      headers: expectedAccountScope ? { 'X-OpenTV-Account-Scope': expectedAccountScope } : undefined,
       body: JSON.stringify(opts ?? {}),
     });
     return unwrap<AgentSession>(data, 'session');
@@ -927,6 +950,7 @@ export const api = {
     projectId: string,
     sessionId: string,
     patch: {
+      localDraft?: AgentSession['localDraft'] | null;
       title?: string;
       pinned?: boolean;
       agentId?: string;
@@ -962,6 +986,7 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
       {
         method: 'POST',
+        headers: payload.expectedAccountScope ? { 'X-OpenTV-Account-Scope': payload.expectedAccountScope } : undefined,
         body: JSON.stringify(payload),
       },
     );
@@ -1097,6 +1122,7 @@ export const api = {
   ): Promise<{ session: AgentSession }> {
     return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
+      headers: payload.expectedAccountScope ? { 'X-OpenTV-Account-Scope': payload.expectedAccountScope } : undefined,
       body: JSON.stringify(payload),
     }, reportJob, undefined, onAccepted);
   },

@@ -161,6 +161,7 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { planCheckout } = await vite.ssrLoadModule('/src/store/checkout-refresh.ts');
   const { localPreferences } = await vite.ssrLoadModule('/src/store/preferences.ts');
   session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
@@ -168,7 +169,7 @@ async function storeFixture(t: TestContext) {
   const { AttributedOutboundLink } = await vite.ssrLoadModule('/src/components/common/AttributedOutboundLink.tsx');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink };
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink, planCheckout };
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
@@ -219,6 +220,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
     if (url === apiUrl('/settings')) return Response.json({ settings: JSON.parse(String(init.body)) });
     if (url.startsWith(apiUrl('/models'))) return Response.json({ models });
     if (url === apiUrl('/account/login')) return Response.json({ account: login });
+    if (url === apiUrl('/agent/tasks')) return Response.json({ tasks: [] });
     if (url.startsWith(apiUrl('/account/'))) return Response.json({ account: url.endsWith('logout') ? signedOut : signedIn });
     throw new Error('Unexpected request');
   });
@@ -245,8 +247,8 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   state().openModal('pricing');
   assert.deepEqual(state().modal, { kind: 'pricing' });
   assert.deepEqual(calls, [
-    apiUrl('/account/login'), apiUrl('/models?refresh=true'), apiUrl('/settings'),
-    apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true'), apiUrl('/account/logout'), apiUrl('/models'),
+    apiUrl('/account/login'), apiUrl('/agent/tasks'), apiUrl('/models?refresh=true'), apiUrl('/settings'),
+    apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true'), apiUrl('/account/logout'), apiUrl('/agent/tasks'), apiUrl('/models'),
   ]);
 
   login = signedOut;
@@ -254,7 +256,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   await state().loginOpenDesign();
   assert.equal(timers.length, 1);
   await timers.shift()!();
-  assert.deepEqual(calls.slice(-2), [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
+  assert.deepEqual(calls.slice(-3), [apiUrl('/account/status?refresh=true'), apiUrl('/agent/tasks'), apiUrl('/models?refresh=true')]);
   assert.equal(state().billing.plan, 'pro');
   assert.equal(state().models[0].id, cloud.id);
 
@@ -360,7 +362,7 @@ test('standalone account changes discard the previous cloud catalog even when th
   assert.deepEqual(state.models, [byok]);
   assert.equal(state.modelsLoaded, false);
   assert.equal(state.modelsStatus, 'error');
-  assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
+  assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/agent/tasks'), apiUrl('/models?refresh=true')]);
 });
 
 test('account and catalog requests use the mounted product transport exactly once', async t => {
@@ -382,6 +384,7 @@ test('account and catalog requests use the mounted product transport exactly onc
         }
         if (url.endsWith('/account/status?refresh=true')) return Response.json({ account: { ...signedIn, accountScope: 'personal' } });
         if (url.endsWith('/models?refresh=true')) return Response.json({ models: [byok] });
+        if (url.endsWith('/agent/tasks')) return Response.json({ tasks: [] });
         throw new Error('Unexpected request');
       },
     },
@@ -396,8 +399,8 @@ test('account and catalog requests use the mounted product transport exactly onc
   assert.equal(state().accountStatus.workspaceId, 'team');
   assert.equal(state().billing.balance, null);
   assert.deepEqual(calls, [
-    '/account/status?refresh=true', '/account/balance', '/models?refresh=true',
-    '/account/workspace', '/models?refresh=true',
+    '/account/status?refresh=true', '/account/balance', '/agent/tasks', '/models?refresh=true',
+    '/account/workspace', '/agent/tasks', '/models?refresh=true',
   ].map(path => hostedApiPrefix + path));
 });
 
@@ -548,4 +551,74 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   dispose();
   assert.equal(disposed, 5);
   assert.equal(state().standalone, true);
+});
+
+test('OPEND-7238: checkout checks stop on fulfillment, scope change, supersession or timeout', async t => {
+  const { store, timers, planCheckout } = await storeFixture(t);
+  const { useAppStore } = store;
+  const state = useAppStore.getState;
+  const free = { ...signedIn, plan: 'free', workspaceId: 'personal', accountScope: 'a' };
+  const plus: AccountStatus = { ...free, plan: 'plus', billing: { balanceUsd: 10, source: 'workspace_snapshot' } };
+  let current: AccountStatus = free;
+  let reads = 0;
+  useAppStore.setState({
+    accountStatus: free,
+    pushToast() {},
+    async refreshAccount(refresh: boolean) {
+      assert.equal(refresh, true);
+      reads++;
+      useAppStore.setState({ accountStatus: current });
+      return current;
+    },
+  });
+  const visit = async (plan = true) => {
+    state().markCheckoutOutbound(plan ? planCheckout : undefined);
+    await state().syncAccountOnReturn();
+  };
+  await visit(false);
+  assert.equal(timers.length, 0);
+  await visit();
+  for (let i = 0; i < 5; i++) await timers.shift()!();
+  assert.equal(reads, 7);
+  assert.equal(timers.length, 0);
+
+  await visit();
+  await visit();
+  await timers.shift()!(); // A callback already queued before the new click.
+  assert.equal(reads, 9);
+  useAppStore.setState({ accountStatus: { ...free, workspaceId: 'team' } });
+  await timers.shift()!();
+  assert.equal(reads, 9);
+  assert.equal(timers.length, 0);
+
+  useAppStore.setState({ accountStatus: free });
+  await visit();
+  useAppStore.setState({ accountStatus: { ...free, accountScope: 'b', userId: 'other' } });
+  await timers.shift()!();
+  assert.equal(reads, 10);
+  assert.equal(timers.length, 0);
+
+  useAppStore.setState({ accountStatus: free });
+  current = plus;
+  await visit();
+  assert.equal(timers.length, 0);
+  useAppStore.setState({ accountStatus: free });
+  current = { ...plus, billing: { balanceUsd: 0, source: 'workspace_snapshot' } };
+  await visit();
+  current = plus;
+  await timers.shift()!();
+  assert.equal(state().accountStatus.billing.balanceUsd, 10);
+  assert.equal(timers.length, 0);
+
+  // Existing recharge credits (and unrelated top-ups) are not a new plan grant.
+  const prepaid = { balanceUsd: 2, subscriptionCreditsUsd: 0, source: 'workspace_snapshot' } as const;
+  useAppStore.setState({ accountStatus: { ...free, billing: prepaid } });
+  current = { ...plus, billing: prepaid };
+  await visit();
+  current = { ...plus, billing: { ...prepaid, balanceUsd: 3 } };
+  await timers.shift()!();
+  current = { ...plus, billing: { ...prepaid, balanceUsd: 13, subscriptionCreditsUsd: 10 } };
+  await timers.shift()!();
+  assert.equal(state().accountStatus.billing.balanceUsd, 13);
+  assert.equal(timers.length, 0);
 });

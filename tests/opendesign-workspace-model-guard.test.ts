@@ -6,19 +6,20 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { AgentTurnNotSavedError } from '../server/agents/runtime.ts';
 import { requestedVideoVersions } from '../server/agents/turn-policy.ts';
 import { mediaLimitMessage } from '../shared/media-limit.ts';
 import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { clearOpenDesignCaches, invalidateOpenDesignStatusCache } from '../server/providers/opendesign.ts';
-import { quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
+import { clearOpenDesignCaches, extractUpstreamCostUsd, invalidateOpenDesignStatusCache } from '../server/providers/opendesign.ts';
+import { estimateModelGenerationCostUsd, quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
 import {
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
@@ -26,6 +27,7 @@ import {
   NoAccountModelError,
 } from '../server/providers/store.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '../shared/types.ts';
+import type { RunReview } from '../shared/run-review.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +80,7 @@ const PLUS_MEDIA_MODELS = [
     kind: 'video',
     display_name: 'HappyWan Lite',
     description: 'Lightweight video generation ($0.02/s).',
+    pricing: { unit: 'per_second', display: '$0.02/s' },
     enabled: true,
     capabilities: {
       durations: { values: [4, 5], default: 4 },
@@ -214,6 +217,7 @@ async function createTv104Fixture(t: TestContext) {
     workspaceStatus?: number;
     workspaceProbes: number;
     atlasImages: number;
+    atlasSubmissions: number;
     compatibleImages: number;
     rejectMedia?: string[];
     beforeChatResponse?: () => Promise<void>;
@@ -226,6 +230,7 @@ async function createTv104Fixture(t: TestContext) {
     submitStarted?: boolean;
     submitClosed?: boolean;
     contentStatus?: number;
+    videoContent?: Buffer;
     videoReads: string[];
     freeModels?: unknown[];
     estimates: Array<Record<string, unknown>>;
@@ -251,6 +256,7 @@ async function createTv104Fixture(t: TestContext) {
     },
     workspaceProbes: 0,
     atlasImages: 0,
+    atlasSubmissions: 0,
     compatibleImages: 0,
     mediaStatus: 200,
     estimates: [],
@@ -291,6 +297,14 @@ async function createTv104Fixture(t: TestContext) {
     if (url === '/byok/v1/chat/completions') {
       return json({ choices: [{ message: { role: 'assistant', content: 'BYOK result' }, finish_reason: 'stop' }] });
     }
+    if (url === '/atlas/api/v1/model/generateVideo') {
+      state.atlasSubmissions++;
+      return json({ id: 'byok-video' });
+    }
+    if (url === '/atlas/api/v1/model/prediction/byok-video') {
+      return json({ status: 'completed', outputs: ['data:video/mp4;base64,' + tinyMp4.toString('base64')] });
+    }
+
     if (url === '/api/v1/workspaces') {
       state.workspaceProbes++;
       if (state.workspaceStatus) return json({}, state.workspaceStatus);
@@ -428,7 +442,7 @@ async function createTv104Fixture(t: TestContext) {
         return json({}, 503);
       }
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
-      res.end(tinyMp4);
+      res.end(state.videoContent ?? tinyMp4);
       return;
     }
 
@@ -584,7 +598,11 @@ async function chargeFixture(t: TestContext) {
   Object.assign(workspaces[1], { planTier: 'plus', workspaceName: 'Team B', balanceUsd: '9' });
   state.freeModels = PLUS_MEDIA_MODELS;
   const { project, canvas } = await studio.store.createProject({ name: 'Charge confirmation' });
-  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, permissionMode: 'auto' });
+  const openSession = () => studio.agentRuntime.createSession(project.id, {
+    canvasId: canvas.id, permissionMode: 'auto', modelId: 'opendesign:deepseek-v4.1-flash',
+  });
+  let session = await openSession();
+  const newSession = async () => { session = await openSession(); };
   await studio.store.addNode(project.id, canvas.id, {
     id: 'clip', type: 'video', data: {
       label: 'Clip', model: 'opendesign:happywan', providerId: 'opendesign-account',
@@ -606,8 +624,281 @@ async function chargeFixture(t: TestContext) {
     }
     assert.fail('Expected confirmation, submissions: ' + JSON.stringify(state.videoSubmissions));
   };
-  return { studio, project, canvas, state, url, run, approve, pending };
+  const currentSession = () => studio.agentRuntime.getSession(project.id, session.id);
+  return { studio, project, canvas, state, workspaces, url, run, approve, pending, newSession, currentSession };
 }
+
+for (const change of ['workspace', 'session', 'duration', 'audio'] as const) {
+  test('OPEND-7235/7236: re-confirm after changing ' + change, async t => {
+    const { studio, project, canvas, state, run, approve, pending, newSession } = await chargeFixture(t);
+    let turn = run();
+    const first = await pending(turn);
+    if (change === 'session') {
+      await approve(first.id, 'session');
+      await turn;
+      assert.equal(state.videoSubmissions[0]?.workspaceId, 'ws_plus');
+      await run();
+      assert.equal(state.videoSubmissions.length, 2);
+    }
+    const edited = change === 'duration' || change === 'audio';
+    if (edited) {
+      const data = change === 'duration' ? { durationSec: 8 } : { generateAudio: true };
+      await studio.store.updateNode(project.id, canvas.id, 'clip', { data });
+    } else {
+      await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+    }
+    if (!edited) {
+      if (change === 'workspace') {
+        const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+        assert.equal(await approve(first.id, 'approve'), null);
+        await stopped;
+        assert.deepEqual(state.chatRequests.map(req => req.workspaceId), ['ws_plus']);
+      }
+      const attempts = state.chatAttempts;
+      await assert.rejects(run(), AgentTurnNotSavedError);
+      assert.equal(state.chatAttempts, attempts);
+      await newSession();
+      turn = run();
+    } else await approve(first.id, 'approve');
+    const second = await pending(turn);
+    assert.notEqual(second.id, first.id);
+    assert.equal(await approve(first.id, 'approve'), null);
+    assert.equal(state.videoSubmissions.length, change === 'session' ? 2 : 0);
+    assert.match(first.charge?.workspace ?? '', /Plus Studio/);
+    assert.match(first.detail, /happywan.*4s.*480p.*×1.*0\.18/);
+    if (change === 'duration') assert.match(second.detail, /8s.*0\.36/);
+    if (edited) assert.equal(second.charge?.changed, true);
+    if (!edited) assert.match(second.charge?.workspace ?? '', /Team B/);
+    if (change === 'audio') {
+      assert.deepEqual(first.charge?.videoAudio, [{ id: 'clip', enabled: false }]);
+      assert.deepEqual(second.charge?.videoAudio, [{ id: 'clip', enabled: true }]);
+    }
+    await approve(second.id, change === 'session' ? 'deny' : 'approve');
+    await turn;
+    if (change === 'session') assert.equal(state.videoSubmissions.length, 2);
+    else {
+      assert.equal(state.videoSubmissions.length, 1);
+      assert.equal(state.videoSubmissions[0].workspaceId, edited ? 'ws_plus' : 'ws_free');
+      assert.equal(state.videoSubmissions[0].body.duration, change === 'duration' ? 8 : 4);
+      if (change === 'audio') assert.equal(state.videoSubmissions[0].body.generate_audio, true);
+    }
+  });
+}
+
+for (const change of ['expired scope', 'another user']) {
+  test('OPEND-7235: require fresh confirmation in the same workspace for ' + change, async t => {
+    const { studio, run, pending, approve, state } = await chargeFixture(t);
+    const turn = run();
+    const first = await pending(turn);
+    const account = await studio.providers.getAccountStatus();
+    if (change === 'expired scope') clearOpenDesignCaches();
+    else t.mock.method(studio.providers, 'getAccountStatus', async () => ({ ...account, userId: 'another-user' }));
+    await approve(first.id, 'session');
+    const second = await pending(turn);
+    assert.equal(second.charge?.changed, true);
+    await approve(second.id, 'deny');
+    await turn;
+    assert.equal(state.videoSubmissions.length, 0);
+  });
+}
+
+test('OPEND-7235: a local editor card cannot cross workspaces and its grant cannot authorize BYOK', async t => {
+  const { studio, project, canvas, state, run, pending, approve } = await chargeFixture(t);
+  await studio.store.addNode(project.id, canvas.id, { id: 'local', type: 'editor', data: { label: 'Local' } });
+  await studio.store.updateNode(project.id, canvas.id, 'clip', {
+    data: { providerId: 'atlascloud', model: 'alibaba/happywan/text-to-video' },
+  });
+  let nodeId = 'local';
+  state.scriptedToolCall = body => (body.messages as { role: string }[]).at(-1)?.role === 'tool'
+    ? { kind: 'text', text: 'done' }
+    : { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId } };
+  const job = t.mock.method(studio.executor, 'runNode');
+  const turn = run('Please confirm before running the editor');
+  const card = await pending(turn);
+  assert.equal(card.charge?.workspace, undefined);
+  assert.equal(card.charge?.localOnly, true);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+  assert.equal(await approve(card.id, 'session'), null);
+  await stopped;
+  assert.equal(job.mock.callCount(), 0);
+  await assert.rejects(run(), AgentTurnNotSavedError);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  const local = run('Please confirm before running the editor');
+  const fresh = await pending(local);
+  assert.notEqual(fresh.id, card.id);
+  assert.equal(fresh.charge?.localOnly, true);
+  await approve(fresh.id, 'session');
+  await local;
+  assert.equal(job.mock.callCount(), 1);
+  nodeId = 'clip';
+  const next = run();
+  const byok = await pending(next);
+  assert.equal(byok.charge?.localOnly, false);
+  await approve(byok.id, 'deny');
+  await next;
+  assert.equal(job.mock.callCount(), 1);
+});
+
+test('OPEND-7235: losing workspace validation invalidates approval even with the same preferred ID', async t => {
+  const { studio, state, run, pending, approve } = await chargeFixture(t);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  const turn = run();
+  const first = await pending(turn);
+  assert.match(first.charge?.workspace ?? '', /Plus Studio/);
+  state.workspaceStatus = 404;
+  const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+  await approve(first.id, 'approve');
+  await stopped;
+  assert.equal((await studio.providers.getAccountStatus()).workspaceId, 'ws_plus');
+  assert.equal(state.videoSubmissions.length, 0);
+});
+
+for (const availability of ['404', 'empty'] as const) {
+  test('OPEND-7235: personal account can approve without a workspace list (' + availability + ')', async t => {
+    const { studio, project, canvas, state, workspaces, run, pending, approve, newSession } = await chargeFixture(t);
+    if (availability === '404') state.workspaceStatus = 404;
+    else workspaces.splice(0);
+    clearOpenDesignCaches();
+    await newSession();
+    const turn = run();
+    const card = await pending(turn);
+    assert.equal(card.charge?.workspace, undefined);
+    await approve(card.id, 'approve');
+    await turn;
+    assert.deepEqual(state.videoSubmissions.map(s => s.workspaceId), [undefined]);
+    assert.equal((await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.status, 'completed');
+  });
+}
+
+for (const pinned of [false, true]) {
+  test('OPEND-7235: mixed BYOK video survives ' + (pinned ? 'a workspace switch' : 'a workspace 404'), async t => {
+    const { studio, project, canvas, state, run, pending, approve, newSession } = await chargeFixture(t);
+    if (!pinned) state.workspaceStatus = 404;
+    clearOpenDesignCaches();
+    if (!pinned) await newSession();
+    await studio.providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID(), enabled: true });
+    await studio.store.updateNode(project.id, canvas.id, 'clip', {
+      data: { providerId: pinned ? 'atlascloud' : undefined, model: 'alibaba/happywan/text-to-video' },
+    });
+    let turn = run();
+    let card = await pending(turn);
+    assert.equal(card.charge?.workspace, undefined);
+    if (pinned) {
+      await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+      const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+      assert.equal(await approve(card.id, 'approve'), null);
+      await stopped;
+      assert.equal(state.atlasSubmissions, 0);
+      await newSession();
+      turn = run();
+      const fresh = await pending(turn);
+      assert.notEqual(fresh.id, card.id);
+      assert.equal(fresh.charge?.workspace, undefined);
+      card = fresh;
+    }
+    await approve(card.id, 'approve');
+    await turn;
+    assert.equal(state.atlasSubmissions, 1);
+    assert.equal(state.videoSubmissions.length, 0);
+    assert.equal((await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.status, 'completed');
+  });
+}
+
+test('OPEND-7241: missing or invalid actual costs retain the catalog estimate', () => {
+  const model = { id: 'opendesign:happywan', providerKind: 'opendesign-account', modality: 'video',
+    priceUsd: 0.045, priceUnit: 'second' } as const;
+  for (const actual of [undefined, null, '', 'invalid', -1, Infinity, NaN]) {
+    const actualCostUsd = extractUpstreamCostUsd({ actual_cost_usd: actual });
+    assert.equal(actualCostUsd, undefined);
+    assert.equal(estimateModelGenerationCostUsd(model, { durationSec: 4, actualCostUsd }), 0.18);
+  }
+});
+
+for (const switchWorkspace of [false, true]) {
+  test('OPEND-7235: confirmed text node ' + (switchWorkspace ? 'blocks a switch before binding' : 'uses the approved workspace'), async t => {
+    const { studio, project, canvas, state, run, approve, pending } = await chargeFixture(t);
+    const prompt = 'Shorten this scene description';
+    await studio.store.addNode(project.id, canvas.id, {
+      id: 'writing', type: 'text', data: {
+        label: 'Writing', model: 'opendesign:deepseek-v4.1-flash', providerId: 'opendesign-account', mode: 'llm', prompt,
+      },
+    });
+    state.scriptedToolCall = () => state.chatRequests.length === 1
+      ? { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'writing' } }
+      : { kind: 'text', text: 'done' };
+    const execute = studio.executor.runNode.bind(studio.executor);
+    const job = t.mock.method(studio.executor, 'runNode', async (...args: Parameters<typeof execute>) => {
+      if (switchWorkspace) await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+      return execute(...args);
+    });
+    const turn = run('Please confirm before running the writing node');
+    const card = await pending(turn);
+    assert.match(card.charge?.workspace ?? '', /Plus Studio/);
+    await approve(card.id, 'approve');
+    if (switchWorkspace) await assert.rejects(turn, { code: 'workspace_unavailable' });
+    else await turn;
+    assert.equal(job.mock.callCount(), 1);
+    const generations = state.chatRequests.filter(({ body }) => !body.tools && JSON.stringify(body.messages).includes(prompt));
+    assert.deepEqual(generations.map(req => req.workspaceId), switchWorkspace ? [] : ['ws_plus']);
+  });
+}
+
+test('OPEND-7235: switching after executor validation cannot redirect a video submission', async t => {
+  const { studio, run, pending, approve, state } = await chargeFixture(t);
+  const generate = studio.providers.generateVideo.bind(studio.providers);
+  const submit = t.mock.method(studio.providers, 'generateVideo', async (req: Parameters<typeof generate>[0]) => {
+    await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+    return generate(req);
+  });
+  const turn = run();
+  await approve((await pending(turn)).id, 'approve');
+  await assert.rejects(turn, { code: 'workspace_unavailable' });
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(state.videoSubmissions.length, 0);
+});
+
+test('OPEND-7236: the executor rejects a resolution edit after confirmation', async t => {
+  const { studio, project, canvas, run, pending, approve, state } = await chargeFixture(t);
+  const execute = studio.executor.runNode.bind(studio.executor);
+  const job = t.mock.method(studio.executor, 'runNode', async (...args: Parameters<typeof execute>) => {
+    await studio.store.updateNode(project.id, canvas.id, 'clip', { data: { resolution: '720p' } });
+    return execute(...args);
+  });
+  const turn = run();
+  await approve((await pending(turn)).id, 'approve');
+  await turn;
+  assert.equal(job.mock.callCount(), 1);
+  assert.equal(state.videoSubmissions.length, 0);
+});
+
+test('OPEND-7236: confirming new settings cannot authorize concurrent prompt edits', async t => {
+  const { studio, project, canvas, run, pending, approve, state } = await chargeFixture(t);
+  const turn = run();
+  const first = await pending(turn);
+  await studio.store.updateNode(project.id, canvas.id, 'clip', { data: { durationSec: 8, prompt: 'different' } });
+  await approve(first.id, 'approve');
+  const second = await pending(turn);
+  await approve(second.id, 'approve');
+  await turn;
+  assert.equal(state.videoSubmissions.length, 0);
+});
+
+test('OPEND-7241: settled zero and fractional costs survive generation, take history and usage', async t => {
+  const { studio, project, canvas, state, url, run } = await chargeFixture(t);
+  const costs = [0, 0.0001, 0.0375, 0.015, 0.045, '0.0600'];
+  for (const cost of costs) {
+    state.videoCost = cost;
+    await run('运行这个节点');
+  }
+  const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+  assert.equal(state.videoSubmissions.length, 6);
+  assert.deepEqual(nodes[0].data.takeHistory?.map(take => take.costUsd), costs.map(Number));
+  assert.equal((await studio.store.getProject(project.id)).totalCostUsd, 0.1576);
+  const { summary } = await (await fetch(url + '/api/analytics/usage')).json();
+  assert.equal(summary.totalCostUsd, 0.1576);
+  assert.equal(summary.settledCostUsd, 0.1576);
+});
 
 test('OPEND-7249: only an explicit count on one selected target allows extra takes', () => {
   assert.equal(requestedVideoVersions('Generate two versions', ['clip']), 2);
@@ -696,7 +987,7 @@ test('OPEND-7249: a settled agent order survives repeated download failures and 
 
 for (const action of ['logout', 'logout then switch', 'switch without logout', 'deny', 'legacy logout'] as const) {
   test('OPEND-7254: invalidate pending card on ' + action, async t => {
-    const { studio, state, url, run, approve, pending } = await chargeFixture(t);
+    const { studio, state, url, run, approve, pending, newSession, currentSession } = await chargeFixture(t);
     if (action === 'legacy logout') {
       process.env.OPENTV_PI_AGENT = '0';
       state.scriptedToolCall = () => ({ kind: 'tool', toolName: 'run_node', args: { nodeId: 'clip' } });
@@ -718,6 +1009,10 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
     assert.equal(state.videoSubmissions.length, 0);
     assert.equal(state.chatAttempts, 1);
     if (action === 'logout then switch') {
+      assert.equal(await currentSession(), null);
+      await assert.rejects(run(), AgentTurnNotSavedError);
+      assert.equal(state.chatAttempts, 1);
+      await newSession();
       const next = run();
       const fresh = await pending(next);
       assert.notEqual(fresh.id, card.id);
@@ -729,7 +1024,7 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
 }
 
 test('OPEND-7254: a CLI account switch revokes session grants even in the same workspace', { timeout: 30_000 }, async t => {
-  const { state, run, approve, pending } = await chargeFixture(t);
+  const { state, run, approve, pending, newSession, currentSession } = await chargeFixture(t);
   const first = run();
   const card = await pending(first);
   await approve(card.id, 'session');
@@ -737,7 +1032,12 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   // A second turn with the original login should still honor the grant.
   await run();
   assert.equal(state.videoSubmissions.length, 2);
+  const attempts = state.chatAttempts;
   await state.switchAccount();
+  assert.equal(await currentSession(), null);
+  await assert.rejects(run(), AgentTurnNotSavedError);
+  assert.equal(state.chatAttempts, attempts);
+  await newSession();
   const next = run();
   const fresh = await pending(next);
   assert.notEqual(fresh.id, card.id);
@@ -745,6 +1045,29 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   await approve(fresh.id, 'deny');
   await next;
   assert.equal(state.videoSubmissions.length, 2);
+});
+
+test('OPEND-7254: a second click cannot approve a card while its denial checks the active login', async t => {
+  const { studio, state, run, approve, pending } = await chargeFixture(t);
+  const turn = run();
+  const card = await pending(turn);
+  const firstCheck = Promise.withResolvers<void>();
+  const identity = studio.providers.getAgentSessionIdentity.bind(studio.providers);
+  t.mock.method(studio.providers, 'getAgentSessionIdentity', async () => {
+    await firstCheck.promise;
+    return identity();
+  }, { times: 1 });
+  const deny = approve(card.id, 'deny');
+  let duplicate;
+  try {
+    duplicate = await approve(card.id, 'approve');
+  } finally {
+    firstCheck.resolve();
+  }
+  await deny;
+  await turn;
+  assert.equal(duplicate, null);
+  assert.equal(state.videoSubmissions.length, 0);
 });
 
 test('OPEND-7254: a pending card is invalid while account logout is still in progress', async t => {
@@ -1190,23 +1513,25 @@ test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote
     return page;
   };
   const page = await openDock('opendesign:magi-2', 'opendesign-account');
-  const expectLabel = (label: string) => page.waitForFunction(
-    text => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.includes(text), {}, label);
-  await expectLabel('$0.320');
+  const expectCost = (cost: string | null) => page.waitForFunction(
+    text => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成' &&
+      (document.querySelector('.otv-dock-cost')?.textContent ?? null) === text, {}, cost);
+  await expectCost('~$0.320');
   await page.locator('[data-testid="dock-params-btn"]').click();
   await page.locator('button.otv-chip::-p-text(5s)').click();
-  await expectLabel('$0.400');
+  await expectCost('~$0.400');
   state.estimateStatus = 500;
   const failed = page.waitForResponse(response => response.url().endsWith('/api/models/estimate'));
   await page.locator('button.otv-chip::-p-text(4s)').click();
   assert.deepEqual(await (await failed).json(), { costUsd: null });
-  await expectLabel('估价待定');
+  await expectCost(null);
   await page.close();
   state.mediaStatus = 403;
   clearOpenDesignCaches();
   const reopened = await openDock('sand-ai/magi-2/text-to-video', 'atlascloud');
   await reopened.waitForSelector('[data-testid="dock-catalog-error-notice"]');
-  assert.match(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent ?? ''), /估价待定/);
+  assert.equal(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent?.trim()), '目录加载失败');
+  assert.equal(await reopened.$('.otv-dock-cost'), null);
   assert.equal(state.videoSubmissions.length, 0);
 });
 
@@ -1792,13 +2117,15 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return {
       disabled: Boolean(btn?.disabled),
       btnText: btn?.textContent?.trim() ?? '',
+      cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '',
       bannerText: banner?.textContent?.trim() ?? null,
       noticeText: notice?.textContent?.trim() ?? null,
       pillText: pill?.textContent?.trim() ?? null,
     };
   });
   assert.equal(plusDockState.disabled, false, `Expected enabled run button on Plus, got: ${JSON.stringify(plusDockState)}`);
-  assert.match(plusDockState.btnText, /\$/, `Expected price estimate on Plus, got: ${JSON.stringify(plusDockState)}`);
+  assert.equal(plusDockState.btnText, '生成');
+  assert.match(plusDockState.cost, /\$/, `Expected price estimate on Plus, got: ${JSON.stringify(plusDockState)}`);
   assert.equal(plusDockState.bannerText, null);
   await capture('01-plus-before-switch.png');
 
@@ -1812,12 +2139,13 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return {
       disabled: Boolean(btn?.disabled),
       btnText: btn?.textContent?.trim() ?? '',
+      cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '',
       bannerText: banner?.textContent?.trim() ?? '',
       hasSwitchWsBtn: Boolean(switchWsBtn),
     };
   });
   assert.equal(freeDockState.disabled, true);
-  assert.doesNotMatch(freeDockState.btnText, /\$/);
+  assert.equal(freeDockState.cost, '');
   assert.match(freeDockState.btnText, /当前不可用/);
   assert.match(freeDockState.bannerText, /opendesign:happywan/);
   assert.match(freeDockState.bannerText, /HappyWan Lite/);
@@ -1844,10 +2172,10 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
   const freeReloadState = await page.evaluate(() => {
     const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
-    return { disabled: Boolean(btn?.disabled), text: btn?.textContent?.trim() ?? '' };
+    return { disabled: Boolean(btn?.disabled), cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '' };
   });
   assert.equal(freeReloadState.disabled, true);
-  assert.doesNotMatch(freeReloadState.text, /\$/);
+  assert.equal(freeReloadState.cost, '');
   await capture('03-free-reopen-blocked.png');
 
   // 4. Switch BACK to Plus -> banner disappears immediately, button unlocks, clicking Run succeeds on Plus!
@@ -1855,7 +2183,8 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   await page.waitForFunction(() => {
     const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
     const banner = document.querySelector('[data-testid="dock-model-unavailable-banner"]');
-    return Boolean(btn && !btn.disabled && !banner && /\$/.test(btn.textContent ?? ''));
+    const cost = btn?.parentElement?.querySelector('.otv-dock-cost');
+    return Boolean(btn && !btn.disabled && !banner && /\$/.test(cost?.textContent ?? ''));
   });
   const plusRunRes = page.waitForResponse(
     (res) => res.url().includes('/nodes/vid-standard/run') && res.request().method() === 'POST',
@@ -1943,17 +2272,18 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return {
       disabled: Boolean(btn?.disabled),
       btnText: btn?.textContent?.trim() ?? '',
+      cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '',
       bannerText: banner?.textContent?.trim() ?? '',
       nodeText: nodeEl?.textContent ?? '',
     };
   });
   assert.equal(agentReopenState.disabled, true);
-  assert.doesNotMatch(agentReopenState.btnText, /\$/);
+  assert.equal(agentReopenState.cost, '');
   assert.match(agentReopenState.bannerText, /HappyWan Lite/);
   assert.doesNotMatch(agentReopenState.nodeText, /当前套餐不含该多模态权益/);
   await capture('05-free-agent-reopen-blocked.png');
 
-  // 6. Catalog outage (media_catalog_failed HTTP 503): shows catalog error notice separately, does NOT lock run button as unavailable.
+  // 6. Catalog outage (media_catalog_failed HTTP 503): pause dispatch with a retry notice, separate from model unavailability.
   state.mediaStatusByWorkspace.ws_free = 503;
   clearOpenDesignCaches();
   await openCanvasAndSelect(agentProj.id, agentCanvas.id, 'one');
@@ -1968,7 +2298,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
       hasRetryBtn: Boolean(retryBtn),
     };
   });
-  assert.equal(outageState.disabled, false);
+  assert.equal(outageState.disabled, true);
   assert.equal(outageState.hasUnavailableBanner, false);
   assert.equal(outageState.hasRetryBtn, true);
   await capture('06-catalog-error-separate.png');
@@ -2271,4 +2601,145 @@ test('OPEND-7232: signed-out recovery returns 401 without contacting the task en
   clearOpenDesignCaches();
   assert.equal((await recover()).status, 401);
   assert.equal(state.videoReads.length, reads);
+});
+
+async function legacyVideoFixture(t: TestContext) {
+  const fixture = await createTv104Fixture(t);
+  const { store } = fixture.studio;
+  const { project, canvas } = await store.createProject({ name: 'TV-41' });
+  const { node } = await store.addNode(project.id, canvas.id, {
+    id: 'legacy', type: 'video', position: { x: 240, y: 180 },
+    data: {
+      label: 'Old clip', nodeType: 'video', status: 'idle', mode: 'text-to-video', prompt: 'waves',
+      model: 'opendesign:happywan-lite', providerId: 'opendesign-account',
+      durationSec: 8, resolution: '1080p', aspectRatio: '9:16',
+    },
+  });
+  const reopen = async () => (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!.data;
+  return { ...fixture, project, canvas, node, reopen };
+}
+
+test('OPEND-7140: persist submitted video settings per take and on the reopened node', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.videoCost = null;
+  await studio.executor.runNode(project.id, canvas.id, node.id);
+  const request = state.videoSubmissions[0].body;
+  assert.deepEqual([request.duration, request.resolution], [4, '480p']);
+  const data = await reopen();
+  assert.deepEqual([data.durationSec, data.resolution], [4, '480p']);
+  assert.equal(data.outputAssets?.[0].durationSec, 4);
+  assert.equal(data.takeHistory?.[0].costUsd, 0.08);
+  assert.equal((await studio.store.getProject(project.id)).videoOrders?.[0].take.costUsd, 0.08);
+  await studio.store.updateNode(project.id, canvas.id, node.id, { data: { durationSec: 5, resolution: '720p' } });
+  await studio.executor.runNode(project.id, canvas.id, node.id);
+  assert.deepEqual((await reopen()).takeHistory?.map(take => [take.durationSec, take.resolution]),
+    [[4, '480p'], [5, '720p']]);
+});
+
+test('OPEND-7140: run-review reuses the saved gateway settings until the video request changes', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.videoContent = VALID_MP4_BUFFER;
+  const post = async (route: string, body: object) => {
+    const { revision } = await studio.store.getCanvas(project.id, canvas.id);
+    const res = await studio.app.request(`/api/projects/${project.id}/canvases/${canvas.id}/${route}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, expectedRevision: revision }),
+    });
+    assert.equal(res.status, 200, res.ok ? undefined : await res.text());
+    return res;
+  };
+  const review = async () => {
+    const res = await post('run-review', { all: true });
+    return (await res.json() as RunReview).rows[0].state;
+  };
+  const spec = { durationSec: 4, resolution: '480p' };
+  await post(`nodes/${node.id}/run?wait=1`, { expectedVideoSpecs: { [node.id]: spec } });
+  const saved = await reopen();
+  assert.deepEqual([saved.durationSec, saved.resolution], [4, '480p']);
+  assert.ok(saved.takeHistory?.[0]?.inputFingerprint);
+  assert.equal(await review(), 'reuse');
+  await studio.store.updateNode(project.id, canvas.id, node.id, { data: { durationSec: 5 } });
+  assert.equal(await review(), 'run');
+  assert.equal(state.videoSubmissions.length, 1);
+
+  // A one-off 4s override must not turn the saved 5s request into a cache hit.
+  await post(`nodes/${node.id}/run?wait=1`, { ...spec, expectedVideoSpecs: { [node.id]: spec } });
+  assert.equal((await reopen()).durationSec, 5);
+  assert.equal(await review(), 'run');
+  assert.equal(state.videoSubmissions.length, 2);
+});
+
+test('OPEND-7140: node list and Run All ask before adjusting a legacy video', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, studio, url, state, project, canvas, reopen } = await legacyVideoFixture(t);
+  // The preview needs decodable media. Its one-second duration must not replace the submitted 4s.
+  state.videoContent = VALID_MP4_BUFFER;
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.setRequestInterception(true);
+  page.on('request', request => new URL(request.url()).pathname === '/api/agents'
+    ? request.respond({ contentType: 'application/json', body: '{"agents":[]}' })
+    : request.continue());
+  await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await page.waitForSelector('.react-flow__node[data-id="legacy"]');
+  await page.locator('.otv-rail-btn[title="节点列表"], .otv-rail-btn[title="Nodes"]').click();
+  const messages: string[] = [];
+  page.on('dialog', async dialog => {
+    messages.push(dialog.message());
+    if (messages.length === 2) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await page.locator('.otv-list-row-actions button:first-child').click();
+  await t.waitFor(() => assert.ok(messages.length > 0 || state.videoSubmissions.length > 0), { timeout: 10000 });
+  assert.match(messages[0] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
+  assert.equal(state.videoSubmissions.length, 0);
+  assert.equal((await reopen()).durationSec, 8);
+  await page.$eval('.react-flow__node[data-id="legacy"]', element => (element as HTMLElement).click());
+  await page.locator('[data-testid="dock-params-btn"]').click();
+  await page.locator('button.otv-chip::-p-text(16:9)').click();
+  await page.locator('[data-testid="dock-models-btn"]').click();
+  await page.locator('.otv-mention-item::-p-text(HappyWan Lite)').click();
+  const settings = await page.$eval('[data-testid="dock-params-btn"]', el => el.textContent ?? '');
+  assert.match(settings, /16:9.*1080P.*8s/);
+  await page.$eval('.otv-bar-run-btn', button => (button as HTMLElement).click());
+  await page.waitForSelector('.otv-video-stage video');
+  assert.match(messages[1] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await reopen()).takeHistory?.[0].resolution, '480p');
+
+  // Editing the next request must not relabel the video already on the canvas.
+  await page.close();
+  await studio.store.updateNode(project.id, canvas.id, 'legacy', { data: { durationSec: 5, resolution: '720p' } });
+  const reopened = await browser.newPage();
+  await reopened.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await reopened.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
+  await reopened.$eval('.otv-video-stage', stage => stage.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+  await reopened.waitForSelector('.otv-lightbox-bar .otv-subtle');
+  assert.match(await reopened.$eval('.otv-lightbox-bar .otv-subtle', el => el.textContent ?? ''), /480P · 4s/);
+});
+
+test('OPEND-7140: reject a changed spec before dispatch if the catalog changed after confirmation', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, node.id, {
+    expectedVideoSpecs: { [node.id]: { durationSec: 5, resolution: '720p' } },
+  }), /Video settings changed/);
+  assert.equal(state.videoSubmissions.length, 0);
+  const data = await reopen();
+  assert.deepEqual([data.durationSec, data.resolution, data.takeHistory?.length ?? 0], [8, '1080p', 0]);
+});
+
+test('OPEND-7140: a recovered video keeps the original submission settings', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.contentStatus = 503;
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, node.id), /download HTTP 503/);
+  assert.equal((await reopen()).durationSec, 8);
+  const order = (await studio.store.getProject(project.id)).videoOrders![0];
+  state.contentStatus = undefined;
+  await studio.executor.recoverVideoOrder(project.id, order.id);
+  const data = await reopen();
+  assert.deepEqual([data.durationSec, data.resolution], [4, '480p']);
+  assert.deepEqual(data.takeHistory?.map(take => [take.durationSec, take.resolution]), [[4, '480p']]);
+  assert.equal(state.videoSubmissions.length, 1);
 });

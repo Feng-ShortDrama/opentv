@@ -148,6 +148,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.ok(original.id);
     assert.equal(original.prompt, prompt);
     assert.equal(original.styled, 'false');
+    const previews = '.otv-dock-visual-strip .otv-material-visual-preview';
+    assert.equal(await page.$(previews), null);
+    assert.deepEqual(await page.$$eval('.otv-dock-visual-card', buttons =>
+      buttons.map(button => button.getBoundingClientRect().height)), [28, 28, 28]);
 
     const style = OFFICIAL_MATERIAL_PRESETS.find(p => p.id === 'style-guofeng-cyber-comic')!;
     await page.locator('.otv-dock-visual-card').click();
@@ -158,6 +162,35 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       item.click();
     }, [style.name, style.nameEn]);
     const styled = { ...original, prompt: `${prompt}, ${style.promptSnippet}`, styled: 'true' };
+    assert.deepEqual(await readNode(), styled);
+    assert.equal(await page.$$eval(previews, items => items.length), 1);
+    await page.locator('[data-testid="undo-btn"]').click();
+    assert.deepEqual(await readNode(), original);
+    assert.equal(await page.$(previews), null);
+    await page.locator('[data-testid="redo-btn"]').click();
+    assert.deepEqual(await readNode(), styled);
+
+    // The material drawer also applies presets directly to the selected node.
+    await page.locator('[data-testid="undo-btn"]').click();
+    const materials = '.otv-rail-btn:is([aria-label="素材广场"],[aria-label="Materials"])';
+    await page.locator(materials).click();
+    await page.waitForSelector('[role="tab"]');
+    await page.$$eval('[role="tab"]', tabs => {
+      const tab = tabs.find(el => /^(风格|Styles)$/.test(el.textContent?.trim() ?? ''));
+      if (!(tab instanceof HTMLElement)) throw new Error('Missing style tab');
+      tab.click();
+    });
+    await page.waitForFunction(
+      names => Array.from(document.querySelectorAll('.otv-material-card'))
+        .some(item => names.some(name => item.textContent?.includes(name))),
+      {}, [style.name, style.nameEn],
+    );
+    await page.$$eval('.otv-material-card', (items, names) => {
+      const card = items.find(item => names.some(name => item.textContent?.includes(name)));
+      if (!(card instanceof HTMLElement)) throw new Error('Missing material card');
+      card.click();
+    }, [style.name, style.nameEn]);
+    await page.locator(materials).click();
     assert.deepEqual(await readNode(), styled);
     await page.locator('[data-testid="undo-btn"]').click();
     assert.deepEqual(await readNode(), original);
@@ -224,6 +257,25 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.ok(geometry.cardBottom <= geometry.dockTop && geometry.dockBottom <= height,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
+        if (type === 'video' || type === 'image') {
+          await page.focus('.otv-dock-prompt-input');
+          await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(50));
+          const layout = await page.evaluate(() => {
+            const dock = document.querySelector<HTMLElement>('.otv-param-dock')!;
+            const editor = dock.querySelector<HTMLElement>('.otv-dock-prompt-input')!;
+            const footer = dock.querySelector('.otv-dock-footer-bar')!.getBoundingClientRect();
+            return {
+              height: dock.offsetHeight,
+              footerHeight: footer.height,
+              dockScrolls: dock.scrollHeight > dock.clientHeight,
+              editorScrolls: editor.scrollHeight > editor.clientHeight,
+              footerVisible: footer.bottom <= dock.getBoundingClientRect().bottom,
+            };
+          });
+          assert.deepEqual(layout, {
+            height: 264, footerHeight: 36, dockScrolls: false, editorScrolls: true, footerVisible: true,
+          }, label);
+        }
         await page.locator(target).click();
         await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
           timeout: 5000,

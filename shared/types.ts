@@ -67,6 +67,7 @@ export type AssetRole =
   | 'output';
 
 export interface CanvasRef {
+  agentSourceCanvasId?: string;
   id: string;
   name: string;
   file: string;
@@ -144,6 +145,10 @@ export interface NodeTake {
   modelId?: string;
   providerId?: string;
   voiceId?: string;
+  inputFingerprint?: string;
+  /** Submitted settings for this take, independent of the editable node. */
+  mode?: string;
+  outscale?: number;
   aspectRatio?: AspectRatio;
   resolution?: string;
   durationSec?: number;
@@ -151,6 +156,9 @@ export interface NodeTake {
   costUsd?: number;
   durationMs?: number;
   textContent?: string;
+  /** Only file-derived dimensions and durations are present on these outputs.
+   * Older video outputs may instead contain the requested duration. */
+  outputMetadataSource?: 'file';
   outputAssets?: AssetRef[];
 }
 
@@ -391,6 +399,13 @@ export interface CanvasNodeData extends Record<string, unknown> {
   staleReason?: string;
   staleSince?: string;
   speakerVoice?: string;
+  voiceSource?: 'selected' | 'default' | 'unconfirmed' | 'built-in';
+  previousVoice?: {
+    model: string;
+    providerId?: string;
+    voiceId: string;
+    source: 'selected' | 'default';
+  };
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
   editorTimeline?: EditorTimelineState;
@@ -530,7 +545,7 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
 }
 
 export type AssetRecoveryStatus =
-  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed';
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed' | 'manual-restore';
 
 export interface AssetItem extends AssetRef {
   /** Recorded at ingestion. Older project files may not have a digest. */
@@ -611,6 +626,7 @@ export interface ModelCapabilities {
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;
+  acceptsVoiceId?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
   supportsOmniReferenceExtend?: boolean;
@@ -794,13 +810,29 @@ export interface AgentTurnError {
   details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
 }
 
+export interface AgentCanvasReceipt {
+  kind: 'created' | 'edited';
+  canvasId: string;
+  name: string;
+  revision: string;
+  changes?: {
+    added: string[];
+    updated: string[];
+    deleted: string[];
+    connected: string[];
+    disconnected: string[];
+  };
+}
+
 export interface AgentMessage {
+  omitFromContext?: boolean;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
   canvasId?: string;
+  canvasReceipt?: AgentCanvasReceipt;
   modelId?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
@@ -845,7 +877,22 @@ export interface AgentQueuedMessage {
   updatedAt: number;
 }
 
+export interface AgentTextTarget {
+  id: string;
+  providerId: string;
+  host: string;
+  endpointId: string;
+  accountAlias: string;
+}
+
 export interface AgentSession {
+  textTarget?: AgentTextTarget;
+  textOnly?: boolean;
+  returnSessionId?: string;
+  /** Local draft saved when the composer opens an isolated conversation. */
+  localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
+  /** Opaque local account and workspace binding, independent of credential rotation. */
+  accountOwner?: string;
   turnError?: AgentTurnError;
   canUndoDeletion?: boolean;
   id: string;

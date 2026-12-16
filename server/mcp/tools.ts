@@ -5,7 +5,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
-import type { TurnGuard } from '../agents/turn-guard.ts';
+import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
@@ -1208,6 +1208,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const canvas = await deps.projectStore.createCanvas(String(args.projectId), {
         name: args.name,
         activate: args.activate,
+        agentSource: deps.turn?.binding,
       });
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -1547,13 +1548,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             if (chosen.textContent !== undefined) {
               takePatch.outputText = chosen.textContent;
             }
-            if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
+            // A visual take changes the selected result. Only explicit edits change the next request.
+            const restoreSettings = existing.type !== 'image' && existing.type !== 'video';
+            if (restoreSettings && chosen.modelId && args.model === undefined && rawData?.model === undefined) {
               takePatch.model = chosen.modelId;
               if (args.providerId === undefined && rawData?.providerId === undefined) {
                 takePatch.providerId = chosen.providerId;
               }
             }
             if (
+              restoreSettings &&
               chosen.aspectRatio !== undefined &&
               args.aspectRatio === undefined &&
               rawData?.aspectRatio === undefined
@@ -1561,6 +1565,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               takePatch.aspectRatio = chosen.aspectRatio;
             }
             if (
+              restoreSettings &&
               chosen.resolution !== undefined &&
               args.resolution === undefined &&
               rawData?.resolution === undefined
@@ -1568,6 +1573,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               takePatch.resolution = chosen.resolution;
             }
             if (
+              restoreSettings &&
               chosen.durationSec !== undefined &&
               args.durationSec === undefined &&
               rawData?.durationSec === undefined
@@ -2619,7 +2625,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name, providers: deps.providers },
+          { name: args.name, providers: deps.providers, agentSource: deps.turn?.binding },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -3235,6 +3241,13 @@ export async function callOpenTvMcpTool(
     );
     deps.signal?.throwIfAborted();
     const { turn } = deps;
+    // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
+    const projectId = parsed.projectId || deps.state?.currentProjectId;
+    if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && projectId) {
+      const project = await deps.projectStore.getProject(String(projectId));
+      if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
+      parsed.canvasId = project.canvases[0].id;
+    }
     const run = () => tool.handler(turn ? {
       ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,
       expectedRevision: turn.binding.revision,
