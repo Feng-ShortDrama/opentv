@@ -734,17 +734,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Button>
         )}
 
-        <Popover
-          open={saveTemplateOpen}
-          onOpenChange={(nextOpen) => {
-            if (nextOpen) {
-              trackUiClick('canvas_header', 'open_save_template', { work_id: project.id });
-              setTemplateName(`${project.name} 模板`);
-              setTemplateDesc(project.description ?? '');
-            }
-            setSaveTemplateOpen(nextOpen);
-          }}
-        >
+        <Popover open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
           <PopoverContent
             placement="bottom-end"
             arrow={false}
@@ -948,6 +938,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               data-testid="more-menu-models"
               onClick={() => {
                 setMoreMenuOpen(false);
+                trackUiClick('canvas_header', 'open_budget_models', {
+                  work_id: project.id,
+                  trigger: 'more_menu',
+                });
                 openModal('settings', 'models');
               }}
             >
@@ -962,7 +956,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="sm"
             className="otv-subbar-share-btn"
-            onClick={() => openModal('export', 'bundle')}
+            onClick={() => {
+              trackUiClick('canvas_header', 'open_export', {
+                option_value: 'bundle',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              openModal('export', 'bundle');
+            }}
             title={t.workspace.shareBundle}
             aria-label={t.workspace.shareBundle}
             data-testid="share-bundle-btn"

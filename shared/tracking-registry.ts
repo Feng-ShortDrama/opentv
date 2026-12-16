@@ -203,7 +203,6 @@ export const UI_CLICK_REGISTRY = {
     open_usage_settings: { tier: 'navigation', navTarget: 'settings' },
     open_account_settings: { tier: 'navigation', navTarget: 'settings' },
     reopen_agent: { tier: 'core', navTarget: 'none' },
-    open_account_menu: { tier: 'navigation', navTarget: 'popover' },
     open_save_template: { tier: 'core', navTarget: 'popover' },
     save_template: { tier: 'core', navTarget: 'none' },
     open_more_menu: { tier: 'utility', navTarget: 'popover' },
