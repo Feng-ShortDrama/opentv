@@ -1,3 +1,5 @@
+import { endpoints } from '../src/sentry.ts';
+import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
 import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
@@ -10,10 +12,14 @@ import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 await access('../web/dist/index.html');
-for (const dir of ['dist', '.stage']) {
+for (const dir of ['dist', '.stage', 'symbols']) {
   await rm(dir, { recursive: true, force: true });
 }
 
+// Never bake a private DSN (or unrelated secret pasted into the variable)
+// into a distributable. Empty and malformed values keep reporting off.
+const configuredDsn = process.env.OPENTV_SENTRY_DSN?.trim() || '';
+const publicDsn = endpoints(configuredDsn) ? configuredDsn : '';
 const apiEnv = process.env.OPENTV_API_ENV || 'prod';
 if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
 const candidate = apiEnv === 'test';
@@ -29,17 +35,22 @@ if (rootSpki !== null) {
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
-const common = { platform: 'node', target: 'node22', bundle: true };
+const common = { sourcemap: 'external', platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
-    // The updater's bundled YAML parser imports Node builtins via CommonJS.
+    // The updater's YAML parser and JSZip's stream adapter require Node builtins.
     // Keep require local to the ESM main process, never expose it in preload.
     ...(name === 'main' ? {
       ...environment,
       banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
     } : {}),
-    define: { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    define: {
+      ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+      __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
+      __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
+      __OPENTV_SENTRY_DSN__: JSON.stringify(name === 'main' ? publicDsn : ''),
+    },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,
@@ -103,3 +114,6 @@ await copyFile(vela, target);
 await chmod(target, 0o755);
 
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
+
+const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');
+await writeFile('dist/debug-ids.json', JSON.stringify(ids));

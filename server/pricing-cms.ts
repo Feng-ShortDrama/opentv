@@ -30,6 +30,7 @@ export function resetPricingCmsCache(): void {
 }
 
 export interface GetOpenTvPricingConfigOptions {
+  onFailure?: (error: unknown) => void;
   locale?: string;
   environment?: PricingPrismEnv;
   sharedPricingResourceId?: string;
@@ -94,7 +95,8 @@ export async function getOpenTvPricingConfig(
     ) => {
       try {
         return await client.resource(resourceId, { locale, parse });
-      } catch {
+      } catch (error) {
+        options?.onFailure?.(error);
         // fail-open: fall back to bundled defaults or other Prism sources when one resource is unavailable.
         return null;
       }
@@ -102,7 +104,8 @@ export async function getOpenTvPricingConfig(
 
     const [sharedResult, modelsSnapshot, desktopResult] = await Promise.all([
       readResource(sharedPricingResourceId, prismLocale, (raw) => raw),
-      goPricingWithMeta({ environment, resourceId: modelsResourceId }).catch(() => {
+      goPricingWithMeta({ environment, resourceId: modelsResourceId }).catch(error => {
+        options?.onFailure?.(error);
         // fail-open: retain bundled image micros when the remote models catalog is unreachable.
         return null;
       }),

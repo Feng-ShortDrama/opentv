@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 // Stop at the first profile lookup, before creating directories or taking locks.
 const electron = `
   export const app = { getPath(name) { throw new Error('Reached app.getPath: ' + name); } };
-  export let autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu,
+  export let autoUpdater, BrowserWindow, crashReporter, Notification, dialog, ipcMain, Menu,
     nativeTheme, powerMonitor, safeStorage, session, shell;
 `;
 registerHooks({

@@ -271,7 +271,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 - `desktop_launch_finished` 每个主进程至多一次。首次 `loadURL` 成功且窗口已在 `ready-to-show` 显示后记 `outcome=success`。以进程启动为零点，`electron_ready_ms`、`sidecar_ready_ms`、`window_revealed_ms` 是各节点累计整数毫秒，`duration_ms` 为到终态的总耗时。该指标衡量窗口启动，不代表 React 已可交互。重开窗口不重复计数。
 - 启动异常记 `outcome=failure`、`failure_stage=electron / sidecar / window`、`classifyTrackingError` 分类的 `error_category` 和已到达节点耗时，退出前最多排空 1 秒。若进程消失且只留下启动阶段，下次启动补记 `error_category=interrupted`，不推测耗时。用户确认退出或关闭尚在加载的窗口后取消启动记录，不算失败。选择「留下」则继续记录启动结果。启动失败不再计入运行期会话。
-- `desktop_session_ended` 在下次同渠道启动时回报已成功启动的上一会话。按事件属性 `current_version`、`arch` 和原 `identity.session_id` 归属，采集时的 `context.app_version` 可能已升级。版本无法解析时，当次启动记为 `unknown`，下次启动丢弃无法归属版本的记录。主窗口渲染器 `crashed` / `oom` 或未正常退出且期间发现新 Crashpad `.dmp` 记 `status=crashed`。正常退出、系统关机或注销记 `exited`。无崩溃证据的非正常退出记 `abnormal`，单独观察。只检查文件时间，不读内容、不传文件名或路径。未开启崩溃收集或转储已清理时，主进程崩溃可能落入 `abnormal`。
+- `desktop_session_ended` 在下次同渠道启动时回报已成功启动的上一会话。按事件属性 `current_version`、`arch` 和原 `identity.session_id` 归属，采集时的 `context.app_version` 可能已升级。版本无法解析时，当次启动记为 `unknown`，下次启动丢弃无法归属版本的记录。主窗口渲染器 `crashed` / `oom` 或未正常退出且期间发现新 Crashpad `.dmp` 记 `status=crashed`。正常退出、系统关机或注销记 `exited`。无崩溃证据的非正常退出记 `abnormal`，单独观察。只检查文件时间，不读内容、不传文件名或路径。检查本地 Crashpad 目录及当前渠道独立的上传目录。Crashpad 启动失败或转储已清理时，主进程崩溃可能落入 `abnormal`。
 - 用户数据目录 `desktop-session.json` 只保留一条记录（随机会话 UUID、启动时间、版本、渠道、架构和状态）。复用现有匿名安装身份，不新增设备标识。写入、发送和退出时复核授权。检测到撤回、渠道不符或记录损坏时丢弃，不在恢复授权后补发。没有再次启动、创建记录前退出、离线或磁盘故障均可能缺样。
 
 ---
@@ -375,3 +375,16 @@ OPENTV_TRACERT_ENV=test npm run dev
 ```
 
 打开 DevTools Network 过滤 `/t/events`（确认发往 `spmA: 9`、`environment: "test"`），确认返回 HTTP `200` 且 `results[].status === "accepted"`，再从数仓回读 `context.environment = 'test'`、`properties.product = 'opentv'` 与 `properties.utm_source` / `properties.od_utm_source` 的入库记录。
+
+## Electron 崩溃报告与本地诊断
+
+主进程在取得单实例锁后、创建窗口前启动 Crashpad。主进程、渲染器和 GPU 可生成本地转储，独立 Node sidecar 通过父子 IPC 发送异常摘要或退出状态。无法根据退出状态推断 sidecar 生成了原生转储。
+
+- 仅构建时读取公开的 `OPENTV_SENTRY_DSN`。无有效 HTTPS DSN、未打包、Test API、CI、自动化测试、环境强制禁用、损坏的配置、用户关闭遥测时均不发送。开关与启动健康事件共用主进程的 OpenTvTracker 实例进行授权判断。关闭时取消发送，清除该渠道的重试队列和匿名会话标识。
+- Sentry Envelope 使用 `opendesign-tv-desktop@版本号`，按 stable、candidate-test、candidate-prod 区分。异常仅含进程角色、固定原因、异常类型、已知构建文件名与行列、Debug ID、系统与壳版本、架构、诊断编号和最近 50 条结构化异常摘要。每次启动产生随机诊断编号。Release Health 使用随机安装标识和会话 UUID，下次启动确认上次正常退出、崩溃或异常中断。每个渠道每分钟最多尝试发送 20 次，重启不会重置计数，离线保留最近 20 条，最多 7 天。它们独立于 Tracert 事件。
+- 仅配置 DSN 时，Crashpad 保持本地模式。原始内存可能包含项目、账号和密钥。启用原生上传前须完成隐私审批、用户告知和 Sentry 服务端内存清除与符号化保留设置，启用 Electron Symbol Server。只有单独设置构建变量 `OPENTV_SENTRY_NATIVE_REPORTS=1` 并在启动时读取到明确保存的 telemetryEnabled=true 且满足授权条件才会直传。撤回授权后本次运行不再开启原生上传。
+- 桌面候选构建使用隐藏的 Web source map 和外置的壳与服务端 source map。构建后移出打包目录，按平台归档为 `desktop-symbols-*`，保留 14 天。正式版组装期间，只有 main 上非演练、非预发布且配置了 DSN、`SENTRY_ORG`、`SENTRY_PROJECT` 及机密 `SENTRY_AUTH_TOKEN` 时才上传。符号归档不得加入发布资产。
+
+通过「帮助 → 导出诊断包」或 Ctrl/Cmd+Shift+D 收集诊断。启动失败提示、运行期恢复页和恢复页无法显示时的原生对话框共用同一个导出入口和诊断编号。自动重载和本地服务重启期间不另弹诊断框。一次本地服务故障以首次异常或退出信息为准，重试失败只写日志，恢复健康后再记录新故障。默认 ZIP 仅含脱敏日志、转储清单、GPU 和运行环境摘要，以及可用时由本地服务提供的白名单 JSON。仅在手动选择包含转储后附带最多 32 MiB 原始内存，含转储的压缩包只能私下交给支持人员。用 manifest.json 的 incidentId 搜索 Sentry 的 incident_id，再核对 crash-marker.json、logs/sidecar.previous.log 和 recent-events.json。服务不可用时 manifest.json 记录缺失原因。
+
+「帮助 → 打开日志文件夹」可查看 main、renderer、updater 和 sidecar 四路日志。每个文件最多 2 MiB，保留上次启动日志及两份 sidecar 滚动归档。日志级别由 `OPENTV_LOG_LEVEL` 控制，可选 debug、info（默认）、warn、error。原始进程输出只提取已知状态和错误分类，调试级别同样不保存自由文本。

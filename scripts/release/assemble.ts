@@ -44,8 +44,8 @@ export async function assemble(source: string, output: string, { tag, prerelease
   const assets = new Map<string, string>();
   for (const artifact of readdirSync(source)) {
     if (artifact.startsWith('test-')) throw new Error('Cannot publish a test profile artifact');
-    // Candidate runs also upload screenshots and Playwright diagnostics.
-    if (artifact.startsWith('ui-smoke-screenshots-')) continue;
+    // Candidate runs also upload screenshots, private symbols and Playwright diagnostics.
+    if (artifact.startsWith('ui-smoke-screenshots-') || artifact.startsWith('desktop-symbols-')) continue;
     if (/^desktop-e2e-(?:macOS-(?:arm64|x64)|Windows-x64|Linux-x64)$/.test(artifact)) continue;
     const dir = join(source, artifact);
     const files = new Set(readdirSync(dir));

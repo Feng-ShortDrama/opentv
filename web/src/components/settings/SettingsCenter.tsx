@@ -1,7 +1,7 @@
 import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
@@ -150,6 +150,11 @@ export function SettingsCenter() {
     setExportingDiagnostics(true);
     try {
       const snapshot = getClientDiagnosticsSnapshot({ locale, theme });
+      if (host.surface === 'desktop' && host.available(diagnostics)) {
+        const result = await host.invoke(diagnostics, 'export', { client: snapshot });
+        if (!result.ok) throw new Error('Export failed');
+        return;
+      }
       const { blob, filename } = await api.exportDiagnosticsZip(snapshot);
       const url = URL.createObjectURL(blob);
       try {
@@ -1379,8 +1384,8 @@ export function SettingsCenter() {
                           ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
                           : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
                         : isZh
-                          ? '分享匿名功能使用统计以帮助改进体验。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous feature usage to help improve OpenDesign TV. Your projects, prompts, keys, and media are never sent.'}
+                          ? '分享匿名功能使用统计及脱敏的桌面错误报告。你的项目、提示词、密钥和素材绝不会被发送。'
+                          : 'Share anonymous usage statistics and redacted desktop error reports. Your projects, prompts, keys, and media are never sent.'}
                   </div>
                 </div>
                 <Button
@@ -1514,6 +1519,24 @@ export function SettingsCenter() {
                 <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
+              {host.surface === 'desktop' && host.available(diagnostics) && (
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? '桌面应用日志' : 'Desktop logs'}</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      const result = await host.invoke(diagnostics, 'openLogs');
+                      if (!result.ok) pushToast(isZh ? '无法打开日志文件夹。' : 'Unable to open the logs folder.', 'error');
+                    }}
+                  >
+                    {isZh ? '打开日志文件夹' : 'Open logs folder'}
+                  </Button>
+                </div>
+              )}
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div>

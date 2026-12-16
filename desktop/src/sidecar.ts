@@ -1,3 +1,5 @@
+import { sidecarArchive } from './diagnostics.ts';
+import type { DesktopLogger } from './logger.ts';
 import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-bridge.ts';
 import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
@@ -142,6 +144,13 @@ export async function waitForServerHealth(
   throw new Error(`OpenDesign TV backend did not become ready within ${Math.round(timeoutMs / 1000)}s.`);
 }
 
+interface SidecarDiagnostics {
+  logger: DesktopLogger;
+  ready: () => void;
+  message: (message: unknown) => void;
+  exited: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+
 export interface FocusStudioMessage {
   studioUrl?: string;
   projectId?: string;
@@ -166,6 +175,7 @@ function resolveDesktopAppBundlePath(
 }
 
 export class DesktopSidecarManager {
+  private readonly diagnostics?: SidecarDiagnostics;
   private readonly storage?: DesktopStorage;
   readonly appRoot: string;
   readonly packaged: boolean;
@@ -183,7 +193,12 @@ export class DesktopSidecarManager {
   private _origin = '';
   private _appUrl = '';
 
+  archive(client?: unknown) {
+    return sidecarArchive(this.child, client);
+  }
+
   constructor(options: {
+    diagnostics?: SidecarDiagnostics;
     storage?: DesktopStorage;
     resolveProxy?: ResolveProxy;
     appRoot: string;
@@ -194,6 +209,7 @@ export class DesktopSidecarManager {
     isPackaged?: boolean;
     onFocusStudio?: (payload: FocusStudioMessage) => void;
   }) {
+    this.diagnostics = options.diagnostics;
     this.storage = options.storage;
     this.resolveProxy = options.resolveProxy;
     this.appRoot = options.appRoot;
@@ -318,9 +334,19 @@ export class DesktopSidecarManager {
     this.child = child;
 
     if (this.storage) attachSecretBridge(child, this.storage);
-    if (child.stdout) forwardLogs(child.stdout, '[opentv-sidecar] ');
-    if (child.stderr) forwardLogs(child.stderr, '[opentv-sidecar:err] ');
+    if (!this.packaged) {
+      if (child.stdout) forwardLogs(child.stdout, '[opentv-sidecar] ');
+      if (child.stderr) forwardLogs(child.stderr, '[opentv-sidecar:err] ');
+    }
+    const log = this.diagnostics?.logger;
+    log?.log('sidecar', 'info', 'spawn');
+    child.stdout?.on('data', chunk => log?.output('sidecar', 'info', chunk.toString('utf8')));
+    child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
     child.on('message', (msg: unknown) => {
+      if (this.child !== child || this.stopping) return;
+      // Keep the credential bridge and archive replies out of diagnostic events.
+      if (msg === 'opentv:consent-changed' || (msg && typeof msg === 'object' && 'type' in msg &&
+          (msg.type === 'fault' || msg.type === 'diagnostic'))) this.diagnostics?.message(msg);
       if (
         msg &&
         typeof msg === 'object' &&
@@ -337,10 +363,13 @@ export class DesktopSidecarManager {
       if (this.child === child && !child.pid) this.child = null;
     });
     let ready = false;
-    child.once('exit', () => {
+    child.once('exit', (code, signal) => {
       if (this.child !== child) return;
       this.child = null;
-      if (ready && !this.stopping) this.onUnexpectedExit?.();
+      log?.log('sidecar', 'info', 'exit', { code, signal, stopping: this.stopping });
+      if (this.stopping) return;
+      this.diagnostics?.exited(code, signal);
+      if (ready) this.onUnexpectedExit?.();
     });
 
     try {
@@ -352,6 +381,7 @@ export class DesktopSidecarManager {
       if (this.child !== child || !this.isRunning()) throw new Error('Sidecar startup cancelled');
       this.lastPort = port;
       ready = true;
+      this.diagnostics?.ready();
     } catch (error) {
       await this.stop();
       throw spawnError ?? error;

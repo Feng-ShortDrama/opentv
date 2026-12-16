@@ -1,14 +1,16 @@
 import type { NativeLocale } from './i18n.ts';
-import type { app, BrowserWindow, dialog } from 'electron';
+import type { BrowserWindow, dialog } from 'electron';
 import type { guardCanvasLeave } from './canvasLeave.ts';
 import type { DesktopSidecarManager } from './sidecar.ts';
 import { superviseSidecar } from './sidecarSupervisor.ts';
 import { guardNavigation } from './window-security.ts';
 import { guardRenderer } from './rendererGuard.ts';
-import { localDiagnostics, showRecoveryPage } from './recoveryPage.ts';
+import { showRecoveryPage, type Incident } from './recoveryPage.ts';
+import type { startDiagnostics } from './observability.ts';
 
 export function desktopRecovery(options: {
-  app: typeof app;
+  diagnostics: Pick<ReturnType<typeof startDiagnostics>,
+    'incidentId' | 'exportArchive' | 'openLogs' | 'rendererGone' | 'rendererLoadFailed' | 'rendererHung' | 'serviceUnhealthy'>;
   Window: typeof BrowserWindow;
   dialogs: typeof dialog;
   manager: DesktopSidecarManager;
@@ -18,18 +20,14 @@ export function desktopRecovery(options: {
   ready: () => void;
   rendererGone?: (reason: string) => void;
 }) {
-  const { app, Window, dialogs, locale, shuttingDown } = options;
-  const diagnostics = localDiagnostics(app.getPath('logs'), app.getVersion());
-  app.on('child-process-gone', (_event, { reason, exitCode, type }) => {
-    if (shuttingDown() || reason === 'clean-exit' || reason === 'killed') return;
-    diagnostics.record({ type: 'Child', processType: type, reason, exitCode });
-  });
+  const { diagnostics, Window, dialogs, locale, shuttingDown } = options;
 
   let view: { canFlush(): boolean; resume(): void; unavailable(): void; reload(): void } | undefined;
   const service = superviseSidecar(options.manager, {
     offline(reason) {
       options.publish(null);
-      diagnostics.record({ type: 'Sidecar', reason });
+      // The manager captures the exit code and any fault IPC before notifying us.
+      if (reason === 'health') diagnostics.serviceUnhealthy();
     },
     recovered() { view?.resume(); },
     exhausted() { view?.unavailable(); },
@@ -58,7 +56,7 @@ export function desktopRecovery(options: {
       if (page && !page.isDestroyed()) page.destroy();
       page = undefined;
     }
-    function show(incident: ReturnType<typeof diagnostics.record>) {
+    function show(incident: Incident) {
       if (!live()) return;
       dismiss();
       options.publish(null);
@@ -74,7 +72,7 @@ export function desktopRecovery(options: {
     function unavailable() {
       if (!live()) return;
       if (launch && awaitingWorkspace()) return launch.failed(new Error('Local service unavailable'));
-      show(diagnostics.record({ type: 'Sidecar', reason: 'unavailable' }));
+      show({ type: 'Sidecar', reason: 'unavailable' });
     }
 
     async function navigate(url: string, recovered: boolean) {
@@ -98,7 +96,8 @@ export function desktopRecovery(options: {
         // A crash or a concurrent service restart owns its own recovery path.
         if (live() && attempt === navigation && service.url === url && !paused) {
           if (launch && awaitingWorkspace()) return launch.failed(error);
-          show(diagnostics.record({ type: 'Renderer', reason: 'load-failed' }));
+          diagnostics.rendererLoadFailed();
+          show({ type: 'Renderer', reason: 'load-failed' });
         }
         return;
       }
@@ -158,14 +157,14 @@ export function desktopRecovery(options: {
         needsLoad = true;
         if (service.url && !paused) void navigate(service.url, false);
       },
-      hung: () => diagnostics.record({ type: 'Renderer', reason: 'unresponsive' }),
+      hung: diagnostics.rendererHung,
       crashed(reason, exitCode, pause) {
+        diagnostics.rendererGone(reason, exitCode);
         if (launch && awaitingWorkspace()) return launch.failed(new Error('Renderer crashed'));
         options.rendererGone?.(reason);
-        const incident = diagnostics.record({ type: 'Renderer', reason, exitCode });
         navigation++;
         needsLoad = true;
-        if (pause) show(incident);
+        if (pause) show({ type: 'Renderer', reason });
         else if (service.url && !paused) void navigate(service.url, false);
       },
     });
@@ -196,7 +195,7 @@ export function desktopRecovery(options: {
 
   return {
     open,
-    async stop() { await Promise.all([service.stop(), diagnostics.flush()]); },
+    stop: service.stop,
     reload: () => view?.reload(),
     canFlush: () => view?.canFlush() ?? false,
   };
