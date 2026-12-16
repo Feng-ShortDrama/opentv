@@ -36,7 +36,12 @@ export function guardCanvasLeave(
       else closing = true;
       // A hung renderer may never dispatch beforeunload. Start shutdown first
       // so window-all-closed cannot race the updater's quitAndInstall.
-      if (!unresponsive || action !== 'close') proceed();
+      try {
+        if (!unresponsive || action !== 'close') proceed();
+      } catch (error) {
+        closing = reloading = false;
+        throw error;
+      }
       if (unresponsive && closing && !win.isDestroyed()) win.destroy();
     } finally {
       checking = false;

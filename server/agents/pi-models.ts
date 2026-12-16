@@ -39,8 +39,8 @@ export function createVelaModelSource(profile = getAgentLinkProfile()): AgentMod
     async workspaceId() { return (await profile)?.workspaceId; },
     async apiKey() { return (await profile)?.runtimeKey || undefined; },
     async baseUrl() {
-      const url = (await profile)?.linkBaseUrl;
       try {
+        const url = (await profile)?.linkBaseUrl;
         return url && linkRoot(url) + '/v1';
       } catch {
         throw new SwitchError('link_failed');
