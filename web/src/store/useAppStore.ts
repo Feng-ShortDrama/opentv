@@ -116,6 +116,8 @@ import {
 } from '../utils/providerReadiness';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 
+declare const __OPENTV_MOUNTED__: boolean;
+
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
 export type SettingsSection =
@@ -1538,6 +1540,8 @@ function createAppStore(
 
   // A reload loses the timer, but the local Vela process can still be authorizing.
   function startLoginPoll(status: AccountStatus, attempt = loginAttempt) {
+    // Mounted builds use the shell's sign-in events and never need the local Vela poller.
+    if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return;
     if (signal.aborted || !store.getState().standalone || status.signedIn || status.error ||
         !status.connectorInstalled || stopLoginPoll?.isActive()) return;
     const { getState: get, setState: set } = store;
