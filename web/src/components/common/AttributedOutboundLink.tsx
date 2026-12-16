@@ -8,6 +8,7 @@ import {
 } from 'open-design-ui/button';
 import { safeRechargeUrl } from '@shared/link-billing';
 import { isBillingDashboard, type OpenTvHookId, type OutboundConversionTarget } from '@shared/tracking-config';
+import type { UiClickArea, UiClickElement } from '@shared/tracking-registry';
 import { getTranslations } from '../../i18n';
 import { planCheckout } from '../../store/checkout-refresh';
 import { showPricing, useAppStore } from '../../store/useAppStore';
@@ -20,13 +21,17 @@ import {
   trackOutboundClick,
 } from '../../tracking/tracert';
 
-export interface AttributedOutboundLinkProps {
+export interface AttributedOutboundLinkProps<A extends UiClickArea = UiClickArea> {
   readonly billingUrl?: string;
   readonly onOpenExternal?: (url: string) => void;
   readonly targetKind: OutboundConversionTarget;
   readonly hookId: OpenTvHookId;
-  readonly area: string;
-  readonly element: string;
+  readonly entryId?: string;
+  readonly onEntryIdRotated?: (nextEntryId: string) => void;
+  readonly workId?: string;
+  readonly area: A;
+  readonly element: UiClickElement<A>;
+  readonly nodeType?: string;
   readonly medium?: string;
   readonly campaign?: string;
   readonly placementId?: string;
@@ -40,13 +45,17 @@ export interface AttributedOutboundLinkProps {
   readonly children: ReactNode;
 }
 
-export function AttributedOutboundLink({
+export function AttributedOutboundLink<A extends UiClickArea>({
   targetKind: requestedTarget,
   billingUrl,
   onOpenExternal,
   hookId,
+  entryId: controlledEntryId,
+  onEntryIdRotated,
+  workId,
   area,
   element,
+  nodeType,
   medium,
   campaign,
   placementId,
@@ -58,7 +67,7 @@ export function AttributedOutboundLink({
   testId,
   icon,
   children,
-}: AttributedOutboundLinkProps) {
+}: AttributedOutboundLinkProps<A>) {
   const locale = useAppStore((s) => s.locale);
   const guest = useAppStore(s => s.standalone && s.accountStatus?.signedIn === false && !s.accountStatus.reauthRequired && !s.sessionExpired);
   const dashboard = (requestedTarget === 'billing_plan' || requestedTarget === 'billing_recharge') &&
@@ -84,7 +93,9 @@ export function AttributedOutboundLink({
     getTrackingRuntimeStatus,
     getTrackingRuntimeStatus,
   );
-  const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
+  const [localEntryId, setLocalEntryId] = useState<string>(() => createTrackingEntryId());
+  const effectiveEntryId = controlledEntryId || localEntryId;
+  const effectiveWorkId = workId ?? activeProjectId ?? undefined;
   const rotateTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -102,7 +113,7 @@ export function AttributedOutboundLink({
         billingUrl,
         billingWorkspaceId,
         hookId,
-        entryId,
+        entryId: effectiveEntryId,
         locale,
         medium,
         campaign,
@@ -115,7 +126,7 @@ export function AttributedOutboundLink({
       billingUrl,
       billingWorkspaceId,
       hookId,
-      entryId,
+      effectiveEntryId,
       locale,
       medium,
       campaign,
@@ -132,7 +143,7 @@ export function AttributedOutboundLink({
       billingUrl,
       billingWorkspaceId,
       hookId,
-      entryId,
+      entryId: effectiveEntryId,
       locale,
       medium,
       campaign,
@@ -152,13 +163,20 @@ export function AttributedOutboundLink({
       element,
       target: targetKind,
       link: freshLink,
+      workId: effectiveWorkId,
+      ...(nodeType ? { nodeType } : {}),
     });
     if (rotateTimerRef.current !== null) {
       window.clearTimeout(rotateTimerRef.current);
     }
     rotateTimerRef.current = window.setTimeout(() => {
       rotateTimerRef.current = null;
-      setEntryId(createTrackingEntryId());
+      const nextId = createTrackingEntryId();
+      if (controlledEntryId) {
+        onEntryIdRotated?.(nextId);
+      } else {
+        setLocalEntryId(nextId);
+      }
     }, 0);
   };
 

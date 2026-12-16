@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiPlayFill from 'open-design-ui/icons/play-fill';
+import { normalizeTrackingTemplateId } from '@shared/tracking-config';
+import { trackUiClick } from '../../tracking/tracert';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { useLocation, useNavigate } from 'react-router';
 import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
@@ -285,16 +287,27 @@ export function FeaturedTemplateWall({
     : items.slice(0, visibleCount);
   const remainingCount = items.length - displayedItems.length;
 
-  const onOpenCanvas = async (item: FeaturedCanvasCase) => {
+  const onOpenCanvas = async (
+    item: FeaturedCanvasCase,
+    trigger: 'card_direct' | 'detail_modal' = 'card_direct',
+    position?: number,
+  ) => {
     if (item.route) {
       void navigate(item.route);
       return;
     }
     if (busy) return;
+    const mode = resolveTemplateMode(item);
+    const trackedTemplateId = normalizeTrackingTemplateId(item.serverTemplateId ?? item.id, true);
+    trackUiClick(trigger === 'detail_modal' ? 'template_detail' : 'featured_wall', 'use_template', {
+      ...(trackedTemplateId ? { template_id: trackedTemplateId } : {}),
+      option_value: mode,
+      trigger,
+      ...(typeof position === 'number' ? { position } : {}),
+    });
     onOpeningChange(item.id);
     try {
       const title = zh ? item.titleZh : item.titleEn;
-      const mode = resolveTemplateMode(item);
       let created;
       if (item.serverTemplateId && mode === 'canvas') {
         created = await createProjectFromTemplate(item.serverTemplateId, title);
@@ -351,7 +364,13 @@ export function FeaturedTemplateWall({
     [zh],
   );
 
-  const openDetail = (item: FeaturedCanvasCase) => {
+  const openDetail = (item: FeaturedCanvasCase, position?: number) => {
+    const trackedTemplateId = normalizeTrackingTemplateId(item.serverTemplateId ?? item.id, true);
+    trackUiClick('featured_wall', 'open_template_detail', {
+      ...(trackedTemplateId ? { template_id: trackedTemplateId } : {}),
+      option_value: resolveTemplateMode(item),
+      ...(typeof position === 'number' ? { position } : {}),
+    });
     setPreviewId(item.id);
   };
 
@@ -374,7 +393,15 @@ export function FeaturedTemplateWall({
       ) : (
         <div className="otv-featured-header">
           <h1>{t.home.featuredTemplates}</h1>
-          <Button type="button" variant="ghost" size="md" onClick={() => void navigate('/featured')}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            onClick={() => {
+              trackUiClick('featured_wall', 'view_all_templates');
+              void navigate('/featured');
+            }}
+          >
             {zh
               ? (featuredItems.length > 8 ? `全部模板 (${featuredItems.length})` : '全部模板')
               : (featuredItems.length > 8 ? `All templates (${featuredItems.length})` : 'All templates')}
@@ -391,7 +418,10 @@ export function FeaturedTemplateWall({
               variant="plain"
               className={`otv-featured-tab ${category === tab.id ? 'active' : ''}`}
               aria-pressed={category === tab.id}
-              onClick={() => setCategory(tab.id)}
+              onClick={() => {
+                setCategory(tab.id);
+                trackUiClick('featured_wall', 'filter_category', { option_value: tab.id });
+              }}
             >
               {zh ? tab.zh : tab.en}
             </Button>
@@ -414,7 +444,10 @@ export function FeaturedTemplateWall({
                 className={`otv-featured-mode-btn ${modeFilter === opt.id ? 'active' : ''}`}
                 aria-pressed={modeFilter === opt.id}
                 data-testid={`featured-mode-${opt.id}`}
-                onClick={() => setModeFilter(opt.id)}
+                onClick={() => {
+                  setModeFilter(opt.id);
+                  trackUiClick('featured_wall', 'filter_mode', { option_value: opt.id });
+                }}
               >
                 {opt.label}
               </Button>
@@ -429,7 +462,8 @@ export function FeaturedTemplateWall({
         </div>
       ) : (
         <div className="otv-featured-grid" data-category={category}>
-          {displayedItems.map((item) => {
+          {displayedItems.map((item, idx) => {
+            const position = idx + 1;
             const title = zh ? item.titleZh : item.titleEn;
             const subtitle = zh ? item.subtitleZh : item.subtitleEn;
             const sample = item.sample;
@@ -466,7 +500,7 @@ export function FeaturedTemplateWall({
                     className="otv-featured-poster"
                     data-testid={`home-poster-${item.id}`}
                     aria-label={`${t.home.previewSample} ${title}`}
-                    onClick={() => openDetail(item)}
+                    onClick={() => openDetail(item, position)}
                   >
                     {variant === 'page' && sample && (
                       <span className="otv-featured-play" aria-hidden="true">
@@ -484,7 +518,7 @@ export function FeaturedTemplateWall({
                     aria-label={`${t.home.useTemplate} ${title}`}
                     disabled={busy}
                     loading={openingCaseId === item.id}
-                    onClick={() => void onOpenCanvas(item)}
+                    onClick={() => void onOpenCanvas(item, 'card_direct', position)}
                   >
                     <span className={buttonClasses('primary', buttonSizes.lg)}>
                       {mode === 'canvas' ? t.home.useTemplate : (zh ? '做同款' : 'Remix')}
@@ -497,7 +531,7 @@ export function FeaturedTemplateWall({
                       type="button"
                       variant="plain"
                       className="otv-featured-title-btn"
-                      onClick={() => openDetail(item)}
+                      onClick={() => openDetail(item, position)}
                     >
                       {title}
                     </Button>
@@ -551,8 +585,8 @@ export function FeaturedTemplateWall({
         onClose={() => setPreviewId(null)}
         onSelect={(next) => setPreviewId(next.id)}
         onSelectCategory={(nextCat) => setCategory(nextCat)}
-        onRemix={(target) => void onOpenCanvas(target)}
-        onOpenCanvas={(target) => void onOpenCanvas(target)}
+        onRemix={(target) => void onOpenCanvas(target, 'detail_modal')}
+        onOpenCanvas={(target) => void onOpenCanvas(target, 'detail_modal')}
       />
     </section>
   );

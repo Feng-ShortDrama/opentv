@@ -41,6 +41,7 @@ import { MediaLightbox } from '@/components/canvas/MediaLightbox';
 import { NodeParamDock } from '@/components/canvas/NodeParamDock';
 import { buildWorkspacePath, storyboardAdaptReturnPath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { formatShortModelName, openMediaLightbox } from '@/utils/nodeVisuals';
 import { AudioPreviewStage } from './AudioPreviewStage';
 import {
@@ -885,7 +886,11 @@ export const StoryboardView: React.FC = () => {
                 variant="plain"
                 className="otv-sb-menu-item"
                 disabled={stitching}
-                onClick={() => void handleStitchAll()}
+                onClick={() => {
+                  const pid = useAppStore.getState().activeProjectId;
+                  trackUiClick('storyboard', 'stitch_all', { ...(pid ? { work_id: pid } : {}) });
+                  void handleStitchAll();
+                }}
               >
                 <span className="otv-sb-menu-item-main">
                   <RiScissorsCutLine size={13} aria-hidden="true" />

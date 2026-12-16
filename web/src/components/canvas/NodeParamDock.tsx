@@ -129,6 +129,9 @@ import { buildWorkspacePath } from '@/router/paths';
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { activeVisualTake, measuredSpecs, outputDuration, requestSpecs } from '@/utils/takeSpecs';
+import { normalizeTrackingModelId, resolveTrackingBillingRoute } from '@shared/tracking-config';
+import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { ModelAvatar } from '../common/BrandIcons';
 import { MaterialVisualPreview } from '../common/MaterialVisualPreview';
 import { DockPresetsPopoverContent } from './DockPresetsPopover';
@@ -782,7 +785,14 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               type="button"
               variant="plain"
               className="otv-dock-inline-btn"
-              onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+              onClick={() => {
+                const pid = useAppStore.getState().activeProjectId;
+                trackUiClick('stage3d', 'open_sculta', {
+                  trigger: 'stage3d_dock',
+                  ...(pid ? { work_id: pid } : {}),
+                });
+                openModal('sculta-3d', stage.glbRelativePath);
+              }}
               title={isZh ? '查看或编辑建模代码' : 'View or edit modeling code'}
             >
               <RiCodeSSlashLine size={12} aria-hidden="true" />
@@ -1454,6 +1464,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const handleRun = () => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || isRunBlocked) return;
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_run', 'run_node', {
+      option_value: node.type,
+      trigger: 'node_dock',
+      ...(pid ? { work_id: pid } : {}),
+    });
     if (node.type !== 'editor') {
       const validationIssue = validateCanvasNodeInputs(canvas, node, {
         locale,
@@ -1472,6 +1488,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           'audio_sfx_missing_prompt',
           'audio_bgm_missing_prompt',
         ]);
+        trackUiClick('canvas_run', 'run_blocked', {
+          option_value: validationIssue.code || 'validation',
+          trigger: 'run_node',
+          ...(pid ? { work_id: pid } : {}),
+        });
         pushToast(validationIssue.message, 'warning');
         if (promptFocusCodes.has(validationIssue.code)) {
           promptEditorRef.current?.focus();
@@ -1489,6 +1510,34 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     });
   };
 
+  const handleSelectTake = (index: number) => {
+    trackUiClick('node_dock', 'select_take', {
+      option_value: node.type,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
+    void selectNodeTake(node.id, index);
+  };
+
+  const [pickerUpgradeEntryId, setPickerUpgradeEntryId] = useState<string>(() => createTrackingEntryId());
+  const showModelPickerUpgrade =
+    openPop?.kind === 'models' &&
+    !hasConfiguredByokProvider(providers) &&
+    Boolean(accountStatus?.signedIn) &&
+    modelTab !== 'text' &&
+    pricing &&
+    !isPaidMultimodalPlan(plan);
+  useElementViewed(
+    showModelPickerUpgrade,
+    showModelPickerUpgrade ? `model_picker_upgrade:${node.id}:${modelTab}` : null,
+    'model_picker',
+    'upgrade_cta',
+    {
+      hook_id: 'model_picker_upgrade',
+      entry_id: pickerUpgradeEntryId,
+      option_value: modelTab,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    },
+  );
   const audioTrackRoleLabel =
     (node.data.audioTrackKind ?? (audioMode === 'text-to-music' ? 'bgm' : audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) ===
     'bgm'
@@ -3408,6 +3457,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     accountStatus={accountStatus}
                     pricing={pricing}
                     plan={plan}
+                    upgradeEntryId={pickerUpgradeEntryId}
+                    onUpgradeEntryIdRotated={setPickerUpgradeEntryId}
                     onSignIn={() => {
                       setOpenPop(null);
                       void loginOpenDesign({ hookId: 'model_manager_signin' });
@@ -3417,6 +3468,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       useAppStore.getState().openSettings('local-h3');
                     }}
                     onSelectModel={(m) => {
+                      const route = resolveTrackingBillingRoute(m.providerId);
+                      const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
+                      trackUiClick('node_dock', 'select_model', {
+                        ...(safeModel ? { option_value: safeModel } : {}),
+                        ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      });
                       const nextPatch: Partial<CanvasNode['data']> = {
                         model: m.id,
                         providerId: m.providerId,
@@ -3621,7 +3678,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           currentTake={currentTake}
                           cost={cost}
                           isRunning={isRunning}
-                          onSelectTake={(index) => void selectNodeTake(node.id, index)}
+                          onSelectTake={handleSelectTake}
                           allowedAspectRatios={allowedAspectRatios}
                           aspectLock={aspectLock}
                           allowedResolutions={allowedResolutions}
@@ -3652,7 +3709,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           currentTake={currentTake}
                           cost={cost}
                           isRunning={isRunning}
-                          onSelectTake={(index) => void selectNodeTake(node.id, index)}
+                          onSelectTake={handleSelectTake}
                           allowedAspectRatios={allowedAspectRatios}
                           aspectLock={aspectLock}
                           allowedResolutions={allowedResolutions}
@@ -3686,7 +3743,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                                   className={cn('otv-chip', currentTake === index && 'active')}
                                   aria-pressed={currentTake === index}
                                   disabled={isRunning}
-                                  onClick={() => void selectNodeTake(node.id, index)}
+                                  onClick={() => handleSelectTake(index)}
                                 >
                                   v{index + 1}
                                 </Button>

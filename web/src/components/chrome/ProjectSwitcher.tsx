@@ -5,6 +5,7 @@ import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import {
   Dropdown,
   DropdownContent,
@@ -28,7 +29,12 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
   const projects = useAppStore(s => s.projects);
   const openModal = useAppStore(s => s.openModal);
   return (
-    <Dropdown defaultOpen={defaultOpen}>
+    <Dropdown
+      defaultOpen={defaultOpen}
+      onOpenChange={(open) => {
+        if (open) trackUiClick('project_tab_bar', 'open_project_switcher');
+      }}
+    >
       <DropdownTrigger render={trigger} />
       <DropdownContent
         container={use(PortalContainer)}
@@ -40,13 +46,19 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
           data-testid="tab-add-project-btn"
           disabled={creating}
           icon={<RiAddLine size={14} aria-hidden="true" />}
-          onClick={() => void handleQuickNew()}
+          onClick={() => {
+            trackUiClick('project_create', 'create_blank', { trigger: 'project_switcher' });
+            void handleQuickNew();
+          }}
         >
           {t.app.newProject}
         </DropdownItem>
         <DropdownItem
           icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
-          onClick={() => openModal('link-folder')}
+          onClick={() => {
+            trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
+            openModal('link-folder');
+          }}
         >
           {t.home.linkFolder}
         </DropdownItem>
@@ -59,7 +71,13 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
                 <DropdownItem
                   key={p.id}
                   icon={<RiGitBranchLine size={13} aria-hidden="true" />}
-                  onClick={() => navigateToProject(p.id)}
+                  onClick={() => {
+                    trackUiClick('project_tab_bar', 'switch_project_tab', {
+                      work_id: p.id,
+                      trigger: 'project_switcher',
+                    });
+                    navigateToProject(p.id);
+                  }}
                 >
                   <span className="otv-tab-label">{p.name}</span>
                 </DropdownItem>

@@ -102,7 +102,7 @@ import { videoOrders } from '../i18n/video-orders';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
-import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
+import { parseOpenTvHookId, parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
 import {
   createTrackingEntryId,
   initWebTracking,
@@ -193,7 +193,7 @@ export type ExportModalTab = 'video' | 'bundle';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
-  | { kind: 'pricing' }
+  | { kind: 'pricing'; hookId?: OpenTvHookId }
   | { kind: 'export'; tab?: ExportModalTab }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
@@ -1480,7 +1480,12 @@ function createAppStore(
     ? undefined
     : createStandaloneCapabilities(
         api,
-        () => store.setState({ modal: { kind: 'pricing' } }),
+        (hookId) => {
+          const safeHookId = parseOpenTvHookId(hookId);
+          store.setState({
+            modal: safeHookId ? { kind: 'pricing', hookId: safeHookId } : { kind: 'pricing' },
+          });
+        },
         () => store.getState().userSettings.defaultModels,
       );
 
@@ -2045,11 +2050,6 @@ function createAppStore(
   createProject: async (input) => {
     const lifetime = accountLifetime;
     workspaceNavSeq += 1;
-    trackUiClick('project_create', 'create_blank', {
-      project_kind: input.kind ?? 'short-drama',
-      aspect_ratio: input.aspectRatio ?? get().defaultAspectRatio,
-      has_initial_prompt: Boolean(input.initialPrompt?.trim()),
-    });
     const { project, canvas } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
@@ -3392,6 +3392,11 @@ function createAppStore(
         mediaHealth,
       });
       if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
+        trackUiClick('canvas_run', 'run_blocked', {
+          option_value: validationIssue.code || 'validation',
+          trigger: 'run_node',
+          work_id: activeProjectId,
+        });
         get().pushToast(validationIssue.message, 'warning');
         return;
       }
@@ -3399,7 +3404,6 @@ function createAppStore(
 
     const requestedNode = targetNode ? applyNodeOverrides(targetNode, overrides) : targetNode;
     const promptForProvider = (revision?: string, forceSetup = false, providerId?: string) => {
-      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
       set({
         modal: {
           kind: 'provider-setup',
@@ -3460,6 +3464,11 @@ function createAppStore(
         isZh: locale === 'zh-CN',
       });
       if (!availability.ready) {
+        trackUiClick('canvas_run', 'run_blocked', {
+          option_value: 'model_unavailable',
+          trigger: 'run_node',
+          work_id: activeProjectId,
+        });
         get().pushToast(availability.reason, 'warning');
         return;
       }
@@ -3601,13 +3610,22 @@ function createAppStore(
     const needsReview = canvas && activeNodes.some(n =>
       requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds).state === 'blocked');
     const issues: WorkflowErrors['issues'] = [];
+    const reportBlockedWorkflow = (reason: string) => {
+      trackUiClick('canvas_run', 'run_blocked', {
+        option_value: reason,
+        trigger: 'run_workflow',
+        work_id: activeProjectId,
+      });
+      return showWorkflowErrors(store, canvas, issues);
+    };
+    let firstValidationCode: string | undefined;
     for (const { issue } of workflowInputIssues(canvas, nodeIds, locale, activeEntities, models, mediaHealth)) {
       if (needsReview && issue.code === 'image_reference_model_conflict') continue;
+      if (!issues.length) firstValidationCode = issue.code;
       issues.push(issue);
     }
-    if (issues.length) return showWorkflowErrors(store, canvas, issues);
+    if (issues.length) return reportBlockedWorkflow(firstValidationCode || 'validation');
     const promptForProvider = (revision?: string, forceSetup = false, providerName?: string) => {
-      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
       set({
         modal: {
           kind: 'provider-setup',
@@ -3674,7 +3692,7 @@ function createAppStore(
         }
         if (availability.videoSpec) expectedVideoSpecs[targetNode.id] = availability.videoSpec;
       }
-      if (issues.length) return showWorkflowErrors(store, canvas, issues);
+      if (issues.length) return reportBlockedWorkflow('model_unavailable');
     }
     if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
@@ -4014,9 +4032,6 @@ function createAppStore(
 
   createProjectFromTemplate: async (templateId, name) => {
     workspaceNavSeq += 1;
-    trackUiClick('project_create', 'create_from_template', {
-      template_id: templateId,
-    });
     const { project, canvas } = await api.createProjectFromTemplate({ templateId, name });
     const stampedProject = { ...project, sourceTemplateId: project.sourceTemplateId ?? templateId };
     const targetCanvasId = canvas?.id ?? stampedProject.activeCanvasId ?? stampedProject.canvases?.[0]?.id ?? 'canvas-1';
@@ -5083,7 +5098,11 @@ function createAppStore(
   toggleDrawerExpanded: () => set((state) => ({ drawerExpanded: !state.drawerExpanded })),
   setViewMode: (viewMode) => {
     if (get().viewMode !== viewMode) {
-      trackUiClick('workspace_chrome', 'switch_view_mode', { view_mode: viewMode });
+      trackUiClick('workspace_chrome', 'switch_view_mode', {
+        view_mode: viewMode,
+        option_value: viewMode,
+        nav_target: viewMode,
+      });
     }
     set({ viewMode });
   },
@@ -5107,10 +5126,6 @@ function createAppStore(
   },
 
   openModal: (kind, section, hookId) => {
-    trackUiClick('overlay', 'open_modal', {
-      modal_kind: kind,
-      ...(hookId ? { hook_id: hookId } : {}),
-    });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
     } else if (kind === 'pricing') {

@@ -77,7 +77,7 @@ function isModality(kind: string): kind is ModelModality {
 
 export function createStandaloneCapabilities(
   api: StandaloneApi,
-  showPricing: () => void,
+  showPricing: (hookId?: string) => void,
   getDefaults: () => UserSettingsConfig['defaultModels'],
 ): Capabilities {
   return {
@@ -93,8 +93,8 @@ export function createStandaloneCapabilities(
     },
     billing: {
       getSummary: (params) => localResult(async () => localSummary(await api.getAccountStatus(params?.refresh))),
-        openUpgrade: () => localResult(() => {
-        showPricing();
+      openUpgrade: (params) => localResult(() => {
+        showPricing(params?.hookId);
         return { opened: true };
       }),
     },

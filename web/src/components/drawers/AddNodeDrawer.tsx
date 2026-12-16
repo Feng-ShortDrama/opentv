@@ -11,6 +11,7 @@ import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { OPENTV_NODE_TYPE_MIME } from '@/utils/canvasDrop';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 
@@ -102,6 +103,12 @@ export const AddNodeDrawer: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const handleAdd = (type: NodeType) => {
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_node', {
+      option_value: type,
+      trigger: 'left_rail',
+      ...(pid ? { work_id: pid } : {}),
+    });
     useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: type } }));
     if (document.querySelector('.otv-flow-wrap') === null) {
       addNode(type);

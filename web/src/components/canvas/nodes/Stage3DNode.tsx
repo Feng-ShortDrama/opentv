@@ -20,6 +20,7 @@ import type {
 } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import './Stage3DNode.css';
 import { NodeFrame } from './NodeFrame';
 
@@ -405,7 +406,13 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             variant="primary"
             size="sm"
             className="otv-stage3d-open-btn"
-            onClick={() => openDirector3D(id)}
+            onClick={() => {
+              const pid = useAppStore.getState().activeProjectId;
+              trackUiClick('stage3d', 'open_director_3d', {
+                ...(pid ? { work_id: pid } : {}),
+              });
+              openDirector3D(id);
+            }}
             data-testid="open-director-3d-btn"
             icon={<RiExpandDiagonalLine size={13} aria-hidden="true" />}
           >
@@ -420,7 +427,13 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             variant="secondary"
             size="xs"
             disabled={syncing || !project}
-            onClick={handleQuickSyncCameras}
+            onClick={() => {
+              const pid = useAppStore.getState().activeProjectId;
+              trackUiClick('stage3d', 'sync_cameras', {
+                ...(pid ? { work_id: pid } : {}),
+              });
+              void handleQuickSyncCameras();
+            }}
             icon={
               syncing ? (
                 <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
@@ -436,7 +449,14 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             type="button"
             variant="secondary"
             size="xs"
-            onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+            onClick={() => {
+              const pid = useAppStore.getState().activeProjectId;
+              trackUiClick('stage3d', 'open_sculta', {
+                trigger: 'stage3d_node',
+                ...(pid ? { work_id: pid } : {}),
+              });
+              openModal('sculta-3d', stage.glbRelativePath);
+            }}
             icon={<RiCodeSSlashLine size={12} aria-hidden="true" />}
           >
             <span>{isZh ? '建模代码' : 'Modeling Code'}</span>

@@ -18,18 +18,9 @@ import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { trackUiClick } from '../../tracking/tracert';
 
-interface LocalH3LaunchLogState {
-  running: boolean;
-  pid?: number;
-  exitCode: number | null;
-  command?: string;
-  logPath: string;
-  startedAt?: string;
-  progressPercent?: number;
-  progressDetail?: string;
-  lines: string[];
-}
+type LocalH3LaunchLogState = Awaited<ReturnType<typeof api.getLocalH3Logs>>;
 
 export function LocalH3Card() {
   const locale = useAppStore((s) => s.locale);
@@ -117,19 +108,27 @@ export function LocalH3Card() {
   const isLaunching = Boolean(starting || launchState?.running);
   const isReadyRunning = isRunning && !isLaunching;
   const isEngineReadyMissingWeights = Boolean(
-    !isRunning && !isLaunching && h3cService?.installed && !h3cService.running,
+    !isRunning && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
   );
   const isLowDiskForWeights = Boolean(
-    report && report.recommendedEngine === 'h3c' && report.hardware.freeDiskGb < 140,
+    !isRunning && !isLaunching && report?.recommendedEngine === 'h3c' && h3cService?.lowDisk,
   );
   const launchFailed = Boolean(
     !isLaunching && !isRunning && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
   );
+  const failure = launchFailed ? launchState?.failureReason : undefined;
+  const issue = isLowDiskForWeights ? (isZh ? '磁盘空间不足' : 'Low disk space')
+    : failure === 'sdk' ? (isZh ? 'Metal SDK 不可用' : 'Metal SDK unavailable')
+    : failure === 'build' ? (isZh ? 'h3.c 编译检查失败' : 'h3.c build failed')
+    : undefined;
   const activeEngine = report?.activeEngine ?? runningService?.engine;
   const activeEndpoint = report?.activeEndpoint ?? runningService?.endpoint;
 
   const handleConnect = async () => {
     if (!activeEndpoint && !activeEngine) return;
+    trackUiClick('settings_local_h3', 'connect_local_h3', {
+      option_value: activeEngine ?? 'local',
+    });
     setConnecting(true);
     try {
       const res = await api.connectLocalH3({
@@ -163,6 +162,9 @@ export function LocalH3Card() {
         report?.recommendedEngine === 'h3c'
           ? report.recommendedEngine
           : 'auto';
+      trackUiClick('settings_local_h3', 'start_local_h3', {
+        option_value: engineParam,
+      });
       const res = await api.startLocalH3({
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,
@@ -242,7 +244,7 @@ export function LocalH3Card() {
                     ? 'otv-badge-warning'
                     : isReadyRunning
                       ? 'otv-badge-success'
-                      : isEngineReadyMissingWeights
+                      : isLowDiskForWeights || (isEngineReadyMissingWeights && !launchFailed)
                         ? 'otv-badge-warning'
                         : launchFailed
                           ? 'otv-badge-danger'
@@ -259,25 +261,21 @@ export function LocalH3Card() {
                     ? isZh
                       ? `运行中 · ${activeEngine}`
                       : `Running · ${activeEngine}`
-                    : launchFailed
+                    : issue ?? (launchFailed
                       ? isZh
                         ? `启动异常 (code ${launchState?.exitCode})`
                         : `Launch failed (${launchState?.exitCode})`
                       : isEngineReadyMissingWeights
-                        ? isLowDiskForWeights
-                          ? isZh
-                            ? '引擎已编译 · 磁盘不足（缺 135 GB 权重）'
-                            : 'Engine Ready · Low Disk (135 GB Weights Missing)'
-                          : isZh
-                            ? '引擎已编译 · 缺模型权重'
-                            : 'Engine Ready · Weights Missing'
+                        ? isZh
+                          ? '引擎已编译 · 缺模型权重'
+                          : 'Engine Ready · Weights Missing'
                         : report.canRunLocally
                           ? isZh
                             ? '硬件达标 · 未启动'
                             : 'Ready · Stopped'
                           : isZh
                             ? '推荐使用云端'
-                            : 'Cloud Recommended'}
+                            : 'Cloud Recommended')}
               </span>
             )}
             {localProvider && isReadyRunning && (
@@ -297,11 +295,13 @@ export function LocalH3Card() {
                   ? isZh
                     ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
                     : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
-                  : report && !report.canRunLocally
-                    ? isZh
-                      ? '已检测本机硬件配置，当前推荐使用云端 MiniMax H3（免本地部署）。'
-                      : 'Hardware probe complete — cloud MiniMax H3 is recommended on this machine.'
-                    : report?.summary}
+                  : issue
+                    ? null
+                    : report && !report.canRunLocally
+                      ? isZh
+                        ? '已检测本机硬件配置，当前推荐使用云端 MiniMax H3（免本地部署）。'
+                        : 'Hardware probe complete — cloud MiniMax H3 is recommended on this machine.'
+                      : report?.summary}
           </div>
         </div>
 
@@ -415,9 +415,10 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {/* h3.c engine ready but MiniMax-H3 weights missing (especially when disk < 140 GB) */}
-      {report && isEngineReadyMissingWeights && (
+      {report && (issue || isEngineReadyMissingWeights) && (
         <div
+          data-testid="local-h3-guidance"
+          role="status"
           style={{
             display: 'flex',
             alignItems: 'flex-start',
@@ -435,29 +436,19 @@ export function LocalH3Card() {
             style={{ marginTop: 'var(--od-space-2)', flexShrink: 0, color: 'var(--otv-warning)' }}
             aria-hidden="true"
           />
-          <div className="otv-muted" style={{ overflowWrap: 'anywhere' }}>
+          <div className="otv-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             {isLowDiskForWeights ? (
-              isZh ? (
-                <>
-                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenDesign TV，但{' '}
-                  <code>MiniMax-H3 FL2VA</code> 完整权重约需 <strong>135 GB</strong> 硬盘（当前剩余{' '}
-                  <strong>{report.hardware.freeDiskGb} GB</strong>），脚本已自动跳过下载以免撑爆磁盘。
-                  <br />
-                  可选方案：① 清理出约 <strong>140 GB</strong> 空间后再点「一键启动脚本」；② 插外接硬盘执行{' '}
-                  <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/&lt;SSD&gt;/MiniMax-H3</code>
-                  ；③ 直接使用云端 <code>minimax/h3-developer</code>（$0.015/s）。
-                </>
-              ) : (
-                <>
-                  <strong>Why not Running yet?</strong> Native Metal <code>h3.c</code> is compiled and registered, but{' '}
-                  <code>MiniMax-H3 FL2VA</code> weights require <strong>~135 GB</strong> free disk (currently{' '}
-                  <strong>{report.hardware.freeDiskGb} GB</strong>), so auto-download was skipped safely.
-                  <br />
-                  Free ~<strong>140 GB</strong> and re-run, point an external SSD via{' '}
-                  <code>--offline-dir /Volumes/&lt;SSD&gt;/MiniMax-H3</code>, or use cloud{' '}
-                  <code>minimax/h3-developer</code> ($0.015/s).
-                </>
-              )
+              <>
+                {isZh
+                  ? `FL2VA 权重约 135 GB，已缓存 ${h3cService?.cachedGb ?? 0} GB。请预留 140 GB（含缓存）后重试。若完整权重已在外接盘，请替换盘名后在 OpenTV 目录执行以下命令。`
+                  : `FL2VA needs about 135 GB. Allow 140 GB including ${h3cService?.cachedGb ?? 0} GB cached. For existing weights on an external drive, replace SSD with the drive name and run from OpenTV.`}
+                <br />
+                <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir "/Volumes/SSD/MiniMax-H3"</code>
+              </>
+            ) : issue ? (
+              isZh
+                ? '需要 macOS 15 或更新系统及对应 SDK。请更新 Xcode Command Line Tools，用 xcode-select -p 检查工具路径后重试。若仍失败，请展开下方启动日志查看详细错误。'
+                : 'Use macOS 15 or later and a matching SDK. Update Xcode Command Line Tools, check xcode-select -p and retry. See the launch log for details.'
             ) : isZh ? (
               <>
                 <code>h3.c</code> 原生 Metal 推理引擎已编译就绪，尚缺 <code>MiniMax-H3</code> 模型权重（约 135 GB）。点击上方「下载权重并启用」即可自动断点续传下载。

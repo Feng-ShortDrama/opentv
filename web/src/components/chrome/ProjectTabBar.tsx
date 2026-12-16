@@ -18,6 +18,8 @@ import { Link, useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
 import {
   OPENTV_GITHUB_REPOSITORY,
   peekRepositoryStars,
@@ -66,6 +68,7 @@ function GitHubStarLink() {
       rel="noopener noreferrer"
       title={label}
       aria-label={label}
+      onClick={() => trackUiClick('project_tab_bar', 'open_github')}
     >
       <GitHubIcon size={15} aria-hidden="true" />
       <span className="otv-github-stars-count" aria-hidden="true">
@@ -96,6 +99,13 @@ export function ProjectTabBar() {
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();
   const windowInsets = host.available(titleBar) ? host.insets : undefined;
+  useElementViewed(
+    showAnnouncement,
+    showAnnouncement ? 'home_banner:promo' : null,
+    'home_banner',
+    'promo_banner',
+    { hook_id: 'home_banner_pricing' },
+  );
 
   const handleCloseTab = async (pid: string) => {
     if (useAppStore.getState().activeProjectId === pid && !await confirmCanvasLeave()) return;
@@ -133,6 +143,7 @@ export function ProjectTabBar() {
               className="otv-brand-lockup"
               aria-label="OpenDesign TV"
               data-testid="sidebar-brand-link"
+              onClick={() => trackUiClick('sidebar', 'brand_logo')}
             >
               <OpenTvMark size={20} className="otv-brand-lockup-mark" />
               <span className="otv-wordmark">OpenDesign TV</span>
@@ -142,7 +153,10 @@ export function ProjectTabBar() {
               type="button"
               variant="ghost"
               size="xs"
-              onClick={() => void navigate('/')}
+              onClick={() => {
+                trackUiClick('project_tab_bar', 'back_home');
+                void navigate('/');
+              }}
               title={t.app.backToCreate}
               aria-label={t.app.backToCreate}
               icon={<RiHome4Line size={14} aria-hidden="true" />}
@@ -165,7 +179,13 @@ export function ProjectTabBar() {
                 role="tab"
                 aria-selected={isActive}
                 className={`otv-tab-pill ${isActive ? 'active' : ''}`}
-                onClick={() => navigateToProject(pid)}
+                onClick={() => {
+                  trackUiClick('project_tab_bar', 'switch_project_tab', {
+                    work_id: pid,
+                    trigger: 'tab',
+                  });
+                  navigateToProject(pid);
+                }}
                 style={{ cursor: 'pointer' }}
                 title={proj.name}
               >
@@ -181,7 +201,10 @@ export function ProjectTabBar() {
                     onBlur={(event) => {
                       const name = event.currentTarget.value.trim() || proj.name;
                       event.currentTarget.value = name;
-                      if (name !== proj.name) void updateProject(pid, { name });
+                      if (name !== proj.name) {
+                        trackUiClick('canvas_header', 'rename_project', { work_id: pid });
+                        void updateProject(pid, { name });
+                      }
                     }}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing) return;
@@ -199,6 +222,7 @@ export function ProjectTabBar() {
                   aria-label={`${t.app.close} ${proj.name}`}
                   onClick={(e) => {
                     e.stopPropagation();
+                    trackUiClick('project_tab_bar', 'close_project_tab', { work_id: pid });
                     handleCloseTab(pid);
                   }}
                 >
@@ -238,7 +262,10 @@ export function ProjectTabBar() {
               type="button"
               variant="ghost"
               size="xs"
-              onClick={() => openModal('settings', 'feedback')}
+              onClick={() => {
+                trackUiClick('project_tab_bar', 'open_feedback');
+                openModal('settings', 'feedback');
+              }}
               title={t.app.feedback}
               aria-label={t.app.feedback}
               icon={<RiChat3Line size={14} aria-hidden="true" />}
@@ -263,7 +290,10 @@ export function ProjectTabBar() {
               size="xs"
               disabled={!pricing}
               title={pricing ? undefined : t.app.hostBillingUnavailable}
-              onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}
+              onClick={() => {
+                trackUiClick('home_banner', 'open_pricing', { hook_id: 'home_banner_pricing' });
+                openModal('pricing', undefined, 'home_banner_pricing');
+              }}
             >
               {t.home.viewModels}
               <RiArrowRightLine size={13} aria-hidden="true" />
@@ -273,7 +303,10 @@ export function ProjectTabBar() {
             type="button"
             variant="ghost"
             size="xs"
-            onClick={dismissAnnouncement}
+            onClick={() => {
+              trackUiClick('home_banner', 'dismiss');
+              dismissAnnouncement();
+            }}
             aria-label={t.home.dismissBanner}
             data-testid="dismiss-banner"
             icon={<RiCloseLine size={14} aria-hidden="true" />}
