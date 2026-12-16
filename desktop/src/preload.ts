@@ -37,7 +37,6 @@ export interface OpenTVDesktopBridge {
   setLocale: (locale: UiLocale) => Promise<void>;
   setTheme: (theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => Promise<void>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
-  openPath: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<void>;
   windowClose: () => Promise<void>;
@@ -75,7 +74,6 @@ const bridge: OpenTVDesktopBridge = {
   setLocale: locale => ipcRenderer.invoke('opentv:set-locale', locale),
   setTheme: (theme, themeSource) => ipcRenderer.invoke('opentv:set-theme', theme, themeSource),
   openExternal: url => ipcRenderer.invoke('opentv:open-external', url),
-  openPath: targetPath => ipcRenderer.invoke('opentv:open-path', targetPath),
   windowMinimize: () => ipcRenderer.invoke('opentv:window-minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('opentv:window-toggle-maximize'),
   windowClose: () => ipcRenderer.invoke('opentv:window-close'),

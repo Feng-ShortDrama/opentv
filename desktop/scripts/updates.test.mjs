@@ -567,7 +567,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
-      mainFrame: {}, getURL: () => 'http://localhost/settings/general',
+      mainFrame: { url: 'http://localhost/projects/one' },
       async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
@@ -702,6 +702,21 @@ describe('desktop update entry points', () => {
     }
   });
 
+  test('desktop IPC has no path opener and only accepts the app main frame', async t => {
+    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    assert.equal(handlers.has('opentv:open-path'), false);
+    assert.equal(bridge.openPath, undefined);
+    for (const [channel, handler] of handlers) {
+      assert.equal(handler({ ...event, sender: {} }), undefined, channel);
+      assert.equal(handler({ ...event, senderFrame: { ...event.senderFrame } }), undefined, channel);
+      assert.equal(handler({ ...event, senderFrame: null }), undefined, channel);
+    }
+    for (const url of ['http://localhost:9999', 'https://other.example', 'about:blank', 'file:///etc/passwd', 'app://localhost']) {
+      event.senderFrame.url = url;
+      for (const [channel, handler] of handlers) assert.equal(handler(event), undefined, channel);
+    }
+  });
+
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
     for (const platform of ['darwin', 'win32', 'linux']) {
       const zh = platform !== 'win32';
@@ -773,11 +788,11 @@ describe('desktop update entry points', () => {
   test('storage rejects subframes, off-origin windows, raw paths and project deletion', async t => {
     const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     const handle = handlers.get('opentv:storage');
-    await assert.rejects(handle({ ...event, senderFrame: {} }, 'scan'), /Invalid storage/);
+    assert.equal(handle({ ...event, senderFrame: {} }, 'scan'), undefined);
     await assert.rejects(bridge.storage('clean', '../projects'), /Invalid storage/);
     await assert.rejects(bridge.storage('clean', 'projects'), /Read-only/);
-    event.sender.getURL = () => 'https://other.invalid';
-    await assert.rejects(bridge.storage('scan'), /Invalid storage/);
+    event.senderFrame.url = 'https://other.invalid';
+    assert.equal(await bridge.storage('scan'), undefined);
   });
 
   test('Japanese and Korean menus follow explicit and system language changes', async t => {
