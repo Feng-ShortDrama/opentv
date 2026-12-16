@@ -32,7 +32,7 @@ function readRecent(key: string): string[] {
 }
 
 export function ModelPicker({
-  trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled, defaultId, historyKey, collapseUnavailable,
+  trigger, options, value, onValueChange, placement, menuContainer, ariaLabel, testId, disabled, defaultId, historyKey, collapseUnavailable,
 }: ModelPickerProps) {
   const t = useI18n().home;
   const portal = use(PortalContainer);
@@ -114,9 +114,10 @@ export function ModelPicker({
       onValueChange={select}
     >
       <Combobox.Trigger render={trigger} />
-      <Combobox.Portal container={portal}>
+      <Combobox.Portal container={menuContainer ?? portal}>
         <Combobox.Positioner
-          className="otv-od-positioner" sideOffset={6} collisionPadding={8}
+          className="otv-od-positioner" sideOffset={4} collisionPadding={8}
+          positionMethod={menuContainer ? 'fixed' : undefined}
           align={placement === 'bottom-end' ? 'end' : 'start'}
         >
           <Combobox.Popup
@@ -147,7 +148,7 @@ export function ModelPicker({
                     {overview && index === shortcuts.length && <div className="otv-model-heading">{t.allModels}</div>}
                     <Combobox.Item
                       value={item} index={index} disabled={item.disabled}
-                      className="otv-model-option"
+                      className="otv-select-option otv-model-option"
                       data-testid={testId ? `${testId}-option-${item.value}` : undefined}
                       title={item.label}
                     >
@@ -162,7 +163,7 @@ export function ModelPicker({
                         <span className="otv-model-source">{item.provider}</span>
                       )}
                       <Combobox.ItemIndicator>
-                        <RiCheckLine size={13} aria-hidden="true" className="otv-select-option-check" />
+                        <RiCheckLine size={16} aria-hidden="true" className="otv-select-option-check" />
                       </Combobox.ItemIndicator>
                     </Combobox.Item>
                   </Fragment>

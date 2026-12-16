@@ -12,14 +12,14 @@ export function HelpModal() {
     <div className="otv-modal-backdrop" onClick={closeModal}>
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <RiQuestionLine size={16} />
             <h2 className="otv-modal-title">{t.modals.helpTitle}</h2>
           </div>
           <ModalCloseButton aria-label={t.app.close} onClick={closeModal} />
         </div>
-        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12 }}>
-          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 6 }}>
+        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-12)', fontSize: 'var(--od-text-sm)' }}>
+          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}>
             <strong>1. {locale === 'zh-CN' ? '无限画布 DAG 创作' : 'Infinite Canvas DAG'}</strong>
             <span className="otv-muted">
               {locale === 'zh-CN'
@@ -27,7 +27,7 @@ export function HelpModal() {
                 : 'Double-click to add nodes, wire handles together, and run individual nodes or the full workflow.'}
             </span>
           </div>
-          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 6 }}>
+          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}>
             <strong>2. {locale === 'zh-CN' ? '故事板与成片合成' : 'Storyboard & Video Export'}</strong>
             <span className="otv-muted">
               {locale === 'zh-CN'
@@ -35,7 +35,7 @@ export function HelpModal() {
                 : 'Switch to Storyboard from the bottom-left bar to review shots and stitch a final MP4.'}
             </span>
           </div>
-          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 6 }}>
+          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}>
             <strong>3. {locale === 'zh-CN' ? 'Agent 原生协作与 MCP' : 'Agent-Native & MCP'}</strong>
             <span className="otv-muted">
               {locale === 'zh-CN'

@@ -238,7 +238,6 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
               {workspaces.length > 0 && (
                 <SelectDropdown
-                  size="md"
                   placement="bottom-end"
                   disabled={cloudBusy}
                   style={{ minWidth: 190, maxWidth: 260 }}

@@ -5,7 +5,7 @@ import type { CanvasDocument } from '../../shared/types.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 
 export interface ExecutionOptions {
-  onRejected?: (revision: string) => void;
+  onRejected?: (revision: string, canvas?: CanvasDocument) => void;
   checkLogin?: () => Promise<void>;
   /** Revalidate the account selected at submission before later paid stages. */
   checkAccount?: () => Promise<void>;
@@ -22,14 +22,18 @@ export function isGuarded(options: ExecutionOptions): boolean {
     options.requiredProviderId !== undefined || options.requiredProviderIds !== undefined;
 }
 
+export type RevisionFastForwardCheck = (expected: string, current: string) => boolean;
+
 // Only serialize the revision checks and writes. Parallel provider calls stay parallel.
 // Each successful write advances the revision accepted by siblings of this workflow.
 export class ExecutionRevision {
   private expected?: string;
   private queue = Promise.resolve();
+  private readonly canFastForward?: RevisionFastForwardCheck;
 
-  constructor(expected?: string) {
+  constructor(expected?: string, canFastForward?: RevisionFastForwardCheck) {
     this.expected = expected;
+    this.canFastForward = canFastForward;
   }
 
   get current() { return this.expected; }
@@ -45,14 +49,40 @@ export class ExecutionRevision {
     return this.enqueue(async revision => {
       if (revision === undefined) return;
       const current = await read();
-      if (current.revision !== revision) throw new CanvasRevisionConflictError(revision, current.revision ?? '');
+      if (current.revision === revision) return;
+      if (current.revision && this.canFastForward?.(revision, current.revision)) {
+        this.expected = current.revision;
+        return;
+      }
+      throw new CanvasRevisionConflictError(revision, current.revision ?? '');
     });
   }
 
   write<T extends { canvas: CanvasDocument }>(mutate: (revision?: string) => Promise<T>): Promise<T> {
     return this.enqueue(async revision => {
-      const result = await mutate(revision);
-      if (revision !== undefined) this.expected = result.canvas.revision;
+      let expected = revision;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        try {
+          const result = await mutate(expected);
+          if (expected !== undefined) this.expected = result.canvas.revision;
+          return result;
+        } catch (error) {
+          if (
+            expected !== undefined &&
+            error instanceof CanvasRevisionConflictError &&
+            error.currentRevision &&
+            error.currentRevision !== expected &&
+            this.canFastForward?.(expected, error.currentRevision)
+          ) {
+            expected = error.currentRevision;
+            this.expected = expected;
+            continue;
+          }
+          throw error;
+        }
+      }
+      const result = await mutate(expected);
+      if (expected !== undefined) this.expected = result.canvas.revision;
       return result;
     });
   }

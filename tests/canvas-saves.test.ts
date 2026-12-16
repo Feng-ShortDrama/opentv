@@ -208,3 +208,53 @@ test('take selection, entity extraction and stitching wait for the latest save a
   await ready.promise;
   assert.equal(useAppStore.getState().getActiveCanvas().nodes[0].id, 'new');
 });
+
+test('OPEND-7395 review: updateJob retains all active queued/running jobs beyond 30 while capping finished history', async context => {
+  const { useAppStore } = await loadCanvasStore(context);
+  const { handleAppEvent } = useAppStore.getState();
+
+  for (let i = 1; i <= 35; i++) {
+    handleAppEvent({
+      type: 'job:progress',
+      projectId: 'p',
+      payload: {
+        job: {
+          id: `finished-${i}`,
+          projectId: 'p',
+          kind: 'node',
+          status: 'completed',
+          progress: 100,
+          message: 'done',
+          startedAt: `2026-12-16T00:00:${String(i).padStart(2, '0')}Z`,
+          finishedAt: `2026-12-16T00:01:${String(i).padStart(2, '0')}Z`,
+        },
+      },
+    });
+  }
+
+  for (let i = 1; i <= 34; i++) {
+    handleAppEvent({
+      type: 'job:progress',
+      projectId: 'p',
+      payload: {
+        job: {
+          id: `active-${i}`,
+          projectId: 'p',
+          canvasId: 'a',
+          nodeId: `n-${i}`,
+          kind: 'node',
+          status: i === 1 ? 'running' : 'queued',
+          progress: i === 1 ? 20 : 0,
+          message: 'queued',
+          startedAt: `2026-12-16T00:02:${String(i).padStart(2, '0')}Z`,
+        },
+      },
+    });
+  }
+
+  const jobs = useAppStore.getState().jobs;
+  const active = jobs.filter((j: { finishedAt?: string }) => !j.finishedAt);
+  const finished = jobs.filter((j: { finishedAt?: string }) => Boolean(j.finishedAt));
+  assert.equal(active.length, 34, 'all 34 active queued/running jobs must stay visible');
+  assert.equal(finished.length, 30, 'finished history stays capped at 30');
+});

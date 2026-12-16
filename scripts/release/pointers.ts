@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { parse } from 'yaml';
 import { channelObjects, compareVersions } from './channel.ts';
 import { plan, readChecksums, sha256, sums, versionOf, type Manifest } from './manifest.ts';
-import { writePointers, type Store } from './r2.ts';
+import { downloadPublic, writePointers, type Store } from './r2.ts';
 
 type Options = {
   channel: string;
@@ -35,9 +34,7 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
       if (!etag) throw new Error(`Missing R2 object: ${key}`);
       return etag;
     }
-    const response = await fetch(new URL('/' + key, origin), { redirect: 'error', signal: AbortSignal.timeout(180_000) });
-    if (!response.ok || !response.body) throw new Error(`Cannot read ${key} (HTTP ${response.status})`);
-    await pipeline(response.body, createWriteStream(path));
+    await downloadPublic(new URL('/' + key, origin), path);
   }
 
   const currentPath = join(dir, 'current.json');
@@ -50,10 +47,16 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
   if (feedsOnly) {
     if (current.version !== version) throw new Error('Only the current R2 version can change rollout percentage');
     manifest = current;
+    const sumsPath = join(files, sums);
+    await download(prefix + sums, sumsPath);
+    if (await sha256(sumsPath) !== current.files.find(file => file.name === sums)?.sha256) {
+      throw new Error('Current manifest does not match SHA256SUMS.txt');
+    }
+    const digests = readChecksums(files);
     for (const name of feedNames) {
       const path = join(files, name);
       await download(prefix + name, path);
-      if (await sha256(path) !== current.files.find(file => file.name === name)?.sha256) {
+      if (await sha256(path) !== digests.get(name) || digests.get(name) !== current.files.find(file => file.name === name)?.sha256) {
         throw new Error(`Current manifest does not match ${name}`);
       }
     }

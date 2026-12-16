@@ -61,6 +61,10 @@ import {
   getTrackingAttributionHeaders,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
+import {
+  recordClientDiagnosticError,
+  type ClientDiagnosticsPayload,
+} from '../diagnostics/clientDiagnostics';
 
 export interface AgentTurnInput {
   singleReference?: string;
@@ -115,6 +119,8 @@ export interface McpHostStatusSummary {
   availableSkills: string[];
   skillsUpToDate: boolean;
   launcherUpToDate: boolean;
+  autoConnected?: boolean;
+  dismissed?: boolean;
   updatedAt?: string;
   reason?: string;
 }
@@ -175,6 +181,9 @@ export interface McpConfigResponse {
   appVersion?: string;
   availableSkills?: string[];
   lastSyncedAt?: string;
+  lastAutoConnectAt?: string;
+  autoConnectedHosts?: string[];
+  dismissedHosts?: string[];
   hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
   tools?: McpToolCatalogItem[];
@@ -280,10 +289,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const error = parsed && typeof parsed === 'object' && 'error' in parsed ? parsed.error : undefined;
+    const topCode = parsed && typeof parsed === 'object' && 'code' in parsed ? (parsed as { code?: unknown }).code : undefined;
     const detail = error && typeof error === 'object' ? error as { message?: unknown; code?: unknown } : undefined;
     const msg = [error, detail?.message, detail?.code].find(
       (item): item is string => typeof item === 'string' && !!item.trim(),
     ) ?? `HTTP ${res.status}`;
+    recordClientDiagnosticError({
+      kind: 'api_error',
+      status: res.status,
+      code: topCode ?? detail?.code,
+    });
     throw new ApiError(msg, res.status, parsed);
   }
 
@@ -975,6 +990,25 @@ export const api = {
 
   getDiagnosticsExportUrl(): string {
     return apiUrl('/diagnostics/export');
+  },
+
+  async exportDiagnosticsZip(client?: ClientDiagnosticsPayload): Promise<{ blob: Blob; filename: string }> {
+    const surface = detectClientSurface();
+    const res = await apiFetch('/diagnostics/export', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
+      },
+      body: JSON.stringify(client ? { client } : {}),
+    });
+    if (!res.ok) {
+      throw new ApiError(`HTTP ${res.status}`, res.status);
+    }
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename = match?.[1] || 'opendesign-tv-diagnostics.zip';
+    return { blob: await res.blob(), filename };
   },
 
   async listAgentSessions(projectId: string, canvasId?: string): Promise<AgentSession[]> {

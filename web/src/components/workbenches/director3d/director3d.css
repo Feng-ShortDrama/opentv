@@ -650,7 +650,7 @@
   height: 42px;
   padding: 0 var(--od-space-8) 0 var(--od-space-12);
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-1);
+  background: var(--otv-composer-bg);
   border: 1px solid var(--otv-border);
   box-shadow: var(--otv-shadow-lg);
 }
@@ -703,8 +703,8 @@
   height: 32px;
   padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-1);
   font-size: var(--od-text-sm);
   outline: none;
@@ -727,8 +727,8 @@
   height: 30px;
   padding: 0 var(--od-space-6);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
 }
 
 .otv-d3d-xyz-cell:focus-within {

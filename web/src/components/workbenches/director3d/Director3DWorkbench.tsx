@@ -1340,7 +1340,6 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           </div>
           {viewMode === 'camera' && (
             <SelectDropdown
-              size="xs"
               value={activeCamera?.id ?? ''}
               ariaLabel={isZh ? '切换当前机位' : 'Active camera'}
               onValueChange={(val) => {
@@ -1831,7 +1830,6 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </div>
                 <div className="otv-d3d-ab-row">
                   <SelectDropdown
-                    size="xs"
                     style={{ flex: 1, minWidth: 0 }}
                     value={startCamera?.id ?? ''}
                     ariaLabel={isZh ? '运镜起点 A' : 'Start Camera A'}
@@ -1840,7 +1838,6 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   />
                   <span>→</span>
                   <SelectDropdown
-                    size="xs"
                     style={{ flex: 1, minWidth: 0 }}
                     value={endCamera?.id ?? ''}
                     ariaLabel={isZh ? '运镜终点 B' : 'End Camera B'}

@@ -32,6 +32,7 @@ import {
   resolveCliBinary,
   type BuiltinAgentDef,
 } from './discovery.ts';
+import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 const STALE_SESSION_RE =
   /(?:thread|session|conversation|rollout).*(?:not found|missing|does not exist|expired|invalid|unknown)|(?:no conversation found|no session found|could not resume|failed to resume|cannot resume|could not load|failed to load|cannot load|unknown session|session expired)/i;
@@ -1306,16 +1307,18 @@ function flattenAcpSelectOptions(options: unknown): any[] {
   );
 }
 
-function pickAcpConfigValues(configOptions: unknown): { modelOpt?: any; thoughtOpt?: any } {
+function pickAcpConfigValues(configOptions: unknown): { modelOpt?: any; thoughtOpt?: any; modeOpt?: any } {
   if (!Array.isArray(configOptions)) return {};
   let modelOpt: any;
   let thoughtOpt: any;
+  let modeOpt: any;
   for (const opt of configOptions) {
     if (!opt || typeof opt !== 'object') continue;
     const cat = String((opt as any).category || '').toLowerCase();
     const id = String((opt as any).id || '').toLowerCase();
     const type = String((opt as any).type || '').toLowerCase();
     if (!modelOpt && (cat === 'model' || id === 'model')) modelOpt = opt;
+    if (!modeOpt && (cat === 'mode' || id === 'mode')) modeOpt = opt;
     if (
       !thoughtOpt &&
       (cat === 'thought_level' ||
@@ -1325,7 +1328,15 @@ function pickAcpConfigValues(configOptions: unknown): { modelOpt?: any; thoughtO
       thoughtOpt = opt;
     }
   }
-  return { modelOpt, thoughtOpt };
+  return { modelOpt, thoughtOpt, modeOpt };
+}
+
+function pickAcpPlanModeValue(choices: readonly string[]): string | undefined {
+  const cleaned = choices.map((c) => c.trim()).filter(Boolean);
+  return (
+    cleaned.find((c) => /^(plan|read[-_]?only|readonly|ask|chat)$/i.test(c)) ??
+    cleaned.find((c) => /\b(plan|read[-_]?only|readonly)\b/i.test(c))
+  );
 }
 
 function extractAcpDiffs(content: unknown): Array<{ path?: string; oldText?: string; newText?: string }> {
@@ -1353,6 +1364,7 @@ export async function runAcpAdapter(opts: {
   model?: string;
   reasoning?: string;
   threadId?: string;
+  mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpServers: AcpMcpServerEntry[];
   signal: AbortSignal;
@@ -1553,7 +1565,7 @@ export async function runAcpAdapter(opts: {
         const options = Array.isArray(p.options) ? p.options : [];
         const allowOpt = options.find((o: any) => String(o.kind || '').includes('allow'));
         const rejectOpt = options.find((o: any) => String(o.kind || '').includes('reject'));
-        if (opts.permissionMode === 'auto') {
+        if (opts.permissionMode === 'auto' && opts.mode !== 'plan') {
           sendRaw({
             jsonrpc: '2.0',
             id,
@@ -1662,7 +1674,33 @@ export async function runAcpAdapter(opts: {
         if (!acpSessionId) throw new Error(`${opts.agentDef.label} ACP did not return sessionId`);
       }
 
-      const { modelOpt, thoughtOpt } = pickAcpConfigValues(sessionResult?.configOptions);
+      const { modelOpt, thoughtOpt, modeOpt } = pickAcpConfigValues(sessionResult?.configOptions);
+      if (opts.mode === 'plan') {
+        if (modeOpt?.id) {
+          const modeChoices = flattenAcpSelectOptions(modeOpt.options).map((o: any) =>
+            String(o.value ?? o.id ?? ''),
+          );
+          const planValue = pickAcpPlanModeValue(modeChoices);
+          if (planValue && modeOpt.currentValue !== planValue) {
+            await request('session/set_config_option', {
+              sessionId: acpSessionId,
+              configId: modeOpt.id,
+              value: planValue,
+            });
+          }
+        } else if (Array.isArray(sessionResult?.modes?.availableModes)) {
+          const availableModeIds = (sessionResult.modes.availableModes as any[]).map((m: any) =>
+            String(m?.id ?? m?.value ?? m?.name ?? ''),
+          );
+          const planModeId = pickAcpPlanModeValue(availableModeIds);
+          if (planModeId && sessionResult.modes.currentModeId !== planModeId) {
+            await request('session/set_mode', {
+              sessionId: acpSessionId,
+              modeId: planModeId,
+            });
+          }
+        }
+      }
       // agy acp rejects --model. Negotiate before the first prompt so a
       // rejected selection can still fall back without replaying a turn.
       if (isAgy && opts.model && opts.model !== 'default') {
@@ -1913,6 +1951,7 @@ export async function runPiRpcAdapter(opts: {
   instructions?: string;
   model?: string;
   reasoning?: string;
+  mode?: AgentExecutionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
@@ -1921,6 +1960,7 @@ export async function runPiRpcAdapter(opts: {
     '--mode',
     'rpc',
     '--no-session',
+    ...(opts.mode === 'plan' ? ['--no-tools'] : []),
     ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
     ...(opts.reasoning && opts.reasoning !== 'default' ? ['--thinking', opts.reasoning] : []),
   ];
@@ -2048,6 +2088,203 @@ export async function runPiRpcAdapter(opts: {
   });
 }
 
+const UNSAFE_PLAN_MODE_FLAGS_RE =
+  /^(--yes|--yes-always|-y|--yolo|--dangerously-skip-permissions|--bypass-permissions|--auto-approve|--full-auto|--allow-all)$/i;
+
+export async function runDshHeadlessAdapter(opts: {
+  bin: string;
+  cwd: string;
+  mcpUrl?: string;
+  prompt: string;
+  instructions?: string;
+  model?: string;
+  mode?: AgentExecutionMode;
+  signal: AbortSignal;
+  callbacks: ProviderAdapterCallbacks;
+}): Promise<void> {
+  opts.signal.throwIfAborted();
+  const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
+  const args = buildDshHeadlessArgs({
+    prompt: fullPrompt,
+    model: opts.model && opts.model !== 'default' ? opts.model : undefined,
+    mode: opts.mode,
+    mcpUrl: opts.mode === 'plan' ? undefined : opts.mcpUrl,
+    cwd: opts.cwd,
+  });
+  const command = process.platform === 'win32' ? await agentInvocation(opts.bin, args) : { bin: opts.bin, args };
+  await opts.callbacks.onStatus('connecting', 'DeepSeek Harness (dsh)');
+  const msgId = randomUUID();
+
+  await new Promise<void>((resolve, reject) => {
+    const child = adoptAgentProcess(
+      spawn(command.bin, command.args, {
+        ...(command as { spawnOptions?: Record<string, unknown> }).spawnOptions,
+        env: opts.mcpUrl && opts.mode !== 'plan' ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : process.env,
+        cwd: opts.cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      }),
+      (command as { spawnOptions?: Record<string, unknown> }).spawnOptions as any,
+    );
+    let buf = '';
+    let fullText = '';
+    let stderr = '';
+    let lastErr = '';
+    let settled = false;
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        reject(new Error('Agent conversation stopped'));
+      }
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+
+    const handleLine = (line: string) => {
+      const parsed = parseDshOutputLine(line);
+      if (parsed.kind === 'delta' && parsed.text) {
+        if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
+        fullText += parsed.text;
+        void opts.callbacks.onStatus('streaming');
+        void opts.callbacks.onMessageDelta(msgId, parsed.text);
+      } else if (parsed.kind === 'error' && parsed.text) {
+        lastErr = parsed.text;
+      }
+    };
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (settled) return;
+      buf += chunk;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? '';
+      for (const line of lines) handleLine(line);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-8000);
+    });
+    child.once('error', (err) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('close', (code) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      if (buf.trim()) handleLine(buf);
+      settled = true;
+      if (opts.signal.aborted) {
+        resolve();
+        return;
+      }
+      if (code !== 0 || (lastErr && !fullText.trim())) {
+        const detail = redactDiagnostic((lastErr || stderr).trim());
+        reject(agentExitError(detail || `DeepSeek Harness exited with code ${code ?? 'unknown'}`, code));
+        return;
+      }
+      void Promise.resolve(
+        fullText.trim() ? opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
+      ).then(() => resolve(), reject);
+    });
+  });
+}
+
+export async function runHermesOneShotAdapter(opts: {
+  bin: string;
+  cwd: string;
+  prompt: string;
+  instructions?: string;
+  model?: string;
+  mode?: AgentExecutionMode;
+  signal: AbortSignal;
+  callbacks: ProviderAdapterCallbacks;
+}): Promise<void> {
+  opts.signal.throwIfAborted();
+  const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
+  const toolset = opts.mode === 'plan' ? 'todo' : 'opentv';
+  const args = [
+    ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
+    '--toolsets',
+    toolset,
+    '-z',
+    fullPrompt,
+  ];
+  const command = process.platform === 'win32' ? await agentInvocation(opts.bin, args) : { bin: opts.bin, args };
+  await opts.callbacks.onStatus('connecting', 'Hermes Agent');
+  const msgId = randomUUID();
+
+  await new Promise<void>((resolve, reject) => {
+    const child = adoptAgentProcess(
+      spawn(command.bin, command.args, {
+        ...(command as { spawnOptions?: Record<string, unknown> }).spawnOptions,
+        cwd: opts.cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      }),
+      (command as { spawnOptions?: Record<string, unknown> }).spawnOptions as any,
+    );
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        reject(new Error('Agent conversation stopped'));
+      }
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+      void opts.callbacks.onStatus('streaming');
+      void opts.callbacks.onMessageDelta(msgId, chunk);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-8000);
+    });
+    child.once('error', (err) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('close', (code) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      if (opts.signal.aborted) {
+        resolve();
+        return;
+      }
+      if (code !== 0 && !stdout.trim()) {
+        const detail = redactDiagnostic(stderr.trim());
+        reject(agentExitError(detail || `Hermes exited with code ${code ?? 'unknown'}`, code));
+        return;
+      }
+      void Promise.resolve(
+        stdout.trim() ? opts.callbacks.onMessageComplete(msgId, stdout.trim(), 'final_answer') : undefined,
+      ).then(() => resolve(), reject);
+    });
+  });
+}
+
 export async function runCliFallbackAdapter(opts: {
   agentDef?: BuiltinAgentDef;
   bin: string;
@@ -2056,6 +2293,7 @@ export async function runCliFallbackAdapter(opts: {
   prompt: string;
   instructions?: string;
   model?: string;
+  mode?: AgentExecutionMode;
   customStartArgs?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
@@ -2063,7 +2301,16 @@ export async function runCliFallbackAdapter(opts: {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const isAider = opts.agentDef?.id === 'aider';
+  if (opts.mode === 'plan' && isAider) {
+    throw new Error('Aider cannot be executed in read-only plan mode.');
+  }
   const rawArgs = [...(opts.customStartArgs ?? opts.agentDef?.startArgs ?? [])];
+  if (opts.mode === 'plan') {
+    const unsafeFlag = rawArgs.find((arg) => UNSAFE_PLAN_MODE_FLAGS_RE.test(arg.trim()));
+    if (unsafeFlag) {
+      throw new Error(`Refusing to run CLI agent in read-only plan mode with unsafe auto-approve flag "${unsafeFlag}".`);
+    }
+  }
   let promptInArgs = isAider;
   const args = rawArgs.map((arg) => {
     let next = arg;

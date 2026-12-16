@@ -2069,7 +2069,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 {isZh ? '本轮运行范围' : 'Execution scope'}
               </div>
               <SelectDropdown
-                size="sm"
                 placement="top-start"
                 testId="agent-scope"
                 value={choices.executionScope ?? ''}
@@ -2098,7 +2097,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 {isZh ? '本轮媒体来源' : 'Media provider'}
               </div>
               <SelectDropdown
-                size="sm"
                 placement="top-end"
                 testId="agent-media-source"
                 value={choices.requiredProviderId ?? ''}

@@ -468,7 +468,6 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             {glbAssets.length > 0 && (
               <SelectDropdown
-                size="md"
                 style={{ maxWidth: 230 }}
                 value={activeGlbPath ?? ''}
                 ariaLabel={isZh ? '切换项目内已有 3D GLB 模型' : 'Open existing project GLB'}
@@ -571,7 +570,6 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 placeholder={isZh ? '模型名称 (如 cyber-street)' : 'Model name'}
               />
               <SelectDropdown
-                size="md"
                 style={{ width: '100%' }}
                 value={unit}
                 ariaLabel={isZh ? '建模单位' : 'Model unit'}
@@ -582,7 +580,6 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 ]}
               />
               <SelectDropdown
-                size="md"
                 style={{ width: '100%' }}
                 value={renderView}
                 ariaLabel={isZh ? '棚拍预览图视角' : 'Studio render view'}

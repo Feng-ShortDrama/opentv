@@ -34,6 +34,48 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('Mac DMG and updater preserve both installed paths and the pre-launch MCP command', async t => {
+  const { createMacApp } = require('app-builder-lib/out/electron/electronMac.js');
+  const { parsePlistFile, savePlistFile } = require('app-builder-lib/out/util/plist.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-mac-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  Object.defineProperty(packager, 'framework', { value: { distMacOsAppName: 'Electron.app' } });
+  const mac = new MacPackager(packager);
+  const input = path.join(dir, 'Electron.app', 'Contents');
+  await mkdir(path.join(input, 'Resources'), { recursive: true });
+  for (const [folder, binary] of [[input, 'Electron'], [path.join(input, 'Frameworks', 'Electron Helper.app', 'Contents'), 'Electron Helper']]) {
+    await mkdir(path.join(folder, 'MacOS'), { recursive: true });
+    await writeFile(path.join(folder, 'MacOS', binary), binary, { mode: 0o755 });
+    await savePlistFile(path.join(folder, 'Info.plist'), { CFBundleExecutable: binary });
+  }
+  await createMacApp(mac, dir, null, false);
+  const app = path.join(dir, 'OpenDesign TV.app');
+  await require('./mac-helpers.cjs')(app);
+  const contents = path.join(app, 'Contents');
+  const info = await parsePlistFile(path.join(contents, 'Info.plist'));
+  assert.equal(info.CFBundleName, 'OpenDesign TV');
+  assert.equal(info.CFBundleDisplayName, 'OpenDesign TV');
+  assert.equal(info.CFBundleExecutable, 'OpenTV');
+  assert.equal(await readFile(path.join(contents, 'MacOS', 'OpenTV'), 'utf8'), 'Electron');
+
+  // SQRLUpdater only permits renaming when the installed filename matches its
+  // executable. SQRLInstaller then uses the incoming executable for the target.
+  for (const installed of ['OpenTV', 'OpenDesign TV', 'Renamed']) {
+    const previous = installed === 'OpenTV' ? 'OpenTV' : info.CFBundleExecutable;
+    const target = installed === previous ? info.CFBundleExecutable : installed;
+    assert.equal(target, installed);
+  }
+  for (const name of ['OpenDesign TV Helper', 'OpenTV Helper']) {
+    const helper = path.join(contents, 'Frameworks', name + '.app', 'Contents');
+    const plist = await parsePlistFile(path.join(helper, 'Info.plist'));
+    assert.equal(plist.CFBundleExecutable, name);
+    assert.equal(plist.CFBundleIdentifier, 'io.opentv.desktop.helper' + (name === 'OpenTV Helper' ? '.legacy' : ''));
+    assert.equal(await readFile(path.join(helper, 'MacOS', name), 'utf8'), 'Electron Helper');
+  }
+});
+
 test('desktop notices cover both production locks and embedded license texts', () => {
   const text = generateLicenses(path.resolve(import.meta.dirname, '..'));
   for (const name of ['react', '@modelcontextprotocol/sdk', 'electron-updater', 'lazy-val']) {

@@ -15,10 +15,23 @@ import { transformSync } from 'esbuild';
 import { createClient } from 'electron-updater/out/providerFactory.js';
 import { parse } from 'yaml';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
-import { DesktopSidecarManager } from '../src/sidecar.ts';
+import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
 import { createDesktopUpdates, createShutdown } from '../src/updates.ts';
 
 const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
+
+test('the sidecar uses the current Helper under either installed bundle name', () => {
+  for (const bundle of ['OpenTV.app', 'OpenDesign TV.app', 'Renamed.app']) {
+    const contents = path.resolve(bundle, 'Contents');
+    const execPath = path.join(contents, 'MacOS', 'OpenTV');
+    const helper = name => path.join(contents, 'Frameworks', name + ' Helper.app', 'Contents', 'MacOS', name + ' Helper');
+    const resolve = paths => resolveSidecarRuntimeBinary({
+      platform: 'darwin', execPath, env: {}, exists: candidate => paths.includes(candidate),
+    });
+    assert.equal(resolve([helper('OpenTV'), helper('OpenDesign TV')]), helper('OpenDesign TV'));
+    assert.equal(resolve([helper('OpenTV')]), helper('OpenTV'));
+  }
+});
 
 test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
   const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));

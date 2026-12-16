@@ -531,6 +531,7 @@ export function McpView() {
     syncingAll;
 
   const installToHost = async (client: McpClientConfig, options?: { force?: boolean }) => {
+    setUserPickedClient(true);
     const hostId = client.hostId ?? client.id;
     trackUiClick('mcp_hub', 'install_host', {
       option_value: normalizeTrackingHostId(hostId),
@@ -586,6 +587,7 @@ export function McpView() {
   };
 
   const uninstallFromHost = async (client: McpClientConfig) => {
+    setUserPickedClient(true);
     const hostId = client.hostId ?? client.id;
     trackUiClick('mcp_hub', 'uninstall_host', {
       option_value: normalizeTrackingHostId(hostId),
@@ -599,7 +601,9 @@ export function McpView() {
         ...prev,
         [statusKey]: {
           ok: true,
-          message: isZh ? `已断开 ${client.name}。` : `Disconnected ${client.name}.`,
+          message: isZh
+            ? `已断开 ${client.name}，下次启动客户端不会再自动重连。`
+            : `Disconnected ${client.name}. Desktop launch will not auto-reconnect it.`,
         },
       }));
       await refreshMcpConfig();
@@ -977,6 +981,20 @@ export function McpView() {
                       {isZh
                         ? '检测到已有非 OpenDesign TV 托管的同名配置，默认保留未改动。'
                         : 'An unmanaged "opentv" entry exists and was left untouched.'}
+                    </div>
+                  )}
+                  {activeConnStatus === 'connected' && activeConn?.autoConnected && (
+                    <div className="otv-mcp-note" data-testid="mcp-autoconnect-note">
+                      {isZh
+                        ? '已在启动客户端时自动接入 MCP 与内置技能；如需关闭可点击「断开」，后续不会再自动重连。'
+                        : 'Auto-connected MCP and bundled skills on desktop launch. Click Disconnect to opt out of future auto-connect.'}
+                    </div>
+                  )}
+                  {activeConnStatus === 'not_installed' && activeConn?.dismissed && (
+                    <div className="otv-mcp-note" data-testid="mcp-dismissed-note">
+                      {isZh
+                        ? '已手动断开，客户端启动时不会再自动重连；随时可点击下方重新连接。'
+                        : 'Manually disconnected. Desktop launch will not auto-reconnect until you connect again.'}
                     </div>
                   )}
                   {isManualOnly && activeConnStatus !== 'external_conflict' && (

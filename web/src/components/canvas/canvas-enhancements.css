@@ -1868,6 +1868,7 @@
 }
 
 .otv-model-row.otv-model-row {
+  border-radius: var(--od-space-6);
   height: auto;
   min-height: 48px;
   padding: var(--od-space-6) var(--od-space-8);
@@ -1876,6 +1877,14 @@
   gap: var(--od-space-10);
   flex-shrink: 0;
   text-align: left;
+}
+
+.otv-model-row.otv-mention-item:enabled:hover {
+  background: var(--otv-select-hover);
+}
+
+.otv-model-row.otv-mention-item.active:enabled {
+  background: var(--otv-select-selected);
 }
 
 .otv-model-row-main {
@@ -1983,11 +1992,6 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   line-height: 1.25;
-}
-
-.otv-model-row-check {
-  color: var(--otv-accent);
-  flex-shrink: 0;
 }
 
 .otv-model-local-footer {

@@ -95,6 +95,11 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import {
+  LOCAL_CODING_AGENT_PROVIDER_ID,
+  parseLocalCodingAgentId,
+} from '../../shared/local-agent-models.ts';
+import { generateLocalAgentText } from './local-agent-text.ts';
+import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
   generateLocalImage,
@@ -113,6 +118,7 @@ import {
   generateOpenDesignVideo,
   recoverOpenDesignVideo,
   type BeforeVideoDispatch,
+  type VideoQueueStateEvent,
   type VideoReceipt,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
@@ -195,6 +201,9 @@ export interface ImageGenerationRequest {
 
 export interface VideoGenerationRequest {
   beforeDispatch?: BeforeVideoDispatch;
+  onDispatchRejected?: () => void;
+  onTerminalError?: (error: unknown) => void;
+  onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
   requiredProviderId?: string;
   onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model?: string;
@@ -214,6 +223,10 @@ export interface VideoGenerationRequest {
   extraParams?: Record<string, unknown>;
   saveToPath?: string;
   idempotencyKey?: string;
+  queueTicket?: number;
+  queueMaxConcurrency?: number;
+  queueAbortSignal?: AbortSignal;
+  onQueueEntered?: () => void;
   onProgress?: (status: string) => void | Promise<void>;
   onProgressUpdate?: (progress: number, message?: string) => void;
   signal?: AbortSignal;
@@ -2671,6 +2684,21 @@ export class ProviderService {
 
   private async dispatchText(req: TextGenerationRequest): Promise<TextGenerationResult> {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
+    const localAgentId =
+      !req.providerId || req.providerId === LOCAL_CODING_AGENT_PROVIDER_ID
+        ? parseLocalCodingAgentId(requested, req.providerId)
+        : undefined;
+    if (localAgentId) {
+      await req.beforeDispatch?.();
+      return generateLocalAgentText({
+        agentId: localAgentId,
+        messages: req.messages,
+        responseFormat: req.responseFormat,
+        onDelta: req.onDelta,
+        onReasoningDelta: req.onReasoningDelta,
+        signal: req.signal,
+      });
+    }
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
       resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal, {
@@ -2976,6 +3004,7 @@ export class ProviderService {
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
+      await req.onQueueState?.({ status: 'running', reason: 'direct' });
       const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
       return {
         modelId: model.id,
@@ -2986,7 +3015,10 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
+    if (provider.kind !== 'opendesign-account') {
+      await req.beforeDispatch?.();
+      await req.onQueueState?.({ status: 'running', reason: 'direct' });
+    }
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;
@@ -3031,6 +3063,9 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
+        onDispatchRejected: req.onDispatchRejected,
+        onTerminalError: req.onTerminalError,
+        onQueueState: req.onQueueState,
         onProgress: req.onProgressUpdate,
         onReceipt: async (receipt, spec) => req.onReceipt?.({
           ...receipt,
@@ -3048,6 +3083,10 @@ export class ProviderService {
         aspectRatio: req.aspectRatio,
         generateAudio: req.generateAudio,
         idempotencyKey: req.idempotencyKey,
+        queueTicket: req.queueTicket,
+        queueMaxConcurrency: req.queueMaxConcurrency,
+        queueAbortSignal: req.queueAbortSignal,
+        onQueueEntered: req.onQueueEntered,
         ...scope,
         signal: req.signal,
       });
@@ -3613,8 +3652,26 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
 
     recoverVideo: service.recoverVideo.bind(service),
+    async isOpenDesignVideo(node: CanvasNode, signal?: AbortSignal) {
+      if (node.type !== 'video') return false;
+      const rawModel = node.data.model?.trim() || '';
+      if (rawModel.startsWith('opendesign:') || node.data.providerId === 'opendesign-account') {
+        return true;
+      }
+      try {
+        const { provider } = await service.resolveModel(rawModel || undefined, 'video', node.data.providerId, signal, {
+          mode: node.data.mode,
+        });
+        return provider.kind === 'opendesign-account';
+      } catch {
+        return false;
+      }
+    },
     async generateVideo(input: {
       beforeDispatch?: BeforeVideoDispatch;
+      onDispatchRejected?: () => void;
+      onTerminalError?: (error: unknown) => void;
+      onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
       requiredProviderId?: string;
       onReceipt?: VideoGenerationRequest['onReceipt'];
       onProgress?: (progress: number, message?: string) => void;
@@ -3635,6 +3692,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       nodeMode?: string;
       seed?: number;
       idempotencyKey?: string;
+      queueTicket?: number;
+      queueMaxConcurrency?: number;
+      queueAbortSignal?: AbortSignal;
+      onQueueEntered?: () => void;
       signal?: AbortSignal;
     }) {
       let vidStatusPolls = 0;
@@ -3642,6 +3703,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
         beforeDispatch: input.beforeDispatch,
+        onDispatchRejected: input.onDispatchRejected,
+        onTerminalError: input.onTerminalError,
+        onQueueState: input.onQueueState,
         requiredProviderId: input.requiredProviderId,
         onReceipt: input.onReceipt,
         onProgressUpdate: input.onProgress
@@ -3678,6 +3742,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           ...(input.seed !== undefined ? { seed: input.seed } : {}),
         },
         idempotencyKey: input.idempotencyKey,
+        queueTicket: input.queueTicket,
+        queueMaxConcurrency: input.queueMaxConcurrency,
+        queueAbortSignal: input.queueAbortSignal,
+        onQueueEntered: input.onQueueEntered,
         signal: input.signal,
       });
       return {

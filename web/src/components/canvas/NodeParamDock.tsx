@@ -42,6 +42,7 @@ import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiText from 'open-design-ui/icons/text';
+import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
@@ -114,6 +115,7 @@ import type {
   ModelModality,
   Stage3DState,
 } from '@shared/types';
+import { buildLocalCodingAgentModels } from '@shared/local-agent-models';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
@@ -124,6 +126,7 @@ import {
   resolveNodeModeSwitchPatch,
 } from './nodeModeSelection';
 import { useI18n } from '@/store/useI18n';
+import { queueCopy } from '@/i18n/video-orders';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { buildWorkspacePath } from '@/router/paths';
 import { isHostChromeMode } from '@/utils/hostChrome';
@@ -880,6 +883,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
   const providers = useAppStore((s) => s.providers);
+  const localAgents = useAppStore((s) => s.localAgents);
+  const allLocalAgents = useAppStore((s) => s.allLocalAgents);
+  const discoveredLocalAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+  const localAgentTextModels = useMemo(
+    () => buildLocalCodingAgentModels(discoveredLocalAgents),
+    [discoveredLocalAgents],
+  );
+  const allLocalAgentTextModels = useMemo(
+    () => buildLocalCodingAgentModels(discoveredLocalAgents, { includeUnavailable: true }),
+    [discoveredLocalAgents],
+  );
   const plan = useAppStore(planLabel);
   const pricing = useAppStore(showPricing);
   const canLogin = useAppStore(s => s.canLogin);
@@ -906,6 +920,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const connectNodes = useAppStore((s) => s.connectNodes);
   const deleteEdges = useAppStore((s) => s.deleteEdges);
   const runNode = useAppStore((s) => s.runNode);
+  const jobs = useAppStore((s) => s.jobs);
+  const cancelJob = useAppStore((s) => s.cancelJob);
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
   const openDirector3D = useAppStore((s) => s.openDirector3D);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
@@ -979,8 +995,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   useEffect(() => {
     if (openPopKind !== 'models') {
       setModelSearch('');
+    } else if (modelTab === 'text' && discoveredLocalAgents.length === 0) {
+      void useAppStore.getState().refreshAgents();
     }
-  }, [openPopKind]);
+  }, [openPopKind, modelTab, discoveredLocalAgents.length]);
 
   useEffect(() => {
     if (!promptExpanded || openPopKind) return;
@@ -1041,8 +1059,25 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   }, [openPopKind]);
 
   const isZh = locale === 'zh-CN';
+  const qCopy = queueCopy[locale];
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
-  const isRunning = node.data.status === 'running' || node.data.status === 'queued';
+  const isActive = node.data.status === 'running';
+  const isQueued = node.data.status === 'queued';
+  const isRunning = isActive || isQueued;
+  const queuedJob = useMemo(
+    () =>
+      isQueued
+        ? jobs.find(
+            (j) =>
+              j.nodeId === node.id &&
+              (!activeProjectId || j.projectId === activeProjectId) &&
+              (!activeCanvasId || j.canvasId === activeCanvasId) &&
+              j.status === 'queued' &&
+              j.cancellable !== false,
+          )
+        : undefined,
+    [isQueued, jobs, node.id, activeProjectId, activeCanvasId],
+  );
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
   const nodeModality = getModalityForNode(node.type);
@@ -1051,11 +1086,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (nodeModality === 'audio') {
       return selectAudioNodeModel({ models, providers, accountStatus }, modelId, node.data.providerId);
     }
+    if (nodeModality === 'text') {
+      const localMatch = allLocalAgentTextModels.find(
+        (m) =>
+          (!node.data.providerId || m.providerId === node.data.providerId) &&
+          m.id === modelId,
+      );
+      if (localMatch) return localMatch;
+    }
     const candidates = models.filter(model => model.modality === nodeModality &&
       (!node.data.providerId || model.providerId === node.data.providerId));
     return candidates.find(model => model.id === modelId) ??
       candidates.find(model => model.aliases?.some(alias => alias.toLowerCase() === modelId?.toLowerCase()));
-  }, [models, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
+  }, [models, allLocalAgentTextModels, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
     [providers],
@@ -1189,6 +1232,18 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
 
   const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
+
+  const filteredLocalAgentModels = useMemo(() => {
+    if (modelTab !== 'text') return [];
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return localAgentTextModels;
+    return localAgentTextModels.filter(
+      (m) =>
+        m.displayName.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q) ||
+        (m.description ?? '').toLowerCase().includes(q),
+    );
+  }, [localAgentTextModels, modelTab, modelSearch]);
 
   const extendingVideo = node.type === 'video' && canonicalizeVideoMode(node.data.mode) === 'video-extend';
   const filteredModels = useMemo(() => {
@@ -3413,7 +3468,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 ref={triggerRefHandlers.models}
                 type="button"
                 variant="plain"
-                className="otv-dock-inline-btn"
+                className="otv-dock-inline-btn otv-select-trigger"
                 aria-expanded={openPop?.kind === 'models'}
                 data-testid="dock-models-btn"
                 onClick={() => {
@@ -3435,7 +3490,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     aria-hidden="true"
                   />
                 )}
-                <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
+                <RiArrowDownSLine size={16} className="otv-select-trigger-chevron" aria-hidden="true" />
               </Button>
 
               {openPop?.kind === 'models' && (
@@ -3462,6 +3517,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     modelSearch={modelSearch}
                     onModelSearchChange={setModelSearch}
                     filteredModels={filteredModels}
+                    localAgentModels={filteredLocalAgentModels}
                     currentModel={currentModel}
                     canLogin={canLogin}
                     providers={providers}
@@ -3477,6 +3533,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     onOpenLocalH3Settings={() => {
                       setOpenPop(null);
                       useAppStore.getState().openSettings('local-h3');
+                    }}
+                    onOpenLocalAgentsSettings={() => {
+                      setOpenPop(null);
+                      useAppStore.getState().openSettings('local');
                     }}
                     onSelectModel={(m) => {
                       const route = resolveTrackingBillingRoute(m.providerId);
@@ -3536,7 +3596,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 ref={triggerRefHandlers.modes}
                 type="button"
                 variant="plain"
-                className="otv-dock-inline-btn"
+                className="otv-dock-inline-btn otv-select-trigger"
                 aria-expanded={openPop?.kind === 'modes'}
                 data-testid="dock-modes-btn"
                 onClick={() =>
@@ -3545,7 +3605,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               >
                 {modeOptions.find((m) => m.id === selectedMode)?.icon ?? modeOptions[0]?.icon}
                 <span>{currentModeLabel}</span>
-                <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
+                <RiArrowDownSLine size={16} className="otv-select-trigger-chevron" aria-hidden="true" />
               </Button>
               {openPop?.kind === 'modes' && (
                 <DockPopoverPortal
@@ -3570,14 +3630,15 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         key={m.id}
                         type="button"
                         variant="plain"
-                        className={cn('otv-mention-item', selectedMode === m.id && 'active')}
+                        className={cn('otv-mention-item otv-select-option', selectedMode === m.id && 'active')}
+                        data-selected={selectedMode === m.id || undefined}
                         onClick={() => handleSelectMode(m.id)}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                           {m.icon}
                           <span>{m.label}</span>
                         </span>
-                        {selectedMode === m.id && <RiCheckLine size={13} aria-hidden="true" />}
+                        {selectedMode === m.id && <RiCheckLine className="otv-select-option-check" size={16} aria-hidden="true" />}
                       </Button>
                     ))
                   ) : (
@@ -3597,7 +3658,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 ref={triggerRefHandlers.params}
                 type="button"
                 variant="plain"
-                className="otv-dock-inline-btn"
+                className="otv-dock-inline-btn otv-select-trigger"
                 aria-expanded={openPop?.kind === 'params'}
                 onClick={() =>
                   setOpenPop((prev) => (prev?.kind === 'params' ? null : { kind: 'params' }))
@@ -3637,7 +3698,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     <RiVolumeMuteLine size={12} aria-hidden="true" className="otv-subtle" />
                   )
                 )}
-                <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
+                <RiArrowDownSLine size={16} className="otv-select-trigger-chevron" aria-hidden="true" />
               </Button>
 
               {openPop?.kind === 'params' && (
@@ -3999,70 +4060,105 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <span
               className={cn(
                 'otv-dock-run-wrap',
-                isRunning && 'is-running',
-                isRunBlocked && 'is-disabled',
+                isActive && 'is-running',
+                ((isQueued && !queuedJob) || (!isQueued && isRunBlocked)) && 'is-disabled',
               )}
               title={
-                conflict?.message ??
-                mediaIssue?.message ??
-                (voiceBlocked ? voiceLabel : undefined) ??
-                (invalidUpscale
-                  ? upscaleWarning
-                  : !nodeModelCheck.ready
-                    ? nodeModelCheck.reason
-                    : effectiveModelPresentation
-                      ? isZh
-                        ? `预计生成约 ${effectiveModelPresentation.etaLabel}`
-                        : `Est. ~${effectiveModelPresentation.etaLabel}`
-                      : undefined)
+                isQueued
+                  ? queuedJob
+                    ? qCopy.cancelQueueNoCharge
+                    : qCopy.queuedWaiting
+                  : conflict?.message ??
+                    mediaIssue?.message ??
+                    (voiceBlocked ? voiceLabel : undefined) ??
+                    (invalidUpscale
+                      ? upscaleWarning
+                      : !nodeModelCheck.ready
+                        ? nodeModelCheck.reason
+                        : effectiveModelPresentation
+                          ? isZh
+                            ? `预计生成约 ${effectiveModelPresentation.etaLabel}`
+                            : `Est. ~${effectiveModelPresentation.etaLabel}`
+                          : undefined)
               }
             >
-              {costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
-              <Button
-                type="button"
-                aria-describedby={costLabel ? costId : undefined}
-                variant={isRunBlocked ? 'secondary' : 'primary'}
-                size="xs"
-                className="otv-dock-run-btn"
-                data-testid="dock-run-btn"
-                data-unavailable={isRunBlocked ? 'true' : undefined}
-                disabled={isRunBlocked}
-                loading={isRunning}
-                icon={
-                  isRunning
-                    ? undefined
-                    : isRunBlocked
-                      ? <RiLockLine size={12} aria-hidden="true" />
-                      : <RiFlashlightLine size={13} aria-hidden="true" />
-                }
-                onClick={handleRun}
-              >
-                <span>
-                  {conflict
-                    ? conflictAction
-                    : mediaIssue
-                      ? translations.workspace.replaceMedia
-                      : catalogPending
-                        ? catalogLabel
-                        : voiceBlocked && nodeModelCheck.ready
-                          ? voiceLabel
-                          : isRunBlocked
-                            ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
-                              ? isZh
-                                ? '请先登录'
-                                : 'Sign in required'
-                              : isZh
-                                ? '当前不可用'
-                                : 'Unavailable'
-                            : embedded && (node.data.outputAssets?.length ?? 0) > 0
-                              ? isZh
-                                ? '更新生成'
-                                : 'Update'
-                              : isZh
-                                ? '生成'
-                                : 'Generate'}
-                </span>
-              </Button>
+              {!isRunning && costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
+              {isQueued ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  className="otv-dock-run-btn"
+                  data-testid="dock-run-btn"
+                  disabled={!queuedJob}
+                  title={queuedJob ? qCopy.cancelQueueNoCharge : qCopy.queuedWaiting}
+                  icon={
+                    queuedJob ? (
+                      <RiCloseLine size={12} aria-hidden="true" />
+                    ) : (
+                      <RiTimeLine size={12} aria-hidden="true" />
+                    )
+                  }
+                  onClick={() => {
+                    if (!queuedJob) return;
+                    trackUiClick('canvas_run', 'cancel_job', {
+                      option_value: queuedJob.kind,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    void cancelJob(queuedJob.id);
+                  }}
+                >
+                  <span>{queuedJob ? qCopy.cancelQueueShort : qCopy.queued}</span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  aria-describedby={!isRunning && costLabel ? costId : undefined}
+                  variant={isRunBlocked ? 'secondary' : 'primary'}
+                  size="xs"
+                  className="otv-dock-run-btn"
+                  data-testid="dock-run-btn"
+                  data-unavailable={isRunBlocked ? 'true' : undefined}
+                  disabled={isRunBlocked}
+                  loading={isActive}
+                  icon={
+                    isActive
+                      ? undefined
+                      : isRunBlocked
+                        ? <RiLockLine size={12} aria-hidden="true" />
+                        : <RiFlashlightLine size={13} aria-hidden="true" />
+                  }
+                  onClick={handleRun}
+                >
+                  <span>
+                    {isActive
+                      ? qCopy.generatingShort
+                      : conflict
+                        ? conflictAction
+                        : mediaIssue
+                          ? translations.workspace.replaceMedia
+                          : catalogPending
+                            ? catalogLabel
+                            : voiceBlocked && nodeModelCheck.ready
+                              ? voiceLabel
+                              : isRunBlocked
+                                ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
+                                  ? isZh
+                                    ? '请先登录'
+                                    : 'Sign in required'
+                                  : isZh
+                                    ? '当前不可用'
+                                    : 'Unavailable'
+                                : embedded && (node.data.outputAssets?.length ?? 0) > 0
+                                  ? isZh
+                                    ? '更新生成'
+                                    : 'Update'
+                                  : isZh
+                                    ? '生成'
+                                    : 'Generate'}
+                  </span>
+                </Button>
+              )}
             </span>
           </div>
         </div>

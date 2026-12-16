@@ -344,6 +344,7 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 | **[OpenDesign](https://github.com/nexu-io/open-design)** &amp; **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | 공통 모델 게이트웨이, Electron Sidecar, BYOA 및 MCP 기반 |
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | 무한 캔버스 그래프, 22개 에이전트 MCP 연동, 로컬 영상 마스터링 |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | 커뮤니티 참고 | 숏드라마/모션 코믹 파이프라인 및 무한 캔버스 UX 영감 ([`docs/REFERENCES.md`](docs/REFERENCES.md)) |
+| **커뮤니티 템플릿 크리에이터** | 원저작자 귀속 | 템플릿 카탈로그 수록 작품의 원저작자·스튜디오·채널 목록 및 표기 수정/삭제 요청 ([`docs/TEMPLATE_CREDITS.md`](docs/TEMPLATE_CREDITS.md)) |
 
 ## 기여자
 

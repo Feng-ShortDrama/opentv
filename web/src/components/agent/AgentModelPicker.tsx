@@ -273,7 +273,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
         : 368;
     const width = Math.min(baseWidth, vw - edgeMargin * 2);
 
-    const gap = 8;
+    const gap = 4;
     const spaceAbove = rect.top - gap - edgeMargin;
     const spaceBelow = vh - rect.bottom - gap - edgeMargin;
     const desiredHeight = 360;
@@ -532,7 +532,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
         variant="plain"
         ref={triggerRef}
         type="button"
-        className="otv-picker-trigger"
+        className="otv-picker-trigger otv-select-trigger"
         data-value={modelId}
         disabled={disabled}
         aria-expanded={open}
@@ -557,7 +557,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
             {triggerSecondaryLabel}
           </span>
         )}
-        <RiArrowDownSLine size={12} className="otv-picker-chevron" aria-hidden="true" />
+        <RiArrowDownSLine size={16} className="otv-picker-chevron otv-select-trigger-chevron" aria-hidden="true" />
       </Button>
 
       {open &&
@@ -775,7 +775,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                 }}
                                 icon={<RiBookmarkLine size={12} />}
                               />
-                              {isSelected && <RiCheckLine size={13} className="otv-picker-check" />}
+                              {isSelected && <RiCheckLine size={16} className="otv-picker-check" />}
                             </div>
                           </div>
                         );
@@ -913,7 +913,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                 </Button>
                                 {isDefaultSelected && (
                                   <div className="otv-picker-model-end">
-                                    <RiCheckLine size={13} className="otv-picker-check" />
+                                    <RiCheckLine size={16} className="otv-picker-check" />
                                   </div>
                                 )}
                               </div>
@@ -943,7 +943,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                   </span>
                                 </Button>
                                 <div className="otv-picker-model-end">
-                                  <RiCheckLine size={13} className="otv-picker-check" />
+                                  <RiCheckLine size={16} className="otv-picker-check" />
                                 </div>
                               </div>
                             )}
@@ -1046,7 +1046,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                       }}
                                       icon={<RiBookmarkLine size={12} />}
                                     />
-                                    {isSelected && <RiCheckLine size={13} className="otv-picker-check" />}
+                                    {isSelected && <RiCheckLine size={16} className="otv-picker-check" />}
                                   </div>
                                 </div>
                               );
@@ -1139,7 +1139,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           }
                         >
                           <span>{formatReasoningLabel(level, isZh)}</span>
-                          {isLevelActive && <RiCheckLine size={13} />}
+                          {isLevelActive && <RiCheckLine size={16} />}
                         </Button>
                       );
                     })}

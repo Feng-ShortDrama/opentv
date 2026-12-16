@@ -2,7 +2,9 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": [
     "./node_modules/@opendesignai/harness/presets/base.json",
-    "./node_modules/@opendesignai/harness/presets/product.json"
+    "./node_modules/@opendesignai/harness/presets/product.json",
+    "./node_modules/@opendesignai/harness/presets/test-http.json",
+    "./node_modules/@opendesignai/harness/presets/node-runtime.json"
   ],
   "ignorePatterns": [
     "**/dist/**",
@@ -32,13 +34,6 @@
         "od/no-raw-fetch": "off",
         "od/no-api-path-literal": "off",
         "od/no-process-env": "off"
-      }
-    },
-    {
-      "files": ["tests/**"],
-      "rules": {
-        "od/no-raw-fetch": "off",
-        "od/no-api-path-literal": "off"
       }
     },
     {

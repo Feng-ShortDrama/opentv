@@ -178,6 +178,12 @@ are silent. Development and test-environment builds never check the feed.
   window leaves the app running, so use **Quit** to install on exit.
 - OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
   to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+  Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
+  then updates an original `OpenTV.app` in place and treats a fresh
+  `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
+  Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
+  alongside the regular `OpenDesign TV Helper` so an existing Agent can run
+  `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
 - The per-user Windows installer runs silently on exit. Until publisher
   verification is configured, Windows trusts the stable HTTPS feed and
   checks the installer against its SHA-512 digest. Anyone able to replace
@@ -205,6 +211,8 @@ Validate an upgrade from an older installed version on each OS with a
 controlled feed before enabling public distribution.
 
 ## Windows x64 acceptance checklist
+
+Use the [macOS and Windows release checklist](../docs/qa/desktop-parity.md) for signed builds, cross-platform comparisons and known regressions.
 
 After native media preparation run `npm --prefix desktop run pack:win`.
 This builds assisted NSIS with a stable app ID and a distinct setup name.
@@ -236,9 +244,21 @@ artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Stable releases require `include_mac_x64`, `sign` and `notarize` enabled.
-Prereleases may omit Intel. Both `sign` and `notarize` default to true, including
-for test builds. Windows signing also requires the repository setting below.
+Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
+Select `macos-15` or `macos-26` in `mac_arm64_runner` to use GitHub-hosted
+runners. Both macOS 15 hosts share the same R2 keys and artifact names.
+Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
+packaged smoke tests all run on the target architecture.
+
+For a single internal download, choose `profile=test` and `test_platform`
+(`windows`, `mac-arm64` or `linux`). Windows skips signing and approval.
+Mac requires signing and skips notarization. Intel is excluded. This choice
+is independent of `api_env`. A newer dispatch replaces the previous candidate
+on the same non-main branch, even when the platforms differ.
+
+The following settings apply to the default `profile=release`. Stable releases
+require `include_mac_x64`, `sign` and `notarize` enabled. Both signing options
+default to true. Windows signing also requires the repository setting below.
 Notarization is macOS only. Run signed builds only on trusted
 revisions. For an unsigned internal build, turn off both options.
 Without notarization, the macOS job summary includes first-launch instructions
@@ -255,7 +275,10 @@ Both signed modes use the hardened runtime and verify the Developer ID
 signature and JIT permission on the main app and Node-mode Helper.
 Without notarization, Gatekeeper may reject the download. The workflow
 logs the `spctl` assessment without failing the build. With notarization,
-the app must pass `xcrun stapler validate`. Check Gatekeeper on a fresh Mac
+the app must pass `xcrun stapler validate` and Gatekeeper must report
+`Notarized Developer ID`. Signed builds also verify the packaged binaries'
+architecture and check that FFmpeg and ffprobe target macOS 12.0.
+Check Gatekeeper on a fresh Mac
 and test the actual downloaded DMG and extracted ZIP on both chips.
 
 ### Windows signing

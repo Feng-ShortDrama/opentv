@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,8 @@ import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 import { channelFeed, compareVersions, isLatestRelease, stagingPercentage } from '../scripts/release/channel.ts';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
-import { plan, sums, verify } from '../scripts/release/manifest.ts';
+import { completeRelease, installerNotes, pruneRelease, type Release } from '../scripts/release/github.ts';
+import { plan, prunePlan, sums, verify } from '../scripts/release/manifest.ts';
 import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
@@ -45,6 +47,8 @@ test('desktop candidates default to signed and notarized Mac builds with Intel a
   const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
   assert.equal(inputs.sign.default, true);
   assert.equal(inputs.notarize.default, true);
+  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
+  assert.deepEqual(inputs.mac_arm64_runner.options, ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']);
   assert.equal(inputs.include_mac_x64.default, false);
   assert.equal(inputs.include_linux.default, false);
 });
@@ -338,6 +342,11 @@ test('manual backfills are silent by default and previews use the requested comm
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.equal(inputs.notify.default, false);
+  assert.equal(inputs.prune_github.default, true);
+  assert.match(workflow.jobs.sync.env.PRUNE_GITHUB, /vars.DESKTOP_RELEASE_PRUNE != 'false' && \(github.event_name == 'release' \|\| inputs.prune_github\)/);
+  const cleanup = workflow.jobs.sync.steps.find((step: { run?: string }) => step.run?.endsWith('sync.ts prune'));
+  assert.equal(cleanup.if, "env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'");
+  assert.equal(cleanup.env.SYNCED, '${{ steps.upload.outputs.synced }}');
   assert.equal(inputs.feeds_only.default, false);
   assert.equal(inputs.staging_percentage.type, 'string');
   assert.equal(inputs.rollback_to.type, 'string');
@@ -381,7 +390,7 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
       checks.push(key);
     },
   };
-  async function sync(build: string, expectedReplacements = 0, percentage?: number) {
+  async function sync(build: string, expectedReplacements = 0, percentage?: number, tag = 'v0.1.0', replace?: boolean) {
     const feed = (name: string) => `version: 0.1.0\nfiles:\n- url: ${name}\n  sha512: ${build}\npath: ${name}\n`;
     const binaries = [...installers.slice(0, 3), zip, intel, ...[zip, intel, win].map(name => name + '.blockmap')];
     const contents = {
@@ -391,19 +400,26 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
     };
     const names = Object.keys(contents);
     const { release, checksums } = fixture(names, names.length, contents);
-    const manifest = plan({ ...release, tag_name: 'v0.1.0', prerelease: false });
+    const manifest = plan({ ...release, tag_name: tag, prerelease: false });
     for (const [name, body] of Object.entries(contents)) writeFileSync(join(files, name), body);
     writeFileSync(join(files, sums), checksums);
     await verify(manifest, files);
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest));
     writes.length = checks.length = 0;
-    const status = await publish(manifest, dir, store, true, percentage);
+    const status = await publish(manifest, dir, store, true, percentage, replace);
     assert.match(status, new RegExp(`Replaced ${expectedReplacements} versioned objects`));
     return manifest;
   }
 
   await sync('old');
-  const rebuilt = await sync('new', 11); // Different SHA-256, identical byte counts.
+  // Even identical files must not change the tag stored in the channel manifest.
+  await assert.rejects(sync('old', 0, undefined, '0.1.0'), /Refusing to overwrite/);
+  assert.deepEqual(writes, []);
+  for (const tag of ['0.1.0', 'v0.1.0']) {
+    await assert.rejects(sync('new', 11, undefined, tag), /Refusing to overwrite/);
+    assert.deepEqual(writes, []);
+  }
+  const rebuilt = await sync('new', 11, undefined, 'v0.1.0', true); // Different SHA-256, identical byte counts.
   const versionKeys = rebuilt.files.map(f => root + '0.1.0/' + f.name);
   const pointers = ['latest.json', ...stableDownloads, 'latest-mac.yml', 'latest.yml'].map(key => root + key);
   assert.deepEqual(writes, [...versionKeys, ...pointers]);
@@ -499,7 +515,8 @@ test('feeds_only stages and clears the current version without reading or upload
     await updatePointers(temp(t), { ...options, percentage }, store);
     for (const key of stableDownloads) assert.equal(objects.get(root + key), 'unchanged ' + key);
     assert.deepEqual(events, [
-      'get ' + root + 'latest.json', 'get ' + prefix + 'latest-mac.yml', 'get ' + prefix + 'latest.yml',
+      'get ' + root + 'latest.json', 'get ' + prefix + sums,
+      'get ' + prefix + 'latest-mac.yml', 'get ' + prefix + 'latest.yml',
       'get ' + root + 'latest-mac.yml', 'put ' + root + 'latest-mac.yml',
       'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
     ]);
@@ -570,4 +587,127 @@ test('rollback refuses incomplete, corrupted, mixed-mode and forward targets wit
   objects.set(prefix + sums, objects.get(prefix + sums)!.split('\n').filter(line => !line.endsWith(blockmap)).join('\n'));
   await assert.rejects(updatePointers(temp(t), options, store), /Incomplete updater payload/);
   assert.ok(events.every(event => !/^(put|copy) /.test(event)));
+});
+
+function githubRelease(manifest: ReturnType<typeof plan>): Release {
+  return {
+    id: 42, tag_name: manifest.tag, prerelease: manifest.channel === 'test', published_at: manifest.publishedAt,
+    draft: false, immutable: false, body: 'Release notes',
+    assets: manifest.files.map(({ name, sha256, size }, i) => ({ id: i + 1, name, size, digest: 'sha256:' + sha256 })),
+  };
+}
+
+test('full, partial and installer-only GitHub releases recover just missing R2 files for sync, rollout and backfill', async t => {
+  for (const keep of ['all', 'partial', 'installers']) {
+    const { store, manifest, events, prefix, objects } = existingChannel();
+    const release = githubRelease(manifest);
+    const dir = temp(t);
+    const files = join(dir, 'files');
+    mkdirSync(files);
+    release.assets = release.assets.filter(a => keep === 'all' || installers.includes(a.name) ||
+      (keep === 'partial' && [sums, 'latest.yml'].includes(a.name)));
+    for (const { name } of release.assets) writeFileSync(join(files, name), objects.get(prefix + name)!);
+    const recovered = await completeRelease(release, files, undefined, async (url, path) => {
+      assert.equal(url.origin, 'https://releases.open-design.ai');
+      assert.ok(store.get(url.pathname.slice(1), path));
+    });
+    assert.equal(events.length, 11 - release.assets.length);
+    assert.equal(recovered.files.length, 11);
+    for (const file of recovered.files) assert.deepEqual(file, manifest.files.find(f => f.name === file.name));
+    assert.deepEqual(prunePlan(release.assets).map(a => a.name),
+      release.assets.filter(a => !installers.includes(a.name)).map(a => a.name));
+    writeFileSync(join(dir, 'latest.json'), JSON.stringify(recovered));
+    await publish(recovered, dir, store, true, 20, keep === 'all');
+    assert.equal(parse(objects.get('opentv/desktop/stable/latest.yml')!).stagingPercentage, 20);
+    events.length = 0;
+    await publish(recovered, dir, store, false);
+    assert.equal(events.filter(e => e.startsWith('check ')).length, 11);
+    assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+    objects.set(prefix + 'latest.yml', 'newer in R2');
+    await assert.rejects(publish(recovered, dir, store, true, undefined, false), /Refusing to overwrite/);
+  }
+});
+
+test('recovery rejects corrupt R2 files and checks retained GitHub digests against the versioned checksums', async t => {
+  const { manifest, prefix, objects } = existingChannel();
+  const release = githubRelease(manifest);
+  release.assets = release.assets.filter(a => installers.includes(a.name));
+  const files = temp(t);
+  for (const { name } of release.assets) writeFileSync(join(files, name), objects.get(prefix + name)!);
+  for (const corrupt of [sums, 'latest.yml', installers[2] + '.blockmap']) {
+    await assert.rejects(completeRelease(release, files, undefined, async (url, path) => {
+      writeFileSync(path, url.pathname.endsWith(corrupt) ? 'bad' : objects.get(url.pathname.slice(1))!);
+    }), /SHA256SUMS|asset mismatch/);
+  }
+  await assert.rejects(completeRelease(release, files, undefined, async (url, path) => {
+    const content = objects.get(url.pathname.slice(1))!;
+    writeFileSync(path, url.pathname.endsWith(sums) ? content.replace(/^[a-f0-9]{64}/, '0'.repeat(64)) : content);
+  }), /inconsistent/);
+});
+
+test('GitHub cleanup updates notes first, keeps installers on both channels and resumes without duplicate checksums', () => {
+  const { release } = fixture([...installers, 'latest.yml', installers[2] + '.blockmap']);
+  for (const prerelease of [true, false]) {
+    const manifest = plan({ ...release, prerelease, tag_name: prerelease ? release.tag_name : 'v0.1.0' });
+    const before = githubRelease(manifest);
+    const current = structuredClone(before);
+    current.body = 'Edited during sync';
+    const writes: string[] = [];
+    const request = (path: string, method = 'GET', input?: string) => {
+      if (method === 'GET') return JSON.stringify(current);
+      writes.push(method + ' ' + path);
+      if (method === 'PATCH') current.body = JSON.parse(input!).body;
+      else current.assets = current.assets.filter(a => 'assets/' + a.id !== path);
+      return '';
+    };
+    pruneRelease(before, manifest, request);
+    assert.deepEqual(writes, ['PATCH 42', 'DELETE assets/5', 'DELETE assets/6', 'DELETE assets/7']);
+    assert.deepEqual(current.assets.map(a => a.name), installers);
+    assert.match(current.body, /^Edited during sync\n\n## SHA-256/);
+    assert.doesNotMatch(current.body, /latest.yml|blockmap|SHA256SUMS/);
+    for (const asset of current.assets) assert.ok(current.body.includes(asset.digest.slice(7) + '  ' + asset.name));
+    const stale = current.body.replace(/[a-f0-9]{64}/, '0'.repeat(64)).replaceAll('\n', '\r\n');
+    assert.equal(installerNotes(stale, manifest), current.body);
+    writes.length = 0;
+    pruneRelease(current, manifest, request);
+    assert.deepEqual(writes, []);
+    assert.throws(() => pruneRelease(before, manifest, request), /Release changed/);
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('cleanup is blocked on dry-run, opt-out, pointer-only and missing sync confirmation', t => {
+  const env = { RUNNER_TEMP: temp(t), PRUNE_GITHUB: 'true', DRY_RUN: 'false', SYNCED: 'true' };
+  for (const override of [{ DRY_RUN: 'true' }, { PRUNE_GITHUB: 'false' }, { POINTERS_ONLY: 'true' }, { SYNCED: '' }]) {
+    const result = spawnSync(process.execPath, ['scripts/release/sync.ts', 'prune'], {
+      encoding: 'utf8', env: { ...env, ...override },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /cleanup requires a successful full sync/);
+  }
+});
+
+test('automatic sync requires R2 configuration while a manual backfill can still skip it', t => {
+  const upload = (required: boolean) => spawnSync(process.execPath, ['scripts/release/sync.ts', 'upload'], {
+    encoding: 'utf8', env: { RUNNER_TEMP: temp(t), DRY_RUN: 'false', REQUIRE_SYNC: String(required) },
+  });
+  const required = upload(true);
+  assert.notEqual(required.status, 0);
+  assert.match(required.stderr, /Missing R2 configuration/);
+  const manual = upload(false);
+  assert.equal(manual.status, 0);
+  assert.match(manual.stdout, /R2 skipped/);
+});
+
+test('sync requires explicit replacement permission and checks the upload result before cleanup or delivery', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  for (const event of ['workflow_call', 'workflow_dispatch']) {
+    assert.equal(workflow.on[event].inputs.replace_existing.default, false);
+  }
+  const { env, steps } = workflow.jobs.sync;
+  assert.match(env.REPLACE_EXISTING, /inputs.replace_existing/);
+  assert.match(env.REQUIRE_SYNC, /inputs.require_sync/);
+  const upload = steps.findIndex((step: { id?: string }) => step.id === 'upload');
+  assert.match(steps[upload + 1].if, /REQUIRE_SYNC == 'true'.*steps.upload.outputs.synced != 'true'/);
+  assert.match(steps[upload + 1].run, /exit 1/);
 });

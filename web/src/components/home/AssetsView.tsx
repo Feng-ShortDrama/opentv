@@ -85,7 +85,7 @@ export function AssetsView() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="assets-view">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="assets-view">
       <LazyStyle id="otv-assets-view" css={assetsViewCss} />
       <PageHeader
         title={t.app.assets}
@@ -141,7 +141,7 @@ export function AssetsView() {
       </div>
 
       {filtered.length === 0 ? (
-        <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
+        <div className="otv-card otv-card-pad" style={{ padding: 'var(--od-space-48)', alignItems: 'center', gap: 'var(--od-space-10)' }}>
           <RiImageLine size={24} className="otv-subtle" />
           <p className="otv-muted" style={{ margin: 0 }}>
             {query.trim() || kindFilter !== 'all' ? t.assets.noMatches : t.assets.empty}
@@ -202,7 +202,7 @@ export function AssetsView() {
                   <div
                     style={{
                       fontWeight: 600,
-                      fontSize: 12.5,
+                      fontSize: 'var(--od-text-md)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -211,11 +211,11 @@ export function AssetsView() {
                   >
                     {asset.name}
                   </div>
-                  <div className="otv-form-row" style={{ gap: 6 }}>
+                  <div className="otv-form-row" style={{ gap: 'var(--od-space-6)' }}>
                     <span
                       className="otv-subtle"
                       style={{
-                        fontSize: 11.5,
+                        fontSize: 'var(--od-text-xs)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',

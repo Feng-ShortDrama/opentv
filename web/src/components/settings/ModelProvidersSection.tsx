@@ -481,7 +481,6 @@ export function ModelProvidersSection() {
                     <div className="otv-sc-field">
                       <span className="otv-sc-field-label">{isZh ? '协议类型' : 'Protocol'}</span>
                       <SelectDropdown
-                        size="sm"
                         style={{ width: '100%' }}
                         value={newKind}
                         disabled={creatingSubmitting}
@@ -699,7 +698,7 @@ export function ModelProvidersSection() {
                         <span className="otv-sc-field-label">
                           API Key{' '}
                           {activeProvider.apiKeyPreview ? (
-                            <span style={{ color: 'var(--otv-success)', marginLeft: 4 }}>
+                            <span style={{ color: 'var(--otv-success)', marginLeft: 'var(--od-space-4)' }}>
                               ({activeProvider.apiKeyPreview})
                             </span>
                           ) : null}

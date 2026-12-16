@@ -217,7 +217,7 @@ export function LocalAgentsSection() {
       <div className="otv-sc-list-col">
         <div className="otv-sc-list-top">
           <div className="otv-sc-connected-row">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <RiComputerLine size={14} />
               <span>{isZh ? '已连接电脑' : 'Connected Computers'}</span>
             </span>
@@ -522,7 +522,7 @@ export function LocalAgentsSection() {
               </div>
 
               {/* 3 · Agent model */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-10)' }}>
                 <div className="otv-sc-section-bar">
                   <h3 className="otv-sc-section-title">
                     {isZh ? '3 · Agent 模型' : '3 · Agent model'}
