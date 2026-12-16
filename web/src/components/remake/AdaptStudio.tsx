@@ -59,7 +59,6 @@ import { directVideoNotice, reviewNotice } from './film-review';
 import {
   fitsScene, modelOption, ProductionSettings, productionDefaults, requiresDirect, ScriptVideoModel, useProductionModels,
 } from './ProductionSettings';
-import './adapt.css';
 
 type SourceTab = 'link' | 'story' | 'sample' | 'upload';
 type WorkspaceStep = 1 | 2 | 3;
