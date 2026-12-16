@@ -39,6 +39,7 @@ export class TurnGuard {
   readonly progress: TurnProgress;
   private writing?: { kind: 'stage' | 'tool'; done: PromiseWithResolvers<void> };
   private canvasGuidance?: string;
+  private selectedWorkflow = false;
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
   private readonly workflowIds = new Set<string>();
@@ -108,7 +109,8 @@ export class TurnGuard {
       guarded: true,
       expectedRevision: b.revision,
       idempotencyKey: nodeId ? this.taskId + ':' + nodeId : this.taskId,
-      authorizedNodeIds: b.executionScope === 'selected' ? b.selectedNodeIds : undefined,
+      authorizedNodeIds: b.executionScope === 'selected' || (nodeId === undefined && this.selectedWorkflow)
+        ? b.selectedNodeIds : undefined,
       // runWorkflow returns only at completion. Bind the executor-created ID
       // immediately so the same turn can inspect or cancel a running workflow.
       onWorkflowStarted: nodeId ? undefined : (id: string) => { this.workflowIds.add(id); },
@@ -124,7 +126,9 @@ export class TurnGuard {
     if (args.canvasId !== undefined && args.canvasId !== b.canvasId) {
       return { retry: this.canvasGuidance ?? 'Use the canvas bound to this turn.' };
     }
-    const restricted = selectedOnly || b.executionScope === 'selected';
+    // Keep the current user's selected-run restriction for retries and the serialized invocation.
+    this.selectedWorkflow ||= selectedOnly;
+    const restricted = this.selectedWorkflow || b.executionScope === 'selected';
     const selectedTargets = () => ({
       retry: `Workflow blocked. Omit all and pass non-empty, unique nodeIds from ${JSON.stringify(b.selectedNodeIds)} only.`,
     });
@@ -148,7 +152,8 @@ export class TurnGuard {
 
   private requiresWholeCanvas(next: Set<string>) {
     const b = this.binding;
-    return !b.executionScope && b.initialNodeIds.length > 1 && b.initialNodeIds.every(id => next.has(id));
+    if (b.executionScope || b.initialNodeIds.length <= 1 || !b.initialNodeIds.every(id => next.has(id))) return false;
+    return !this.selectedWorkflow || [...next].some(id => !b.selectedNodeIds.includes(id));
   }
 
   async invoke<T>(
