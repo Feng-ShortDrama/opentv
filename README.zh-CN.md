@@ -42,13 +42,25 @@
 ## 🎛️ OpenDesign TV 创作工作台
 
 <details open>
-<summary><strong>界面预览（6 张）</strong></summary>
+<summary><strong>界面预览（7 张）</strong></summary>
 
 <table width="100%">
 <tr>
 <td colspan="2">
 <a href="docs/assets/readme/workspace.zh-CN.webp"><img src="docs/assets/readme/workspace.zh-CN.webp" width="100%" alt="OpenDesign TV 画布左侧是角色和服装参考，中间是场景与分镜，右侧是两个视频镜头和 AI 导演助手"></a><br>
 <strong>创作画布</strong>（节选自 Zeno 的 MV 模板<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">《UnTouchable》</a>）
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/director-3d.zh-CN.webp"><img src="docs/assets/readme/studio/director-3d.zh-CN.webp" width="100%" alt="在轨道站布景中安排三个角色的站位，选择低机位并调整画幅和焦距"></a><br>
+<strong>3D 导演台</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.zh-CN.webp"><img src="docs/assets/readme/studio/editor.zh-CN.webp" width="100%" alt="在时间线上调整镜头顺序和时长，预览剪辑效果"></a><br>
+<strong>剪辑工作台</strong>
 </td>
 </tr>
 <tr>
@@ -59,12 +71,6 @@
 <td width="50%" valign="top">
 <a href="docs/assets/readme/studio/adapt.zh-CN.webp"><img src="docs/assets/readme/studio/adapt.zh-CN.webp" width="100%" alt="从视频链接、故事、样片或本地视频开始改编"></a><br>
 <strong>短剧改编</strong>
-</td>
-</tr>
-<tr>
-<td colspan="2">
-<a href="docs/assets/readme/studio/editor.zh-CN.webp"><img src="docs/assets/readme/studio/editor.zh-CN.webp" width="100%" alt="在时间线上调整镜头顺序和时长，预览剪辑效果"></a><br>
-<strong>剪辑工作台</strong>
 </td>
 </tr>
 <tr>
