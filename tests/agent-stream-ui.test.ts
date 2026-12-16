@@ -187,13 +187,15 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   const click = async (label: string) => {
     await page.locator(`::-p-aria([name="${label}"][role="button"])`).click();
   };
+  // IconTooltips clears the native title while the pointer is over the button.
+  const stopButton = '.otv-agent-composer [aria-label="Stop"]';
   const send = async (input: string) => {
     const turn = accepts + 1;
     await page.type('.otv-agent-composer textarea', input);
     await page.keyboard.press('Enter');
     await until(() => accepts === turn);
     // The preceding cancelled turn still says "Stopped" until this POST is applied.
-    await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
+    await page.waitForSelector(stopButton, { visible: true });
   };
   const snapshot = (patch: Record<string, unknown>) => {
     Object.assign(session, patch, { updatedAt: new Date().toISOString() });
@@ -204,7 +206,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     Object.assign(reply, { content, streaming: false });
     snapshot({ state: code ? 'failed' : 'idle', error: code ? content : undefined,
       turnError: code ? { code, details, message: content } : undefined });
-    await page.waitForFunction(() => !document.querySelector('.otv-agent-composer [title="Stop"]'));
+    await page.waitForFunction(selector => !document.querySelector(selector), {}, stopButton);
   };
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:Second"]');
@@ -212,7 +214,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await page.keyboard.press('Enter');
   await until(() => accepts === 1 && !!stream);
   assert.equal(session.modelId, models[1].id);
-  await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
+  await page.waitForSelector(stopButton, { visible: true });
   const reply = session.messages.at(-1)!;
   reply.content = 'First fragment';
   snapshot({});
@@ -224,7 +226,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     await visible('This action may use credits.');
     await click(label);
     await until(() => decisions.length === (id === 'one' ? 1 : 2));
-    await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
+    await page.waitForSelector(stopButton, { visible: true });
   }
   assert.deepEqual(decisions, [{ approvalId: 'one', decision: 'deny' }, { approvalId: 'two', decision: 'session' }]);
   assert.equal(await page.evaluate(() => document.body.innerText.includes('Stale frame')), false);
@@ -235,7 +237,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await visible('assets/scripts/one.md');
   await click('Deny');
   await until(() => decisions.length === 3);
-  await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
+  await page.waitForSelector(stopButton, { visible: true });
   await finish('Saved answer');
   await visible('Saved answer');
   snapshot({ canUndoDeletion: true, turnActivity: undefined });
@@ -344,7 +346,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
       slowTurn.resolve();
     }
     await delay(150);
-    assert.equal(await page.$('.otv-agent-composer [title="Stop"]'), null);
+    assert.equal(await page.$(stopButton), null);
     await visible('Delivered to ' + target + ' turn ' + before);
   }
   failPatch = true;
@@ -400,8 +402,13 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     } finally {
       holdSelection?.resolve();
     }
+    if (fail) {
+      await visible('Selection failed');
+    } else {
+      await until(() => stagePosts.length > before);
+      await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === '', {}, input);
+    }
     await page.waitForSelector(input + ':enabled');
-    if (fail) await visible('Selection failed');
     assert.deepEqual(stagePosts.slice(before), fail ? [] : [{
       session: sessionId, canvasId: canvas.id, modelId: target,
       selectedNodeIds: ['stage-' + canvas.id], expectedRevision: canvas.revision,
