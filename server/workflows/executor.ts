@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { type ExpectedVideoSpecs, parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -202,6 +202,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
 }
 
 export interface RunNodeOptions extends ExecutionOptions {
+  expectedVideoSpecs?: ExpectedVideoSpecs;
   workflowJobId?: string;
   videoRuns?: Map<string, { count: number; fingerprint: string; job: WorkflowJob }>;
   videoVersionLimit?: number;
@@ -227,6 +228,7 @@ export interface RunNodeOptions extends ExecutionOptions {
 }
 
 export interface RunWorkflowOptions extends ExecutionOptions {
+  expectedVideoSpecs?: ExpectedVideoSpecs;
   onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
   signal?: AbortSignal;
@@ -1669,6 +1671,8 @@ export class WorkflowExecutor {
         const outputAssets = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
           [{ buffer, mimeType: 'video/mp4' }]);
         canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
+          ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
+          ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
           outputAssets, takeHistory: [...history, { ...order.take, outputAssets }], activeTakeIndex: history.length,
           lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
           staleReason: undefined, staleSince: undefined,
@@ -1849,6 +1853,7 @@ export class WorkflowExecutor {
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
       // Effective generation params resolved for the provider call, persisted on the take.
       let resolvedTakeAspectRatio: AspectRatio | undefined;
+      let resolvedTakeResolution = effectiveNode.data.resolution;
       let resolvedTakeDurationSec: number | undefined;
 
       const mediaRoute = { requiredProviderId, providerId: effectiveNode.data.providerId };
@@ -2066,13 +2071,29 @@ export class WorkflowExecutor {
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateVideo({
-          beforeDispatch,
+          beforeDispatch: async (submission, spec) => {
+            if (!spec) return beforeDispatch(submission);
+            // The catalog can change between confirmation and the actual gateway request.
+            if (options.expectedVideoSpecs) {
+              const expected = options.expectedVideoSpecs[nodeId];
+              if (!expected || expected.durationSec !== spec.durationSec ||
+                  typeof expected.resolution !== 'string' ||
+                  expected.resolution.toLowerCase() !== spec.resolution?.toLowerCase()) {
+                throw new NodeValidationError('视频规格已变化，请刷新并重新确认。Video settings changed. Refresh and confirm again.');
+              }
+            }
+            resolvedTakeDurationSec = spec.durationSec ?? durationSec;
+            resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
+            if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
+            if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
+            await beforeDispatch(submission);
+          },
           onReceipt: async event => {
             const { modelId, estimatedCostUsd, ...task } = event;
             const { taskId, workspaceId, status, actualCostUsd } = task;
             const take = {
               id: `take-${jobId}`, createdAt: startedAt, modelId, providerId: 'opendesign-account',
-              prompt: combinedPrompt, aspectRatio, durationSec, resolution: effectiveNode.data.resolution,
+              prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
               costUsd: actualCostUsd ?? estimatedCostUsd,
             };
             job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
@@ -2107,7 +2128,7 @@ export class WorkflowExecutor {
         usedProviderId = res.providerId || usedProviderId;
 
         updatePatch.outputAssets = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
-          { modelId: usedModel, prompt: combinedPrompt, durationSec }, res.outputs);
+          { modelId: usedModel, prompt: combinedPrompt, durationSec: resolvedTakeDurationSec }, res.outputs);
         costUsd = videoOrder?.take.costUsd ?? res.costUsd ??
           (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
       } else if (effectiveNode.type === 'audio') {
@@ -2299,8 +2320,8 @@ export class WorkflowExecutor {
         ...(isVisualNode && resolvedTakeAspectRatio !== undefined
           ? { aspectRatio: resolvedTakeAspectRatio }
           : {}),
-        ...(isVisualNode && effectiveNode.data.resolution !== undefined
-          ? { resolution: effectiveNode.data.resolution }
+        ...(isVisualNode && resolvedTakeResolution !== undefined
+          ? { resolution: resolvedTakeResolution }
           : {}),
         ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
         resolvedTakeDurationSec !== undefined
@@ -2970,6 +2991,7 @@ export class WorkflowExecutor {
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 guarded,
+                expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,
                 onRejected: () => { rejected = true; },
                 authorizedNodeIds: options.authorizedNodeIds,

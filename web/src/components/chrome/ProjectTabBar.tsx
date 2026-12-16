@@ -7,7 +7,6 @@ import {
   GitBranch,
   Home,
   MessageSquare,
-  Plus,
   X,
 } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -87,6 +86,8 @@ export function ProjectTabBar() {
 
   const { projects, navigateToProject, busy, handleQuickNew } = useProjectActions();
   const openProjectIds = useAppStore((s) => s.openProjectIds);
+  const updateProject = useAppStore((s) => s.updateProject);
+  const locale = useAppStore((s) => s.locale);
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
@@ -165,7 +166,28 @@ export function ProjectTabBar() {
                 title={proj.name}
               >
                 <GitBranch size={12} strokeWidth={1.7} aria-hidden="true" />
-                <span className="otv-tab-label">{proj.name}</span>
+                {isActive ? (
+                  <input
+                    key={proj.name}
+                    className="otv-tab-label otv-project-title"
+                    defaultValue={proj.name}
+                    aria-label={locale === 'zh-CN' ? '项目名称' : 'Project title'}
+                    data-testid="project-title-input"
+                    onClick={(event) => event.stopPropagation()}
+                    onBlur={(event) => {
+                      const name = event.currentTarget.value.trim() || proj.name;
+                      event.currentTarget.value = name;
+                      if (name !== proj.name) void updateProject(pid, { name });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === 'Escape') event.currentTarget.value = proj.name;
+                      if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur();
+                    }}
+                  />
+                ) : (
+                  <span className="otv-tab-label">{proj.name}</span>
+                )}
                 <Button
                   type="button"
                   variant="plain"
@@ -184,53 +206,37 @@ export function ProjectTabBar() {
         </div>
 
         {!homeTab && (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleQuickNew()}
-            title={t.app.newProject}
-            aria-label={t.app.newProject}
-            icon={<Plus size={14} strokeWidth={1.8} aria-hidden="true" />}
-            data-testid="tab-add-project-btn"
+          <ProjectSwitcher
+            creating={busy}
+            handleQuickNew={handleQuickNew}
+            navigateToProject={navigateToProject}
+            trigger={
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                title={t.app.projectSwitcher}
+                aria-label={t.app.projectSwitcher}
+                icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
+                data-testid="tab-switcher-btn"
+              />
+            }
           />
         )}
       </div>
 
       <div className="otv-row1-right">
-        {!homeTab && (
-        <ProjectSwitcher
-          creating={busy}
-          handleQuickNew={handleQuickNew}
-          navigateToProject={navigateToProject}
-          trigger={
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="xs"
-              title={t.app.projectSwitcher}
-              aria-label={t.app.projectSwitcher}
-              icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
-              data-testid="tab-switcher-btn"
-            />
-          }
-        />
-        )}
         {isHome && <GitHubStarLink />}
 
         {parsedWorkspace && (
-          <Button
+          <IconButton
             type="button"
             variant="ghost"
             size="xs"
             onClick={() => openModal('settings', 'feedback')}
-            title={t.app.feedback}
             aria-label={t.app.feedback}
-            icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
-          >
-            <span className="otv-row1-btn-label">{t.app.feedback}</span>
-          </Button>
+            icon={<MessageSquare size={14} strokeWidth={1.7} aria-hidden="true" />}
+          />
         )}
       </div>
     </header>

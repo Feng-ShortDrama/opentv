@@ -1594,6 +1594,7 @@ const CanvasInner: React.FC = () => {
       stageW - dockHalfW - 16,
     );
 
+    const visualDock = singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video';
     const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 256;
     const bottomSafeEdge = stageH - 68;
     const gap = 14;
@@ -1609,9 +1610,9 @@ const CanvasInner: React.FC = () => {
     const overlap = nodeBottomY - maxTop;
     const panUp = overlap > 0 ? Math.min(overlap + 8, Math.max(0, nodeTopY - 44)) : 0;
 
-    // Manual pan/drag never triggers auto-pan. Use the space available now,
-    // including a scrollable top dock when a full dock fits on neither side.
-    const compactHeight = 40;
+    // Manual pans cannot trigger a refit. Keep the visual presets, one line
+    // of prompt and the entire action row accessible even beside a tall card.
+    const compactHeight = visualDock ? 200 : 40;
     const bottomLimit = stageH - 60;
     const roomBelow = bottomLimit - Math.ceil(nodeBottomY + 8);
     const flipAbove = spaceAbove >= estimatedDockH && spaceBelow < estimatedDockH;
@@ -1647,7 +1648,7 @@ const CanvasInner: React.FC = () => {
     const maxHeight = bottomLimit - preferredTop;
     // If even a compact prompt won't fit, use the wider side of the card.
     // Leave 24px for connection handles and 12px at the canvas edge.
-    if (maxHeight + panUp < 96 || maxHeight < compactHeight) {
+    if (maxHeight + panUp < 96 || maxHeight < 40) {
       const right = nodeCenterX <= stageW / 2;
       const halfCard = nodeWidth * viewport.zoom / 2;
       const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
@@ -1668,8 +1669,7 @@ const CanvasInner: React.FC = () => {
         };
       }
     }
-    // If the card fills the stage during a manual move, keep one scrollable
-    // row reachable until the next selection or resize can refit the card.
+    // When a zoomed card fills the stage, keep the compact dock within the stage.
     const clampedTop = Math.min(preferredTop, bottomLimit - compactHeight);
     const spaceAboveDock = clampedTop - 12;
     const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
