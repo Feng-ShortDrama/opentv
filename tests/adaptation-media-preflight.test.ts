@@ -1,3 +1,4 @@
+import { OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -140,4 +141,90 @@ test('an unavailable image service pauses a batch without submitting the remaini
   assert.equal(attempts, 3);
   const after = await store.getCanvas(project.id, canvas.id);
   assert.equal(after.nodes.filter(n => n.data.status === 'idle').length, 5);
+});
+for (const [status, code] of [[403, 'tier_model_not_entitled'], [429, 'tier_limit_exceeded']] as const) {
+  test('entitlement rejection ' + status + ' stops later dispatches without silently changing model', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'otv-batch-stop-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const stills = Array.from({ length: 8 }, (_, i) => media('adapt-char-' + i, 'opendesign:unhealthy'));
+    const { project, canvas } = await store.createProject({
+      name: 'batch', tags: ['adaptation'], initialNodes: stills,
+    });
+    let attempts = 0;
+    const executor = new WorkflowExecutor(store, {
+      async generateImage(input: { model: string }) {
+        assert.equal(input.model, 'opendesign:unhealthy');
+        attempts++;
+        throw new OpenDesignMediaError('image', status, JSON.stringify({ code }));
+      },
+    } as unknown as ProviderGatewayLike);
+    await assert.rejects(executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1, stopOnError: false }), /套餐不含此模型/);
+    assert.equal(attempts, 1);
+    const after = await store.getCanvas(project.id, canvas.id);
+    assert.equal(after.nodes.filter(n => n.data.status === 'idle').length, 7);
+  });
+}
+
+test('an unresolved cloud order pauses later shots until the original order is checked', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'otv-order-stop-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const shots = [1, 2].map(i => {
+    const node = media('adapt-shot-' + i + '-vid', 'opendesign:happywan', 'video');
+    Object.assign(node.data, { mode: 'text-to-video', durationSec: 5 });
+    return node;
+  });
+  const { project, canvas } = await store.createProject({
+    name: 'pending', tags: ['adaptation'], initialNodes: shots,
+  });
+  let attempts = 0;
+  const executor = new WorkflowExecutor(store, {
+    async generateText() { throw new Error('unexpected text request'); },
+    async generateImage() { throw new Error('unexpected image request'); },
+    async generateAudio() { throw new Error('unexpected audio request'); },
+    async generateVideo(req) {
+      attempts++;
+      await req.onReceipt?.({ status: 'pending', taskId: 'original', modelId: 'opendesign:happywan', accountHash: 'user' });
+      throw new Error('Video submission state is still pending confirmation');
+    },
+  });
+  await assert.rejects(executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 1, stopOnError: false,
+  }), /视频订单待确认/);
+  const after = await store.getCanvas(project.id, canvas.id);
+  assert.equal(attempts, 1);
+  assert.equal(after.nodes[1].data.status, 'idle');
+  assert.equal((await store.getProject(project.id)).videoOrders?.[0].id, after.nodes[0].data.lastJobId);
+});
+
+test('an unknown video submission without a persisted order pauses later shots', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'otv-unknown-stop-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const shots = [1, 2].map(i => {
+    const node = media('adapt-shot-' + i + '-vid', 'opendesign:happywan', 'video');
+    Object.assign(node.data, { mode: 'text-to-video', durationSec: 5 });
+    return node;
+  });
+  const { project, canvas } = await store.createProject({
+    name: 'unknown', tags: ['adaptation'], initialNodes: shots,
+  });
+  let attempts = 0;
+  const executor = new WorkflowExecutor(store, {
+    async generateText() { throw new Error('unexpected text request'); },
+    async generateImage() { throw new Error('unexpected image request'); },
+    async generateAudio() { throw new Error('unexpected audio request'); },
+    async generateVideo() {
+      attempts++;
+      throw new VideoSubmissionUnknownError();
+    },
+  });
+  await assert.rejects(executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 1, stopOnError: false,
+  }), /视频提交和扣费状态未知/);
+  const after = await store.getCanvas(project.id, canvas.id);
+  assert.equal(attempts, 1);
+  assert.equal(after.nodes[1].data.status, 'idle');
+  assert.equal((await store.getProject(project.id)).videoOrders?.length ?? 0, 0);
 });

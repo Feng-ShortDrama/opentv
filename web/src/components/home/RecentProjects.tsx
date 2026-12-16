@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { ProjectMetadata } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
@@ -10,12 +11,34 @@ import { useI18n } from '../../store/useI18n';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
-  const t = useI18n();
-  const locale = useAppStore((s) => s.locale);
   const covers = useProjectCovers(projects);
   const recent = useMemo(() => [...projects]
     .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
     .slice(0, 8), [projects]);
+  return (
+    <RecentProjectTrack items={recent.map(project => ({
+      id: project.id,
+      name: project.name,
+      updatedAt: project.updatedAt,
+      sources: covers.get(project.id)!,
+      to: buildWorkspacePath(project.id, 'canvas', project.activeCanvasId ?? project.canvases?.[0]?.id),
+    }))} />
+  );
+}
+
+type RecentItem = {
+  id: string;
+  name: string;
+  updatedAt: string;
+  sources: string[];
+} & (
+  | { to: string }
+  | { onOpen: () => void; details: string; disabled: boolean; loading: boolean; testId: string }
+);
+
+export function RecentProjectTrack({ items }: { items: RecentItem[] }) {
+  const t = useI18n();
+  const locale = useAppStore((s) => s.locale);
   const date = useMemo(() => new Intl.DateTimeFormat(locale, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   }), [locale]);
@@ -32,13 +55,13 @@ export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     if (!observer) update();
     observer?.observe(el);
-    observer?.observe(el.firstElementChild!);
+    if (el.firstElementChild) observer?.observe(el.firstElementChild);
     el.addEventListener('scroll', update, { passive: true });
     return () => {
       observer?.disconnect();
       el.removeEventListener('scroll', update);
     };
-  }, [recent]);
+  }, [items.length]);
 
   function scroll(direction: number) {
     const el = track.current!;
@@ -53,23 +76,38 @@ export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
   return (
     <div className="otv-recent-projects" role="group" aria-label={t.home.recentProjects}>
       <div className="otv-recent-track" ref={track} data-fade-right={edges.right || undefined}>
-        {recent.map((project) => {
-          const updated = Date.parse(project.updatedAt);
+        {items.map(item => {
+          const updated = Date.parse(item.updatedAt);
           const timestamp = Number.isFinite(updated) ? date.format(updated) : '';
-          return (
-            <Link
-              key={project.id}
-              className="otv-recent-project"
-              to={buildWorkspacePath(project.id, 'canvas', project.activeCanvasId ?? project.canvases?.[0]?.id)}
-              title={project.name}
-              aria-label={`${t.app.open} ${project.name} ${timestamp}`}
-            >
-              <ProjectCover sources={covers.get(project.id)!} />
+          const label = `${t.app.open} ${item.name} ${timestamp}`;
+          const content = (
+            <>
+              <ProjectCover sources={item.sources} />
               <span className="otv-recent-copy">
-                <strong className="otv-truncate">{project.name}</strong>
-                {timestamp && <time dateTime={project.updatedAt}>{timestamp}</time>}
+                <strong className="otv-truncate">{item.name}</strong>
+                {timestamp && <time dateTime={item.updatedAt}>{timestamp}</time>}
               </span>
+            </>
+          );
+          return 'to' in item ? (
+            <Link key={item.id} className="otv-recent-project" to={item.to} title={item.name} aria-label={label}>
+              {content}
             </Link>
+          ) : (
+            <Button
+              key={item.id}
+              type="button"
+              variant="plain"
+              className="otv-recent-project"
+              title={`${item.name}\n${item.details}`}
+              aria-label={`${label} · ${item.details}`}
+              disabled={item.disabled}
+              loading={item.loading}
+              data-testid={item.testId}
+              onClick={item.onOpen}
+            >
+              {content}
+            </Button>
           );
         })}
       </div>

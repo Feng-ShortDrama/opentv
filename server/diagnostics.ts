@@ -42,7 +42,7 @@ export async function createDiagnosticsZip(
   }
   add('health.json', {
     ok: true,
-    version: '0.1.0',
+    version: '0.1.1',
     generatedAt: new Date().toISOString(),
     platform: process.platform,
     arch: process.arch,

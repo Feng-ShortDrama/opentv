@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url');
 async function checkServer() {
   const { strictEqual } = await import('node:assert');
   const { execFileSync } = await import('node:child_process');
+  const { writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { startServer } = await import(process.argv[1]);
   const server = await startServer({
@@ -21,6 +22,23 @@ async function checkServer() {
     const ext = process.platform === 'win32' ? '.exe' : '';
     strictEqual(health.ffmpegPath, join(media, 'ffmpeg' + ext));
     strictEqual(health.ffprobePath, join(media, 'ffprobe' + ext));
+
+    const { samples } = await (await fetch(server.url + '/api/remake/samples')).json();
+    if (!samples.length) throw new Error('No built-in remake samples');
+    for (const sample of samples) {
+      const cover = await fetch(server.url + sample.coverUrl);
+      strictEqual(cover.status, 200, sample.coverUrl);
+      strictEqual(Buffer.from(await cover.arrayBuffer()).toString('hex', 0, 8), '89504e470d0a1a0a', sample.coverUrl);
+      const video = await fetch(server.url + sample.videoUrl);
+      strictEqual(video.status, 200, sample.videoUrl);
+      const file = join(process.cwd(), 'remake-sample.mp4');
+      await writeFile(file, new Uint8Array(await video.arrayBuffer()));
+      execFileSync(health.ffmpegPath, [
+        '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file,
+        '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-',
+      ]);
+    }
+    console.log('Packaged remake covers and first video frames OK');
 
     // A valid H.264 stream can still have horizontal bands after vertical scaling.
     // Exercise stitchClips through the real API, then inspect all three planes.

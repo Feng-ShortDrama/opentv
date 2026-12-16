@@ -377,6 +377,56 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('stages video attachments together and submits only the checked adaptation source', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-adapt-files-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(url + '/remake');
+    await page.locator('.adp-composer [role="tab"]:last-of-type').click();
+    await page.waitForSelector('.adp-drop-wrap');
+    const drop = (...names: string[]) => page.$eval('.adp-drop-wrap', (el, files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(new File([file], file, { type: 'video/mp4' }));
+      el.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+    }, names);
+    const selected = () => page.$$eval('.otv-att-chip-main', chips => chips.map(chip => chip.ariaPressed));
+    await drop('one.mp4');
+    assert.deepEqual(await selected(), ['true']);
+    await page.click('.otv-att-chip-remove');
+    await drop('one.mp4', 'two.mp4');
+    assert.deepEqual(await selected(), ['true', 'false']);
+    await page.click('.otv-att-chip-main[aria-label="two.mp4"]');
+    assert.deepEqual(await selected(), ['false', 'true']);
+
+    // Capture the actual multipart payload without sending a video to a provider.
+    await page.evaluate(() => {
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (body) {
+        if (!(body instanceof FormData) || !body.has('video')) return send.call(this, body);
+        const names = body.getAll('video').map(value => (value as File).name);
+        document.body.dataset.uploads = JSON.stringify(names);
+        this.dispatchEvent(new Event('abort'));
+      };
+    });
+    await page.click('[data-testid="adapt-analyze-btn"]');
+    assert.equal(await page.evaluate(() => document.body.dataset.uploads), '["two.mp4"]');
+    await page.click('.otv-att-chip:nth-child(2) .otv-att-chip-remove');
+    assert.deepEqual(await selected(), ['true']);
+  });
+
   it('shows covers for templates and projects, including empty projects and missing images', async (t) => {
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !existsSync(CHROME_PATH)) {
       t.skip('Requires built web/dist and local Chrome binary');
@@ -1060,6 +1110,72 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Import');
     await page.keyboard.press('Escape');
     assert.equal(await page.$(tip), null);
+  });
+
+  it('keeps GitHub stars legible and the reused tooltip clear of the announcement', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-star-tooltip-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.evaluateOnNewDocument(() => {
+      localStorage.setItem('opentv.locale', 'zh-CN');
+      localStorage.setItem('opentv.theme', 'light');
+      localStorage.setItem('opentv.github-stars', JSON.stringify({ count: 12345, at: Date.now() }));
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const stars = '[data-testid="github-stars-link"]';
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.waitForSelector(stars, { visible: true });
+    const colors = await page.$eval(stars, link => ({
+      primary: getComputedStyle(document.body).color,
+      count: getComputedStyle(link.querySelector('.otv-github-stars-count')!).color,
+      icon: getComputedStyle(link.querySelector('svg')!).fill,
+    }));
+    await page.hover('[data-testid="dismiss-banner"]');
+    await page.waitForSelector(tip);
+    await page.hover(stars);
+    await page.waitForSelector(tip);
+    const layout = await page.$eval(tip, (element, selector) => {
+      const link = document.querySelector(selector)!;
+      const rect = element.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return {
+        fullLabel: element.textContent === link.getAttribute('aria-label') && element.textContent.includes('12,345'),
+        lines: text.getClientRects().length,
+        below: rect.top > link.getBoundingClientRect().bottom,
+        rightGap: window.innerWidth - rect.right,
+        clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
+      };
+    }, stars);
+    assert.deepEqual(layout, { fullLabel: true, lines: 1, below: true, rightGap: 6, clipped: false });
+    assert.equal(colors.count, colors.primary);
+    assert.equal(colors.icon, colors.primary);
+
+    await page.mouse.move(100, 100);
+    await page.setViewport({ width: 320, height: 800 });
+    await page.$eval(stars, link => link.setAttribute('data-icon-tooltip', 'OpenDesign'.repeat(12)));
+    await page.hover(stars);
+    await page.waitForSelector(tip);
+    assert.ok(await page.$eval(tip, element => {
+      const rect = element.getBoundingClientRect();
+      return rect.left >= 6 && rect.right <= window.innerWidth - 6 && element.scrollWidth <= element.clientWidth;
+    }));
   });
 
   it('shows canvas tooltips for collapsed labels and hides them when labels return', async (t) => {

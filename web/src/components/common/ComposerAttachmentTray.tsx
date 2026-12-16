@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
 import RiFileLine from 'open-design-ui/icons/file-line';
@@ -86,6 +87,7 @@ export interface ComposerAttachmentTrayProps {
   readOnly?: boolean;
   isZh?: boolean;
   compact?: boolean;
+  selection?: { id: string; onSelect: (id: string) => void; disabled?: boolean };
   onPreview?: (item: ComposerAttachmentItem) => void;
   onRemove?: (id: string) => void;
   onClear?: () => void;
@@ -97,6 +99,7 @@ export function ComposerAttachmentTray({
   readOnly = false,
   isZh = true,
   compact = false,
+  selection,
   onPreview,
   onRemove,
   onClear,
@@ -110,20 +113,25 @@ export function ComposerAttachmentTray({
       aria-label={isZh ? '已附加文件' : 'Attached files'}
     >
       {items.map((item) => {
+        const selected = selection ? selection.id === item.id : undefined;
         const sizeLabel = formatFileSize(item.sizeBytes);
         const tooltip = sizeLabel ? `${item.name} · ${sizeLabel}` : item.name;
         const label = middleTruncateFilename(item.name, compact ? 22 : 28);
         return (
           <div key={item.id} className="otv-att-chip" role="listitem" title={tooltip}>
-            {onPreview ? (
+            {selection || onPreview ? (
               <Button
                 variant="plain"
                 type="button"
                 className="otv-att-chip-main"
-                onClick={() => onPreview(item)}
+                aria-pressed={selected}
+                aria-label={selection ? item.name : undefined}
+                disabled={selection?.disabled}
+                onClick={() => selection ? selection.onSelect(item.id) : onPreview?.(item)}
               >
                 <AttachmentThumb item={item} />
                 <span className="otv-att-chip-name">{label}</span>
+                {selected && <RiCheckLine size={13} aria-hidden="true" />}
               </Button>
             ) : (
               <span className="otv-att-chip-main">

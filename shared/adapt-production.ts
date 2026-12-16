@@ -3,7 +3,7 @@ import type { AdaptProductionSettings, CanvasEdge, CanvasNode, ModelDescriptor }
 import { canonicalizeImageMode, getActiveImageProfiles } from './model-capabilities.ts';
 import { castVoices } from './speech-voices.ts';
 import { sceneSound } from './scene-dialogue.ts';
-import { episodeLimitWarning, planShotTiming, shootingDurations, supportsTimedTakes } from './adapt-timing.ts';
+import { preferredSceneModel, episodeLimitWarning, planShotTiming, shootingDurations, supportsTimedTakes } from './adapt-timing.ts';
 
 export const LIVE_ACTION_STYLE = '真人实拍 · 自然光影、真实布景、连贯动作';
 
@@ -38,6 +38,31 @@ export function adaptationModels(models: ModelDescriptor[]) {
       (m.supportedModes?.includes('text-to-speech') ||
         (!m.supportedModes?.length && /tts|speech|voiceover/i.test(m.id)))),
   };
+}
+
+// Resolve once for the whole script. Never switch an accepted plan at dispatch.
+export function recommendProductionVideo(models: ModelDescriptor[], constraints: {
+  durations?: number[]; direct?: boolean; requireFrames?: boolean; requireAudio?: boolean;
+  excluded?: string[]; preferredId?: string;
+} = {}) {
+  const candidates = models.filter(m => {
+    if (m.modality !== 'video' || m.available === false || constraints.excluded?.includes(m.id)) return false;
+    if (constraints.direct && !supportsDirectVideo(m)) return false;
+    if (constraints.requireFrames && !adaptationModels([m]).videoModel.length) return false;
+    if (constraints.requireAudio && !m.supportsAudioOutput) return false;
+    if (!constraints.durations) return true;
+    const times = shootingDurations(m);
+    return supportsTimedTakes(m) && constraints.durations.every(t => times.includes(t));
+  });
+  // Preserve an eligible previous choice before applying the anchored preference.
+  const preferred = constraints.preferredId
+    ? candidates.find(m => m.id === constraints.preferredId)
+    : undefined;
+  if (preferred) return preferred;
+  // Prefer models that can reuse the same cast across separate takes.
+  const anchored = adaptationModels(candidates).videoModel;
+  const pool = !constraints.direct && anchored.length ? anchored : candidates;
+  return preferredSceneModel(pool) ?? pool.find(m => supportsTimedTakes(m)) ?? pool[0];
 }
 
 export function readProduction(nodes: CanvasNode[]): AdaptProductionSettings {
@@ -176,6 +201,11 @@ export function configureProduction(
       n.type === 'audio' ? settings.audioModel : undefined;
     if (model && n.data.model !== model) {
       n.data.model = model;
+      if (n.data.errorCode === 'tier_limit_exceeded') {
+        delete n.data.errorCode;
+        delete n.data.errorMessage;
+        if (n.data.status === 'error') n.data.status = 'idle';
+      }
       delete n.data.providerId;
       if (n.type === 'audio') n.data.voiceId = voices.get(n.data.speakerName || '');
     }
