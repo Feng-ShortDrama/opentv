@@ -69,7 +69,7 @@ export function installScriptKey(manifest: Manifest) {
   return `opentv/desktop/${manifest.channel}/install.sh`;
 }
 
-export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: number, allowReplacement = true) {
+export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: number, allowReplacement = false) {
   const previous = join(dir, 'previous');
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
@@ -79,6 +79,10 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     if (typeof current.version !== 'string' || current.channel !== manifest.channel ||
         !Number.isFinite(Date.parse(current.publishedAt))) throw new Error('Invalid existing latest.json');
     currentVersion = current.version;
+    // An alias can change latest.json even when all versioned files are byte-identical.
+    if (currentVersion === manifest.version && current.tag !== manifest.tag && !allowReplacement) {
+      throw new Error(`Refusing to overwrite ${key} with another tag for ${currentVersion}`);
+    }
   }
   const newerVersion = currentVersion !== undefined && compareVersions(currentVersion, manifest.version) > 0;
   const sameVersion = latestRelease && currentVersion === manifest.version;

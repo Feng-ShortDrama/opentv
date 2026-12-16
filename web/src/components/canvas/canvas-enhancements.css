@@ -1081,8 +1081,8 @@
   padding: 0 var(--od-space-8);
   margin-bottom: var(--od-space-6);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   flex-shrink: 0;
 }
 

@@ -6,7 +6,7 @@ import { prunePlan, sums, versionOf } from './manifest.ts';
 
 type Run = {
   id: number; path: string; event: string; status: string; conclusion: string;
-  head_sha: string; head_repository: { full_name: string };
+  head_branch?: string; head_sha: string; head_repository: { full_name: string };
 };
 
 export function candidateCommit(run: Run, repo: string, id: string) {
@@ -18,6 +18,21 @@ export function candidateCommit(run: Run, repo: string, id: string) {
   return run.head_sha;
 }
 
+type Job = { conclusion: string; steps: { name: string; conclusion: string }[] };
+
+export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dryRun: boolean) {
+  if ((!dryRun && workflowRef !== 'refs/heads/main') || run.head_branch !== 'main') {
+    throw new Error('CI publication requires a main candidate and must run from main');
+  }
+  // A successful candidate alone can be unsigned or skip notarization.
+  const count = (name: string) => jobs.filter(job => job.conclusion === 'success' &&
+    job.steps.some(step => step.name === name && step.conclusion === 'success')).length;
+  if (count('Sign and notarize macOS app and DMG') !== 2 ||
+      count('Verify NSIS installer and every installed Windows executable and DLL') !== 1) {
+    throw new Error('CI publication requires both notarized Macs and verified Windows signing');
+  }
+}
+
 if (import.meta.main) {
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY!;
@@ -26,7 +41,12 @@ if (import.meta.main) {
   const version = versionOf(tag);
   if (!/^[1-9]\d*$/.test(id)) throw new Error('Invalid candidate run ID');
   const api = (path: string) => execFileSync('gh', ['api', `repos/${repo}/${path}`], { encoding: 'utf8' });
-  const sha = candidateCommit(JSON.parse(api(`actions/runs/${id}`)), repo, id);
+  const run: Run = JSON.parse(api(`actions/runs/${id}`));
+  const sha = candidateCommit(run, repo, id);
+  if (env.PRERELEASE !== 'true' || env.PUBLISH_AND_SYNC === 'true') {
+    const { jobs } = JSON.parse(api(`actions/runs/${id}/jobs?per_page=100`));
+    checkPublication(run, jobs, env.GITHUB_REF!, env.DRY_RUN === 'true');
+  }
   const pkg = JSON.parse(api(`contents/desktop/package.json?ref=${sha}`));
   if (JSON.parse(Buffer.from(pkg.content, 'base64').toString()).version !== version) {
     throw new Error(`Desktop version at ${sha} does not match ${tag}`);

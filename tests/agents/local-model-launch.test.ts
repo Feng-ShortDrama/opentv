@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
-import { ProviderService } from '../../server/providers/store.ts';
+import { getProviderService, ProviderService } from '../../server/providers/store.ts';
 
 const model = 'gemini-4-neon-high';
 
@@ -29,6 +29,8 @@ async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
   });
   const config = path.join(dir, 'config.json');
   process.env = { HOME: dir, PATH: dir, OPENTV_CONFIG_PATH: config, OPENTV_TELEMETRY: '0' };
+  // Discovery reads the singleton, which otherwise retains the first fixture's deleted config.
+  t.mock.property(getProviderService(), 'configPath', config);
   await writeFile(config, JSON.stringify({ settings: { customAgentModels: { dsh: ['other/deepseek-v4.1-flash'] } } }));
   const source = `const args = process.argv.slice(2);\n${script}`;
   if (process.platform === 'win32' && agentId === 'dsh') {
@@ -61,10 +63,9 @@ test('DSH cmd shim resolves to Node with literal config and prompt arguments', a
   }
 });
 
+const launcher = process.platform === 'win32' ? 'a cmd-only PATH' : 'a POSIX executable';
 for (const modelId of ['deepseek-v4.1-flash', 'default']) {
-  test(`DSH sends a message through a cmd-only PATH with ${modelId}`, {
-    skip: process.platform !== 'win32',
-  }, async t => {
+  test(`DSH sends a message through ${launcher} with ${modelId}`, async t => {
     const { send } = await fixture(t, 'dsh', `
 if (args.includes('--dump-config')) {
   console.log('- id: agent-default-model\\n  config: {provider: opencode-go}');
@@ -81,9 +82,7 @@ if (args.includes('--dump-config')) {
   });
 }
 
-test('DSH preserves the profile provider, accepts explicit routes and leaves Default alone', {
-  skip: process.platform === 'win32',
-}, async t => {
+test('DSH preserves the profile provider, accepts explicit routes and leaves Default alone', async t => {
   const { send } = await fixture(t, 'dsh', `
 if (args.includes('--dump-config')) {
   console.log('- id: agent-default-model\\n  config: ' + (process.env.PROFILE_CONFIG || '{provider: opencode-go}'));
