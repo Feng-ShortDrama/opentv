@@ -81,8 +81,9 @@ async function hasDeveloperId(): Promise<boolean> {
   }
 }
 
+const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/latest/';
+
 interface UpdateOptions {
-  updateUrl: string;
   packaged: boolean;
   userData: string;
   promptRelease: (version: string) => Promise<'open' | 'skip' | 'later'>;
@@ -96,7 +97,7 @@ interface UpdateOptions {
 }
 
 export async function checkDesktopUpdate({
-  updateUrl, packaged, userData, promptRelease, openExternal, confirmRestart, restartAndInstall,
+  packaged, userData, promptRelease, openExternal, confirmRestart, restartAndInstall,
   platform = process.platform, env = process.env, signed = hasDeveloperId,
   load = async () => (await import('electron-updater')).default.autoUpdater,
 }: UpdateOptions): Promise<void> {
@@ -125,15 +126,13 @@ export async function checkDesktopUpdate({
     if (!version) return;
 
     if (!canInstall) {
-      // Candidates and releases can share userData and the same version number.
-      const file = path.join(userData, updateUrl.endsWith('/test/') ? 'skipped-test-release.txt' : 'skipped-release.txt');
+      const file = path.join(userData, 'skipped-release.txt');
       if (await readFile(file, 'utf8').catch(() => '') === version) return;
       const choice = await promptRelease(version);
       if (choice === 'skip') await writeFile(file, version, 'utf8');
       if (choice === 'open') {
-        const release = version.replace(/^v/, '');
-        const suffix = platform === 'win32' ? 'win-x64-setup.exe' : 'linux-x86_64.AppImage';
-        await openExternal(new URL(`${release}/OpenTV-${release}-${suffix}`, updateUrl).href);
+        const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+        await openExternal(RELEASES + installer);
       }
       return;
     }

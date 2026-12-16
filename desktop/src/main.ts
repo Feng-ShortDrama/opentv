@@ -11,8 +11,6 @@ import { checkDesktopUpdate, createShutdown } from './updates.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
-declare const __OPENTV_UPDATE_URL__: string;
-
 const __filename = fileURLToPath(import.meta.url);
 const srcDir = path.dirname(__filename);
 
@@ -509,9 +507,9 @@ void app.whenReady().then(async () => {
   registerIpc();
   installMenu();
   await openMainWindow();
+  if (candidate) return; // A release update would replace this build with a production-only app.
   const zh = app.getLocale().startsWith('zh');
   void checkDesktopUpdate({
-    updateUrl: __OPENTV_UPDATE_URL__,
     packaged: app.isPackaged,
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),

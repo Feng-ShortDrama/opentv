@@ -3,7 +3,12 @@ productName: OpenTV
 copyright: Copyright © OpenTV Contributors
 artifactName: OpenTV-${version}-${os}-${arch}.${ext}
 
-extends: dist/update-config.json
+publish:
+  provider: generic
+  url: https://releases.open-design.ai/opentv/desktop/stable/
+  channel: latest
+  # Download changed blocks using individual byte ranges on R2.
+  useMultipleRangeRequest: false
 
 directories:
   output: release
@@ -11,7 +16,6 @@ directories:
 
 files:
   - dist/**/*
-  - "!dist/update-config.json"
   - package.json
 
 beforePack: scripts/check-media.cjs

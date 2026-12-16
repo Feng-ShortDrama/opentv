@@ -1,58 +1,44 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createClient } from 'electron-updater/out/providerFactory.js';
-import { updateConfig } from './update-config.mjs';
+import { parse } from 'yaml';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
 import { checkDesktopUpdate, createShutdown } from '../src/updates.ts';
 
-const base = 'https://releases.open-design.ai/opentv/desktop/';
+const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
 
-test('build selects the R2 directory independently of the latest manifest name', () => {
-  for (const [env, version, channel] of [
-    ['prod', '0.0.9', 'stable'],
-    ['prod', '0.1.0+build-2', 'stable'],
-    ['test', '0.1.0', 'test'],
-    ['test', '0.1.1-test.1', 'test'],
-    ['prod', '0.1.1-test.1', 'test'],
-  ]) {
-    assert.deepEqual(updateConfig(env, version), {
-      publish: { provider: 'generic', url: base + channel + '/', channel: 'latest', useMultipleRangeRequest: false },
-    });
-  }
-  assert.throws(() => updateConfig('staging', '0.1.0'), /OPENTV_API_ENV/);
-});
-
-test('electron-updater resolves both versioned Mac blockmaps and uses single ranges', async () => {
-  for (const [env, channel, oldVersion, version] of [
-    ['prod', 'stable', '0.0.9', '0.1.0'],
-    ['test', 'test', '0.1.1-test.1', '0.1.1-test.2'],
-  ]) {
-    const root = base + channel + '/';
-    const zip = v => `${v}/OpenTV-${v}-mac-arm64.zip`;
-    const provider = createClient(updateConfig(env, oldVersion).publish, {}, {
-      platform: 'darwin',
+test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
+  const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
+  assert.deepEqual(publish, { provider: 'generic', url: stable, channel: 'latest', useMultipleRangeRequest: false });
+  const zip = version => `${version}/OpenTV-${version}-mac-arm64.zip`;
+  for (const [platform, manifest] of [['win32', 'latest.yml'], ['darwin', 'latest-mac.yml']]) {
+    const provider = createClient(publish, {}, {
+      platform,
       executor: {
         async request({ protocol, hostname, path }) {
-          assert.equal(protocol + '//' + hostname + path, root + 'latest-mac.yml');
-          return JSON.stringify({ version, files: [{ url: zip(version), sha512: 'digest' }] });
+          assert.equal(protocol + '//' + hostname + path, stable + manifest);
+          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenTV-0.1.0-win-x64-setup.exe';
+          return JSON.stringify({ version: '0.1.0', files: [{ url, sha512: 'digest' }] });
         },
       },
     });
     const info = await provider.getLatestVersion();
-    const [file] = provider.resolveFiles(info);
-    assert.equal(file.url.href, root + zip(version));
-    assert.equal(provider.isUseMultipleRangeRequest, false);
-    const maps = await provider.getBlockMapFiles(file.url, oldVersion, info.version);
-    assert.deepEqual(maps.map(url => url.href), [oldVersion, version].map(v => root + zip(v) + '.blockmap'));
+    if (platform === 'darwin') {
+      const [file] = provider.resolveFiles(info);
+      assert.equal(file.url.href, stable + zip('0.1.0'));
+      assert.equal(provider.isUseMultipleRangeRequest, false);
+      const maps = await provider.getBlockMapFiles(file.url, '0.0.9', info.version);
+      assert.deepEqual(maps.map(url => url.href), ['0.0.9', '0.1.0'].map(v => stable + zip(v) + '.blockmap'));
+    }
   }
 });
 
-async function simulate({ apiEnv = 'prod', packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
+async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
   signed = true, choice = 'open', accept = true, failure, version = '1.2.3', userData }) {
   const calls = [];
   const updater = Object.assign(new EventEmitter(), {
@@ -97,7 +83,6 @@ async function simulate({ apiEnv = 'prod', packaged = true, platform = 'linux', 
   );
   await checkDesktopUpdate({
     packaged, platform, env, userData,
-    updateUrl: updateConfig(apiEnv, '0.1.0').publish.url,
     signed: async () => signed,
     load: async () => { calls.push('load'); return updater; },
     promptRelease: async v => { calls.push('prompt ' + v); return choice; },
@@ -127,15 +112,11 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    const suffix = platform === 'win32' ? 'win-x64-setup.exe' : 'linux-x86_64.AppImage';
-    assert.deepEqual(await simulate(options), [...prompt, base + 'stable/1.2.3/OpenTV-1.2.3-' + suffix]);
-    assert.deepEqual(await simulate({
-      ...options, apiEnv: 'test', version: '1.2.4-test.1', env: { APPIMAGE: 'OpenTV', OPENTV_API_ENV: 'prod' },
-    }), [...checked, 'prompt 1.2.4-test.1', base + 'test/1.2.4-test.1/OpenTV-1.2.4-test.1-' + suffix]);
+    const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+    assert.deepEqual(await simulate(options), [...prompt, stable + 'latest/' + installer]);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
     assert.deepEqual(await simulate(options), checked);
-    assert.deepEqual(await simulate({ ...options, apiEnv: 'test', choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'later', version: '1.2.4' }),
       [...checked, 'prompt 1.2.4']);
   });
