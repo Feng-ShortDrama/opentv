@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../server/media/ffmpeg.ts';
 import { editorRenderSettings } from '../server/workflows/editor-render.ts';
 import type { AssetRef, CanvasNode, CanvasNodeData, ScriptShot } from '../shared/types.ts';

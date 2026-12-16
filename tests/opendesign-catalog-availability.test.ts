@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
-import { createServer as createStudio } from '../server/index.ts';
+import { createServer as createStudio } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
@@ -2199,7 +2199,7 @@ test('TV-60: dynamic text-only images reject references in HTTP, MCP and workflo
   await studio.store.updateCanvas(project.id, canvas.id, { nodes: [target], edges: [] });
   const reason = 'image_reference_model_conflict';
   const url = `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ref/run?wait=1`;
-  const blocked = await studio.app.request(url, { method: 'POST' });
+  const blocked = await studio.app.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal((await blocked.json() as { reason: string }).reason, reason);
   assert.equal(blocked.status, 400);
   const mcp = await callOpenTvMcpTool('opentv_run_node', {
