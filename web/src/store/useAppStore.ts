@@ -1101,6 +1101,12 @@ export function agentDraftScope(account: AccountStatus | null) {
   return JSON.stringify([account.userId || account.email || account.accountScope, account.workspaceId]);
 }
 
+// The hosted shell stores these logical draft slots in one session-only record.
+export function homeDraftKey(account: AccountStatus | null) {
+  if (!account?.signedIn) return 'homeDraft';
+  return account.userId || account.email ? 'homeDraft.' + agentDraftScope(account) : undefined;
+}
+
 function accountAccessChanged(prev: AccountStatus | null, next: AccountStatus) {
   return prev?.accountScope !== next.accountScope || prev?.signedIn !== next.signedIn || prev?.userId !== next.userId ||
     prev?.email !== next.email || prev?.workspaceId !== next.workspaceId ||
@@ -4545,9 +4551,10 @@ function createAppStore(
 
   stopAgentSession: async (projectId, sessionId) => {
     if (sessionId.startsWith('optimistic-')) return;
+    const lifetime = accountLifetime;
     try {
       const session = await api.stopAgentSession(projectId, sessionId);
-      if (newerSession(get(), session)) return;
+      if (lifetime.signal.aborted || newerSession(get(), session)) return;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -4558,6 +4565,7 @@ function createAppStore(
         agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)],
       }));
     } catch (err) {
+      if (lifetime.signal.aborted) return;
       get().pushToast(err instanceof Error ? err.message : '停止任务失败', 'error');
     }
   },
@@ -5119,18 +5127,17 @@ function createAppStore(
   store.subscribe((state, previous) => {
     const before = previous.accountStatus;
     const next = state.accountStatus;
-    if (before?.signedIn && (agentDraftScope(before) !== agentDraftScope(next) ||
-        before.accountScope !== next?.accountScope)) {
+    if (before !== next && (agentDraftScope(before) !== agentDraftScope(next) ||
+        before?.accountScope !== next?.accountScope)) {
       accountLifetime.abort();
       accountLifetime = new AbortController();
       pendingSelections.clear();
       blockingAgentSessions.clear();
       store.setState({
         sessions: {}, activeSessionId: {}, agentTasks: [], rejectedTurns: {}, pendingAgentMention: null,
-        ...(state.modal?.kind === 'provider-setup' ? { modal: null } : {}),
+        // Signing in via provider setup still requires an explicit Continue.
+        ...(before?.signedIn && state.modal?.kind === 'provider-setup' ? { modal: null } : {}),
       });
-    }
-    if (before && (agentDraftScope(before) !== agentDraftScope(next) || before.accountScope !== next?.accountScope)) {
       if (state.activeProjectId) void state.loadSessions(state.activeProjectId, state.activeCanvasId ?? undefined);
       void state.loadAgentTasks();
     }

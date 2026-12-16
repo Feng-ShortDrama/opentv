@@ -37,7 +37,7 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { agentDraftScope, useAppStore } from '../../store/useAppStore';
+import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -93,16 +93,16 @@ export function HomeView() {
 
   const drafts = useAppStore((s) => (s.standalone ? undefined : s.preferences));
   const scope = agentDraftScope(accountStatus);
-  const storageKey = accountStatus?.signedIn ? 'homeDraft.' + accountStatus.accountScope : 'homeDraft';
+  const storageKey = homeDraftKey(accountStatus);
   const [texts, updateTexts] = useState<Record<string, string>>({});
-  const prompt = texts[scope] ?? (accountStatus?.signedIn && !accountStatus.accountScope ? '' : drafts?.get(storageKey)) ?? '';
+  const prompt = texts[scope] ?? (storageKey && drafts?.get(storageKey)) ?? '';
   const setPrompt = useCallback((next: React.SetStateAction<string>) => {
     updateTexts(prev => {
       const value = typeof next === 'function' ? next(prev[scope] ?? prompt) : next;
-      if (!accountStatus?.signedIn || accountStatus.accountScope) drafts?.set(storageKey, value);
+      if (storageKey) drafts?.set(storageKey, value);
       return { ...prev, [scope]: value };
     });
-  }, [scope, storageKey, drafts, accountStatus, prompt]);
+  }, [scope, storageKey, drafts, prompt]);
   const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
   const stagedFiles = files[scope] ?? [];
   const setStagedFiles = useCallback((next: React.SetStateAction<StagedLocalFile[]>) => {

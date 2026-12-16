@@ -565,12 +565,94 @@ test('declining provider setup or editing while signing in restores the original
   assert.deepEqual(restored, { ...turn, reasoning: undefined });
   closeModal();
   assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], turn);
+  api.listAgentSessions = async () => [{ ...sessionFixture(), agentId: turn.agentId }];
+  api.listAgentTasks = async () => [];
   store.setState({ rejectedTurns: {}, accountStatus: { signedIn: true } });
   api.saveCanvas = async () => ({ ...canvas, revision: 'r1' });
   await store.getState().saveActiveCanvas();
   assert.equal(await startAgentTurn('p', 's', turn, { resumeRevision: pending.revision }), false);
   assert.equal(count, 0);
   assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], turn);
+});
+
+test('OPEND-7254: signing in cancels local sends waiting on a session and keeps only explicit setup', async t => {
+  const { store, api, vite } = await loadUi(t);
+  const { saveAgentSelection } = await vite.ssrLoadModule('/src/store/agentSend.ts');
+  const local = sessionFixture();
+  const setup = { kind: 'provider-setup', pendingAction: { kind: 'home-launch' } };
+  const patch = Promise.withResolvers<void>();
+  let sent = 0;
+  api.startAgentTurn = async () => { sent++; return {}; };
+  api.listAgentSessions = async () => [local];
+  api.listAgentTasks = async () => [];
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
+    accountStatus: { signedIn: false }, sessions: { p: [local] }, rejectedTurns: { old: { content: 'local' } },
+    pushToast: () => {}, modal: setup,
+  });
+  const selection = saveAgentSelection('p', 'a', local.id, local, async () => {
+    await patch.promise;
+    return local;
+  });
+  const pending = store.getState().startAgentTurn('p', local.id, { canvasId: 'a', content: 'local only' });
+  await new Promise(resolve => setImmediate(resolve));
+  store.setState({ accountStatus: { signedIn: true, userId: 'A', accountScope: 'login' } });
+  patch.resolve();
+  await selection;
+  assert.equal(await pending, false);
+  assert.equal(sent, 0);
+  assert.deepEqual(store.getState().rejectedTurns, {});
+  assert.equal(store.getState().modal, setup);
+});
+
+test('OPEND-7254: a late stop cannot repopulate the task list after switching workspaces', async t => {
+  const { store, api } = await loadUi(t);
+  const old = { ...sessionFixture(), title: 'private title', updatedAt: '2026-01-01T00:00:00.000Z' };
+  const result = Promise.withResolvers<unknown>();
+  api.stopAgentSession = () => result.promise;
+  api.listAgentTasks = async () => [];
+  const account = { signedIn: true, userId: 'A', workspaceId: 'one' };
+  store.setState({ accountStatus: account });
+  store.setState({ sessions: { p: [old] } });
+  const pending = store.getState().stopAgentSession('p', old.id);
+  store.setState({ accountStatus: { ...account, workspaceId: 'two' } });
+  result.resolve(old);
+  await pending;
+  assert.deepEqual(store.getState().agentTasks, []);
+  assert.deepEqual(store.getState().sessions, {});
+});
+
+test('OPEND-7254: the hosted home draft survives remount and key rotation only for the original workspace', async t => {
+  const { vite } = await loadUi(t);
+  const { homeDraftKey: key } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { shellPreferences } = await vite.ssrLoadModule('/@fs/' + process.cwd() + '/packages/opentv/src/preferences.ts');
+  const session = new Map<string, string>();
+  const storage = {
+    get: async ({ key, area }: { key: string; area?: string }) =>
+      ({ ok: true, data: { value: area === 'session' ? session.get(key) ?? null : null } }),
+    set: async ({ key, value, area }: { key: string; value: string; area?: string }) => {
+      assert.equal(area, 'session');
+      session.set(key, value);
+    },
+    remove: async ({ key }: { key: string }) => { session.delete(key); },
+  };
+  const a = { signedIn: true, userId: 'A', workspaceId: 'one', accountScope: 'first' };
+  const first = await shellPreferences(storage);
+  first.set(key({ signedIn: false }), 'guest');
+  assert.equal(key({ signedIn: true, accountScope: 'unknown' }), undefined);
+  first.set(key(a), 'original');
+  first.set(key({ ...a, workspaceId: 'two' }), 'other');
+  const reopened = await shellPreferences(storage);
+  assert.equal(reopened.get(key({ ...a, accountScope: 'renewed' })), 'original');
+  assert.equal(reopened.get(key({ ...a, workspaceId: 'two' })), 'other');
+  assert.equal(reopened.get(key({ ...a, userId: 'B' })), null);
+  assert.equal(reopened.get('homeDraft'), 'guest');
+  assert.equal(reopened.get(key({ ...a, accountScope: undefined })), 'original');
+  reopened.set(key(a), '');
+  const final = await shellPreferences(storage);
+  assert.equal(final.get(key(a)), null);
+  assert.equal(final.get(key({ ...a, workspaceId: 'two' })), 'other');
+  assert.deepEqual([...session.keys()], ['homeDraft', 'homeDrafts']);
 });
 
 test('OPEND-7254: late account results and old cards do not cross account or workspace changes', async t => {
@@ -584,9 +666,10 @@ test('OPEND-7254: late account results and old cards do not cross account or wor
   api.updateAgentSession = () => result.promise;
   api.listAgentSessions = async () => [];
   api.listAgentTasks = async () => [];
+  store.setState({ accountStatus: a });
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': revision },
-    accountStatus: a, sessions: { p: [old] }, activeSessionId: { 'p:a': old.id },
+    sessions: { p: [old] }, activeSessionId: { 'p:a': old.id },
     rejectedTurns: { old: { content: 'private A' } },
   });
   const pending = store.getState().updateAgentSession('p', old.id, { title: 'private A' });
