@@ -24,7 +24,7 @@ export const AMR_PROFILE_ENDPOINTS: Record<AmrProfileName, AmrProfileEndpoints> 
     profileName: 'test',
     apiUrl: 'https://vela-api.powerformer.net',
     linkUrl: 'https://vela-link.powerformer.net',
-    loginUrl: 'https://vela.powerformer.net/cloud/login',
+    loginUrl: 'https://open-design.powerformer.net/cloud/login',
   },
   'feature-test': {
     profileName: 'feature-test',

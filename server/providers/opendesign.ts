@@ -1233,7 +1233,11 @@ export async function getAccountStatus(
 export function authorizationUrl(value?: string): string | undefined {
   if (!value || !URL.canParse(value)) return;
   const url = new URL(value);
-  if (url.protocol !== 'https:' || !/(^|\.)open-design\.ai$/i.test(url.hostname) ||
+  const profile = resolveAmrProfile();
+  const trusted = profile.profileName === 'prod'
+    ? /(^|\.)open-design\.ai$/i.test(url.hostname)
+    : url.origin === new URL(profile.loginUrl).origin;
+  if (url.protocol !== 'https:' || !trusted || url.port ||
       url.username || url.password || url.hash ||
       [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
   return url.href;
@@ -1369,10 +1373,11 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const handleChunk = (chunk: Buffer) => {
     if (pendingLogin !== state || state.authUrl) return;
     output = (output + chunk.toString('utf8')).slice(-16_384);
-    const urlMatch = /(?:Open this URL to continue:\s*\r?\n\s*|https:\/\/\S*open-design\.ai\S*)(https:\/\/\S+)/i.exec(output) ??
-      /(https:\/\/[^\s"'<>]*open-design\.ai[^\s"'<>]*)/i.exec(output);
-    if (!urlMatch?.[1]) return;
-    const url = authorizationUrl(urlMatch[1]);
+    const labeled = /Open this URL to continue:\s*(https:\/\/[^\s"'<>]+)/i.exec(output);
+    const url = labeled
+      ? authorizationUrl(labeled[1])
+      : output.match(/https:\/\/[^\s"'<>]+/gi)?.map(value => authorizationUrl(value)).find(Boolean);
+    if (!labeled && !url) return;
     if (!url) return state.stop('invalid_authorization_url');
     state.authUrl = url;
     initialUrl.resolve();

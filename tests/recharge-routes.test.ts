@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { rechargeRoutes } from '../server/recharge.ts';
-import { OPENDESIGN_API_URL } from '../server/providers/opendesign.ts';
+import { authorizationUrl, OPENDESIGN_API_URL } from '../server/providers/opendesign.ts';
 import { AMR_PROFILE_ENDPOINTS, rechargeIntentUrl } from '../shared/link-billing.ts';
 
 function fixture(t: TestContext) {
@@ -101,6 +101,27 @@ test('failed intent and malformed response do not fall back to a different payme
   assert.equal(f.requests.length, 6);
 });
 
+test('connector authorization accepts only trusted origins for the active AMR profile', t => {
+  const previous = process.env.OPENTV_AMR_PROFILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENTV_AMR_PROFILE;
+    else process.env.OPENTV_AMR_PROFILE = previous;
+  });
+  for (const selected of Object.values(AMR_PROFILE_ENDPOINTS)) {
+    process.env.OPENTV_AMR_PROFILE = selected.profileName;
+    for (const candidate of Object.values(AMR_PROFILE_ENDPOINTS)) {
+      const link = candidate.loginUrl + '?code=sample';
+      assert.equal(authorizationUrl(link), candidate === selected ? link : undefined);
+    }
+    const { hostname } = new URL(selected.loginUrl);
+    for (const unsafe of [
+      `http://${hostname}/login`, `https://${hostname}.example/login`,
+      `https://${hostname}:8443/login`, `https://user@${hostname}/login`,
+      selected.loginUrl + '?access_token=sample', selected.loginUrl + '#secret',
+    ]) assert.equal(authorizationUrl(unsafe), undefined);
+  }
+});
+
 test('supports explicit OPENTV_AMR_PROFILE=test and feature-test while blocking cross-environment origins', async t => {
   const prevProfile = process.env.OPENTV_AMR_PROFILE;
   t.after(() => {
@@ -136,7 +157,7 @@ test('supports explicit OPENTV_AMR_PROFILE=test and feature-test while blocking 
   // rechargeIntentUrl accepts only allowlisted AMR login origins.
   assert.equal(
     rechargeIntentUrl('id-1', AMR_PROFILE_ENDPOINTS.test.loginUrl),
-    'https://vela.powerformer.net/cloud/login?intentId=id-1',
+    'https://open-design.powerformer.net/cloud/login?intentId=id-1',
   );
   assert.equal(
     rechargeIntentUrl('id-2', 'https://evil.example/login'),
