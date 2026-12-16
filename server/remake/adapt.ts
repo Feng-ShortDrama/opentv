@@ -846,6 +846,9 @@ export class AdaptService {
     }
 
     const probe = await probeRemakeInput(videoPath, 'video').catch(() => {
+      if (input.sampleId) {
+        throw new RemakeError(422, 'INVALID_MEDIA', '无法读取内置样片，请换一部样片或上传本地视频。');
+      }
       throw new RemakeError(422, 'INVALID_MEDIA', '无法读取该视频文件，请确认格式正确。');
     });
     const startSec = Math.max(0, input.startSec ?? 0);

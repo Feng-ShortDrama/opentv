@@ -9,6 +9,8 @@ import { after, before, test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { Hono } from 'hono';
+import { parse } from 'yaml';
+import { REPO_ROOT } from '../server/paths.ts';
 import type { RemakeSession } from '../shared/remake-types.ts';
 import { eventBus } from '../server/events.ts';
 import { detectRemakeShots, probeMedia, resolveMediaBinaries, stitchRemakeClips, videoEncoderArgs } from '../server/media/ffmpeg.ts';
@@ -442,6 +444,34 @@ test('mutations require a loopback host, local origin and a valid JSON or upload
   assert.deepEqual(await f.store.listProjects(), []);
 });
 
+test('desktop ships only the cover and analysis video resolved for each built-in sample', async context => {
+  const { app, service } = await fixture(context);
+  const samples = service.listSamples();
+  assert.deepEqual(samples.map(sample => sample.id).sort(), ['sample-cyber-changan', 'sample-neon-rain']);
+  const files: string[] = [];
+  for (const sample of samples) {
+    for (const kind of ['cover', 'video'] as const) {
+      const { absPath } = service.resolveSampleMediaPath(sample.id, kind);
+      const relative = path.relative(path.join(REPO_ROOT, 'examples'), absPath).split(path.sep).join('/');
+      assert.match(relative, kind === 'cover' ? /^[\w-]+\/thumb-1\.png$/ : /^[\w-]+\/final\.mp4$/);
+      files.push(relative);
+      const response = await app.request(kind === 'cover' ? sample.coverUrl : sample.videoUrl, {
+        headers: { range: 'bytes=0-15' },
+      });
+      assert.equal(response.status, 206, relative);
+      assert.equal(response.headers.get('content-type'), kind === 'cover' ? 'image/png' : 'video/mp4');
+      const header = Buffer.from(await response.arrayBuffer());
+      if (kind === 'cover') assert.equal(header.toString('hex', 0, 8), '89504e470d0a1a0a');
+      else assert.equal(header.toString('ascii', 4, 8), 'ftyp');
+    }
+  }
+  const config = parse(await readFile(path.join(REPO_ROOT, 'desktop/electron-builder.yml'), 'utf8'));
+  const resources = config.extraResources.filter((entry: { from: string }) => entry.from === '../examples');
+  assert.equal(resources.length, 1);
+  assert.equal(resources[0].to, 'app-server/examples');
+  assert.deepEqual(resources[0].filter.sort(), files.sort());
+});
+
 test('missing sample files return 404 on streaming and creation', async t => {
   const f = await fixture(t);
   t.mock.method(f.service, 'resolveSampleMediaPath', () => ({
@@ -449,6 +479,9 @@ test('missing sample files return 404 on streaming and creation', async t => {
   }));
   await f.request('sample-media/sample-neon-rain/video', undefined, 404);
   await f.request('sessions', { sampleId: 'sample-neon-rain' }, 404);
+  const failure = await f.request('adapt/analyze', { sampleId: 'sample-neon-rain' }, 422);
+  assert.equal(failure.code, 'INVALID_MEDIA');
+  assert.match(failure.error, /内置样片.*本地视频/);
 });
 
 test('invalid library entries fail before allocation and failed initialization removes imported files', async t => {
