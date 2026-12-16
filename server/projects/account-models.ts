@@ -183,16 +183,10 @@ export async function loadGraphModels(
       const request = (type === 'image' || type === 'video' || type === 'audio') && mediaRequest(providers, type, data.model, data.providerId);
       if (request) {
         const media = select(type, request);
-        const explicitCompatibleProvider = Boolean(
-          request.prefix ||
-          (request.providerId &&
-            (isArkProvider(request.providerId, '') ||
-              providers.some(p => p.kind === 'openai-compatible' && p.id === request.providerId))),
-        );
         if (!isModelAvailable(media.entry)) {
-          // For signed-in OpenDesign accounts without an explicit compatible/BYOK provider,
+          // For signed-in OpenDesign accounts with a bare (provider-less) template image/video model,
           // let unresolved preset/template models fall through to the OpenDesign catalog guidance below.
-          if (account && !explicitCompatibleProvider) {
+          if (account && type !== 'audio' && !request.providerId && !request.prefix) {
             // fall through to account catalog reporting
           } else {
           const targetProviderId = media.providerId ?? request.providerId;
