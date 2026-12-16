@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
@@ -143,12 +143,13 @@ const LINK_TEXT_MODELS = [
 
 async function createTv104Fixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-7191-'));
+  const runtime = manageOpenDesignFixture(t, home);
   const amr = path.join(home, '.amr');
   await mkdir(amr, { recursive: true });
   loadLocalEnvOnce(home);
 
   const originalEnv = { ...process.env };
-  process.env = {
+  runtime.setEnvironment({
     HOME: home,
     USERPROFILE: home,
     AMR_HOME: amr,
@@ -165,7 +166,7 @@ async function createTv104Fixture(t: TestContext) {
     NO_PROXY: '127.0.0.1,localhost',
     SystemRoot: originalEnv.SystemRoot,
     NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
-  };
+  });
   clearOpenDesignCaches();
 
   const controlKey = randomUUID();
@@ -451,6 +452,7 @@ async function createTv104Fixture(t: TestContext) {
 
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
+  runtime.trackUpstream(upstream);
   const address = upstream.address();
   assert.ok(address && typeof address === 'object');
   const apiUrl = `http://127.0.0.1:${address.port}`;
@@ -479,6 +481,7 @@ async function createTv104Fixture(t: TestContext) {
     writeRuntimeState: false,
     webDistDir: existsSync(path.join(WEB_DIST_DIR, 'index.html')) ? WEB_DIST_DIR : undefined,
   });
+  runtime.trackStudio(studio);
   await studio.providers.upsertProvider({
     id: 'atlascloud',
     kind: 'atlascloud',
@@ -488,16 +491,7 @@ async function createTv104Fixture(t: TestContext) {
   });
   const { url } = await studio.listen(0, '127.0.0.1');
 
-  t.after(async () => {
-    await studio.close();
-    upstream.close();
-    upstream.closeAllConnections();
-    process.env = originalEnv;
-    clearOpenDesignCaches();
-    await rm(home, { recursive: true, force: true });
-  });
-
-  return { home, apiUrl, url, studio, state };
+  return { home, runtime, apiUrl, url, studio, state };
 }
 
 test('OPEND-7222: quote the active workspace and submitted spec without generating or reusing stale prices', async t => {
@@ -543,9 +537,8 @@ test('OPEND-7222: quote the active workspace and submitted spec without generati
 test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote on failure', async t => {
   const executablePath = resolveChromePath();
   if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
-  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(() => browser.close());
-  const { studio, url, state } = await createTv104Fixture(t);
+  const { runtime, studio, url, state } = await createTv104Fixture(t);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   const openDock = async (model: string, providerId: string) => {
     const { project, canvas } = await studio.store.createProject({ name: `Magi-2 ${providerId}` });
     await studio.store.addNode(project.id, canvas.id, {
@@ -1073,7 +1066,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return t.skip('Requires npm run build and local Chrome');
   }
 
-  const { studio, url, state } = await createTv104Fixture(t);
+  const { runtime, studio, url, state } = await createTv104Fixture(t);
   delete process.env.OPENTV_PI_AGENT;
 
   const { project, canvas } = await studio.store.createProject({ name: 'TV-104 Browser E2E' });
@@ -1096,12 +1089,11 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     },
   });
 
-  const browser = await puppeteer.launch({
+  const browser = await runtime.launchBrowser({
     executablePath: chromePath,
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
   });
-  t.after(() => browser.close());
 
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });
