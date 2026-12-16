@@ -954,6 +954,8 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.click('[data-testid="agent-composer-model-picker"]');
   await page.waitForSelector('.otv-picker-popover [data-picker-model="newer"]', { visible: true });
   assert.deepEqual(sent, ['quick']);
+  // The empty-catalog warning can cover the native agent tab in a narrow viewport.
+  await page.waitForSelector('.otv-toast[data-variant="warning"]', { hidden: true });
   await page.click('.otv-picker-popover [data-picker-agent="opentv-native"]');
   await page.click(`.otv-picker-popover [data-picker-model="${native}"]`);
   await page.waitForSelector(`[data-testid="agent-composer-model-picker"][data-value="${native}"]:enabled`);
