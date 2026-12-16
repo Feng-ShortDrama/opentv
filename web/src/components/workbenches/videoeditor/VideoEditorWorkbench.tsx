@@ -7,9 +7,9 @@ import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line'
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
@@ -997,7 +997,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <TabsTrigger value="canvas" icon={<RiStackLine size={13} aria-hidden="true" />}>
                 {isZh ? '画布素材' : 'Canvas'}
               </TabsTrigger>
-              <TabsTrigger value="assets" icon={<RiFolderOpenLine size={13} aria-hidden="true" />}>
+              <TabsTrigger value="assets" icon={<RiMultiImageLine size={13} aria-hidden="true" />}>
                 {isZh ? '资产库' : 'Assets'}
               </TabsTrigger>
               <TabsTrigger value="subtitles" icon={<RiClosedCaptioningLine size={13} aria-hidden="true" />}>
@@ -1145,7 +1145,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <div className="otv-ve-bin-scroll">
                 {libraryMediaAssets.length === 0 ? (
                   <div className="otv-ve-bin-empty">
-                    <RiFolderOpenLine size={22} aria-hidden="true" />
+                    <RiMultiImageLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
                         ? '暂无匹配素材，点击上方按钮上传'

@@ -4,6 +4,7 @@ import { formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArtboard2Line from 'open-design-ui/icons/artboard-2-line';
+import RiListCheck3 from 'open-design-ui/icons/list-check-3';
 import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
@@ -12,7 +13,6 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
-import RiPulseLine from 'open-design-ui/icons/pulse-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
@@ -522,7 +522,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 title={jobsTitle}
                 aria-label={jobsTitle}
               >
-                <RiPulseLine size={12} aria-hidden="true" />
+                <RiListCheck3 size={12} aria-hidden="true" />
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
                 )}
@@ -902,7 +902,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
             {showJobsInMore && (
               <DropdownItem
-                icon={<RiPulseLine size={14} aria-hidden="true" />}
+                icon={<RiListCheck3 size={14} aria-hidden="true" />}
                 data-testid="more-menu-jobs"
                 onClick={() => {
                   setMoreMenuOpen(false);

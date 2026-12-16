@@ -13,6 +13,7 @@ import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiPlugLine from 'open-design-ui/icons/plug-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSlideshow3Line from 'open-design-ui/icons/slideshow-3-line';
 import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
@@ -223,7 +224,7 @@ export function LocalH3Card() {
       <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)', alignItems: 'flex-start' }}>
         <div style={{ flex: '1 1 280px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
-            <RiCpuLine size={15} className="otv-accent-text" />
+            <RiSlideshow3Line size={15} className="otv-accent-text" />
             <strong style={{ fontSize: 'var(--od-text-base, var(--otv-body-size))' }}>
               {isZh ? '本地免费部署 MiniMax H3' : 'Local MiniMax H3 (Free)'}
             </strong>

@@ -1,6 +1,6 @@
 import { use, type ReactElement } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
@@ -54,7 +54,7 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
           {t.app.newProject}
         </DropdownItem>
         <DropdownItem
-          icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
+          icon={<RiFolderAddLine size={14} aria-hidden="true" />}
           onClick={() => {
             trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
             openModal('link-folder');

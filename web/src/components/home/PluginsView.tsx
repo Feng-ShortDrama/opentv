@@ -1,12 +1,12 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiFolderTransferLine from 'open-design-ui/icons/folder-transfer-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiGlobeLine from 'open-design-ui/icons/globe-line';
 import RiMagicLine from 'open-design-ui/icons/magic-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
@@ -249,7 +249,7 @@ export function PluginsView() {
               type="button"
               variant="primary"
               size="lg"
-              icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
+              icon={<RiFolderAddLine size={14} aria-hidden="true" />}
               onClick={() => {
                 trackUiClick('project_import', 'link_folder', { page: 'plugins' });
                 openModal('link-folder');

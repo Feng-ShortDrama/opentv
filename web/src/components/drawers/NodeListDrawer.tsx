@@ -11,10 +11,10 @@ import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -59,7 +59,7 @@ export function getNodeTypeIcon(nodeType: NodeType) {
     case 'director':
       return <RiMegaphoneLine size={13} aria-hidden="true" />;
     case 'editor':
-      return <RiScissorsCutLine size={13} aria-hidden="true" />;
+      return <RiTimelineView size={13} aria-hidden="true" />;
     case 'audio':
       return <RiMusic2Line size={13} aria-hidden="true" />;
     case 'stage3d':

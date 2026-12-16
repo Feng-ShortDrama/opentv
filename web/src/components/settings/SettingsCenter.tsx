@@ -8,9 +8,9 @@ import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFileVideoLine from 'open-design-ui/icons/file-video-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -1403,7 +1403,7 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
                     </div>
                     <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
-                      <RiCpuLine size={11} />
+                      <RiFileVideoLine size={11} />
                       <span>{health.ffmpegAvailable
                         ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
                         : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>

@@ -4,10 +4,10 @@ import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
@@ -333,7 +333,7 @@ export const AssetLibraryDrawer: React.FC = () => {
 
       {filtered.length === 0 && !uploading ? (
         <div className="otv-muted otv-drawer-empty otv-asset-empty">
-          <RiFolderOpenLine size={24} className="otv-subtle" aria-hidden="true" />
+          <RiMultiImageLine size={24} className="otv-subtle" aria-hidden="true" />
           <div className="otv-asset-empty-title">
             {query.trim() || kindFilter !== 'all'
               ? isZh

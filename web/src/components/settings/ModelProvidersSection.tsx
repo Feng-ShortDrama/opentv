@@ -1,11 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
+import RiBroadcastLine from 'open-design-ui/icons/broadcast-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
 import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
-import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { SettingsSearch } from './SettingsSearch';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -719,7 +719,7 @@ export function ModelProvidersSection() {
                         size="sm"
                         disabled={!!pending || mutating}
                         loading={pending === 'test'}
-                        icon={pending === 'test' ? undefined : <RiFlashlightLine size={13} aria-hidden="true" />}
+                        icon={pending === 'test' ? undefined : <RiBroadcastLine size={13} aria-hidden="true" />}
                         onClick={() => void handleProviderAction(activeProvider, 'test')}
                       >
                         <span>

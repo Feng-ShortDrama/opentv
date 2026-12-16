@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
+import RiBroadcastLine from 'open-design-ui/icons/broadcast-line';
 import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
-import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -418,7 +418,7 @@ export function ModelManagerPanel() {
                     size="lg"
                     disabled={saving}
                     loading={testingId === p.id}
-                    icon={<RiFlashlightLine size={13} aria-hidden="true" />}
+                    icon={<RiBroadcastLine size={13} aria-hidden="true" />}
                     onClick={() => void handleTest(p)}
                   >
                     <span>{testingId === p.id ? t.settings.testing : t.settings.testConnection}</span>

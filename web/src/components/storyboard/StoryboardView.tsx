@@ -21,10 +21,10 @@ import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMovie2Line from 'open-design-ui/icons/movie-2-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
@@ -934,7 +934,7 @@ export const StoryboardView: React.FC = () => {
                 }}
               >
                 <span className="otv-sb-menu-item-main">
-                  <RiScissorsCutLine size={13} aria-hidden="true" />
+                  <RiMovie2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '一键合成' : 'Stitch Final MP4'}</span>
                 </span>
               </Button>

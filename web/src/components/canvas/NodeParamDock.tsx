@@ -34,16 +34,17 @@ import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiMagicLine from 'open-design-ui/icons/magic-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMovie2Line from 'open-design-ui/icons/movie-2-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiPaletteLine from 'open-design-ui/icons/palette-line';
 import RiPulseLine from 'open-design-ui/icons/pulse-line';
 import RiPushpinLine from 'open-design-ui/icons/pushpin-line';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiText from 'open-design-ui/icons/text';
+import RiTextSnippet from 'open-design-ui/icons/text-snippet';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
@@ -51,6 +52,7 @@ import RiVideoLine from 'open-design-ui/icons/video-line';
 import RiVidicon2Line from 'open-design-ui/icons/vidicon-2-line';
 import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
+import { LipSyncIcon } from '@/components/common/LipSyncIcon';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -1227,7 +1229,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         { id: 'reference-to-video', label: isZh ? '全能参考' : 'Reference', icon: <RiSparkling2Line size={13} aria-hidden="true" /> },
         { id: 'video-to-video', label: isZh ? '视频编辑' : 'Video Edit', icon: <RiVideoLine size={13} aria-hidden="true" /> },
         { id: 'video-extend', label: isZh ? '视频续写' : 'Extend', icon: <RiClapperboardLine size={13} aria-hidden="true" /> },
-        { id: 'lipsync', label: isZh ? '唇形同步' : 'Lip-Sync', icon: <RiMicLine size={13} aria-hidden="true" /> },
+        { id: 'lipsync', label: isZh ? '唇形同步' : 'Lip-Sync', icon: <LipSyncIcon size={13} /> },
         { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiHdLine size={13} aria-hidden="true" /> },
       ];
     }
@@ -2367,7 +2369,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 size="xs"
                 data-testid="dock-run-btn"
                 loading={isRunning}
-                icon={isRunning ? undefined : <RiFlashlightLine size={12} aria-hidden="true" />}
+                icon={isRunning ? undefined : <RiMovie2Line size={12} aria-hidden="true" />}
                 onClick={handleRun}
               >
                 <span>{isZh ? '直接合成' : 'Quick Stitch'}</span>
@@ -2377,7 +2379,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="primary"
                 size="xs"
                 data-testid="dock-open-video-editor-btn"
-                icon={<RiScissorsCutLine size={13} aria-hidden="true" />}
+                icon={<RiTimelineView size={13} aria-hidden="true" />}
                 onClick={() => openVideoEditor(node.id)}
               >
                 <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
@@ -2853,7 +2855,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }));
                   }}
                 >
-                  <RiPaletteLine size={12} aria-hidden="true" />
+                  <RiTextSnippet size={12} aria-hidden="true" />
                   <span>{isZh ? '预设提示词' : 'Presets'}</span>
                   {activePresetCount > 0 && <span className="otv-dock-count-dot">{activePresetCount}</span>}
                 </Button>

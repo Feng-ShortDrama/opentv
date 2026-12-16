@@ -8,12 +8,11 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiFilmAiLine from 'open-design-ui/icons/film-ai-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiHdLine from 'open-design-ui/icons/hd-line';
-import RiMicLine from 'open-design-ui/icons/mic-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
+import { LipSyncIcon } from '@/components/common/LipSyncIcon';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
@@ -372,7 +371,7 @@ export const AllToolsDrawer: React.FC = () => {
           desc: isZh
             ? '自动汇总画布视频/音频并打开时间线多轨剪辑与字幕工作台'
             : 'Wire canvas clips/audio into an editor and open the NLE workbench',
-          icon: <RiScissorsCutLine size={16} aria-hidden="true" />,
+          icon: <RiTimelineView size={16} aria-hidden="true" />,
           keywords: 'editor timeline nle subtitle 多轨 剪辑 工作台',
           onClick: wireAndOpenVideoEditor,
         },
@@ -404,7 +403,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'lipsync',
           title: isZh ? '口型同步 (Lip-Sync)' : 'Lip-Sync Dialogue',
           desc: isZh ? '人物视频 + 配音音轨精准对口型 ($0.013)' : 'Sync mouth motion to speech ($0.013)',
-          icon: <RiMicLine size={16} aria-hidden="true" />,
+          icon: <LipSyncIcon size={16} />,
           keywords: 'lipsync veed 口型 对口型 配音',
           onClick: spawnLipSync,
         },

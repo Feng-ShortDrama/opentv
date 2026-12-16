@@ -4,6 +4,7 @@ import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiPauseLine from 'open-design-ui/icons/pause-line';
 import RiPlayFill from 'open-design-ui/icons/play-fill';
 import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
@@ -226,7 +227,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     {
       mode: 'reference-to-video',
       label: isZh ? '参考图生视频' : 'Reference to Video',
-      icon: getMaterialCategoryIcon('rhythm', 13),
+      icon: <RiSparkling2Line size={13} aria-hidden="true" />,
     },
   ];
   const activeVideoMode = nodeData.mode ? normalizeVideoMode(nodeData.mode) : '';

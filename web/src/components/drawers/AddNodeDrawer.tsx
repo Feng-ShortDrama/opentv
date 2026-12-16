@@ -6,8 +6,8 @@ import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import { Button } from 'open-design-ui/button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
@@ -75,7 +75,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '多轨时间线可视化剪辑、字幕与成片导出',
     descEn: 'Multi-track timeline NLE, subtitles & export',
     isNew: true,
-    icon: <RiScissorsCutLine size={16} aria-hidden="true" />,
+    icon: <RiTimelineView size={16} aria-hidden="true" />,
   },
   {
     type: 'audio',

@@ -4,7 +4,6 @@ import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
 import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
 import { SettingsSearch } from './SettingsSearch';
 import RiComputerLine from 'open-design-ui/icons/computer-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
@@ -12,6 +11,7 @@ import RiPlugLine from 'open-design-ui/icons/plug-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiShieldLine from 'open-design-ui/icons/shield-line';
+import RiSlideshow3Line from 'open-design-ui/icons/slideshow-3-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
@@ -44,7 +44,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     id: 'modelsConnections',
     items: [
       { id: 'providers', testId: 'settings-nav-models', icon: RiArchiveStackLine },
-      { id: 'local-h3', testId: 'settings-nav-local-h3', icon: RiCpuLine },
+      { id: 'local-h3', testId: 'settings-nav-local-h3', icon: RiSlideshow3Line },
       { id: 'defaults', testId: 'settings-nav-defaults', icon: RiStackLine },
       { id: 'local', testId: 'settings-nav-agents', icon: RiComputerLine },
       { id: 'mcp', testId: 'settings-nav-mcp', icon: RiPlugLine },
