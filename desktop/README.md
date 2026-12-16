@@ -244,9 +244,10 @@ artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
-Select `macos-15` or `macos-26` in `mac_arm64_runner` to use GitHub-hosted
-runners. Both macOS 15 hosts share the same R2 keys and artifact names.
+Apple silicon builds default to `opentv-macos-arm64` (self-hosted Mac minis).
+If the runner is offline or cannot build media tools on a cache miss, select
+`blacksmith-6vcpu-macos-15` in `mac_arm64_runner` or use GitHub-hosted
+`macos-15` or `macos-26`. All macOS 15 arm64 hosts share R2 keys and artifact names.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 

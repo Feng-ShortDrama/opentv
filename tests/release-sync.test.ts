@@ -411,13 +411,13 @@ test('R2 protects other versions from conflicts and checks public sizes before c
     writeFileSync(path, JSON.stringify({ ...manifest, version: '0.1.0-test.10', publishedAt: '2026-01-01T00:00:00Z' }));
     return 'etag';
   };
-  await publish(manifest, dir, store);
+  assert.equal((await publish(manifest, dir, store)).pointersUpdated, false);
   assert.ok(!writes.includes(latest));
   assert.ok(!writes.includes(installScript));
 
   assert.equal(writes.length, manifest.files.length);
   writes.length = 0;
-  await publish(manifest, dir, store, false);
+  assert.equal((await publish(manifest, dir, store, false)).pointersUpdated, false);
   assert.equal(writes.length, manifest.files.length);
 });
 
@@ -523,7 +523,7 @@ test('manual backfills are silent by default and previews use the requested comm
   assert.equal(inputs.prune_github.default, true);
   assert.match(workflow.jobs.sync.env.PRUNE_GITHUB, /vars.DESKTOP_RELEASE_PRUNE != 'false' && \(github.event_name == 'release' \|\| inputs.prune_github\)/);
   const cleanup = workflow.jobs.sync.steps.find((step: { run?: string }) => step.run?.endsWith('sync.ts prune'));
-  assert.equal(cleanup.if, "env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'");
+  assert.equal(cleanup.if, "env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.verify.outcome == 'success'");
   assert.equal(cleanup.env.SYNCED, '${{ steps.upload.outputs.synced }}');
   assert.equal(inputs.feeds_only.default, false);
   assert.equal(inputs.staging_percentage.type, 'string');
@@ -584,7 +584,8 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
     await verify(manifest, files);
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest));
     writes.length = checks.length = 0;
-    const status = await publish(manifest, dir, store, true, percentage, replace);
+    const { status, pointersUpdated } = await publish(manifest, dir, store, true, percentage, replace);
+    assert.equal(pointersUpdated, true);
     assert.match(status, new RegExp(`Replaced ${expectedReplacements} versioned objects`));
     return manifest;
   }

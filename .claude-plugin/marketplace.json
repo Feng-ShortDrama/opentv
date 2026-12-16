@@ -5,12 +5,12 @@
     "url": "https://github.com/nexu-io/opendesign-tv"
   },
   "description": "Official OpenDesign TV Agent Plugin marketplace — headless MCP tools and built-in short drama, motion comic, director, and 3D Sculta skills.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "plugins": [
     {
       "name": "opentv",
       "source": "./",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Drive local-first OpenDesign TV infinite-canvas AI video, 9:16 short drama, and motion comic pipelines from Claude Code via MCP tools and 4 production skills.",
       "author": {
         "name": "OpenTV Contributors",

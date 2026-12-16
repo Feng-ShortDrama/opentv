@@ -2,6 +2,29 @@
 
 以下用 `0.1.1` 举例。换版本时，把示例中的 `0.1.1` 改成目标版本。命令从仓库根目录执行，使用已登录且有仓库权限的 GitHub CLI。安装包由 GitHub Actions 构建、整理和上传。
 
+## 发版前自检
+
+确认目标版本、main 提交 SHA、发布说明、发布批准和各平台验收人。先预演再执行。涉及生产写入、凭据轮换或回滚时，逐项取得负责人和必要的公司审批。只核对变量和 Secret 的名称、作用域与可用状态，避免在日志、截图或工单里暴露值。
+
+| 环节 | 权限、Secrets 与变量 | 核对方法 |
+| --- | --- | --- |
+| GitHub | 发版人需有仓库 Write 权限，可调度 Actions、查看产物并管理 Release。工作流自带 `GITHUB_TOKEN`，候选验证和发布读取 Actions，发布与同步需要 `contents: write` | 确认当前仓库、分支、tag 规则和候选 SHA。修改 `.github/` 请仓库管理员审核 |
+| macOS | 可供仓库使用的 Secrets `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` | 前两项用于 Developer ID 签名，后三项用于公证。核对签名证书有效期及文末 G2 检查 |
+| Windows | `windows-signing` Environment 仅允许 main，审批人为 `@heggria`（以实时名单为准）。环境 Secrets 为 `CERTUM_EMAIL`、`CERTUM_OTP`。仓库变量 `WINDOWS_PUBLISHER` 匹配证书 Subject，`WINDOWS_SIGNER=ssign` | 审批人核对运行来源和 SHA。确认签名、会话清理和安装后验签均成功。配置顺序见 [Windows signing](../desktop/README.md#windows-signing) |
+| 候选缓存 | `CLOUDFLARE_R2_CI_CACHE_` 前缀的 Secrets 包括 `BUCKET`、`URL`、`READ_AK`、`READ_SK`、可选 `PUBLIC_ORIGIN`。写缓存使用 `WRITE_AK`、`WRITE_SK` 和受保护的 `ci-cache-write` 环境 | 核对媒体缓存命中或本机构建工具可用。不要把缓存凭据与发布桶凭据混用 |
+| 发布桶 | 仓库 Secrets `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 需有目标对象读写权限。仓库变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`（S3 端点），可选 `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN`（默认 `https://releases.open-design.ai`） | 确认公网域名、桶和渠道对应。同步任务需要能访问公网和内网镜像 |
+| 清理与通知 | 仓库变量 `DESKTOP_RELEASE_PRUNE` 默认开启，设为 `false` 可关闭。飞书需要变量 `FEISHU_DESKTOP_NOTIFY_ENABLED=true` 和 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK`，启用签名时另需 `FEISHU_DESKTOP_NOTIFY_SECRET` | 确认是否要清理、通知以及此前有无发送成功。手动同步默认静默，分批和指针操作不发卡 |
+
+用以下只读命令查找当前审批人和可见的配置名称。无权查看时请管理员核对组织授权及环境保护规则。
+
+```sh
+repo=nexu-io/opendesign-tv
+gh api "repos/$repo/environments/windows-signing" --jq '.protection_rules[].reviewers[]?.reviewer | .login // .slug'
+gh secret list -R "$repo"
+gh secret list -R "$repo" --env windows-signing
+gh api "repos/$repo/actions/variables" --jq '.variables[].name'
+```
+
 ## 只下载单平台测试包
 
 在可信分支上运行以下命令。将 `test_platform` 设为 `windows`（默认）、`mac-arm64` 或 `linux`，只构建所选平台。同一个非 main 分支再次触发会取消旧候选构建，包括其他平台。main 的每次构建独立运行。
@@ -15,16 +38,24 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 `profile` 控制打包流程，`api_env` 独立控制应用连接的环境，默认仍为 `prod`。单平台测试包不能用于发布。以下步骤使用默认的 `profile=release`。
 
-## 1. 通过普通 PR 改桌面端版本
+## 1. 通过普通 PR 同步版本
 
 从最新的 `main` 新建分支，执行以下命令。
 
 ```sh
-(cd desktop && npm version 0.1.1 --no-git-tag-version)
-git diff -- desktop/package.json desktop/package-lock.json
+version=0.1.1
+for dir in desktop . packages/opentv; do
+  (cd "$dir" && npm version "$version" --no-git-tag-version --ignore-scripts) || break
+done
 ```
 
-确认 `desktop/package.json` 的 `version`、`desktop/package-lock.json` 的顶层 `version` 和 `packages[""].version` 一致。把两个文件提交到同一个 PR。合入 `main` 后再打包，记下要发布的提交 SHA。此时不要创建 tag。
+以 `desktop/package.json` 为准。上面的命令同步三个 npm 包及各自锁文件的顶层版本和 `packages[""].version`。再同步以下 JSON 的顶层 `version`，保留依赖版本、协议版本和独立的 `integrations/dsh` 版本。
+
+- `packages/opentv/open-design.json`
+- `.claude-plugin/plugin.json`、`.cursor-plugin/plugin.json`、`.codex-plugin/plugin.json`
+- `.claude-plugin/marketplace.json`，并更新 `plugins` 中名为 `opentv` 的条目
+
+执行 `node --test tests/release-consistency.test.ts`，检查 `git diff` 后提交到同一个 PR。OpenTV checks 的离线测试也会检查一致性。合入 `main` 后再打包，记下提交 SHA。此时不要创建 tag。
 
 ## 2. 在 main 上打候选包
 
@@ -33,6 +64,8 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 ```
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
+
+`mac_arm64_runner` 默认使用 `opentv-macos-arm64`（自建 Mac mini）。若排队无可用主机，或媒体缓存未命中且 `Build Unix media tools` 报缺 `brew` / `pkg-config`，重新调度时追加 `-f mac_arm64_runner=blacksmith-6vcpu-macos-15`，也可选 GitHub 的 `macos-15` 或 `macos-26`。重新确认 main SHA 和新的 run ID，勿混用两次产物。
 
 桌面包默认提供 Pricing，无需传入开关。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试会从侧边栏打开 `/pricing` 并返回首页，不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
 
@@ -115,9 +148,9 @@ SHA256SUMS.txt
 
 确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.1/`。同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下的三个固定下载地址。
 
-正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新），再删除 GitHub 上的更新文件和校验清单。核对 GitHub 附件只剩 Apple 芯片 DMG、Intel DMG、Windows setup.exe，以及构建 Linux 时的 AppImage。
+正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入并通过第 5 节的回读门禁后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新），再删除 GitHub 上的更新文件和校验清单。核对 GitHub 附件只剩 Apple 芯片 DMG、Intel DMG、Windows setup.exe，以及构建 Linux 时的 AppImage。
 
-自动同步缺少 R2 配置或未确认写入成功时会报错，不清理附件、不发通知。此时 GitHub Release 已发布，修复配置后单独重试同步。手动补写缺配置时仍可跳过 R2。仓库 Actions 变量 `DESKTOP_RELEASE_PRUNE=false` 可关闭自动发布和手动同步时的正文更新与清理。手动同步也可单次传 `-f prune_github=false`。两处默认均开启。
+自动同步缺少 R2 配置或未确认写入成功时会报错，不清理附件、不发通知。此时 GitHub Release 已发布，修复配置后单独重试同步。手动补写缺配置时仍可跳过 R2，此时只能预览卡片，不清理、不发卡。仓库 Actions 变量 `DESKTOP_RELEASE_PRUNE=false` 可关闭自动发布和手动同步时的正文更新与清理。手动同步也可单次传 `-f prune_github=false`。两处默认均开启。
 
 ### 预演、重跑与补写
 
@@ -132,7 +165,11 @@ gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main 
 
 ## 5. 从公网验证更新源和下载地址
 
-在同一个终端中依次执行。两份清单都应返回 HTTP 200 和 `Cache-Control: no-cache`。核对 `version` 为 `0.1.1`，每个 `url` 和顶层 `path` 都以 `0.1.1/` 开头。Mac 清单应先列 x64 ZIP，再列 arm64 ZIP。
+完整同步写入 R2 后，`Verify public feeds, downloads, ZIP ranges and internal mirror` 自动执行以下检查。每次请求限时 15 秒，只对失败的地址按 5、15、45、90、150 秒退避重试。清单还要与本次写入的文件逐字节一致，固定地址和镜像的大小必须与发布清单一致。失败会阻断 GitHub 清理和实际发卡，仍可查看未签名预览。此时已发布的 Release 和已写入的 R2 文件仍然存在。
+
+补写历史版本且未移动渠道指针时，只核验该版本的 ZIP 和镜像。早期只有安装包的测试版无需清单和 ZIP。预演、仅改分批比例和退回指针不运行此门禁，变更指针后请人工复核。
+
+手动排查时在同一终端中依次执行。两份清单都应返回 HTTP 200 和 `Cache-Control: no-cache`。核对 `version` 为 `0.1.1`，每个 `url` 和顶层 `path` 都以 `0.1.1/` 开头。Mac 清单应先列 x64 ZIP，再列 arm64 ZIP。
 
 ```sh
 base=https://releases.open-design.ai/opentv/desktop/stable
@@ -156,6 +193,16 @@ done
 for arch in arm64 x64; do
   curl --suppress-connect-headers -fsS --range 0-0 --max-filesize 1024 -D - -o /dev/null \
     "$base/$version/OpenDesign-TV-$version-mac-$arch.zip" | grep -Ei '^(HTTP/|content-range:)'
+done
+```
+
+镜像由仓库外的服务提供，仓库工作流只做回读，未配置主动同步任务。发布前与镜像维护人确认来源、触发方式和同步状态。用下列命令核对卡片上的版本化地址。测试渠道将 `stable` 换成 `prerelease`。应返回 200，核对 `Content-Length` 和镜像提供的 `X-Mirror-SHA256` 与本次发布记录一致。
+
+```sh
+mirror=https://mirror.inner.nexu.space/f/opentv/stable
+for suffix in mac-arm64.dmg mac-x64.dmg win-x64-setup.exe; do
+  curl --suppress-connect-headers -fsSI "$mirror/$version/OpenDesign-TV-$version-$suffix" |
+    grep -Ei '^(HTTP/|content-length:|x-mirror-sha256:)'
 done
 ```
 
@@ -184,3 +231,49 @@ gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main 
 
 - 仅调整当前版本的分批比例，传 `-f feeds_only=true -f tag=v0.1.1 -f staging_percentage=10`。工作流依据当前 `latest.json` 和版本目录的 `SHA256SUMS.txt` 核对两份清单，只改渠道根目录的清单，无需下载安装包。
 - 退回已有版本，传 `-f rollback_to=0.1.0`，不传 tag 和百分比。工作流从目标版本目录下载并校验全套文件，恢复 `latest.json`、固定下载地址和全量更新清单。已升级的客户端不会自动降级，仍需发布更高版本修复。
+
+## 常见故障处理手册
+
+保留失败步骤名、run ID、候选 SHA、tag、渠道和失败文件名。先确认失败发生在发布前还是发布后，避免重复发布、覆盖 tag 或重复通知。
+
+### Windows 等待审批、签名超时或二次验证失效
+
+1. 若作业停在等待部署审批，检查 `windows-signing` 的分支限制、审批人和同组签名队列。请当班审批人核对 main SHA 后批准。已超时或被拒时先查明原因，再对获批提交重跑候选，确认新运行仍是目标 SHA。
+2. 若已进入 `Sign Windows app, uninstaller and NSIS installer`，单次 `ssign` 超时为 180 秒。检查 Certum 服务和时间戳服务状态、账户权限、证书状态和时钟。让凭据管理员核对 `CERTUM_EMAIL` 和 `CERTUM_OTP`。后者是 TOTP 种子或带算法、位数、周期的完整 URI，不要填一次性验证码。二次验证已重绑时，由管理员按审批流程更新环境 Secret。不要在失败后连续尝试登录。
+3. 检查 `Remove Certum session cache`，清理失败按凭据事件处理。不要导出会话文件或登录响应。重新运行后要求安装包和安装目录的 EXE、DLL 全部通过验签，勿关闭签名绕过故障。
+
+### macOS 公证被拒
+
+在失败架构的 `Diagnose rejected macOS submission` 步骤查同一提交 ID 的 `notarytool log` 摘要，按 `statusSummary` 和 `issues` 中的路径、严重度、消息定位出错组件。若没有摘要，请获授权的 Mac 操作员用该任务的 submission ID 和已有钥匙串配置查询，不要按文件名猜另一架构的记录。
+
+```sh
+xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$PROFILE" |
+  jq '{status, statusSummary, issues: [.issues[]? | {path, message, severity}]}'
+```
+
+针对出错二进制检查 Developer ID 信任链、时间戳、强化运行时和 entitlements。修复后重新构建、公证，确认 `xcrun stapler validate` 成功且 Gatekeeper 返回 `Notarized Developer ID`。若仅装订失败，先核对 Apple 已接受同一提交，再排查票据传播和网络。
+
+### R2 同步、回读或镜像失败
+
+- 上传失败时查桶、S3 端点、凭据作用域和失败对象。出现 ETag 冲突或拒绝覆盖时，先比对当前 `latest.json`、GitHub 资产摘要和目标版本，排除并发修改或同版本内容变化。不要直接打开 `replace_existing`。
+- 回读失败时用第 5 节区分 CDN 旧缓存、错误的响应头、Range 失效和镜像缺件。镜像不可达时由维护人核实 runner 网络、镜像来源、对应渠道与版本的同步记录，必要时按镜像服务流程补同步。确认镜像文件匹配后再重试。
+- 用第 4 节的原 tag 和相同分批比例预演，确认后单独重跑同步，先保持 `notify=false`。已有相同文件会复用，缺失文件按对象补写。核对门禁及 GitHub 附件，确认未发卡且需要通知时再显式启用通知。
+
+### GitHub 清理中断
+
+先查 Release 正文的安装包 SHA-256 和剩余附件。清理先更新正文，再删除更新附件，最后删除 `SHA256SUMS.txt`。按第 4 节预演，确认缺件均可从 R2 取回且校验通过。若 Release 已变更、不可修改或缺件校验失败，停止清理并核对原候选产物和权限。修复后以同一 tag 重跑同步，保持 `prune_github=true`、`notify=false`，检查正文没有重复校验段落。
+
+若已影响用户，暂停推广，按「分批推送与退回」预演并申请批准。对外说明受影响版本、平台、已核实的症状、可用的安装途径和下一次状态更新时间。已升级用户需等待更高版本修复，避免承诺自动降级。
+
+## 只读检查 Developer ID 中间证书
+
+[Apple 证书列表](https://www.apple.com/certificateauthority/)列出的 Developer ID G1 将于 **2027-02-01 22:12:15 UTC** 到期。请证书保管人在可信 Mac 上，使用与 `APPLE_SIGNING_CERTIFICATE_BASE64` 对应的原始签名证书包。GitHub 只能列出 Secret 元数据，无法从 Secret 名称或更新时间判断颁发者。
+
+将 `P12` 指向保管人已有的本地文件，按提示交互输入密码。以下管道只读取公开叶证书信息，不导入钥匙串、不输出私钥、不签名、不修改 CI。若有多个身份，需逐个核对实际签名身份，不能只看首张证书。
+
+```sh
+openssl pkcs12 -in "$P12" -clcerts -nokeys |
+  openssl x509 -noout -nameopt RFC2253 -subject -issuer -dates -fingerprint -sha256
+```
+
+确认叶证书的 Subject 是目标团队的 `Developer ID Application`，并与当前 CI 签名身份的指纹核对。看 **issuer** 中的 `CN=Developer ID Certification Authority` 与 `OU=G2`。旧链的 issuer 为 `OU=Apple Certification Authority`。叶证书自身的 OU 是团队标识。若来源无法对应、证书过期、读取报错或未确认 G2，交由证书管理员复核并在旧中间证书到期前安排轮换和两个架构的签名、公证、安装验证。巡检只记录结论和到期时间。

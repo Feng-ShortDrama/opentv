@@ -105,9 +105,9 @@ switch (process.argv[2]) {
     const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
     // A cached public response must never replace newer bytes in the bucket.
     const completeGithub = manifest.files.length === release.assets.length;
-    const status = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, replaceExisting && completeGithub);
+    const { status, pointersUpdated } = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, replaceExisting && completeGithub);
     summary(`R2 synchronized. ${status}.`);
-    appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\n');
+    appendFileSync(env.GITHUB_OUTPUT!, `synced=true\npointers_updated=${pointersUpdated}\n`);
     break;
   }
   case 'prune': {

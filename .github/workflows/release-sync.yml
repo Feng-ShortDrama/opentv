@@ -138,8 +138,15 @@ jobs:
           echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
           exit 1
 
+      - name: Verify public feeds, downloads, ZIP ranges and internal mirror
+        id: verify
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.upload.outputs.synced == 'true'
+        env:
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+        run: node scripts/release/verify-public.ts
+
       - name: Keep only installers on GitHub
-        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.verify.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           SYNCED: ${{ steps.upload.outputs.synced }}
@@ -162,7 +169,7 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && steps.verify.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
