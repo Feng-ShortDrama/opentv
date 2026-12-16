@@ -7,8 +7,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
@@ -16,6 +17,7 @@ import {
   type OpenTvHookId,
 } from '../../shared/tracking-config.ts';
 import type {
+  VideoOrder,
   AccountStatus,
   ModelCapabilities,
   ModelCatalogWarning,
@@ -538,6 +540,7 @@ async function fetchWorkspaceAndBillingState(params: {
     if (snapshot) {
       billing = {
         ...snapshot,
+        ...(summary?.planTier && !snapshot.planTier ? { planTier: summary.planTier } : {}),
         ...(summary?.subscriptionCreditsUsd !== undefined && snapshot.subscriptionCreditsUsd === undefined
           ? { subscriptionCreditsUsd: summary.subscriptionCreditsUsd }
           : {}),
@@ -663,6 +666,14 @@ async function resolveActiveCredentials(): Promise<{
   }
 
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
+}
+
+// Workspace changes within an account are handled by charge confirmation.
+// A different login must never inherit an in-flight agent conversation.
+export async function agentLoginIdentity() {
+  const { profile } = await resolveActiveCredentials();
+  if (!profile || profile.pendingLogin || !nonEmptyString(profile.controlKey)) return undefined;
+  return hashToken(JSON.stringify([profile.user?.id, profile.controlKey, profile.runtimeKey, profile.linkBaseUrl, profile.linkUrl]));
 }
 
 // Read the active profile again on enable so rotation invalidates old previews.
@@ -2129,14 +2140,28 @@ async function uploadOpenDesignReference(
   return created.asset_id;
 }
 
+function mediaLimitCode(body: string): MediaLimit {
+  try {
+    const data = JSON.parse(body);
+    const code = data?.error?.code ?? data?.code ?? data?.error;
+    if (code === 'video_concurrency_limit_exceeded' || code === 'tier_limit_exceeded') {
+      return code;
+    }
+  } catch { /* A proxy may send HTML instead. */ }
+  return 'rate_limited';
+}
+
 export class OpenDesignMediaError extends Error {
+  readonly limitCode?: MediaLimit;
   readonly status: number;
   readonly billing?: LinkBilling;
   readonly authExpired?: boolean;
 
   constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
-    const summary = errText.slice(0, 300);
-    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    const limit = status === 429 ? mediaLimitCode(errText) : undefined;
+    const code = status === 402 ? 'insufficient_balance' : status === 403 ? 'tier_limit_exceeded' : limit;
+    super(mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    this.limitCode = limit;
     this.status = status;
     if (status === 402) {
       this.billing = {
@@ -2164,6 +2189,7 @@ async function pollOpenDesignTask(
   timeoutMs: number,
   signal?: AbortSignal,
   workspaceId?: string,
+  onFailed?: () => Promise<void>,
 ): Promise<Record<string, any>> {
   const deadline = Date.now() + timeoutMs;
   const pollHeaders = {
@@ -2184,6 +2210,7 @@ async function pollOpenDesignTask(
     const task = (await res.json()) as Record<string, any>;
     if (task.status === 'succeeded') return task;
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
+      await onFailed?.();
       throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}`);
     }
   }
@@ -2412,7 +2439,11 @@ export function buildOpenDesignVideoPayload(
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  // Keep the Director's cinema frame on the node. For restyle models without
+  // that exact ratio, follow the source video instead of forcing a 16:9 default.
+  const followsCinemaSource = trimmedAspect === '2.39:1' && videos.length > 0 &&
+    canonicalizeVideoMode(opts.mode) === 'video-to-video' && !caps?.aspectRatios?.includes(trimmedAspect);
+  if (isExtension || followsFrame || followsCinemaSource || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
@@ -2469,8 +2500,72 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
   return deduped;
 }
 
+type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
+export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'workspaceId' | 'accountHash' | 'status' | 'actualCostUsd'> & {
+  modelId: string;
+  estimatedCostUsd?: number;
+};
+
+function videoAccountHash(auth: VideoAuth) {
+  return createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.userId ?? auth.email])).digest('hex');
+}
+
+function videoCost(task: Record<string, unknown>) {
+  return parseFiniteUsd(task.actual_cost_usd) ?? parseFiniteUsd(task.actualCostUsd) ?? extractUpstreamCostUsd(task);
+}
+
+async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal) {
+  const download = () => fetch(`${taskUrl}/content`, {
+    headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+    signal: signal ?? AbortSignal.timeout(120_000),
+  });
+  // The task has already settled. Only retry its content GET.
+  let res = await download();
+  if (res.status >= 500) {
+    await res.body?.cancel();
+    await delay(500, undefined, { signal });
+    res = await download();
+  }
+  if (!res.ok) throw new Error(`OpenDesign video download HTTP ${res.status}`);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (!buffer.length) throw new Error('OpenDesign video download empty');
+  return buffer;
+}
+
+export async function recoverOpenDesignVideo(
+  order: VideoOrder, scope: GetAccountStatusOptions,
+  update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>,
+) {
+  const auth = await getOpenDesignBearer(scope);
+  if (!auth) throw new VideoRecoveryAccessError(401);
+  if (!(auth.userId || auth.email) || auth.workspaceId !== order.workspaceId ||
+      videoAccountHash(auth) !== order.accountHash) {
+    throw new VideoRecoveryAccessError(403);
+  }
+  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(order.taskId)}`;
+  if (order.status === 'pending') {
+    const res = await fetch(taskUrl, {
+      headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
+    const task = await res.json();
+    if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
+      await update('failed');
+      return;
+    }
+    if (task.status !== 'succeeded') return;
+    invalidateOpenDesignStatusCache();
+    await update('succeeded', videoCost(task));
+  }
+  return downloadVideo(taskUrl, auth);
+}
+
+export type BeforeVideoDispatch = (submission?: { workspaceId?: string }) => Promise<void>;
+
 export async function generateOpenDesignVideo(opts: {
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: BeforeVideoDispatch;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model: string;
   mode?: string;
   prompt: string;
@@ -2595,37 +2690,37 @@ export async function generateOpenDesignVideo(opts: {
     modelDesc,
   );
 
-  await opts.beforeDispatch?.();
+  // Without a task ID the gateway cannot be queried here. Keep the guarded
+  // receipt pending and never replace this POST with a fresh order.
+  const unknownSubmission = (): never => {
+    opts.signal?.throwIfAborted();
+    throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+  };
+  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId });
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
-  });
+  }).catch(unknownSubmission);
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
     throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
-  const submitted = (await submitRes.json()) as { task_id?: string };
-  if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
+  const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
+  if (!submitted?.task_id) return unknownSubmission();
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId);
-
-  const contentRes = await fetch(`${taskUrl}/content`, {
-    headers: {
-      Authorization: `Bearer ${auth.token}`,
-      ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
-    },
-    redirect: 'follow',
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
-  });
-  if (!contentRes.ok) {
-    throw new Error(`OpenDesign video download HTTP ${contentRes.status}`);
-  }
-  const buf = Buffer.from(await contentRes.arrayBuffer());
+  const receipt = {
+    taskId: submitted.task_id, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
+  };
+  await opts.onReceipt?.({ ...receipt, status: 'pending' });
+  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId,
+    async () => opts.onReceipt?.({ ...receipt, status: 'failed' }));
   invalidateOpenDesignStatusCache();
-  const actualCostUsd = extractUpstreamCostUsd(task);
+  const actualCostUsd = videoCost(task);
+  await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd });
+  const buf = await downloadVideo(taskUrl, auth, opts.signal);
   return {
     buffers: [buf],
     taskId: submitted.task_id,

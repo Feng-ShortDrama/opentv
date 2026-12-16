@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { AudioLines, ChevronRight, Mic, Music, Pause, Play, Volume2 } from 'lucide-react';
+import { AudioLines, ChevronRight, Mic, Music, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
@@ -11,6 +12,7 @@ import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPrevi
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { usePreviewRetry } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
@@ -34,22 +36,51 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const models = useAppStore((s) => s.models);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
   const output = nodeData.outputAssets?.[0];
-  const audioUrl = output
+  const src = output
     ? api.getAssetFileUrl(activeProjectId, output)
     : nodeData.uploadState === 'uploading'
       ? (getUploadPreviewUrl(id) ?? '')
       : '';
+  const { url: audioUrl, retryPreview } = usePreviewRetry(src);
+
+  // A take can reuse the same file, and different canvases can reuse a node id.
+  const take = nodeData.takeHistory?.at(nodeData.activeTakeIndex ?? -1);
+  const previewKey = JSON.stringify([activeProjectId, activeCanvasId, output?.id, take?.id, audioUrl]);
+  const attachAudio = useCallback((el: HTMLAudioElement | null) => {
+    if (!el) return;
+    audioRef.current = el;
+    setPlaying(false);
+    setReady(false);
+    setMuted(false);
+    setCurrentTime(0);
+    setDuration(0);
+    const stopWhenHidden = () => {
+      if (document.hidden) el.pause();
+    };
+    document.addEventListener('visibilitychange', stopWhenHidden);
+    return () => {
+      document.removeEventListener('visibilitychange', stopWhenHidden);
+      el.pause();
+      audioRef.current = null;
+    };
+  }, []);
+  const muteLabel = muted
+    ? (isZh ? '恢复试听声音' : 'Unmute preview')
+    : (isZh ? '静音试听' : 'Mute preview');
 
   const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model, nodeData.providerId));
   const mode = model?.supportedModes?.length === 1 ? model.supportedModes[0] : nodeData.mode;
@@ -138,6 +169,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="audio"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       widthOverride={400}
@@ -146,13 +178,20 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       {audioUrl ? (
         <div className="otv-audio-player nodrag">
           <audio
-            ref={audioRef}
+            key={previewKey}
+            ref={attachAudio}
+            muted={muted}
             src={audioUrl}
             preload="metadata"
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
+            onError={() => {
+              setReady(false);
+              setPlaying(false);
+            }}
             onLoadedMetadata={(e) => {
+              setReady(true);
               const d = e.currentTarget.duration;
               if (Number.isFinite(d) && d > 0) setDuration(d);
             }}
@@ -182,7 +221,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               })}
             </div>
             <Slider
-              label="Seek audio"
+              label={isZh ? '试听进度' : 'Seek audio'}
               className="otv-audio-scrubber"
               min={0}
               max={duration || 1}
@@ -204,6 +243,21 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           </div>
 
           <span className="otv-audio-time">{fmtTime(playing ? currentTime : duration)}</span>
+          {ready && (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="otv-audio-mute-btn"
+              icon={muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              aria-label={muteLabel}
+              title={muteLabel}
+              onClick={(event) => {
+                event.stopPropagation();
+                setMuted(value => !value);
+              }}
+            />
+          )}
         </div>
       ) : (
         <div className="otv-audio-empty otv-audio-empty-rich">

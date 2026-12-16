@@ -1,6 +1,6 @@
 import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
-import { isModelAvailable } from '../../../shared/model-capabilities.ts';
+import { isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 
@@ -52,8 +52,19 @@ export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): M
     const key = pinnedKey(kind, id);
     const candidates = models.filter((m) => m.modality === kind);
     const matches = candidates.filter((m) => key ? modelKey(m) === key : m.id === id);
-    if (matches.length > 1 || (key && !matches.length)) continue;
-    const selected = matches[0] ?? candidates.find((m) => m.isDefault) ?? (!id ? candidates[0] : undefined);
+    // Keep explicit pins actionable when unavailable, just like native selection.
+    if (matches.length > 1 || (key && !isModelAvailable(matches[0]))) continue;
+    // A keyless preset can match by ID. Resolve the effective default from
+    // the workspace catalog without overwriting the saved preference.
+    let selected = matches.find(isModelAvailable);
+    if (!selected) {
+      const available = candidates.filter(isModelAvailable);
+      const account = available.filter((m) => m.providerKind === 'opendesign-account');
+      selected = kind === 'text'
+        ? account.find((m) => m.isDefault) ?? account[0]
+        : selectMediaModel(account, [], true, kind, id);
+      selected ??= available.find((m) => m.isDefault) ?? available[0];
+    }
     if (selected) defaults[kind] = modelKey(selected);
   }
   return defaults;

@@ -2068,3 +2068,26 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await capture('05-byok-recovered-enabled');
   });
 });
+
+it('OPEND-7221 waits for the account catalog only at dispatch, and OPEND-7196 checks the exact H3 model', () => {
+  const node = makeVideoNode({ model: 'opendesign:minimax-h3', mode: 'text-to-video' });
+  const common = {
+    node, models: [MAGI_VIDEO], providers: [OD_PROVIDER, ATLAS_WITH_KEY],
+    accountStatus: SIGNED_IN_MULTI_WS, standalone: true, modelWarnings: [], isZh: true,
+  };
+  for (const modelsStatus of ['loading', 'error'] as const) {
+    const pending = { ...common, modelsStatus, modelsLoaded: false };
+    assert.equal(evaluateCanvasNodeAvailability(pending).ready, true);
+    const result = evaluateCanvasNodeAvailability({ ...pending, forExecution: true });
+    assert.equal(result.ready, false);
+    assert.equal(result.catalogState, modelsStatus);
+    const local = makeVideoNode({ model: 'local/minimax-h3', providerId: 'local-minimax-h3' });
+    const text: CanvasNode = { ...node, type: 'text', data: { label: 'copy', nodeType: 'text', status: 'idle' } };
+    for (const independent of [text, local]) {
+      assert.equal(evaluateCanvasNodeAvailability({ ...pending, forExecution: true, node: independent }).ready, true);
+    }
+  }
+  const missing = evaluateCanvasNodeAvailability({ ...common, modelsLoaded: true, modelsStatus: 'ready', forExecution: true });
+  assert.equal(missing.ready, false);
+  assert.equal(missing.kind, 'account_model_not_in_catalog');
+});

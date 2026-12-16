@@ -35,6 +35,7 @@ import {
 } from '@shared/asset-drop';
 import { isExternalAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { addNodeStylePreset } from '@shared/node-presets';
 import {
   computeCompactAutoLayout,
   computeQuickSpawnPosition,
@@ -329,7 +330,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
-  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
@@ -1139,14 +1140,7 @@ const CanvasInner: React.FC = () => {
               prompt: preset.promptSnippet,
               ...(targetType === 'text' ? { outputText: preset.promptSnippet, status: 'completed' } : {}),
               aspectRatio: preset.aspectHint ?? '9:16',
-              presets: {
-                ...(preset.category === 'character' ? { characterIds: [preset.id] } : {}),
-                ...(preset.category === 'style' ? { styleId: preset.id } : {}),
-                ...(preset.category === 'palette' ? { paletteId: preset.id } : {}),
-                ...(preset.category === 'composition' ? { compositionId: preset.id } : {}),
-                ...(preset.category === 'rhythm' ? { rhythmId: preset.id } : {}),
-                ...(preset.category === 'camera' ? { cameraId: preset.id } : {}),
-              },
+              presets: addNodeStylePreset(undefined, preset.category, preset.id).presets,
             },
           });
         } catch {

@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { createWriteStream, existsSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import {
   type FileHandle,
   copyFile,
+  link,
+  open,
   lstat,
   mkdir,
   readdir,
@@ -27,6 +29,7 @@ import type {
   AssetItem,
   AssetKind,
   AssetRole,
+  AssetRecoveryStatus,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
@@ -36,6 +39,7 @@ import type {
   MaterialCategory,
   MaterialPreset,
   NodeType,
+  VideoOrder,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
@@ -75,6 +79,16 @@ function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: Canv
     }
     inputs.set(key, { source: edge.source, added: added || Boolean(prior?.added) });
   }
+}
+
+function isPreviewMedia(kind: AssetKind) {
+  return kind === 'image' || kind === 'audio' || kind === 'video';
+}
+
+async function hashFile(filename: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filename)) hash.update(chunk);
+  return hash.digest('hex');
 }
 
 const ASSET_SUBDIRS = [
@@ -387,6 +401,16 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.map(({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd }) =>
+      ({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd })),
+  };
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -660,6 +684,7 @@ export class ProjectStore {
         ...patch,
         archivedTakeUsage: project.archivedTakeUsage,
         totalCostUsd: project.totalCostUsd,
+        videoOrders: project.videoOrders,
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: project.id,
         rootDir: project.rootDir,
@@ -671,12 +696,22 @@ export class ProjectStore {
     });
   }
 
-  async addProjectCost(projectId: string, deltaUsd: number): Promise<ProjectMetadata> {
-    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
-      return this.getProject(projectId);
-    }
+  // Keep the receipt and its first settlement in one atomic project write.
+  async addProjectCost(projectId: string, deltaUsd: number, order?: VideoOrder): Promise<ProjectMetadata> {
+    if (!order && (!Number.isFinite(deltaUsd) || deltaUsd <= 0)) return this.getProject(projectId);
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (order) {
+        const orders = (project.videoOrders ??= []);
+        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
+          && o.workspaceId === order.workspaceId);
+        const previous = orders[index];
+        if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
+        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
+        if (previous) orders[index] = order;
+        else orders.push(order);
+      }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
       project.updatedAt = new Date().toISOString();
       this.notifyWrite(project.id);
@@ -1569,6 +1604,7 @@ export class ProjectStore {
       height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: opts.buffer.length,
+      sha256: isPreviewMedia(kind) ? createHash('sha256').update(opts.buffer).digest('hex') : undefined,
       canvasId: opts.canvasId,
       nodeId: opts.nodeId,
       model: opts.model,
@@ -1695,6 +1731,7 @@ export class ProjectStore {
       height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: info.size,
+      sha256: isPreviewMedia(kind) ? await hashFile(absPath) : undefined,
       canvasId: opts.canvasId,
       nodeId: opts.nodeId,
       model: opts.model,
@@ -1753,6 +1790,7 @@ export class ProjectStore {
       height: hasExplicitDims ? meta.height : probedDims?.height,
       durationSec: meta.durationSec,
       sizeBytes: info.size,
+      sha256: isPreviewMedia(kind) ? await hashFile(absPath) : undefined,
       canvasId: meta.canvasId,
       nodeId: meta.nodeId,
       model: meta.model,
@@ -1766,6 +1804,76 @@ export class ProjectStore {
     });
     await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
+  }
+
+  /** Only the index for this project and version can identify a lost original.
+   * A file chosen elsewhere is restored to the vacant managed path, so no take,
+   * timeline, or other canvas has to be rewritten. Never replace an existing file.
+   */
+  async recoverAsset(
+    projectId: string,
+    relativePath: string,
+    assetId: string,
+    candidate?: ReadableStream<Uint8Array>,
+  ): Promise<AssetRecoveryStatus> {
+    const project = await this.getProject(projectId);
+    const destination = await this.resolveAssetAbsolutePath(projectId, relativePath);
+    const entry = (await this.readAssetIndex(project.rootDir))[relativePath];
+    const matchesVersion = (item?: AssetItem) =>
+      item?.id === assetId && item.projectId === project.id && item.relativePath === relativePath &&
+      isPreviewMedia(item.kind) && /^[0-9a-f]{64}$/.test(item.sha256 ?? '');
+    if (entry && entry.id !== assetId) return 'changed';
+    if (existsSync(destination)) {
+      if (candidate || !(await stat(destination)).isFile()) return 'changed';
+      if (!matchesVersion(entry)) return 'unverified';
+      return await hashFile(destination) === entry.sha256 ? 'ready' : 'mismatch';
+    }
+    if (!matchesVersion(entry)) return 'unverified-missing';
+    if (!candidate) return 'missing';
+
+    // Stream to a private sibling first. Keep large transfers outside the project lock.
+    const parent = path.dirname(destination);
+    // Compare native relative paths. Asset index keys use "/" on every platform.
+    const expectedParent = path.relative(project.rootDir, parent);
+    const root = await realpath(project.rootDir);
+    if (path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
+    const staging = path.join(parent, '.recover-' + randomUUID());
+    const file = await open(staging, 'wx', 0o600);
+    try {
+      const hash = createHash('sha256');
+      const reader = candidate.getReader();
+      let received = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          received += value.byteLength;
+          if (entry.sizeBytes != null && received > entry.sizeBytes) return 'mismatch';
+          hash.update(value);
+          await file.writeFile(value);
+        }
+      } finally {
+        reader.releaseLock();
+        await file.close();
+      }
+      if (hash.digest('hex') !== entry.sha256) return 'mismatch';
+      return await this.withProjectLock(project.id, async (): Promise<AssetRecoveryStatus> => {
+        const current = (await this.readAssetIndex(project.rootDir))[relativePath];
+        if (!matchesVersion(current) || current.sha256 !== entry.sha256 ||
+            path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
+        try {
+          // Exclusive publication also protects a file restored manually during the upload.
+          await link(staging, destination);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed';
+          throw error;
+        }
+        this.notifyWrite(project.id);
+        return 'ready';
+      });
+    } finally {
+      await rm(staging, { force: true });
+    }
   }
 
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {

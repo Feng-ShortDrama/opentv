@@ -85,7 +85,7 @@ test('OPEND-7131 bare Ark IDs identify the missing key and recover without chang
   await assert.rejects(service.resolveModel(model, 'video', 'studio'), /Volcengine Ark API key/);
   await service.upsertProvider({ id: 'studio', apiKey: key });
   assert.equal((await service.resolveModel(model, 'video')).provider.id, 'studio');
-  await service.upsertProvider({ id: 'opencode-go', baseUrl: 'https://relay.example' });
+  await service.upsertProvider({ id: 'opencode-go', baseUrl: 'https://relay.example', apiKey: key });
   assert.equal((await service.resolveModel(model, 'video')).provider.id, 'studio');
   assert.equal((await service.resolveModel(image, 'image')).provider.id, 'studio');
   assert.equal(calls.length, 0);

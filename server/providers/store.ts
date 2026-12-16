@@ -30,7 +30,7 @@ import {
   reconcileNodeParamsForModel,
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
-import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
@@ -42,7 +42,11 @@ import type {
   ModelModality,
   NodeType,
   ProviderConfig,
+  ProviderEndpointExpectation,
   ProviderKind,
+  ProviderSaveInput,
+  ProviderTestInput,
+  ProviderTestResult,
   UserSettingsConfig,
 } from '../../shared/types.ts';
 import {
@@ -73,7 +77,7 @@ import {
 import { MissingProviderCredentialsError } from './errors.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
-import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
+import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
@@ -88,6 +92,9 @@ import {
   generateOpenDesignImage,
   generateOpenDesignText,
   generateOpenDesignVideo,
+  recoverOpenDesignVideo,
+  type BeforeVideoDispatch,
+  type VideoReceipt,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
@@ -162,8 +169,9 @@ export interface ImageGenerationRequest {
 }
 
 export interface VideoGenerationRequest {
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: BeforeVideoDispatch;
   requiredProviderId?: string;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model?: string;
   mode?: string;
   nodeMode?: string;
@@ -407,6 +415,13 @@ class UnavailableSessionModelError extends ModelUnavailableError {
   }
 }
 
+function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string) {
+  // Compatible endpoints have a stricter per-route check in compatibleImageSpec.
+  if (provider.kind === 'openai-compatible') return;
+  const error = imageReferenceModelError(model, mode);
+  if (error) throw new NodeValidationError(error, 'image_reference_model_conflict');
+}
+
 function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
   if (provider.kind !== 'atlascloud') {
     throw new ModelUnavailableError(model.id, '当前视频通道无法提交唇形同步配音，请切换到支持音频输入的 AtlasCloud 模型。');
@@ -457,12 +472,7 @@ function buildMissingWorkspaceModelError(
   );
 }
 
-export interface ProviderTestResult {
-  ok: boolean;
-  message: string;
-  modelCount?: number;
-  latencyMs?: number;
-}
+export type { ProviderTestResult } from '../../shared/types.ts';
 
 let envLoaded = false;
 
@@ -508,6 +518,21 @@ function maskApiKey(key?: string): string | undefined {
   if (!trimmed) return undefined;
   if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}***`;
   return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
+}
+
+function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEndpointExpectation): boolean {
+  return input.expectedKind !== undefined &&
+    (input.expectedKind !== provider?.kind || input.expectedBaseUrl !== provider?.baseUrl);
+}
+
+function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
+  if (provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
+    (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
+  return { ...provider, apiKey: fallback.apiKey };
+}
+
+function writableProviders(cfg: OpenTvConfigFile, defaults: ProviderConfig[]): ProviderConfig[] {
+  return Array.isArray(cfg.providers) ? [...cfg.providers] : defaults.map(({ apiKey, ...provider }) => provider);
 }
 
 function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
@@ -787,28 +812,16 @@ export class ProviderService {
     const cfg = await this.readConfigFile();
     const defaults = buildDefaultProviders();
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
-
-    if (!stored.length) {
-      return defaults;
-    }
+    if (!stored.length) return defaults;
 
     const byId = new Map<string, ProviderConfig>();
-    for (const p of stored) {
-      if (p && typeof p.id === 'string') {
-        byId.set(p.id, { ...p });
-      }
+    for (const provider of stored) {
+      if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
     }
-
-    // Merge env defaults if not already persisted (and hydrate ATLASCLOUD_API_KEY if stored entry has no key).
     for (const def of defaults) {
       const existing = byId.get(def.id);
-      if (!existing) {
-        byId.set(def.id, def);
-      } else if (!existing.apiKey && def.apiKey) {
-        byId.set(def.id, { ...existing, apiKey: def.apiKey });
-      }
+      byId.set(def.id, existing ? withDefaultKey(existing, def) : def);
     }
-
     return [...byId.values()];
   }
 
@@ -962,17 +975,24 @@ export class ProviderService {
     return nextSettings;
   }
 
-  async upsertProvider(
-    input: Partial<ProviderConfig> & { id: string; kind?: ProviderKind },
-  ): Promise<ProviderConfig> {
+  async upsertProvider(input: ProviderSaveInput): Promise<ProviderConfig> {
     const id = input.id.trim();
     if (!id) throw new Error('Provider id is required');
 
     let updatedRecord: ProviderConfig | null = null;
     await this.writeConfigFile((cfg) => {
-      const existingList = Array.isArray(cfg.providers) ? [...cfg.providers] : buildDefaultProviders();
+      const defaults = buildDefaultProviders();
+      const fallback = defaults.find(provider => provider.id === id);
+      const existingList = writableProviders(cfg, defaults);
       const idx = existingList.findIndex((p) => p.id === id);
-      const prev = idx >= 0 ? existingList[idx] : undefined;
+      const stored = existingList[idx];
+      const prev = stored ? withDefaultKey(stored, fallback) : fallback;
+      if (input.createOnly && prev) {
+        throw new Error('Cannot add a duplicate provider. Choose a different name. 供应商已存在，请换一个名称。');
+      }
+      if (endpointChanged(prev, input)) {
+        throw new Error('Cannot save changed provider settings. Reload and retry. 供应商配置已变更，请刷新后重试。');
+      }
 
       const kind: ProviderKind =
         input.kind ??
@@ -989,17 +1009,22 @@ export class ProviderService {
                   ? 'local-video'
                   : 'openai-compatible');
 
-      const nextApiKey =
-        input.apiKey !== undefined
-          ? input.apiKey.trim() || undefined
-          : prev?.apiKey;
+      const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
+      if (prev?.apiKey?.trim() && input.apiKey === undefined &&
+        (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
+        throw new MissingProviderCredentialsError(
+          'Re-enter the API Key for the new Base URL or provider type. 更改地址或供应商类型后，请重新填写 API Key。',
+        );
+      }
+
+      const nextApiKey = input.apiKey !== undefined ? input.apiKey.trim() : stored?.apiKey;
 
       const next: ProviderConfig = {
         id,
         kind,
         name: input.name?.trim() || prev?.name || id,
         enabled: input.enabled ?? prev?.enabled ?? true,
-        ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl.trim() || undefined } : prev?.baseUrl ? { baseUrl: prev.baseUrl } : {}),
+        ...(nextBaseUrl ? { baseUrl: nextBaseUrl } : {}),
         ...(nextApiKey ? { apiKey: nextApiKey } : {}),
         ...(input.defaultTextModel !== undefined ? { defaultTextModel: input.defaultTextModel } : prev?.defaultTextModel ? { defaultTextModel: prev.defaultTextModel } : {}),
         ...(input.defaultImageModel !== undefined ? { defaultImageModel: input.defaultImageModel } : prev?.defaultImageModel ? { defaultImageModel: prev.defaultImageModel } : {}),
@@ -1013,7 +1038,7 @@ export class ProviderService {
       if (idx >= 0) existingList[idx] = next;
       else existingList.push(next);
 
-      updatedRecord = next;
+      updatedRecord = withDefaultKey(next, fallback);
       return { ...cfg, providers: existingList };
     });
 
@@ -1023,7 +1048,7 @@ export class ProviderService {
   async deleteProvider(id: string): Promise<boolean> {
     let removed = false;
     await this.writeConfigFile((cfg) => {
-      const existingList = Array.isArray(cfg.providers) ? cfg.providers : buildDefaultProviders();
+      const existingList = writableProviders(cfg, buildDefaultProviders());
       const filtered = existingList.filter((p) => p.id !== id);
       removed = filtered.length !== existingList.length;
       return { ...cfg, providers: filtered };
@@ -1113,11 +1138,14 @@ export class ProviderService {
     return logoutOpenDesign();
   }
 
-  async testProvider(id: string): Promise<ProviderTestResult> {
+  async testProvider(id: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     const providers = await this.loadInternalProviders();
     const provider = providers.find((p) => p.id === id);
     if (!provider) {
       return { ok: false, message: `Provider "${id}" not found.` };
+    }
+    if (endpointChanged(provider, input)) {
+      return { ok: false, message: 'Provider settings changed. Reload before testing. 供应商配置已变更，请刷新后重试。' };
     }
     if (provider.kind === 'opendesign-account') {
       const started = Date.now();
@@ -1145,39 +1173,47 @@ export class ProviderService {
         latencyMs: Date.now() - started,
       };
     }
-    if (provider.kind === 'atlascloud') {
-      return testAtlasCloudConnection({ baseUrl: provider.baseUrl, apiKey: provider.apiKey });
-    }
-    if (provider.kind === 'openai-compatible') {
-      if (!provider.baseUrl) return { ok: false, message: 'Base URL is required.' };
-      return testCompatibleConnection({ baseUrl: provider.baseUrl, apiKey: provider.apiKey });
-    }
-    if (provider.kind === 'fal') {
-      const started = Date.now();
-      if (!provider.apiKey?.trim()) return { ok: false, message: 'fal API key is required.' };
-      const models = await listFalModels({ apiKey: provider.apiKey, forceRefresh: true });
-      return {
-        ok: models.length > 0,
-        message: models.length > 0 ? `Connected to fal.ai (${models.length} models).` : 'fal.ai catalog check returned 0 models.',
-        modelCount: models.length,
-        latencyMs: Date.now() - started,
-      };
-    }
-    if (provider.kind === 'wavespeed') {
-      const started = Date.now();
-      if (!provider.apiKey?.trim()) return { ok: false, message: 'WaveSpeed API key is required.' };
-      const models = await listWaveSpeedModels({ apiKey: provider.apiKey, baseUrl: provider.baseUrl, forceRefresh: true });
-      return {
-        ok: models.length > 0,
-        message: models.length > 0 ? `Connected to WaveSpeedAI (${models.length} models).` : 'WaveSpeedAI returned 0 models or rejected API key.',
-        modelCount: models.length,
-        latencyMs: Date.now() - started,
-      };
-    }
     if (provider.kind === 'local-video') {
       return testLocalVideoConnection(provider);
     }
-    return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
+    const started = Date.now();
+    const baseUrl = input.baseUrl?.trim() ?? provider.baseUrl;
+    const changed = provider.kind === 'fal' ? falCatalogUrl(baseUrl) !== falCatalogUrl(provider.baseUrl) : baseUrl !== provider.baseUrl;
+    if (changed && provider.apiKey && !input.apiKey?.trim()) {
+      return { ok: false, message: 'Enter an API Key for the new Base URL.' };
+    }
+    const apiKey = (input.apiKey ?? provider.apiKey)?.trim();
+    if (providerNeedsApiKey({ ...provider, baseUrl, apiKey })) {
+      return { ok: false, message: `${provider.name} API key is required.` };
+    }
+    if (apiKey && /[\r\n]/.test(apiKey)) return { ok: false, message: 'Invalid API key.' };
+    let models: ModelDescriptor[];
+    if (provider.kind === 'atlascloud') {
+      if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
+      models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true }).catch(() => []);
+    } else if (provider.kind === 'openai-compatible') {
+      if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
+      if (!input.catalogOnly) return testCompatibleConnection({ baseUrl, apiKey });
+      let failed = false;
+      models = await listCompatibleModels({
+        providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
+        onCatalogFailure: () => { failed = true; },
+      });
+      if (failed) return { ok: false, message: 'Failed to fetch the model catalog.' };
+    } else if (provider.kind === 'fal') {
+      models = await listFalModels({ apiKey, baseUrl, preview: true });
+    } else if (provider.kind === 'wavespeed') {
+      models = await listWaveSpeedModels({ apiKey, baseUrl, preview: true });
+    } else {
+      return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
+    }
+    return {
+      ok: models.length > 0,
+      message: models.length > 0 ? `Connected (${models.length} models).` : 'Catalog request failed or returned 0 models.',
+      models: models.map(model => ({ ...model, providerId: id })),
+      modelCount: models.length,
+      latencyMs: Date.now() - started,
+    };
   }
 
   async estimateMediaCostUsd(body: unknown, scope?: string) {
@@ -1281,6 +1317,12 @@ export class ProviderService {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
+        const reportFailure = () => {
+          onCatalogFailure?.();
+          if (opts.refresh) warnings.push({
+            providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
+          });
+        };
         if (p.kind === 'opendesign-account') {
           const scope = await this.getOpenDesignScopeOptions();
           const status = await getOpenDesignAccountStatus(false, scope);
@@ -1291,7 +1333,7 @@ export class ProviderService {
         }
         if (p.kind === 'atlascloud') {
           const models = await fetchAtlasCloudModels({
-            onCatalogFailure,
+            onCatalogFailure: reportFailure,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             forceRefresh: opts.refresh,
@@ -1301,7 +1343,7 @@ export class ProviderService {
         }
         if (p.kind === 'openai-compatible' && p.baseUrl) {
           const models = await listCompatibleModels({
-            onCatalogFailure,
+            onCatalogFailure: reportFailure,
             providerId: p.id,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
@@ -1311,13 +1353,11 @@ export class ProviderService {
           });
           return annotateProviderModels(p, models);
         }
-        if (p.kind === 'fal' && p.apiKey?.trim()) {
+        if ((p.kind === 'fal' || p.kind === 'wavespeed') && p.apiKey?.trim()) {
           if (opts.modality === 'text') return [];
-          return listFalModels({ apiKey: p.apiKey, forceRefresh: opts.refresh });
-        }
-        if (p.kind === 'wavespeed' && p.apiKey?.trim()) {
-          if (opts.modality === 'text') return [];
-          return listWaveSpeedModels({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
+          const list = p.kind === 'fal' ? listFalModels : listWaveSpeedModels;
+          const models = await list({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
+          return models.map(model => ({ ...model, providerId: p.id }));
         }
         if (p.kind === 'local-video') {
           if (opts.modality === 'text' || opts.modality === 'audio') return [];
@@ -1756,7 +1796,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('fal:')) {
-      const provider = pickProvider('fal', 'fal');
+      const provider = pinned?.kind === 'fal' ? pinned : pickProvider('fal', 'fal');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('fal.ai API key is missing.');
       if (provider) {
         return {
@@ -1775,7 +1815,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('wavespeed:')) {
-      const provider = pickProvider('wavespeed', 'wavespeed');
+      const provider = pinned?.kind === 'wavespeed' ? pinned : pickProvider('wavespeed', 'wavespeed');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       if (provider) {
         return {
@@ -2240,11 +2280,10 @@ export class ProviderService {
       const localProviderId = enabled.find((p) => p.kind === 'local-video')?.id || 'local-minimax-h3';
       return { model: rawModel, providerId: localProviderId };
     }
-    if (rawModel.startsWith('fal:')) {
-      return { model: rawModel, providerId: 'fal' };
-    }
-    if (rawModel.startsWith('wavespeed:')) {
-      return { model: rawModel, providerId: 'wavespeed' };
+    if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:')) {
+      const kind = rawModel.startsWith('fal:') ? 'fal' : 'wavespeed';
+      const selected = providers.find(provider => provider.id === rawProviderId && provider.kind === kind);
+      return { model: rawModel, providerId: selected?.id ?? kind };
     }
 
     const atlas = enabled.find((p) => p.kind === 'atlascloud');
@@ -2493,6 +2532,7 @@ export class ProviderService {
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     checkProviderSupport(provider, 'image');
+    if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
 
@@ -2647,6 +2687,10 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
   }
 
+  async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
+    return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
+  }
+
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
@@ -2727,6 +2771,12 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
+        onReceipt: async receipt => req.onReceipt?.({
+          ...receipt,
+          estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+            resolution: req.resolution, durationSec: req.duration, count: 1,
+          }),
+        }),
         model: model.id,
         mode: req.nodeMode ?? req.mode,
         prompt: req.prompt,
@@ -3060,11 +3110,20 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           continue;
         }
+        // Dynamic account models and aliases are only known after resolution.
+        // Reuse the binding, including planned upstream images, without loading the full catalog.
+        const resolveBinding = async () => {
+          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          if (type === 'image' && context.hasReferenceImages) {
+            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
+          }
+          return binding;
+        };
         if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
             (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
               imageProviders.some(provider => provider.id === data.providerId))) {
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages]);
-          const binding = imageBindings.get(key) ?? await service.resolveModel(rawModel, type, data.providerId, signal, context);
+          const binding = imageBindings.get(key) ?? await resolveBinding();
           if (binding.provider.kind === 'openai-compatible') {
             imageBindings.set(key, binding);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
@@ -3080,7 +3139,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (context.requireProvider || rawModel.startsWith('opendesign:') || data.providerId === 'opendesign-account') {
           const key = JSON.stringify([modality, data.providerId ?? 'opendesign-account', rawModel, context]);
           if (!checked.has(key)) {
-            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            await resolveBinding();
             checked.add(key);
           }
           continue;
@@ -3106,7 +3165,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (accountModality(type, data) && (await isAccountRouted())) {
           const key = JSON.stringify([modality, data.providerId ?? '', rawModel, context]);
           if (!checked.has(key)) {
-            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            await resolveBinding();
             checked.add(key);
           }
         }
@@ -3196,9 +3255,11 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       };
     },
 
+    recoverVideo: service.recoverVideo.bind(service),
     async generateVideo(input: {
-      beforeDispatch?: () => Promise<void>;
+      beforeDispatch?: BeforeVideoDispatch;
       requiredProviderId?: string;
+      onReceipt?: VideoGenerationRequest['onReceipt'];
       model?: string;
       providerId?: string;
       prompt: string;
@@ -3221,6 +3282,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const res = await service.generateVideo({
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
+        onReceipt: input.onReceipt,
         model: input.model,
         mode: input.mode,
         nodeMode: input.nodeMode,

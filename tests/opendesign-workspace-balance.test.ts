@@ -83,6 +83,7 @@ async function createWorkspaceFixture(t: TestContext) {
     workspacesByToken: Record<string, WorkspaceMockRecord[]>;
     recordedHeaders: Array<{ url: string; workspaceHeader: string | undefined }>;
     summaryStatus: number;
+    summaryTier?: string;
     billingSummaryRequests: number;
     workspacesStatus: number;
     beforeWorkspaces?: () => Promise<void>;
@@ -249,7 +250,7 @@ async function createWorkspaceFixture(t: TestContext) {
         subscriptionCreditsUsd: personal.subscriptionCreditsUsd ?? '0.0000',
         rechargeCreditsUsd: personal.rechargeCreditsUsd ?? personal.balanceUsd,
         totalAvailableCreditsUsd: personal.balanceUsd,
-        membershipTier: personal.planTier,
+        membershipTier: state.summaryTier ?? personal.planTier,
         billingInterval: personal.billingInterval,
         subscriptionStatus: personal.planStatus,
         subscriptionEntitlementStatus: personal.planStatus,
@@ -902,6 +903,20 @@ test('OPEND-7130: speech catalog and schema fallback both use the selected works
   assert.deepEqual(state.speechVoices, ['ws_nexu_team-voice', 'ws_nexu_team-fallback']);
 });
 
+test('OPEND-7139: personal summary supplies Plus only when the workspace snapshot lacks a tier', async t => {
+  const { state, providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  state.summaryTier = 'plus';
+  assert.equal((await providers.getAccountStatus(true)).plan, 'go');
+
+  const personal = Object.values(state.workspacesByToken).flat().find(w => w.workspaceId === 'ws_personal_amy')!;
+  personal.planTier = ' ';
+  const account = await providers.getAccountStatus(true);
+  assert.equal(account.plan, 'plus');
+  assert.equal(account.billing?.planTier, 'plus');
+  assert.equal(account.billing?.source, 'workspace_snapshot');
+});
+
 test('account status syncs workspaces and balances, switches to team workspace, propagates x-vela-workspace-id, and computes non-zero OpenDesign costs', async (t) => {
   const { home, runtime, providers, state, signInAs, signOut } = await createWorkspaceFixture(t);
   await signInAs('amy');
@@ -1541,6 +1556,64 @@ done
   const finish = (code: 0 | 1) => writeFile(path.join(fixture.amr, code ? 'cancel' : 'success'), '');
   return { ...fixture, browser, page, url, finish };
 }
+
+test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url } = fixture;
+  let unavailable = true;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (unavailable && new URL(request.url()).pathname === '/api/account/status') {
+      void request.respond({ status: 503, contentType: 'application/json', body: '{}' });
+    } else {
+      void request.continue();
+    }
+  });
+  const headline = '[data-testid="settings-usage-plan-label"]';
+  const tier = '.otv-savings-pass-foot > span';
+  const failed = page.waitForResponse(r => r.url().includes('/api/account/status') && r.status() === 503);
+  await page.goto(`${url}/settings/usage`, { waitUntil: 'domcontentloaded' });
+  await failed;
+  await page.waitForSelector(tier);
+  const pending = await page.$eval(headline, el => el.textContent);
+  assert.match(pending ?? '', /套餐待获取|Plan pending/);
+  assert.equal(await page.$eval(tier, el => el.textContent), pending);
+
+  unavailable = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(sel => /OpenTV 开源社区版|OpenTV Open Source/.test(
+    document.querySelector(sel)?.textContent ?? ''), {}, headline);
+  assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
+});
+
+test('OPEND-7139: signed-in usage shows a pending plan with a billing link, then Plus on reload', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { state, signInAs, page, url } = fixture;
+  const personal = Object.values(state.workspacesByToken).flat().find(w => w.workspaceId === 'ws_personal_bob')!;
+  personal.planTier = '';
+  await signInAs('bob');
+  const label = async () => {
+    const selector = '[data-testid="settings-usage-plan-label"]';
+    await page.waitForFunction((sel, name) => document.querySelector(sel)?.textContent?.includes(name),
+      {}, selector, personal.workspaceName);
+    return page.$eval(selector, el => el.textContent ?? '');
+  };
+  await page.goto(`${url}/settings/usage`, { waitUntil: 'domcontentloaded' });
+  assert.match(await label(), /套餐待获取|Plan pending/);
+  const breakdown = await page.$eval('[data-testid="usage-cloud-billing-card"]', el => el.textContent ?? '');
+  assert.match(breakdown, /套餐待获取|Plan pending/);
+  assert.doesNotMatch(breakdown, /按量计费|Pay-as-you-go/);
+  const link = await page.$eval('[data-testid="settings-subscription-plans-link"]', el => el.getAttribute('href'));
+  assert.equal(new URL(link!).searchParams.get('billing'), 'plan');
+
+  personal.planTier = 'plus';
+  const { account } = await (await fetch(`${url}/api/account/status?refresh=true`)).json();
+  assert.equal(account.plan, 'plus');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.match(await label(), /OpenDesign Plus/);
+});
 
 test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
   const fixture = await loginBrowser(t);
