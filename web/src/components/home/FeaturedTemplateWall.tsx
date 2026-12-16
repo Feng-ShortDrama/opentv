@@ -4,11 +4,13 @@ import { normalizeTrackingTemplateId } from '@shared/tracking-config';
 import { trackUiClick } from '../../tracking/tracert';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { useLocation, useNavigate } from 'react-router';
+import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { WorkflowTemplateCategory } from '@shared/types';
 import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
 import {
   buildTemplateRemixPrompt,
   resolveTemplateMode,
@@ -299,6 +301,8 @@ export function FeaturedTemplateWall({
       let created;
       if (item.serverTemplateId && mode === 'canvas') {
         created = await createProjectFromTemplate(item.serverTemplateId, title);
+        const targetCid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+        markCanvasPendingTemplateLayout(created.id, targetCid);
       } else if (item.buildGraph) {
         created = await createProject({
           name: title,
@@ -307,7 +311,10 @@ export function FeaturedTemplateWall({
           description: zh ? item.subtitleZh : item.subtitleEn,
         });
         const graph = item.buildGraph();
-        setNodes(graph.nodes, false);
+        const { nodes: laidOutNodes } = ensureNonOverlappingLayout(graph.nodes, graph.edges);
+        const targetCid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+        markCanvasPendingTemplateLayout(created.id, targetCid);
+        setNodes(laidOutNodes, false);
         setEdges(graph.edges, true);
       } else {
         const prompt = buildTemplateRemixPrompt(item, zh);

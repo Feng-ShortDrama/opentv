@@ -32,7 +32,8 @@ import type {
   ModelModality,
   NodeType,
   ProjectMetadata,
-  ProviderConfig,
+  ProviderSaveInput,
+  ProviderTestInput,
   UserSettingsConfig,
   WorkflowTemplate,
 } from '../shared/types.ts';
@@ -1221,6 +1222,17 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
+  api.on(['GET', 'PUT'], '/projects/:id/assets/recovery', async c => {
+    const projectId = c.req.param('id');
+    const relativePath = c.req.query('path');
+    const assetId = c.req.query('assetId');
+    const candidate = c.req.method === 'PUT' ? c.req.raw.body : undefined;
+    if (!relativePath || !assetId || candidate === null) return c.json({ error: 'Missing asset or file' }, 400);
+    const status = await store.recoverAsset(projectId, relativePath, assetId, candidate);
+    if (candidate && status === 'ready') emitEvent({ type: 'assets:updated', projectId, payload: {} });
+    return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
@@ -1355,19 +1367,15 @@ export async function createServer(
 
   api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
-    if (expected) {
-      const accountChanged = () =>
-        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
-      try {
-        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
-          return accountChanged();
-        }
-      } catch (err) {
-        if (err instanceof MissingProviderCredentialsError) return accountChanged();
-        throw err;
+    // Bind before HttpJobs queues the callback, including clients without a scope header.
+    try {
+      await providers.withWorkflowAccount(expected, next);
+    } catch (err) {
+      if (err instanceof MissingProviderCredentialsError) {
+        return c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
       }
+      throw err;
     }
-    await next();
   });
 
   api.post('/projects/:id/video-orders/:orderId/recover', async c => {
@@ -2056,7 +2064,7 @@ export async function createServer(
   });
 
   api.post('/providers', async (c) => {
-    const body = (await c.req.json()) as Partial<ProviderConfig> & { id: string };
+    const body = await c.req.json<ProviderSaveInput>();
     const provider = await providers.upsertProvider(body);
     return c.json({ provider });
   });
@@ -2067,7 +2075,14 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const result = await providers.testProvider(c.req.param('id'));
+    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
+      (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
+      (body.catalogOnly !== undefined && typeof body.catalogOnly !== 'boolean')) {
+      return c.json({ error: 'Invalid provider test input.' }, 400);
+    }
+    const result = await providers.testProvider(c.req.param('id'), body);
     return c.json(result);
   });
 

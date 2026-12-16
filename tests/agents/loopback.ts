@@ -34,8 +34,9 @@ export async function stubAgentReply(t: TestContext, reply: string) {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
+  const apiUrl = 'http://127.0.0.1:' + address.port;
   await mkdir(amr);
   await writeFile(path.join(amr, 'config.json'), JSON.stringify({
-    profiles: { prod: { controlKey: 'fixture', runtimeKey: 'fixture-runtime', linkUrl: 'http://127.0.0.1:' + address.port } },
+    profiles: { prod: { controlKey: 'fixture', runtimeKey: 'fixture-runtime', linkUrl: apiUrl, apiUrl } },
   }));
 }

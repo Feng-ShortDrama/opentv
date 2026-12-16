@@ -25,6 +25,7 @@ import type { WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
+import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 
 interface ToolItem {
@@ -638,6 +639,7 @@ export const AllToolsDrawer: React.FC = () => {
                               onClick={async () => {
                                 const created = await createCanvasFromTemplate(tpl.id, tpl.name);
                                 if (created && activeProjectId) {
+                                  markCanvasPendingTemplateLayout(activeProjectId, created.id);
                                   if (
                                     !drawerPinned ||
                                     (tpl.id === 'tpl-comic-changan-16x9' && viewMode === 'canvas')

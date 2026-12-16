@@ -24,6 +24,7 @@ import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
 import { useNodeModelAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
+import { RecoverableMedia } from './RecoverableMedia';
 
 interface NodeFrameProps {
   id: string;
@@ -36,6 +37,7 @@ interface NodeFrameProps {
   layoutSignature?: string;
   eyebrowRight?: string;
   onPreview?: () => void;
+  retryPreview?: () => void;
   children: React.ReactNode;
 }
 
@@ -50,6 +52,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   layoutSignature,
   eyebrowRight,
   onPreview,
+  retryPreview,
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
@@ -74,6 +77,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = useState(false);
+  const [readyPreview, setReadyPreview] = useState('');
+  const asset = retryPreview ? data.outputAssets?.[0] : undefined;
+  const previewKey = asset && activeCanvas ? JSON.stringify([
+    activeCanvas.projectId, activeCanvas.id, asset.id, asset.relativePath, asset.sourceProjectId, asset.url,
+    data.takeHistory?.at(data.activeTakeIndex ?? -1)?.id,
+  ]) : '';
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
   const active = useAppStore((s) => s.selectedNodeIds.length === 1 && s.selectedNodeId === id);
   const runNode = useAppStore((s) => s.runNode);
@@ -287,7 +296,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           hovered={hovered}
           busy={isRunning || isUploading}
           runDisabledReason={runDisabledReason}
-          onPreview={onPreview}
+          onPreview={previewKey && readyPreview !== previewKey ? undefined : onPreview}
         />
       )}
 
@@ -323,7 +332,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
       {/* Main Immersive Card Surface */}
       <div className={cn('otv-node-surface', mediaFrameless && 'frameless')}>
-        {children}
+        {retryPreview && asset && activeCanvas ? (
+          <RecoverableMedia key={previewKey} previewKey={previewKey} onReady={setReadyPreview} retryPreview={retryPreview}
+            projectId={activeCanvas.projectId} canvasId={activeCanvas.id} asset={asset}>
+            {children}
+          </RecoverableMedia>
+        ) : children}
 
         {isRunning && (
           <NodeGenerationOverlay

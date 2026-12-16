@@ -17,6 +17,7 @@ import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
 import { BillingNotice } from '../components/common/BillingNotice';
+import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplateAutoLayout';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
 import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
@@ -157,6 +158,7 @@ export function RootLayout() {
       } else if (tplId && initialParams?.get('clone') === '1') {
         const cloned = await createProjectFromTemplate(tplId).catch(() => null);
         if (cloned) {
+          markCanvasPendingTemplateLayout(cloned.id, cloned.activeCanvasId ?? cloned.canvases?.[0]?.id);
           void navigate(buildWorkspacePath(cloned.id, 'canvas', cloned.activeCanvasId), {
             replace: true,
           });
@@ -411,7 +413,7 @@ export function RootLayout() {
               key={toast.id}
               variant={toast.kind}
               description={toast.billing
-                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} />
+                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} surface="toast" />
                 : toast.message}
               closable
               closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}

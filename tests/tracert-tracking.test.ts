@@ -448,6 +448,27 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
     }
 
+    for (const target of ['billing_plan', 'billing_recharge'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const billing = target === 'billing_plan' ? 'plan' : 'recharge';
+        const hookId = target === 'billing_plan' ? 'agent_upgrade' : 'agent_topup';
+        const dashboard = `https://open-design.ai/cloud/dashboard?billing=${billing}&workspaceId=old&workspaceId=stale&od_entry_id=old`;
+        for (const billingUrl of [undefined, dashboard]) {
+          const link = buildOpenDesignOutboundUrl({
+            target, telemetryEnabled, billingWorkspaceId: 'ws & personal', hookId, billingUrl,
+          });
+          const params = new URL(link.url).searchParams;
+          assert.deepEqual(params.getAll('workspaceId'), ['ws & personal']);
+          assert.equal(params.get('billing'), billing);
+          assert.equal(params.get('od_entry_id'), telemetryEnabled ? link.entryId : null);
+        }
+        for (const link of [
+          buildOpenDesignOutboundUrl({ target, telemetryEnabled, hookId, billingUrl: dashboard }),
+          buildOpenDesignOutboundUrl({ target, telemetryEnabled, hookId, billingUrl: 'https://go.open-design.ai/plans', billingWorkspaceId: 'private' }),
+        ]) assert.equal(new URL(link.url).searchParams.has('workspaceId'), false);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',

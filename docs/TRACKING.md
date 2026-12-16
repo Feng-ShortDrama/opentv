@@ -263,12 +263,27 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 所有站内指向 OpenDesign Go / 官网套餐 / 订阅升级 / 积分充值的外链统一由 [`buildOpenDesignOutboundUrl`](../shared/tracking-config.ts) 与 [`AttributedOutboundLink`](../web/src/components/common/AttributedOutboundLink.tsx) 生成（**严禁在 `web/src` 中手写裸 `<a>` 链接**）：
 
+| URL 参数 | 值规范 | 用途 |
+| --- | --- | --- |
+| `workspaceId` | OpenTV 已确认的当前工作区 | 仅用于控制台升级和充值路由，关闭归因时保留，不写入点击事件 |
+| `od_origin` | 固定 `opentv` | 对齐 AMR `openDesignAmrSourceProductSchema` |
+| `od_entry_source` | `opentv_<hook_id>` | 对齐 AMR `openDesignAmrEntrySourceSchema` |
+| `od_entry_id` | 每次点击独立生成的 UUID v4 | 与 `element_viewed.properties.entry_id`、`element_clicked.properties.entry_id` **精确一致**，点击后通过 `onEntryIdRotated` 自动轮换新 UUID |
+| `od_entry_at` | 点击时刻 ISO-8601 UTC | 跨端点击-到达时间窗口校验 |
+| `hook_id` | 闭集白名单 `OPENTV_HOOK_IDS` | 精确归因到具体页面与按钮位置 |
+| `utm_source` | 固定 `opentv` | 客户端引流来源 |
+| `utm_medium` | `pricing_modal` / `settings_account` / `settings_usage` 等 | 站内触点模块 |
+| `utm_campaign` | `pricing` / `opendesign_go` / `billing_upgrade` / `billing_recharge` | 转化目标分类 |
+| `od_placement_id` | 当前项目的模板 ID（可选） | 关闭归因时省略 |
+| `plan` | 推荐套餐（可选，当前为 `plus`） | 关闭归因时省略 |
+| `utm_content` | 同 `hook_id` | 细粒度按钮位 |
+
 - **曝光→点击→出站/登录 `entry_id` 三段精确对齐**：父组件生成受控 `entryId` 传入 `useElementViewed` 与 `AttributedOutboundLink`（或 `loginOpenDesign({ hookId, entryId })`），保证 `element_viewed.entry_id === element_clicked.entry_id === 出站 URL od_entry_id / account_sign_in_result.entry_id`，点击后通过 `onEntryIdRotated` 轮换新 UUID。
 - **隐私退化规则**：关闭遥测开关、开启 DNT/GPC 或环境强制关闭遥测时，外链退化为干净目标 URL（不含 `od_*` / `utm_*`），且点击零上报。
 - **闭集 `OPENTV_HOOK_IDS` 清单**：
   - 定价入口：`home_banner_pricing`、`sidebar_pricing`、`canvas_header_pricing`、`settings_usage_pricing`
-  - 冷启动与登录触点：`provider_setup_gate`、`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`、`agent_auth_signin`、`mcp_account_signin`
-  - 计费报错与弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`、`agent_topup`、`agent_upgrade`、`toast_billing_topup`、`toast_billing_upgrade`、`node_402_topup`、`node_403_upgrade`、`model_picker_upgrade`、`export_first_upgrade`
+  - 冷启动与登录触点：`provider_setup_gate`、`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`、`agent_auth_signin`、`mcp_account_signin`（`surface=external_mcp`；`opentv_account_login` 与 `opentv_account_status` 每次调用各记录一次 `tool_call_finished`，仅发起登录的调用绑定 `account_sign_in_result`，授权链接、凭据与 vela 输出不得上报）
+  - 计费报错与弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`、`agent_topup`、`agent_upgrade`、`toast_billing_topup`、`toast_billing_upgrade`、`node_402_topup`、`node_403_upgrade`、`model_picker_upgrade`、`export_first_upgrade`（只接受校验通过的 OpenDesign HTTPS 地址，未登录独立版用户点击控制台升级或充值入口时打开公开价格页，确认工作区后才可跳转至计费控制台）
   - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`
 
 ### 5.4 仓库 README 与宣发外链规范
