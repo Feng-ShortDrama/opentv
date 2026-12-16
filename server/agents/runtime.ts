@@ -116,7 +116,7 @@ import {
   resolveDiscoveredAgentBinary,
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
-import { canvasWrites, TurnGuard } from './turn-guard.ts';
+import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
@@ -2087,9 +2087,9 @@ ${choiceHint}
         changed = true;
         continue;
       }
-      // A fresh approval may cover a settings-only edit. Never accept concurrent
-      // prompt, graph or other edits as a new baseline for the turn.
-      if (current.canvas.revision !== guard.binding.revision) {
+      // A fresh approval may cover a settings-only edit or transient background status drift.
+      // Never accept concurrent prompt, graph or other edits as a new baseline for the turn.
+      if (current.canvas.revision !== guard.binding.revision && !guard.acceptTransientDrift(current.canvas)) {
         if (!changed || original.revision !== guard.binding.revision ||
             !current.canvas.revision || canvas.revision !== current.canvas.revision ||
             computeCanvasRevision(withOriginalSettings(current.canvas, original, snapshot)) !== original.revision) {
@@ -4640,7 +4640,9 @@ ${choiceHint}
       throw new SessionProviderMismatchError();
     }
     const guard = new TurnGuard({
-      projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
+      projectId, canvasId: canvas.id, revision: canvas.revision!,
+      structuralRevision: computeStructuralCanvasRevision(canvas),
+      mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
       videoVersions: requestedVideoVersions(input.content, selected),

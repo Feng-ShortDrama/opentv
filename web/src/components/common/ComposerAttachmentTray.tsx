@@ -1,16 +1,14 @@
 import { useState } from 'react';
-import {
-  Box,
-  File,
-  FileArchive,
-  FileCode2,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Loader2,
-  Music,
-  X,
-} from 'lucide-react';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
+import RiFileLine from 'open-design-ui/icons/file-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import type { AssetKind } from '@shared/types';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -43,21 +41,21 @@ export function FileKindIcon({
   const visual = getFileVisualKind(name, mimeType, kind);
   switch (visual) {
     case 'image':
-      return <ImageIcon size={size} aria-hidden="true" />;
+      return <RiImageLine size={size} aria-hidden="true" />;
     case 'video':
-      return <Film size={size} aria-hidden="true" />;
+      return <RiFilmLine size={size} aria-hidden="true" />;
     case 'audio':
-      return <Music size={size} aria-hidden="true" />;
+      return <RiMusic2Line size={size} aria-hidden="true" />;
     case 'code':
-      return <FileCode2 size={size} aria-hidden="true" />;
+      return <RiFileCodeLine size={size} aria-hidden="true" />;
     case 'document':
-      return <FileText size={size} aria-hidden="true" />;
+      return <RiFileTextLine size={size} aria-hidden="true" />;
     case 'archive':
-      return <FileArchive size={size} aria-hidden="true" />;
+      return <RiFileZipLine size={size} aria-hidden="true" />;
     case 'model3d':
-      return <Box size={size} aria-hidden="true" />;
+      return <RiBox3Line size={size} aria-hidden="true" />;
     default:
-      return <File size={size} aria-hidden="true" />;
+      return <RiFileLine size={size} aria-hidden="true" />;
   }
 }
 
@@ -140,7 +138,7 @@ export function ComposerAttachmentTray({
                 className="otv-att-chip-remove"
                 aria-label={isZh ? `移除 ${item.name}` : `Remove ${item.name}`}
                 onClick={() => onRemove(item.id)}
-                icon={<X size={11} />}
+                icon={<RiCloseLine size={11} />}
               />
             )}
           </div>
@@ -148,7 +146,7 @@ export function ComposerAttachmentTray({
       })}
       {uploading && (
         <div className="otv-att-chip is-uploading" role="status">
-          <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+          <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
           <span className="otv-att-chip-name">{isZh ? '正在上传…' : 'Uploading…'}</span>
         </div>
       )}

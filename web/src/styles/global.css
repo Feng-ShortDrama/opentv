@@ -190,6 +190,10 @@ select option {
   transition: opacity 140ms ease;
 }
 
+.otv-row1-start[data-window-inset] .otv-wordmark {
+  display: none;
+}
+
 .otv-brand-lockup:hover {
   opacity: 0.84;
 }
@@ -2113,6 +2117,7 @@ select optgroup {
 }
 
 .otv-canvas-stage {
+  anchor-name: --otv-toast-stage;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -2290,15 +2295,69 @@ select optgroup {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--od-space-6);
   z-index: 200;
   pointer-events: none;
-  max-width: min(520px, calc(100vw - 32px));
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+  max-height: 36vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: var(--od-space-8);
+  margin-top: calc(-1 * var(--od-space-8));
 }
 
-.otv-toast-stack > * {
-  pointer-events: auto;
+/* Reserve the drawer header even when closed so notifications stay put. */
+.otv-app:has(.otv-canvas-stage) > .otv-toast-stack {
+  top: 180px;
+  position-anchor: --otv-toast-stage;
+  top: max(calc(anchor(top) + var(--od-space-64)), calc(anchor(--otv-quick-edit bottom, 0px) + var(--od-space-8)));
+}
+
+/* On narrow screens the center of the window can fall inside the drawer. */
+@media (min-width: 600px) and (max-width: 960px) {
+  .otv-app:has(.otv-drawer:not(.otv-drawer-expanded)) > .otv-toast-stack {
+    left: calc((100% + anchor(--otv-toast-drawer right, 0px)) / 2);
+    max-width: min(360px, calc(100vw - anchor(--otv-toast-drawer right, 0px) - var(--od-space-24)));
+  }
+}
+
+.otv-toast-stack .otv-toast {
+  --toast-icon: var(--otv-text-2);
+  flex: none;
+  padding: var(--od-space-8) var(--od-space-8) var(--od-space-8) var(--od-space-12);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-elevated);
+  color: var(--otv-text-1);
   box-shadow: var(--otv-shadow-md);
+}
+
+.otv-toast[data-variant='success'] { --toast-icon: var(--otv-success); }
+.otv-toast[data-variant='warning'] { --toast-icon: var(--otv-warning); }
+.otv-toast[data-variant='error'] { --toast-icon: var(--otv-danger); }
+
+.otv-toast [data-slot='alert-icon'] {
+  color: var(--toast-icon);
+  margin-inline-end: var(--od-space-6);
+}
+
+.otv-toast [data-slot='alert-description'] {
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.otv-toast [data-slot='alert-close'] {
+  color: var(--otv-text-2);
+  margin-block: calc(-1 * var(--od-space-5));
+  margin-inline-start: var(--od-space-6);
+}
+
+/* Passive feedback should not capture canvas clicks. */
+.otv-toast[data-variant='error'],
+.otv-toast :is(button, a) {
+  pointer-events: auto;
 }
 
 .otv-muted,
@@ -3977,4 +4036,106 @@ svg.otv-subtle {
   flex-wrap: wrap;
   gap: var(--od-space-8);
   padding-top: var(--od-space-4);
+}
+
+/* Coming soon placeholder (Academy / Creator Challenge) */
+.otv-coming-soon {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  border-radius: var(--otv-radius-lg);
+  border: 1px solid var(--otv-border-subtle);
+  background:
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--otv-accent) 15%, transparent) 0%, transparent 60%),
+    var(--otv-surface-1);
+  padding: var(--od-space-24) var(--od-space-24) var(--od-space-48);
+}
+
+.otv-coming-soon-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--od-space-12);
+  width: 100%;
+  max-width: 760px;
+  opacity: 0.8;
+  -webkit-mask-image: linear-gradient(to bottom, var(--otv-text-1) 0%, transparent 92%);
+  mask-image: linear-gradient(to bottom, var(--otv-text-1) 0%, transparent 92%);
+  pointer-events: none;
+}
+
+.otv-coming-soon-ghost {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-8);
+  padding: var(--od-space-8);
+  border-radius: var(--otv-radius-md);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-surface-2);
+}
+
+.otv-coming-soon-ghost-media {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-surface-3);
+}
+
+.otv-coming-soon-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--od-space-12);
+  max-width: 520px;
+  margin-top: calc(var(--od-space-48) * -1);
+  text-align: center;
+}
+
+.otv-coming-soon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  height: 26px;
+  padding: 0 var(--od-space-12);
+  border-radius: var(--otv-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--otv-accent) 20%, transparent);
+  background: var(--otv-accent-soft);
+  color: var(--otv-accent-text);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.otv-coming-soon-title {
+  margin: 0;
+  color: var(--otv-text-1);
+  font-size: var(--od-text-title);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.otv-coming-soon-desc {
+  margin: 0;
+  color: var(--otv-text-2);
+  font-size: var(--od-text-sm);
+  line-height: 1.6;
+}
+
+.otv-coming-soon-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--od-space-8);
+  margin-top: var(--od-space-8);
+}
+
+@media (max-width: 720px) {
+  .otv-coming-soon-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .otv-coming-soon-ghost:nth-child(3) { display: none; }
 }

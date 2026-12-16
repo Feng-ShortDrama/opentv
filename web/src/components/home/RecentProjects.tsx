@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { ProjectMetadata } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
@@ -73,11 +74,11 @@ export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
       </div>
       {edges.left && (
         <IconButton type="button" variant="plain" className="otv-recent-arrow is-left"
-          aria-label={t.home.scrollLeft} icon={<ChevronLeft size={16} />} onClick={() => scroll(-1)} />
+          aria-label={t.home.scrollLeft} icon={<RiArrowLeftSLine size={16} />} onClick={() => scroll(-1)} />
       )}
       {edges.right && (
         <IconButton type="button" variant="plain" className="otv-recent-arrow is-right"
-          aria-label={t.home.scrollRight} icon={<ChevronRight size={16} />} onClick={() => scroll(1)} />
+          aria-label={t.home.scrollRight} icon={<RiArrowRightSLine size={16} />} onClick={() => scroll(1)} />
       )}
     </div>
   );

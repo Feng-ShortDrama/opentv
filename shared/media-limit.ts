@@ -11,5 +11,8 @@ export function mediaLimitMessage(code: string | undefined, zh: boolean) {
       return zh ? '当前工作区套餐不含此模型，本次未扣费。' : 'This workspace plan does not include this model. No charge.';
     case 'rate_limited':
       return zh ? '请求过于频繁，请稍后重试。' : 'Too many requests. Try again later.';
+    case 'CANVAS_REVISION_CONFLICT':
+      return zh ? '画布已被后台任务更新，已自动同步最新版本，请重试。'
+        : 'Canvas was updated by a background task. Synced the latest version — please retry.';
   }
 }

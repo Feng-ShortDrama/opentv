@@ -24,7 +24,14 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { AudioLines, FolderPlus, History, ImagePlus, MousePointer2, Search, SquarePlay, Upload } from 'lucide-react';
+import RiVideoLine from 'open-design-ui/icons/video-line';
+import RiCursorLine from 'open-design-ui/icons/cursor-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
+import RiHistoryLine from 'open-design-ui/icons/history-line';
+import RiImageAddLine from 'open-design-ui/icons/image-add-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import {
   ASSET_UPLOAD_ACCEPT,
@@ -64,6 +71,7 @@ import type {
 import { api } from '@/api/client';
 import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
 import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
+import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { spawnLocalFilesToCanvas } from '@/utils/importFilesToCanvas';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import { requestAssetDrawerTab } from '../drawers/AssetLibraryDrawer';
@@ -116,6 +124,23 @@ const NODE_TYPES: NodeTypes = {
   audio: AudioNode,
   stage3d: Stage3DNode,
 };
+
+// Reserve room for the dock when centering a node or choosing the dock anchor.
+function estimateDockHeight(type: NodeType) {
+  switch (type) {
+    case 'image':
+    case 'video':
+      return 224;
+    case 'audio':
+      return 240;
+    case 'stage3d':
+      return 124;
+    case 'editor':
+      return 84;
+    default:
+      return 184;
+  }
+}
 
 const EDGE_TYPES: EdgeTypes = {
   semantic: SemanticEdge,
@@ -237,6 +262,7 @@ const CanvasInner: React.FC = () => {
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
+  const activeTool = spacePanning ? 'pan' : canvasToolMode;
   const [dimsTick, setDimsTick] = useState(0);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [activeConnect, setActiveConnect] = useState<ActiveConnectState | null>(null);
@@ -392,17 +418,7 @@ const CanvasInner: React.FC = () => {
       const fallback = getDefaultNodeDimensions(target.type, target.data.aspectRatio);
       const nodeW = measured?.width ?? fallback.width;
       const nodeH = measured?.height ?? fallback.height;
-      const hasDock = target.type !== 'stage3d';
-      const dockH =
-        target.type === 'image' || target.type === 'video'
-          ? 296
-          : target.type === 'editor'
-            ? 84
-            : hasDock
-              ? 224
-              : 0;
-      const dockGap = hasDock ? 18 : 0;
-      const dockTotalH = dockH + dockGap;
+      const dockTotalH = estimateDockHeight(target.type) + 18;
       const topPad = 76;
       const bottomPad = 60;
 
@@ -855,7 +871,7 @@ const CanvasInner: React.FC = () => {
       setQuickConnect({
         anchorNodeId: anchor.id,
         anchorType: anchor.type,
-        anchorLabel: anchor.data.label,
+        anchorLabel: displayNodeLabel(anchor.data),
         anchorMode: canvasPortMode(anchor),
         direction,
         handleId: connectionState.fromHandle?.id ?? null,
@@ -1605,7 +1621,7 @@ const CanvasInner: React.FC = () => {
     );
 
     const visualDock = singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video';
-    const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 256;
+    const estimatedDockH = estimateDockHeight(singleSelectedNode.type);
     const bottomSafeEdge = stageH - 68;
     const gap = 14;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
@@ -1667,6 +1683,8 @@ const CanvasInner: React.FC = () => {
         return {
           placement: 'bottom',
           panUp,
+          // On selection/resize, refit instead of squeezing the model controls beside the card.
+          fitBottom: visualDock && width < 330 ? estimatedDockH + 76 : undefined,
           popoverDirection: 'down',
           style: {
             left: right ? stageW - width - 12 : 12,
@@ -1852,7 +1870,7 @@ const CanvasInner: React.FC = () => {
               screenX: e.clientX - rect.left,
               screenY: e.clientY - rect.top,
               nodeId: node.id,
-              nodeLabel: canvasNode?.data.label ?? node.id,
+              nodeLabel: canvasNode ? displayNodeLabel(canvasNode.data) : node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
               runDisabledReason:
                 availability && !availability.ready
@@ -1874,8 +1892,8 @@ const CanvasInner: React.FC = () => {
               edgeId: edge.id,
             });
           }}
-          panOnDrag={canvasToolMode === 'pan' || spacePanning ? true : [1]}
-          selectionOnDrag={canvasToolMode === 'select' && !spacePanning}
+          panOnDrag={activeTool === 'pan' ? true : [1]}
+          selectionOnDrag={activeTool === 'select'}
           zoomOnScroll={false}
           panOnScroll={false}
           zoomOnPinch={false}
@@ -1896,7 +1914,7 @@ const CanvasInner: React.FC = () => {
             <div className="otv-empty-canvas-box">
               <div className="otv-empty-hint-pill">
                 <span>{isZh ? '双击画布' : 'Double-click canvas'}</span>
-                <MousePointer2 size={13} strokeWidth={1.6} className="otv-empty-hint-icon" aria-hidden="true" />
+                <RiCursorLine size={13} className="otv-empty-hint-icon" aria-hidden="true" />
                 <span>{isZh ? '创建节点' : 'Create node'}</span>
               </div>
 
@@ -1909,7 +1927,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => requestAssetDrawerTab('local')}
                 >
                   <span className="otv-empty-card-icon">
-                    <FolderPlus size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiFolderAddLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '连接本地资产库' : 'Local Asset Library'}
@@ -1924,7 +1942,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('image')}
                 >
                   <span className="otv-empty-card-icon">
-                    <ImagePlus size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiImageAddLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成图片' : 'Generate Image'}
@@ -1939,7 +1957,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('video')}
                 >
                   <span className="otv-empty-card-icon">
-                    <SquarePlay size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiVideoLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成视频' : 'Generate Video'}
@@ -1954,7 +1972,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('audio')}
                 >
                   <span className="otv-empty-card-icon">
-                    <AudioLines size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiRhythmLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成音频' : 'Generate Audio'}
@@ -2020,7 +2038,7 @@ const CanvasInner: React.FC = () => {
                 aria-label={isZh ? '搜索节点' : 'Search nodes'}
                 data-testid="canvas-spawn-search"
               />
-              <Search size={14} className="otv-subtle" aria-hidden="true" />
+              <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
             </div>
 
             <div className="otv-spawn-picker-list">
@@ -2070,7 +2088,7 @@ const CanvasInner: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  <Upload size={15} aria-hidden="true" />
+                  <RiUpload2Line size={15} aria-hidden="true" />
                   <span>{isZh ? '上传' : 'Upload'}</span>
                 </span>
               </Button>
@@ -2085,7 +2103,7 @@ const CanvasInner: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  <History size={15} aria-hidden="true" />
+                  <RiHistoryLine size={15} aria-hidden="true" />
                   <span>{isZh ? '从生成历史选择' : 'From Generation History'}</span>
                 </span>
               </Button>
@@ -2119,7 +2137,7 @@ const CanvasInner: React.FC = () => {
         {isDragOver && (
           <div className="otv-canvas-drop-overlay" data-testid="canvas-drop-overlay" aria-hidden="true">
             <div className="otv-canvas-drop-pill">
-              <Upload size={16} strokeWidth={1.75} />
+              <RiUpload2Line size={16} />
               <span>
                 {isZh
                   ? '松开即可添加到画布（支持图片、视频、音频、文本、3D 模型）'
@@ -2182,6 +2200,7 @@ const CanvasInner: React.FC = () => {
 
         {/* Bottom-Left Floating Toolbar */}
         <CanvasBottomBar
+          activeTool={activeTool}
           zoomPercent={Math.round(viewport.zoom * 100)}
           onSetZoom={(z, immediate) => void reactFlow.zoomTo(z, { duration: immediate ? 0 : 200 })}
           onFitView={() => void reactFlow.fitView({ padding: 0.2, duration: 250 })}

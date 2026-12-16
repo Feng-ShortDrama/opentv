@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Building2, ChevronRight, Crown, Gem, RefreshCw, Wallet } from 'lucide-react';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiVipCrown2Line from 'open-design-ui/icons/vip-crown-2-line';
+import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
+import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
 import { useNavigate } from 'react-router';
 import type { UsageAnalyticsSummary, UsageCostSources } from '@shared/types';
 import { CURATED_MODELS } from '@shared/model-presets';
@@ -187,7 +193,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
               className="otv-btn otv-btn-gold"
               onClick={() => openModal('pricing')}
             >
-              <Gem size={13} />
+              <RiVipDiamondLine size={13} />
               <span>{t.app.memberCenter}</span>
             </Button>)}
             <Button variant="plain"
@@ -196,7 +202,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
               disabled={cloudBusy}
               onClick={() => void handleRefreshAll()}
             >
-              <RefreshCw size={13} />
+              <RiRefreshLine size={13} />
               <span>{t.app.refresh}</span>
             </Button>
           </div>
@@ -217,14 +223,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
               <h2 className="otv-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                <Wallet size={14} aria-hidden="true" />
+                <RiWallet3Line size={14} aria-hidden="true" />
                 <span>{isZh ? 'OpenDesign 云端工作区与余额' : 'OpenDesign Cloud Workspace & Balance'}</span>
               </h2>
               <span
                 className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
                 data-testid="usage-workspace-badge"
               >
-                <Building2 size={11} aria-hidden="true" />
+                <RiBuilding2Line size={11} aria-hidden="true" />
                 <span>
                   {scope.isTeam
                     ? isZh
@@ -276,7 +282,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 size="md"
                 loading={cloudBusy}
                 data-testid="usage-refresh-cloud-btn"
-                icon={cloudBusy ? undefined : <RefreshCw size={12} aria-hidden="true" />}
+                icon={cloudBusy ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
                 onClick={() => void handleRefreshAll()}
               >
                 <span>{isZh ? '刷新余额' : 'Refresh balance'}</span>
@@ -393,7 +399,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
         <div className="otv-savings-pass">
           <div className="otv-savings-pass-top">
             <span className="otv-member-eyebrow">
-              <Crown size={12} />
+              <RiVipCrown2Line size={12} />
               <span>{t.usage.totalSavings}</span>
             </span>
             <span className="otv-savings-pass-pct">
@@ -415,7 +421,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
               onClick={() => openModal('pricing')}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
-              <ArrowRight size={12} />
+              <RiArrowRightLine size={12} />
             </Button>)}
           </div>
         </div>
@@ -542,7 +548,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     </div>
                     <div className="otv-ledger-right">
                       <span className="otv-ledger-cost">{localCost(row.costUsd, row)}</span>
-                      <ChevronRight size={14} className="otv-ledger-chevron" />
+                      <RiArrowRightSLine size={14} className="otv-ledger-chevron" />
                     </div>
                   </Button>
                 );

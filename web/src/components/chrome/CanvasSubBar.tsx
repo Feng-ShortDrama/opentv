@@ -2,29 +2,28 @@ import { videoOrders } from '../../i18n/video-orders';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, useState } from 'react';
-import {
-  Activity,
-  BookmarkPlus,
-  Bot,
-  Building2,
-  ChevronDown,
-  DollarSign,
-  Gem,
-  LogIn,
-  LogOut,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Redo2,
-  RefreshCw,
-  Settings,
-  Share2,
-  Sparkles,
-  Trash2,
-  Undo2,
-  Wallet,
-  X,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiListUnordered from 'open-design-ui/icons/list-unordered';
+import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
+import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
+import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
+import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
+import RiMoneyDollarCircleLine from 'open-design-ui/icons/money-dollar-circle-line';
+import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiPencilLine from 'open-design-ui/icons/pencil-line';
+import RiPulseLine from 'open-design-ui/icons/pulse-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
+import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
+import RiShareLine from 'open-design-ui/icons/share-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
+import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
 import { Avatar } from 'open-design-ui/avatar';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
@@ -133,6 +132,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const portalContainer = use(PortalContainer);
 
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
+  const [creatingCanvas, setCreatingCanvas] = useState(false);
   const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
   const [billingMenuOpen, setBillingMenuOpen] = useState(false);
   const [billingBusy, setBillingBusy] = useState(false);
@@ -167,6 +167,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const currentCanvas = canvases.find(c => c.id === activeCanvasId);
   const jobs = allJobs.filter(job => job.projectId === project.id);
   const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
   const canvasNameCounts = new Map<string, number>();
@@ -275,10 +276,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         {!hostChrome && (
         <div
           className="otv-brand-emblem"
-          title="OpenTV Studio"
+          title="OpenDesign TV Studio"
           style={{ padding: 0, border: 'none', background: 'transparent', color: 'var(--otv-text-1)' }}
         >
-          <OpenTvMark size={24} decorative={false} title="OpenTV" style={{ display: 'block' }} />
+          <OpenTvMark size={24} decorative={false} title="OpenDesign TV" style={{ display: 'block' }} />
         </div>
         )}
 
@@ -302,7 +303,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               size="xs"
               title={locale === 'zh-CN' ? '新建项目' : 'New project'}
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
-              icon={<Plus size={13} aria-hidden="true" />}
+              icon={<RiAddLine size={13} aria-hidden="true" />}
               onClick={async () => {
                 if (!await confirmCanvasLeave()) return;
                 const created = await createProject({
@@ -320,47 +321,51 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
-        <div className="otv-canvas-tabs">
-          {canvases.map((c) => {
-            const isActive = c.id === activeCanvasId;
-            const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
-            const displayNodeCount = liveDoc ? liveDoc.nodes.length : c.nodeCount;
-            return (
-              <Button
-                key={c.id}
-                type="button"
-                variant="plain"
-                className={cn('otv-canvas-tab', isActive && 'active')}
-                onClick={() => void navigate(buildWorkspacePath(project.id, viewMode, c.id))}
-              >
-                <span>{c.name}</span>
-                {typeof displayNodeCount === 'number' && (
-                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {displayNodeCount}
-                  </span>
-                )}
-              </Button>
-            );
-          })}
-        </div>
-
+        {currentCanvas && (
+          <div className="otv-current-canvas" title={currentCanvas.name}>
+            <RiLayoutGridLine size={14} aria-hidden="true" />
+            <span className="otv-tab-label">{currentCanvas.name}</span>
+          </div>
+        )}
+        <Button
+          type="button"
+          variant="plain"
+          size="xs"
+          className="otv-canvas-action"
+          icon={<RiAddLine size={16} aria-hidden="true" />}
+          aria-label={t.workspace.addCanvas}
+          data-testid="add-canvas-btn"
+          loading={creatingCanvas}
+          onClick={async () => {
+            setCanvasMenuOpen(false);
+            setCreatingCanvas(true);
+            try {
+              const created = await createCanvas(project.id);
+              if (created) void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+            } finally {
+              setCreatingCanvas(false);
+            }
+          }}
+        />
         <Popover open={canvasMenuOpen} onOpenChange={setCanvasMenuOpen}>
           <PopoverTrigger
             render={
-              <IconButton
+              <Button
                 ref={switcherBtnRef}
                 type="button"
-                variant="ghost"
-                size="sm"
-                title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-                aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-                icon={<ChevronDown size={14} aria-hidden="true" />}
+                variant="plain"
+                size="xs"
+                className="otv-canvas-action"
+                aria-label={isZh ? '切换画布' : 'Switch canvas'}
+                data-icon-tooltip={isZh ? `全部画布 (${canvases.length})` : `All canvases (${canvases.length})`}
+                data-canvas-count={canvases.length}
+                icon={<RiListUnordered size={16} aria-hidden="true" />}
                 data-testid="canvas-switcher-btn"
               />
             }
           />
           <PopoverContent
-            placement="bottom-start"
+            placement="bottom-end"
             arrow={false}
             sideOffset={6}
             container={row2El}
@@ -368,23 +373,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             className="otv-popover otv-canvas-switcher-popover"
             data-testid="canvas-switcher-popover"
           >
-            <Button
-              type="button"
-              variant="plain"
-              data-testid="add-canvas-btn"
-              className="otv-nav-item"
-              onClick={async () => {
-                setCanvasMenuOpen(false);
-                const created = await createCanvas(project.id);
-                if (created) {
-                  void navigate(buildWorkspacePath(project.id, viewMode, created.id));
-                }
-              }}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>{t.workspace.addCanvas}</span>
-            </Button>
-            <Divider hairline="subtle" className="my-1" />
+            <PopoverTitle className="otv-canvas-switcher-title">
+              {isZh ? '全部画布' : 'All canvases'}
+            </PopoverTitle>
             {canvases.map((c, idx) => {
               const isActive = c.id === activeCanvasId;
               const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
@@ -397,11 +388,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     .replace('{name}', c.name)
                 : cd.deleteButtonAria.replace('{name}', c.name);
               return (
-                <div key={c.id} className="otv-form-row otv-canvas-switcher-row">
+                <div key={c.id} className={cn('otv-form-row otv-canvas-switcher-row', isActive && 'active')}>
                   <Button
                     type="button"
                     variant="plain"
-                    className={cn('otv-nav-item otv-canvas-switcher-item', isActive && 'active')}
+                    className="otv-canvas-switcher-item"
+                    aria-current={isActive ? 'page' : undefined}
+                    title={c.name}
                     data-testid={`canvas-menu-item-${c.id}`}
                     onClick={() => {
                       setCanvasMenuOpen(false);
@@ -409,19 +402,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     }}
                   >
                     <span className="otv-canvas-switcher-name-group">
+                      <RiLayoutGridLine size={14} aria-hidden="true" />
                       <span className="otv-tab-label">{c.name}</span>
                       {hasDuplicateName && (
                         <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
                       )}
                     </span>
-                    <span className="otv-canvas-switcher-meta">
-                      {isActive && (
-                        <span className="otv-canvas-switcher-active-pill">
-                          {cd.activeRowBadge}
-                        </span>
-                      )}
-                      <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
-                    </span>
+                    <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
                   </Button>
                   <IconButton
                     type="button"
@@ -430,7 +417,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     title={locale === 'zh-CN' ? '重命名画布' : 'Rename canvas'}
                     aria-label={locale === 'zh-CN' ? `重命名画布 ${positionIndex} · ${c.name}` : `Rename canvas ${positionIndex} · ${c.name}`}
                     data-testid={`rename-canvas-btn-${c.id}`}
-                    icon={<Pencil size={13} aria-hidden="true" />}
+                    icon={<RiPencilLine size={13} aria-hidden="true" />}
                     onClick={() => {
                       setCanvasMenuOpen(false);
                       setRenameTarget({ projectId: project.id, id: c.id });
@@ -457,7 +444,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       title={deleteAria}
                       aria-label={deleteAria}
                       data-testid={`delete-canvas-btn-${c.id}`}
-                      icon={<Trash2 size={13} aria-hidden="true" />}
+                      icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                     />
                   )}
                 </div>
@@ -477,7 +464,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           onClick={undo}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
           aria-label={t.workspace.undo}
-          icon={<Undo2 size={14} aria-hidden="true" />}
+          icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
           data-testid="undo-btn"
         />
 
@@ -490,7 +477,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           onClick={redo}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
           aria-label={t.workspace.redo}
-          icon={<Redo2 size={14} aria-hidden="true" />}
+          icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
           data-testid="redo-btn"
         />
 
@@ -543,7 +530,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 title={jobsTitle}
                 aria-label={jobsTitle}
               >
-                <Activity size={12} aria-hidden="true" />
+                <RiPulseLine size={12} aria-hidden="true" />
                 <span className="otv-hide-label-md">
                   {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
                 </span>
@@ -632,7 +619,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         onClick={() => void stopAgentSession(task.projectId, task.id)}
                         title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
                         aria-label={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
-                        icon={<X size={12} aria-hidden="true" />}
+                        icon={<RiCloseLine size={12} aria-hidden="true" />}
                       />
                     )}
                   </div>
@@ -697,7 +684,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                           onClick={() => void cancelJob(j.id)}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
-                          icon={<X size={12} aria-hidden="true" />}
+                          icon={<RiCloseLine size={12} aria-hidden="true" />}
                           data-testid={`cancel-job-${j.id}`}
                         />
                       )}
@@ -734,7 +721,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           title={t.settings.modelManager}
           aria-label={t.settings.modelManager}
         >
-          <Sparkles size={12} aria-hidden="true" />
+          <RiSparkling2Line size={12} aria-hidden="true" />
           <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
         </Button>
 
@@ -743,7 +730,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           variant="secondary"
           size="sm"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
-          icon={<Gem size={14} aria-hidden="true" />}
+          icon={<RiVipDiamondLine size={14} aria-hidden="true" />}
           onClick={() =>
             openModal(
               standalone ? 'settings' : 'pricing',
@@ -802,10 +789,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 }
               >
                 {accountStatus?.signedIn && hostBalance ? (
-                  <><Wallet size={12} aria-hidden="true" /><span>{hostBalance}</span></>
+                  <><RiWallet3Line size={12} aria-hidden="true" /><span>{hostBalance}</span></>
                 ) : accountStatus?.signedIn && cloudBilling ? (
                   <>
-                    <Wallet size={12} aria-hidden="true" />
+                    <RiWallet3Line size={12} aria-hidden="true" />
                     <span
                       style={{
                         maxWidth: 96,
@@ -822,7 +809,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   </>
                 ) : (
                   <>
-                    <DollarSign size={12} aria-hidden="true" />
+                    <RiMoneyDollarCircleLine size={12} aria-hidden="true" />
                     <span>{isZh ? '项目估算' : 'Est.'}</span>
                     <span style={{ fontVariantNumeric: 'tabular-nums' }}>
                       {projectSpendUsd.toFixed(4)}
@@ -869,7 +856,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     data-testid="canvas-refresh-balance-btn"
                     title={isZh ? '刷新工作区与余额' : 'Refresh workspace & balance'}
                     aria-label={isZh ? '刷新工作区与余额' : 'Refresh workspace & balance'}
-                    icon={<RefreshCw size={12} aria-hidden="true" />}
+                    icon={<RiRefreshLine size={12} aria-hidden="true" />}
                     onClick={async () => {
                       setBillingBusy(true);
                       await refreshAccount(true);
@@ -893,7 +880,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
                       data-testid="canvas-popover-workspace-badge"
                     >
-                      <Building2 size={11} aria-hidden="true" />
+                      <RiBuilding2Line size={11} aria-hidden="true" />
                       <span>
                         {scope.isTeam
                           ? isZh
@@ -1025,7 +1012,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="sm"
             className="otv-subbar-agent-btn"
-            icon={<Bot size={14} aria-hidden="true" />}
+            icon={<RiRobot2Line size={14} aria-hidden="true" />}
             onClick={() => {
               if (waitingSession && project && activeCanvasId) useAppStore.getState().setActiveSession(project.id, waitingSession, activeCanvasId);
               setAgentDock('sidebar');
@@ -1044,7 +1031,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="sm"
             className="otv-subbar-signin-btn"
-            icon={<LogIn size={13} aria-hidden="true" />}
+            icon={<RiLoginBoxLine size={13} aria-hidden="true" />}
             disabled={!accountAction}
             title={accountAction ? (locale === 'zh-CN' ? '登录' : 'Sign in') : t.app.hostSignInUnavailable}
             aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
@@ -1096,27 +1083,27 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             </div>
             <DropdownSeparator />
             <DropdownItem
-              icon={<Building2 size={14} aria-hidden="true" />}
+              icon={<RiBuilding2Line size={14} aria-hidden="true" />}
               onClick={() => openModal('settings', 'account')}
             >
               {isZh ? '账号与工作区' : 'Account & workspace'}
             </DropdownItem>
             <DropdownItem
-              icon={<Settings size={14} aria-hidden="true" />}
+              icon={<RiSettings3Line size={14} aria-hidden="true" />}
               onClick={() => openModal('settings', 'models')}
             >
               {t.app.settings}
             </DropdownItem>
             {accountAction && (accountStatus?.signedIn ? (
               <DropdownItem
-                icon={<LogOut size={14} aria-hidden="true" />}
+                icon={<RiLogoutBoxRLine size={14} aria-hidden="true" />}
                 onClick={() => void logoutOpenDesign()}
               >
                 {t.app.signOut}
               </DropdownItem>
             ) : (
               <DropdownItem
-                icon={<LogIn size={14} aria-hidden="true" />}
+                icon={<RiLoginBoxLine size={14} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
               >
                 {t.app.signIn}
@@ -1245,7 +1232,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 title={isZh ? '更多操作' : 'More actions'}
                 aria-label={isZh ? '更多操作' : 'More actions'}
                 data-testid="canvas-subbar-more-btn"
-                icon={<MoreHorizontal size={15} aria-hidden="true" />}
+                icon={<RiMoreLine size={15} aria-hidden="true" />}
               />
             }
           />
@@ -1273,7 +1260,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             {showUndoRedoInMore && (
               <>
                 <DropdownItem
-                  icon={<Undo2 size={14} aria-hidden="true" />}
+                  icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
                   disabled={!canUndo}
                   data-testid="more-menu-undo"
                   onClick={() => {
@@ -1284,7 +1271,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   {t.workspace.undo}
                 </DropdownItem>
                 <DropdownItem
-                  icon={<Redo2 size={14} aria-hidden="true" />}
+                  icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
                   disabled={!canRedo}
                   data-testid="more-menu-redo"
                   onClick={() => {
@@ -1302,7 +1289,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
             {showJobsInMore && (
               <DropdownItem
-                icon={<Activity size={14} aria-hidden="true" />}
+                icon={<RiPulseLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-jobs"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1315,7 +1302,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
             {showModelsInMore && (
               <DropdownItem
-                icon={<Sparkles size={14} aria-hidden="true" />}
+                icon={<RiSparkling2Line size={14} aria-hidden="true" />}
                 data-testid="more-menu-models"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1327,7 +1314,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
             {showBillingInMore && (
               <DropdownItem
-                icon={accountStatus?.signedIn && cloudBilling ? <Wallet size={14} aria-hidden="true" /> : <DollarSign size={14} aria-hidden="true" />}
+                icon={accountStatus?.signedIn && cloudBilling ? <RiWallet3Line size={14} aria-hidden="true" /> : <RiMoneyDollarCircleLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-billing"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1340,7 +1327,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
             {showSaveTemplateInMore && (
               <DropdownItem
-                icon={<BookmarkPlus size={14} aria-hidden="true" />}
+                icon={<RiBookmark2Line size={14} aria-hidden="true" />}
                 data-testid="more-menu-save-template"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1355,7 +1342,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
             {showShareInMore && (
               <DropdownItem
-                icon={<Share2 size={14} aria-hidden="true" />}
+                icon={<RiShareLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-share"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1369,7 +1356,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
             {showSignInInMore && (
               <DropdownItem
-                icon={<LogIn size={14} aria-hidden="true" />}
+                icon={<RiLoginBoxLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-signin"
                 onClick={() => {
                   setMoreMenuOpen(false);

@@ -1,20 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Box,
-  ChevronRight,
-  Clapperboard,
-  Code2,
-  Film,
-  Layers,
-  Mic,
-  Plus,
-  Scissors,
-  Search,
-  Sparkles,
-  Trash2,
-  Video,
-  Wand2,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -208,7 +206,7 @@ export const AllToolsDrawer: React.FC = () => {
     const existingVideos = (canvas?.nodes ?? []).filter((n) => n.type === 'video');
     const existingAudios = (canvas?.nodes ?? []).filter((n) => n.type === 'audio');
     const editor = addNode('editor', {
-      data: { label: isZh ? 'FFmpeg 视频拼接导出' : 'FFmpeg Stitcher', aspectRatio: '9:16' },
+      data: { label: isZh ? '视频拼接导出' : 'Video Stitcher', aspectRatio: '9:16' },
     });
     if (editor) {
       for (const v of existingVideos) connectNodes(v.id, editor.id);
@@ -367,7 +365,7 @@ export const AllToolsDrawer: React.FC = () => {
             ? '自动汇总画布视频/音频并打开时间线多轨剪辑与字幕工作台'
             : 'Wire canvas clips/audio into an editor and open the NLE workbench',
           badgeClass: 'otv-node-badge-editor',
-          icon: <Scissors size={16} aria-hidden="true" />,
+          icon: <RiScissorsCutLine size={16} aria-hidden="true" />,
           keywords: 'editor timeline nle subtitle 多轨 剪辑 工作台',
           onClick: wireAndOpenVideoEditor,
         },
@@ -376,7 +374,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '高清放大' : 'HD Upscale',
           desc: isZh ? '图片/视频画质超分重构 ($0.01)' : 'Image & video upscaling ($0.01)',
           badgeClass: 'otv-node-badge-image',
-          icon: <Wand2 size={16} aria-hidden="true" />,
+          icon: <RiMagicLine size={16} aria-hidden="true" />,
           keywords: 'upscale hd 超分 放大',
           onClick: spawnUpscale,
         },
@@ -385,7 +383,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '首尾帧过渡' : 'First & Last Frame',
           desc: isZh ? '连接首尾帧图片生成丝滑转场 (FLUX 3)' : 'Interpolate start & end keyframes',
           badgeClass: 'otv-node-badge-video',
-          icon: <Film size={16} aria-hidden="true" />,
+          icon: <RiFilmLine size={16} aria-hidden="true" />,
           keywords: 'first last frame transition 首尾帧 过渡',
           onClick: spawnFirstLastVideo,
         },
@@ -394,7 +392,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '视频续写' : 'Video Extend',
           desc: isZh ? '延续镜头动作与景别扩展时长 (HappyWan)' : 'Extend shot seamlessly ($0.045/s)',
           badgeClass: 'otv-node-badge-video',
-          icon: <Plus size={16} aria-hidden="true" />,
+          icon: <RiAddLine size={16} aria-hidden="true" />,
           keywords: 'extend happywan 续写 延长',
           onClick: spawnVideoExtend,
         },
@@ -403,7 +401,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '口型同步 (Lip-Sync)' : 'Lip-Sync Dialogue',
           desc: isZh ? '人物视频 + 配音音轨精准对口型 ($0.013)' : 'Sync mouth motion to speech ($0.013)',
           badgeClass: 'otv-node-badge-audio',
-          icon: <Mic size={16} aria-hidden="true" />,
+          icon: <RiMicLine size={16} aria-hidden="true" />,
           keywords: 'lipsync veed 口型 对口型 配音',
           onClick: spawnLipSync,
         },
@@ -412,16 +410,16 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '视频续写' : 'Video Extend',
           desc: isZh ? '延续原片的镜头动作与景别' : 'Continue the motion and framing of the source clip',
           badgeClass: 'otv-node-badge-video',
-          icon: <Plus size={16} aria-hidden="true" />,
+          icon: <RiAddLine size={16} aria-hidden="true" />,
           keywords: 'extend video continue 续写 延长 视频',
           onClick: spawnVideoExtend,
         },
         {
           id: 'stitch',
-          title: isZh ? '视频快速拼接' : 'Quick FFmpeg Stitch',
-          desc: isZh ? '一键创建 FFmpeg 节点汇总画布视频与音轨' : 'Wire all canvas clips & audio into FFmpeg',
+          title: isZh ? '视频快速拼接' : 'Quick Video Stitch',
+          desc: isZh ? '将画布中的视频和音轨合成为成片' : 'Combine canvas clips and audio into one video',
           badgeClass: 'otv-node-badge-editor',
-          icon: <Clapperboard size={16} aria-hidden="true" />,
+          icon: <RiClapperboardLine size={16} aria-hidden="true" />,
           keywords: 'stitch ffmpeg concat 拼接 合成',
           onClick: wireStitcher,
         },
@@ -438,18 +436,18 @@ export const AllToolsDrawer: React.FC = () => {
             ? '新建 3D 片场节点并打开交互式搭景、角色走位与多机位工作台'
             : 'Create a 3D Stage node and open the interactive 3D director workbench',
           badgeClass: 'otv-node-badge-stage3d',
-          icon: <Box size={16} aria-hidden="true" />,
+          icon: <RiBox3Line size={16} aria-hidden="true" />,
           keywords: '3d director stage mannequin blocking 导演台 虚拟片场',
           onClick: openNewDirector3D,
         },
         {
           id: 'sculta-3d',
-          title: isZh ? 'Sculta 参数化 3D 代码工作室' : 'Sculta 3D Code Studio',
+          title: isZh ? '3D 建模工作室' : '3D Modeling Studio',
           desc: isZh
-            ? '编写/微调纯 Rust Sculta-Pipe 代码并导出 GLB + 4 视角图'
-            : 'Edit Sculta-Pipe 3D scripts & export GLB + 4 camera angles',
+            ? '编辑建模代码，导出 GLB 模型和四视图'
+            : 'Edit modeling code and export a GLB model and four views',
           badgeClass: 'otv-node-badge-stage3d',
-          icon: <Code2 size={16} aria-hidden="true" />,
+          icon: <RiCodeSSlashLine size={16} aria-hidden="true" />,
           keywords: 'sculta 3d rust glb code 参数化 建模',
           onClick: () => {
             openModal('sculta-3d');
@@ -463,7 +461,7 @@ export const AllToolsDrawer: React.FC = () => {
             ? '搭建 3D 导演台 → 视频重绘链路，以白模透视与机位直出电影镜头'
             : 'Wire 3D stage camera blockout into AI video rendering',
           badgeClass: 'otv-node-badge-video',
-          icon: <Video size={16} aria-hidden="true" />,
+          icon: <RiVidiconLine size={16} aria-hidden="true" />,
           keywords: '3d v2v blockout camera 白模 重绘 运镜',
           onClick: spawnStage3DV2VPipeline,
         },
@@ -478,7 +476,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '分镜批量生成' : 'Batch Storyboard',
           desc: isZh ? '故事输入 -> AI 导演台自动生成多镜工作流' : 'Premise -> AI Director auto-DAG',
           badgeClass: 'otv-node-badge-director',
-          icon: <Layers size={16} aria-hidden="true" />,
+          icon: <RiStackLine size={16} aria-hidden="true" />,
           keywords: 'storyboard director batch 分镜 批量 导演',
           onClick: spawnBatchStoryboard,
         },
@@ -487,7 +485,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '短剧一键成片' : 'One-Click Short Drama',
           desc: isZh ? '剧本 -> 9:16 关键帧 -> H3 $0.015/s -> 配音合成' : '9:16 drama pipeline with 1/10-cost models',
           badgeClass: 'otv-node-badge-script',
-          icon: <Clapperboard size={16} aria-hidden="true" />,
+          icon: <RiClapperboardLine size={16} aria-hidden="true" />,
           keywords: 'short drama 9:16 短剧 成片',
           onClick: () => spawnDramaPipeline('short'),
         },
@@ -496,7 +494,7 @@ export const AllToolsDrawer: React.FC = () => {
           title: isZh ? '漫剧一键成片' : 'One-Click Motion Comic',
           desc: isZh ? '国风赛博漫剧画风 -> 动效视频 -> TTS 成片' : 'Motion comic panels -> I2V -> TTS -> MP4',
           badgeClass: 'otv-node-badge-director',
-          icon: <Sparkles size={16} aria-hidden="true" />,
+          icon: <RiSparkling2Line size={16} aria-hidden="true" />,
           keywords: 'comic donghua 漫剧 国风 赛博',
           onClick: () => spawnDramaPipeline('comic'),
         },
@@ -538,7 +536,7 @@ export const AllToolsDrawer: React.FC = () => {
       expandable
     >
       <div className="otv-search-wrap">
-        <Search size={14} className="otv-subtle" aria-hidden="true" />
+        <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
         <input
           type="text"
           value={query}
@@ -575,7 +573,7 @@ export const AllToolsDrawer: React.FC = () => {
                         <span className="otv-muted otv-menu-item-desc">{tool.desc}</span>
                       </div>
                     </div>
-                    <ChevronRight size={14} className="otv-tool-row-chevron" aria-hidden="true" />
+                    <RiArrowRightSLine size={14} className="otv-tool-row-chevron" aria-hidden="true" />
                   </Button>
                 ))}
               </div>
@@ -612,7 +610,7 @@ export const AllToolsDrawer: React.FC = () => {
                                 size="xs"
                                 aria-label={isZh ? '删除自定义模板' : 'Delete template'}
                                 title={isZh ? '删除自定义模板' : 'Delete template'}
-                                icon={<Trash2 size={12} aria-hidden="true" />}
+                                icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                                 onClick={() => void deleteTemplate(tpl.id)}
                               />
                             )}
