@@ -41,7 +41,7 @@ function observeDownloadMode(logger: Logger, setDifferential: (value: boolean) =
   };
 }
 
-type Updater = Pick<AppUpdater, 'logger' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
+type Updater = Pick<AppUpdater, 'logger' | 'allowDowngrade' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
   'isUpdateSupported' | 'setFeedURL' | 'once' | 'on' | 'checkForUpdates' | 'quitAndInstall'>;
 
 interface InstallTracking {
@@ -139,7 +139,7 @@ const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/';
 
 // isUpdateSupported runs before autoDownload. Only accept version-relative
 // artifacts from the packaged generic feed. electron-updater verifies SHA-512
-// and, once configured in app-update.yml, the NSIS publisher signature.
+// and checks the NSIS signer against publisherName in app-update.yml.
 function restrictDownloads(updater: Updater, platform: NodeJS.Platform) {
   const supported = updater.isUpdateSupported;
   updater.disableWebInstaller = true;
@@ -270,6 +270,8 @@ export function createDesktopUpdates({
       // A second download can clear electron-updater's entire pending directory.
       // Pin the verified installer (or Squirrel's staged app) until this process exits.
       differential = false;
+      // Channel changes in electron-updater can re-enable downgrades.
+      updater.allowDowngrade = false;
       updater.autoDownload = !check.metadata_only;
       result = await updater.checkForUpdates();
     } catch (error) {

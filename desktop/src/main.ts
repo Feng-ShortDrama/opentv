@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { flushCompileCache } from 'node:module';
@@ -77,6 +77,11 @@ const warmProfile = existsSync(path.join(profile, 'Preferences'));
 const sidecar = new DesktopSidecarManager({
   cacheDir,
   onSpawn: () => timing.mark('sidecar_spawn'),
+  resolveProxy: async url => {
+    // Port selection and OS proxy reads can start before Electron's session exists.
+    await app.whenReady();
+    return session.defaultSession.resolveProxy(url);
+  },
   appRoot,
   packaged: app.isPackaged,
   projectsDir,

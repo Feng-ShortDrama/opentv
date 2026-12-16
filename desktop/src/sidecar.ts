@@ -1,5 +1,6 @@
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { access, readdir } from 'node:fs/promises';
@@ -148,10 +149,7 @@ async function waitForDevServer(origin: string): Promise<void> {
 
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`${origin}/api/health?media=0`, {
-        signal: AbortSignal.timeout(2_500),
-      });
-      if (response.ok) return;
+      if (await checkServerHealth(origin)) return;
     } catch {
       // Retry until timeout.
     }
@@ -172,6 +170,7 @@ export class DesktopSidecarManager {
   readonly isPackaged: boolean;
   private readonly cacheDir?: string;
   private readonly onSpawn?: () => void;
+  private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
   private exitedUnexpectedly = false;
@@ -181,6 +180,7 @@ export class DesktopSidecarManager {
   constructor(options: {
     cacheDir?: string;
     onSpawn?: () => void;
+    resolveProxy?: ResolveProxy;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -190,6 +190,7 @@ export class DesktopSidecarManager {
   }) {
     this.cacheDir = options.cacheDir;
     this.onSpawn = options.onSpawn;
+    this.resolveProxy = options.resolveProxy;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -240,9 +241,10 @@ export class DesktopSidecarManager {
     }
 
     this.stopping = false;
-    const [{ port }, desktopPath] = await Promise.all([
+    const [{ port }, desktopPath, networkEnv] = await Promise.all([
       resolvePreferredPort('127.0.0.1', this.preferredPort),
       process.env.PATH === '' ? '' : augmentDesktopPath(),
+      sidecarNetworkEnv(process.env, this.resolveProxy),
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
     if (this.stopping) throw new Error('Backend startup cancelled');
@@ -265,7 +267,7 @@ export class DesktopSidecarManager {
         this.appRoot.includes('/AppTranslocation/'));
 
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...networkEnv,
       PATH: desktopPath,
       ...(this.cacheDir && !isTranslocated ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
       OPENTV_PORT: String(port),
