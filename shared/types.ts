@@ -1115,6 +1115,9 @@ export interface LocalH3ServiceInfo {
   engine: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
   running: boolean;
   installed: boolean;
+  weightsReady?: boolean;
+  cachedGb?: number;
+  lowDisk?: boolean;
   endpoint?: string;
   binaryPath?: string;
   detail?: string;

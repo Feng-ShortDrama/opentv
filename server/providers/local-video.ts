@@ -1264,10 +1264,18 @@ export async function runLocalH3Doctor(
   return report;
 }
 
+export async function verifyLocalH3Engine(report: LocalH3DoctorReport): Promise<boolean> {
+  const service = report.services.find((item) => item.engine === 'h3c' && item.running);
+  if (!service?.binaryPath || !service.endpoint) return false;
+  return execFileAsync(service.binaryPath, ['--info', '-d', service.endpoint.slice('h3c://'.length)], { timeout: 10_000 })
+    .then(() => true, () => false);
+}
+
 export interface LocalH3LaunchStatus {
   running: boolean;
   pid?: number;
   exitCode: number | null;
+  failureReason?: 'disk' | 'sdk' | 'build';
   command?: string;
   logPath: string;
   startedAt?: string;
@@ -1359,7 +1367,7 @@ function parseLogTail(
 export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
   const logPath = path.join(os.homedir(), '.opentv', 'logs', 'local-h3.log');
   let running = false;
-  let exitCode: number | null = activeH3Launch?.exitCode ?? null;
+  const exitCode = activeH3Launch?.exitCode ?? null;
 
   if (activeH3Launch?.running) {
     if (isPidAlive(activeH3Launch.pid)) {
@@ -1443,10 +1451,15 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     lastDiskProgressSample = null;
   }
 
+  const failureReason = exitCode === 20 ? 'disk'
+    : exitCode === 21 ? 'sdk'
+    : exitCode === 22 || (exitCode === 2 && lines.some((line) => line.includes('h3_metal.o'))) ? 'build'
+    : undefined;
   return {
     running,
     pid: activeH3Launch?.pid,
     exitCode: running ? null : exitCode,
+    failureReason: running ? undefined : failureReason,
     command: activeH3Launch?.command,
     logPath,
     startedAt: activeH3Launch?.startedAt,

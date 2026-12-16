@@ -1236,6 +1236,7 @@ export const api = {
     running: boolean;
     pid?: number;
     exitCode: number | null;
+    failureReason?: 'disk' | 'sdk' | 'build';
     command?: string;
     logPath: string;
     startedAt?: string;
