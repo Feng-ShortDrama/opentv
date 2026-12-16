@@ -600,16 +600,12 @@
   gap: var(--od-space-18);
 }
 
-.adp-gallery-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--od-space-12);
-  flex-wrap: wrap;
-}
-
 .adp-gallery:has(.adp-starters) {
   container-type: inline-size;
+}
+
+/* A standalone sample section follows the composer width. With history, align both grids. */
+.adp-hub-hero + .adp-gallery:has(.adp-starters) {
   max-width: 760px;
 }
 

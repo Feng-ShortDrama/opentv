@@ -1729,7 +1729,7 @@ export function AdaptStudio() {
   // ---------- View 1 · Hub ----------
 
   if (!analysis) {
-    const showSamples = historyState === 'ready' && !historySessions.length && samples.length > 0 && sourceTab !== 'sample';
+    const hasHistory = historySessions.length > 0;
     const sampleTitle = (sample: RemakeSample) => isZh ? sample.title : sample.titleEn;
     const selectSample = (id: string) => {
       setSelectedSampleId(id);
@@ -2017,26 +2017,51 @@ export function AdaptStudio() {
           </div>
         </section>
 
-        <section className="adp-gallery" aria-labelledby="adp-gallery-title">
-          <div className="adp-gallery-head">
+        {(hasHistory || historyState !== 'ready') && (
+          <section className="adp-gallery" aria-labelledby="adp-gallery-title">
             <div className="adp-heading">
-              <h2 id="adp-gallery-title" className="adp-section-title">
-                {showSamples ? t.pickSample : t.history}
-              </h2>
-              {historySessions.length > 0 && (
+              <h2 id="adp-gallery-title" className="adp-section-title">{t.history}</h2>
+              {hasHistory && (
                 <>
                   <span className="adp-count">{historySessions.length}</span>
                   <span className="adp-note">{t.historyHint}</span>
                 </>
               )}
             </div>
-          </div>
+            {historyState === 'error' && (
+              <Alert variant="error" description={t.historyError}
+                action={<Button variant="secondary" size="sm" onClick={refreshHistory}>{t.retry}</Button>} />
+            )}
+            {historyState === 'loading' && !hasHistory && (
+              <div className="adp-gallery-grid" aria-busy="true">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="adp-proj-skeleton">
+                    <div className="adp-proj-skeleton-thumb" />
+                    <div className="adp-proj-skeleton-line" data-size="lg" />
+                    <div className="adp-proj-skeleton-line" data-size="sm" />
+                  </div>
+                ))}
+              </div>
+            )}
+            {hasHistory && (
+              <div className="adp-gallery-grid">
+                {historySessions.map((item) => (
+                  <SourceCard
+                    key={item.analysisId}
+                    item={item}
+                    loading={loadingHistoryId === item.analysisId}
+                    disabled={busy}
+                    onOpen={() => void openSource(item)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
-          {historyState === 'error' && (
-            <Alert variant="error" description={t.historyError}
-              action={<Button variant="secondary" size="sm" onClick={refreshHistory}>{t.retry}</Button>} />
-          )}
-          {showSamples ? (
+        {samples.length > 0 && (
+          <section className="adp-gallery" aria-labelledby="adp-samples-title">
+            <h2 id="adp-samples-title" className="adp-section-title">{t.pickSample}</h2>
             <div className="otv-featured-grid adp-starters">
               {samples.map(sample => {
                 const featured = FEATURED_CANVAS_CASES.find(item => item.remakeSampleId === sample.id);
@@ -2059,35 +2084,15 @@ export function AdaptStudio() {
                 );
               })}
             </div>
-          ) : historyState === 'loading' && !historySessions.length ? (
-            <div className="adp-gallery-grid" aria-busy="true">
-              {[0, 1, 2, 3].map((idx) => (
-                <div key={idx} className="adp-proj-skeleton">
-                  <div className="adp-proj-skeleton-thumb" />
-                  <div className="adp-proj-skeleton-line" data-size="lg" />
-                  <div className="adp-proj-skeleton-line" data-size="sm" />
-                </div>
-              ))}
-            </div>
-          ) : historySessions.length === 0 && historyState === 'error' ? null : !historySessions.length ? (
-            <div className="adp-empty">
-              <span className="adp-empty-title">{t.empty}</span>
-              <span className="adp-note">{t.emptyHint}</span>
-            </div>
-          ) : (
-            <div className="adp-gallery-grid">
-              {historySessions.map((item) => (
-                <SourceCard
-                  key={item.analysisId}
-                  item={item}
-                  loading={loadingHistoryId === item.analysisId}
-                  disabled={busy}
-                  onOpen={() => void openSource(item)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+          </section>
+        )}
+
+        {!hasHistory && historyState === 'ready' && !samples.length && sampleState !== 'loading' && (
+          <div className="adp-empty">
+            <span className="adp-empty-title">{t.empty}</span>
+            <span className="adp-note">{t.emptyHint}</span>
+          </div>
+        )}
       </div>
     );
   }
