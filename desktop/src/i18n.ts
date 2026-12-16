@@ -14,6 +14,7 @@ export function resolveNativeLocale(locale: UiLocale, system: () => string): Nat
 
 export const nativeStrings = {
   'en-US': {
+    openFailed: (value: string) => `Could not open link: ${value}`,
     importFailed: (value: string) => `Failed to import bundle: ${value}`,
     installFailed: 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.',
     saveFailed: 'Could not verify canvas saves',
@@ -75,6 +76,7 @@ export const nativeStrings = {
     startFailed: (value: string) => `Unable to start OpenDesign TV: ${value}`,
   },
   'zh-CN': {
+    openFailed: (value: string) => `无法打开链接：${value}`,
     importFailed: (value: string) => `导入项目包失败：${value}`,
     installFailed: '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。',
     saveFailed: '无法确认画布是否已保存',
@@ -136,6 +138,7 @@ export const nativeStrings = {
     startFailed: (value: string) => `无法启动 OpenDesign TV：${value}`,
   },
   'ja-JP': {
+    openFailed: (value: string) => `リンクを開けませんでした：${value}`,
     importFailed: (value: string) => `プロジェクトパッケージを読み込めませんでした：${value}`,
     installFailed: 'アップデートをインストールできませんでした。OpenDesign TV を終了します。もう一度開いてお試しください。',
     saveFailed: 'キャンバスが保存されたか確認できません',
@@ -197,6 +200,7 @@ export const nativeStrings = {
     startFailed: (value: string) => `OpenDesign TV を起動できません：${value}`,
   },
   'ko-KR': {
+    openFailed: (value: string) => `링크를 열 수 없습니다. ${value}`,
     importFailed: (value: string) => `프로젝트 패키지를 가져오지 못했습니다. ${value}`,
     installFailed: '업데이트 설치에 실패했습니다. OpenDesign TV를 종료합니다. 다시 열고 시도해 주세요.',
     saveFailed: '캔버스 저장 여부를 확인할 수 없습니다',

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { directorySafe, managedNames, reserveH3 } from '../../server/storage-maintenance.ts';
+import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
+import { API_ENV } from '../../shared/api-environment.ts';
 import { storageGroups, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
 
 interface Paths {
@@ -37,22 +38,21 @@ export function storageLayout(paths: Paths) {
 function ensureLayout(paths: Paths, startup = false): boolean {
   const file = path.join(paths.profile, 'layout.json');
   try {
-    if (!lstatSync(file, { throwIfNoEntry: false })) {
-      writeFileSync(file, JSON.stringify(storageLayout(paths), null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    }
-    if (!lstatSync(file).isFile()) return false;
-    const manifest = JSON.parse(readFileSync(file, 'utf8'));
-    if (manifest.formatVersion !== 1) return false;
+    const info = lstatSync(file, { throwIfNoEntry: false });
     const layout = storageLayout(paths);
-    if (startup && JSON.stringify(manifest) !== JSON.stringify(layout)) {
-      // Refresh environment-dependent paths only for the version we own.
-      const tmp = file + '.' + randomUUID();
-      try {
-        writeFileSync(tmp, JSON.stringify(layout, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-        renameSync(tmp, file);
-      } finally {
-        rmSync(tmp, { force: true });
-      }
+    if (info) {
+      if (!info.isFile()) return false;
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      if (manifest.formatVersion !== 1) return false;
+      if (!startup || JSON.stringify(manifest) === JSON.stringify(layout)) return true;
+    }
+    // Stage even the first write so a disk-full error leaves no broken manifest.
+    const tmp = file + '.' + randomUUID();
+    try {
+      writeFileSync(tmp, JSON.stringify(layout, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, file);
+    } finally {
+      rmSync(tmp, { force: true });
     }
     return true;
   } catch {
@@ -83,6 +83,8 @@ interface Entry {
 
 async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
   const roots = storageLayout(paths).roots[group];
+  // Match automatic retention. A custom cache may belong to other tools.
+  if (group === 'templates' && paths.cache !== managedTemplateCache(paths.home, API_ENV)) writable = false;
   const row: StorageRow = { group, bytes: 0, reclaimable: 0, partial: false, available: false };
   const files: Entry[] = [];
   let folder: string | undefined;
@@ -146,17 +148,17 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
 }
 
 export function createInventory(paths: Paths) {
-  const compatible = ensureLayout(paths, true);
+  ensureLayout(paths, true);
   return {
     async scan() {
-      const writable = compatible && ensureLayout(paths);
+      const writable = ensureLayout(paths);
       return Promise.all(storageGroups.map(async group => (await inspect(paths, group, writable)).row));
     },
     async folder(group: StorageGroup) {
       return (await inspect(paths, group, false)).folder;
     },
     async clean(group: StorageGroup, confirm: (bytes: number) => Promise<boolean>) {
-      if (group === 'projects' || !compatible || !ensureLayout(paths)) throw new Error('Read-only storage');
+      if (group === 'projects' || !ensureLayout(paths)) throw new Error('Read-only storage');
       const { row, files } = await inspect(paths, group, true);
       if (!row.reclaimable || !await confirm(row.reclaimable)) return;
       const release = group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;

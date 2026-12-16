@@ -607,14 +607,19 @@ describe('desktop update entry points', () => {
           assert.ok(statSync(value).isDirectory(), key);
           paths.set(key, value);
         },
-        setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
+        setName(name) { names.push(name); }, setAppUserModelId() {}, isReady: () => true, whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
         static getFocusedWindow() { return null; }
         webContents = sender;
         hide() {}
         isDestroyed() { return false; }
-        async loadURL() {}
+        isMinimized() { return false; }
+        isVisible() { return true; }
+        focus() {}
+        async loadURL(url) {
+          if (url.includes('/projects/')) throw new Error('ERR_ABORTED');
+        }
       },
       autoUpdater: new EventEmitter(),
       Notification: class extends EventEmitter {
@@ -633,6 +638,7 @@ describe('desktop update entry points', () => {
       nativeTheme: {}, powerMonitor: new EventEmitter(),
       Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
       dialog: {
+        showErrorBox(_title, message) { dialogs.push(message); },
         async showMessageBox(_win, options) { dialogs.push(options); return { response: 1 }; },
         async showOpenDialog(_win, options) { dialogs.push(options); return { canceled: true }; },
       },
@@ -677,13 +683,24 @@ describe('desktop update entry points', () => {
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     return {
-      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir, app: electron.app,
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
       native: electron.autoUpdater, get checks() { return checks; },
     };
   }
+
+  test('aborted deep links report navigation errors in the current language', async t => {
+    for (const [locale, prefix] of [['en-US', 'Could not open link'], ['zh-CN', '无法打开链接'],
+      ['ja-JP', 'リンクを開けませんでした'], ['ko-KR', '링크를 열 수 없습니다']]) {
+      const { app, dialogs } = await desktopFixture(t, 'darwin', false, 'show', {}, locale);
+      app.emit('open-url', { preventDefault() {} }, 'opendesign-tv://open?project=x');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(dialogs[0]?.startsWith(prefix), dialogs[0]);
+      assert.match(dialogs[0], /ERR_ABORTED/);
+    }
+  });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
     for (const platform of ['darwin', 'win32', 'linux']) {

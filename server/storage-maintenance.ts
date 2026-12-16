@@ -1,8 +1,9 @@
 import { renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { renameWithRetry } from './rename-with-retry.ts';
 
 function inside(parent: string, file: string) {
   const rel = path.relative(parent, file);
@@ -25,10 +26,19 @@ export async function directorySafe(dir: string, paths: { home: string; temp: st
     })) return false;
   }
   const info = await lstat(dir);
-  if (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o022))) return false;
+  // A private home or Electron profile may use a user-private group (umask
+  // 0002). Keep shared temporary caches and external locations owner-write only.
+  const inTemp = inside(paths.temp, dir);
+  const privateRoot = [paths.home, paths.profile].some(base =>
+    base && inside(base, dir) && (!inTemp || !inside(base, paths.temp)));
+  if (process.getuid && (info.uid !== process.getuid() || (info.mode & (privateRoot ? 0o002 : 0o022)))) return false;
   const projects = await realpath(paths.projects).catch(() => path.resolve(paths.projects));
   const canonical = await realpath(dir);
   return !inside(projects, canonical) && !inside(canonical, projects);
+}
+
+export function managedTemplateCache(home: string, environment: 'prod' | 'test') {
+  return path.resolve(home, '.opentv', 'cache', environment === 'test' ? 'test' : '.');
 }
 
 export const managedNames = {
@@ -42,18 +52,27 @@ export const managedNames = {
 export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
   const root = path.join(home, '.opentv', 'h3-activity');
   await mkdir(root, { recursive: true, mode: 0o700 });
+  if (!(await lstat(root)).isDirectory()) throw new Error('Unsafe H3 lease directory');
   let marker = path.join(root, `${mode}-${process.pid}-${randomUUID()}`);
   await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
   const release = () => unlink(marker).catch(() => undefined);
   try {
     for (const name of await readdir(root)) {
       const owner = /^(use|clean)-(\d+)-[a-f0-9-]{36}$/.exec(name);
-      if (!owner || path.join(root, name) === marker || (mode === 'use' && owner[1] === 'use')) continue;
+      const file = path.join(root, name);
+      if (!owner || file === marker) continue;
       try {
         process.kill(Number(owner[2]), 0);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+          // A detached installer may outlive its parent. Retire its empty
+          // marker before a later process can inherit the same PID.
+          const info = await lstat(file).catch(() => null);
+          if (info?.isFile() && info.nlink === 1 && info.size === 0) await unlink(file).catch(() => undefined);
+          continue;
+        }
       }
+      if (mode === 'use' && owner[1] === 'use') continue;
       throw new Error('Local H3 is busy');
     }
     // Detached setup can outlive the sidecar. Hand the lease to its actual
@@ -91,7 +110,7 @@ export async function rotateH3Log(file: string) {
   });
   if (!info) return;
   if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe local log');
-  if (info.size >= 8 * 1024 * 1024) await rename(file, file + '.1');
+  if (info.size >= 8 * 1024 * 1024) await renameWithRetry(file, file + '.1');
 }
 
 // Keep the current artifact, then retain the newest entries within the budget.

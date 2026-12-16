@@ -1490,7 +1490,7 @@ export async function launchLocalH3StartScript(
   message: string;
 }> {
   const logDir = path.join(os.homedir(), '.opentv', 'logs');
-  mkdirSync(logDir, { recursive: true });
+  mkdirSync(logDir, { recursive: true, mode: 0o700 });
   const logPath = path.join(logDir, 'local-h3.log');
 
   const existingStatus = await getLocalH3LaunchStatus();

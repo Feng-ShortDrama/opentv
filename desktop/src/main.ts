@@ -37,8 +37,8 @@ const logs = platform === 'darwin'
   ? path.join(app.getPath('home'), 'Library', 'Logs', profileName)
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
-mkdirSync(crashDumps, { recursive: true });
-mkdirSync(logs, { recursive: true });
+mkdirSync(crashDumps, { recursive: true, mode: 0o700 });
+mkdirSync(logs, { recursive: true, mode: 0o700 });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setPath('crashDumps', crashDumps);
@@ -153,10 +153,8 @@ async function drainActivations(): Promise<void> {
         }
       } catch (err) {
         const t = strings();
-        dialog.showErrorBox(
-          'OpenDesign TV',
-          t.importFailed(err instanceof Error ? err.message : String(err)),
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        dialog.showErrorBox('OpenDesign TV', 'route' in activation ? t.openFailed(message) : t.importFailed(message));
       }
     }
   } finally {

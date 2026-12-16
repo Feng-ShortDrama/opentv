@@ -1,4 +1,4 @@
-import { pruneCache } from '../storage-maintenance.ts';
+import { managedTemplateCache, pruneCache } from '../storage-maintenance.ts';
 import { API_ENV, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -506,14 +506,14 @@ export class PrismTemplateCatalog {
       );
     }
 
-    await mkdir(path.dirname(cachedFile), { recursive: true });
+    await mkdir(path.dirname(cachedFile), { recursive: true, mode: 0o700 });
     const tmp = `${cachedFile}.tmp-${process.pid}-${Date.now()}`;
     await writeFile(tmp, bytes);
     await rename(tmp, cachedFile).catch(async () => {
       await rm(tmp, { force: true }).catch(() => undefined);
     });
     // Custom caches can be shared with other tools. Only expire our own.
-    if (path.resolve(os.homedir(), '.opentv', 'cache', API_ENV === 'test' ? 'test' : '.') === this.cacheDir) {
+    if (managedTemplateCache(os.homedir(), API_ENV) === this.cacheDir) {
       await pruneCache(cachedFile, 'templates').catch(() => undefined);
     }
     return bytes;

@@ -9,6 +9,8 @@
 
 # electron-builder generates NSIS file associations but no URL handler.
 # Quote both arguments, including installations under a path containing spaces.
+# electron-builder 26 uses the association name as ProgID. Verify this override
+# before moving to v27, which generates hashed ProgIDs.
 !macro quoteProjectHandler ext
   WriteRegStr SHELL_CONTEXT "Software\Classes\OpenDesignTV.${ext}\shell\open\command" "" '"$appExe" -- "%1"'
 !macroend

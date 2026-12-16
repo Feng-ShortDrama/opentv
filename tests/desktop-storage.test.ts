@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { API_ENV } from '../shared/api-environment.ts';
 import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '../server/mcp/runtime-state.ts';
 import { bundleBody, findActivation, parseLink } from '../desktop/src/activation.ts';
 import { createInventory, storageLayout } from '../desktop/src/storage.ts';
-import { pruneCache, readLogTail, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
+import { directorySafe, pruneCache, readLogTail, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
 
 test('a live runtime owner survives a second writer and its shutdown', async t => {
@@ -61,7 +64,7 @@ async function fixture(t: TestContext) {
   t.after(() => rm(home, { recursive: true, force: true }));
   const paths = {
     home, temp: path.join(home, 'tmp'), profile: path.join(home, 'profile'), projects: path.join(home, 'projects'),
-    logs: path.join(home, 'profile', 'logs'), cache: path.join(home, '.opentv', 'cache'),
+    logs: path.join(home, 'profile', 'logs'), cache: path.join(home, '.opentv', 'cache', API_ENV === 'test' ? 'test' : '.'),
     runtime: path.join(home, '.opentv', 'runtime.json'),
   };
   const { roots } = storageLayout(paths);
@@ -73,6 +76,108 @@ async function fixture(t: TestContext) {
 
 const approve = async () => true;
 const hash = '0'.repeat(64) + '.zip';
+
+test('owned 0775 storage supports cleanup and pruning while shared and foreign directories stay protected',
+  { skip: !process.getuid }, async t => {
+    const { paths, roots, inventory } = await fixture(t);
+    t.mock.method(os, 'homedir', () => paths.home);
+    const nested = path.join(roots.crashes[0], 'completed');
+    await mkdir(nested);
+    for (const dir of [...Object.values(roots).flat(), nested]) await chmod(dir, 0o775);
+    const dump = path.join(nested, 'a'.repeat(36) + '.dmp');
+    const cache = roots.templates[0];
+    const current = path.join(cache, hash);
+    const expired = path.join(cache, 'a'.repeat(64) + '.zip');
+    for (const file of [dump, current, expired]) await writeFile(file, 'abc');
+    for (const row of await inventory.scan()) {
+      assert.equal(row.available, row.group !== 'vision', row.group);
+    }
+    await inventory.clean('crashes', approve);
+    await assert.rejects(lstat(dump), { code: 'ENOENT' });
+    await utimes(expired, 0, 0);
+    await pruneCache(current, 'templates');
+    await assert.rejects(lstat(expired), { code: 'ENOENT' });
+    await chmod(cache, 0o777);
+    assert.equal(await directorySafe(cache, paths), false);
+    await inventory.clean('templates', async () => assert.fail('world writable'));
+    await chmod(cache, 0o755);
+    const uid = process.getuid!();
+    t.mock.method(process, 'getuid', () => uid + 1);
+    assert.equal(await directorySafe(cache, paths), false);
+  });
+
+test('a custom template cache can be inspected but never cleared', async t => {
+  const { paths } = await fixture(t);
+  const cache = path.join(paths.home, 'shared');
+  const folder = path.join(cache, 'template-bundles');
+  await mkdir(folder, { recursive: true });
+  const file = path.join(folder, hash);
+  await writeFile(file, 'abc');
+  const inventory = createInventory({ ...paths, cache });
+  assert.equal(await inventory.folder('templates'), folder);
+  const row = (await inventory.scan()).find(row => row.group === 'templates');
+  assert.equal(row?.bytes, 3);
+  assert.equal(row?.reclaimable, 0);
+  await inventory.clean('templates', async () => assert.fail('shared cache'));
+  assert.equal(await readFile(file, 'utf8'), 'abc');
+});
+
+test('an interrupted first manifest write leaves no partial file and can retry without restarting', async t => {
+  const { paths, roots, manifest } = await fixture(t);
+  const file = path.join(roots.templates[0], hash);
+  await writeFile(file, 'abc');
+  await rm(manifest);
+  const before = await readdir(paths.profile);
+  const write = fs.writeFileSync;
+  const failure = t.mock.method(fs, 'writeFileSync', (target: string) => {
+    write(target, '{');
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  });
+  syncBuiltinESMExports();
+  const inventory = createInventory(paths);
+  try {
+    assert.equal((await inventory.scan()).find(row => row.group === 'templates')?.reclaimable, 0);
+    await assert.rejects(inventory.clean('templates', approve), /Read-only/);
+    assert.deepEqual(await readdir(paths.profile), before);
+  } finally {
+    failure.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await inventory.scan()).find(row => row.group === 'templates')?.reclaimable, 3);
+  assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')), storageLayout(paths));
+  await rm(manifest);
+  await inventory.clean('templates', approve);
+  await assert.rejects(lstat(file), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')), storageLayout(paths));
+});
+
+test('H3 retires a dead detached lease before PID reuse and preserves unrelated entries', async t => {
+  const { paths } = await fixture(t);
+  const root = path.join(paths.home, '.opentv', 'h3-activity');
+  const lease = await reserveH3('use', paths.home);
+  const pid = 2147483647;
+  lease.transfer(pid);
+  const [name] = await readdir(root);
+  const unrelated = path.join(root, 'other-' + name);
+  await writeFile(unrelated, 'keep');
+  const alias = path.join(root, name.replace('use-', 'clean-'));
+  await symlink(paths.projects, alias, 'junction');
+  let code = 'EPERM';
+  t.mock.method(process, 'kill', (owner: number, signal: number) => {
+    assert.equal(owner, pid);
+    assert.equal(signal, 0);
+    throw Object.assign(new Error(code), { code });
+  });
+  await assert.rejects(reserveH3('clean', paths.home), /busy/);
+  code = 'ESRCH';
+  await (await reserveH3('clean', paths.home))();
+  await assert.rejects(lstat(path.join(root, name)), { code: 'ENOENT' });
+  assert.ok((await lstat(alias)).isSymbolicLink());
+  await rm(alias);
+  code = 'EPERM';
+  await (await reserveH3('clean', paths.home))();
+  assert.equal(await readFile(unrelated, 'utf8'), 'keep');
+});
 
 test('inventory never removes projects, unknown files, hard links, or content changed after the prompt', async t => {
   const { roots, paths, manifest, inventory } = await fixture(t);
@@ -104,7 +209,7 @@ test('future or broken layouts remain untouched and disable cleanup, even for a 
   const { roots, manifest, inventory, paths } = await fixture(t);
   const cache = path.join(roots.vision[0], 'aaaaaaaaaaaaaaaa');
   await writeFile(cache, 'vision');
-  for (const data of ['{', '{"formatVersion":2}']) {
+  for (const data of ['', '{', '{"formatVersion":2}']) {
     await writeFile(manifest, data);
     const next = createInventory(paths);
     await assert.rejects(inventory.clean('vision', approve), /Read-only/);
