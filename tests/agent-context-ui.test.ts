@@ -734,6 +734,70 @@ test('delete waits for an in-flight save or take, then respects a switch to anot
   }
 });
 
+test('OPEND-7232: confirm once for outstanding orders in the resolved workflow scope', async t => {
+  const { store, api } = await loadUi(t);
+  const nodes = ['pending', 'succeeded', 'saved', 'failed'].map(id => ({
+    id, type: 'video', position: { x: 0, y: 0 },
+    data: { prompt: 'Rain', status: 'completed', stale: id === 'succeeded' },
+  }));
+  const canvas = { ...canvasFixture(), nodes, edges: [{ id: 'edge', source: 'saved', target: 'pending' }] };
+  const videoOrders = nodes.map(({ id }) => ({ canvasId: 'a', nodeId: id, status: id }));
+  videoOrders.push({ canvasId: 'other', nodeId: 'failed', status: 'pending' });
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    projects: [{ id: 'p', videoOrders }], accountStatus: { signedIn: true }, locale: 'en-US',
+    refreshProjects: async () => {}, refreshProjectAssets: async () => {},
+  });
+  const prompts: string[] = [];
+  let consent = false;
+  Object.assign(window, { confirm: (message: string) => { prompts.push(message); return consent; } });
+  let submissions = 0;
+  api.saveCanvas = async (_: string, doc: unknown) => doc;
+  api.runWorkflow = api.runNode = async () => { submissions++; return {}; };
+  const { runNode, runWorkflow, runFromNode, runStaleNodes } = store.getState();
+  await runWorkflow({ all: true });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /another charge/);
+  await runFromNode('saved');
+  await runStaleNodes();
+  await runNode('pending');
+  assert.equal(prompts.length, 4);
+  assert.equal(submissions, 0);
+  await runWorkflow({ nodeIds: ['saved', 'failed'] });
+  assert.equal(prompts.length, 4);
+  assert.equal(submissions, 1);
+  store.setState({
+    accountStatus: { signedIn: false }, bootstrapped: true,
+    providers: [{ id: 'opendesign-account', kind: 'opendesign-account', enabled: true }],
+  });
+  await runWorkflow({ nodeIds: ['pending'] });
+  const retry = store.getState().modal.pendingAction;
+  assert.equal(retry.kind, 'run-workflow');
+  assert.equal(prompts.length, 4);
+  store.setState({ accountStatus: { signedIn: true } });
+  await runWorkflow(retry.scope);
+  assert.equal(prompts.length, 5);
+  assert.equal(submissions, 1);
+  consent = true;
+  await runWorkflow({ all: true });
+  assert.equal(prompts.length, 6);
+  assert.equal(submissions, 2);
+});
+
+test('OPEND-7233: local stop without a task ID warns about the submitting workspace', async t => {
+  const { store, api } = await loadUi(t);
+  const job = { id: 'j', projectId: 'p', canvasId: 'a', kind: 'node' };
+  store.setState({ jobs: [job], locale: 'en-US' });
+  api.cancelJob = async () => ({ ok: true, job: {
+    ...job, status: 'cancelled', videoDispatch: { status: 'stopped', workspaceId: 'ws_plus' },
+  } });
+  await store.getState().cancelJob('j');
+  const toast = store.getState().toasts.at(-1);
+  assert.equal(toast.kind, 'warning');
+  assert.match(toast.message, /No task ID received.*ws_plus may still be charged/);
+  assert.doesNotMatch(toast.message, /Check Jobs/);
+});
+
 test('OPEND-7137: canvas task previews belong to the receiving conversation and workspace', async t => {
   const { vite } = await loadUi(t);
   const { canvasTaskKey } = await vite.ssrLoadModule('/src/components/agent/CanvasContinuation.tsx');

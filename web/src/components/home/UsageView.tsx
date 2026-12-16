@@ -10,6 +10,7 @@ import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   formatPlanTierLabel,
+  pendingPlanLabel,
   formatUsd,
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
@@ -129,11 +130,15 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
   const plan = useAppStore(selectPlan);
   const standalone = useAppStore(s => s.standalone);
-  const tierLabel = !standalone ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter : accountStatus?.signedIn
-    ? `${planLabel ? `OpenDesign ${planLabel}` : 'OpenDesign Cloud'} · ${scope.shortBadge}`
-    : isZh
-      ? '开源本地版'
-      : 'Local Studio';
+  const tierLabel = !standalone
+    ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter
+    : !accountStatus
+      ? pendingPlanLabel(isZh)
+      : accountStatus.signedIn
+        ? `${planLabel ? `OpenDesign ${planLabel}` : pendingPlanLabel(isZh)} · ${scope.shortBadge}`
+        : isZh
+          ? '开源本地版'
+          : 'Local Studio';
 
   const handleRefreshAll = async () => {
     setCloudBusy(true);
@@ -307,7 +312,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 {isZh ? '套餐与积分构成' : 'Plan & Credit Breakdown'}
               </span>
               <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
-                {planLabel ?? (isZh ? '按量计费' : 'Pay-as-you-go')}
+                {planLabel ?? pendingPlanLabel(isZh)}
               </div>
               <span className="otv-kpi-sub">
                 {billing &&

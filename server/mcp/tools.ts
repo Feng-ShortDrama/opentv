@@ -45,6 +45,7 @@ import {
   CANVAS_REVISION_PATTERN,
   CanvasRevisionConflictError,
   ProjectStore,
+  clientProject,
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
@@ -377,7 +378,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
         deps.state?.currentCanvasId || project.activeCanvasId,
       );
       rememberCurrent(deps, project.id, canvas.id);
-      return JSON.stringify({ project, canvas }, null, 2);
+      return JSON.stringify({ project: clientProject(project), canvas }, null, 2);
     },
   },
 ];
@@ -1078,7 +1079,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projects = await deps.projectStore.listProjects();
       const limited = typeof args.limit === 'number' ? projects.slice(0, args.limit) : projects;
       return {
-        projects: limited,
+        projects: limited.map(clientProject),
         totalCount: projects.length,
       };
     },
@@ -1120,7 +1121,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: result.project.id,
         canvasId: result.canvas.id,
       });
-      return { ...result, studioUrl };
+      return { ...result, project: clientProject(result.project), studioUrl };
     },
   },
   {
@@ -1144,7 +1145,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           projectId: result.project.id,
           canvasId: canvas.id,
         });
-        return { project: result.project, canvas, studioUrl };
+        return { project: clientProject(result.project), canvas, studioUrl };
       }
       if (!args.projectId) {
         throw new Error('Provide either projectId or rootDir to open a project');
@@ -1156,7 +1157,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: project.id,
         canvasId: canvas.id,
       });
-      return { project, canvas, studioUrl };
+      return { project: clientProject(project), canvas, studioUrl };
     },
   },
   {
@@ -2585,7 +2586,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         entities: result.entities,
         canvasRevision: result.canvas?.revision,
-        project: result.project,
+        project: clientProject(result.project),
         canvasId: result.canvas?.id,
         createdNodes: result.createdNodes,
       };

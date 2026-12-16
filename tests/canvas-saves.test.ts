@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import type { CanvasDocument } from '../shared/types.ts';
 import { createCanvasSaves } from '../web/src/store/canvasSaves.ts';
 
 test('failed saves retain the document through bounded backoff and manual retry', async t => {
@@ -82,7 +83,7 @@ test('cancel keeps edits protected on navigation and unload until explicit disca
   assert.equal(unload(), false);
 });
 
-test('take selection, entity extraction and stitching wait for the latest save and stop on failure', async t => {
+async function loadCanvasStore(t: TestContext) {
   // Load the real store with the same aliases as the renderer. No HTTP listener,
   // account, provider or workflow is needed for these mutation boundaries.
   const { createServer } = await import('vite');
@@ -106,6 +107,42 @@ test('take selection, entity extraction and stitching wait for the latest save a
   session = initializeStore({ get: () => null, set() {} });
   const { api } = await server.ssrLoadModule('/src/api/client.ts');
   const { canvasSaves } = await server.ssrLoadModule('/src/store/canvasSaves.ts');
+  return { useAppStore, api, canvasSaves };
+}
+
+test('OPEND-7279: deleting selected edges saves one undoable edit and keeps unrelated edges', async context => {
+  const { useAppStore, api, canvasSaves } = await loadCanvasStore(context);
+  const nodes = ['first', 'second', 'third'].map((id, index) => ({
+    id, type: 'text', position: { x: index * 500, y: 0 },
+    data: { label: id, nodeType: 'text', status: 'idle' },
+  }));
+  const selected = { id: 'selected', source: 'first', target: 'second' };
+  const other = { id: 'other', source: 'first', target: 'third' };
+  const doc = { projectId: 'p', id: 'a', nodes, edges: [selected, other] };
+  useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });
+  const writes: CanvasDocument[] = [];
+  api.saveCanvas = async (_project: string, canvas: CanvasDocument) => {
+    writes.push(canvas);
+    return canvas;
+  };
+  const { getState } = useAppStore;
+  getState().setSelectedEdgeIds([selected.id, 'missing']);
+  assert.deepEqual(getState().selectedEdgeIds, [selected.id]);
+  assert.equal(canvasSaves.hasUnsavedChanges(), false);
+  getState().deleteElements([], getState().selectedEdgeIds);
+  await canvasSaves.flushAll();
+  assert.deepEqual(getState().selectedEdgeIds, []);
+  getState().undo();
+  await canvasSaves.flushAll();
+  assert.equal(getState().canUndo, false);
+  getState().redo();
+  await canvasSaves.flushAll();
+  assert.deepEqual(writes.map(write => write.edges), [[other], [selected, other], [other]]);
+  for (const write of writes) assert.deepEqual(write.nodes, nodes);
+});
+
+test('take selection, entity extraction and stitching wait for the latest save and stop on failure', async t => {
+  const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
   const doc = { projectId: 'p', id: 'a', name: 'A', nodes: [], edges: [], createdAt: '1', updatedAt: '1', revision: 'r1' };
   useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });
   const calls: string[] = [];
