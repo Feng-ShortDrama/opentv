@@ -3035,6 +3035,7 @@ test('OPEND-7199: canvas defaults to the current director branch and only runs a
   assert.deepEqual(submitted[2].nodeIds, ['new-image', 'new-video']);
   assert.equal(submitted[2].all, undefined);
   assert.equal(await page.$('[data-testid="director-run-options"]'), null);
-  const title = await page.$eval('[data-id="new-image"] .otv-node-eyebrow-title', el => el.textContent);
+  // The branch starts below the fold until the initial fit brings it into view.
+  const title = await page.locator('[data-id="new-image"] .otv-node-eyebrow-title').map(el => el.textContent).wait();
   assert.doesNotMatch(title ?? '', /当前|Current/);
 });
