@@ -2938,11 +2938,16 @@ describe('Release agent choices and one-shot CLI execution', () => {
     for (const id of ['hermes', 'dsh']) {
       await writeFile(path.join(dir, id), `#!${process.execPath}
 const args = process.argv.slice(2);
+if (args.includes('--dump-config')) {
+  if (args.join(' ') !== '--profile ' + (process.env.OPENTV_DSH_PROFILE || 'headless') + ' --dump-config') process.exit(2);
+  console.log('- id: agent-default-model\\n  config: {provider: opencode-go, model: old}');
+  process.exit(0);
+}
 if (args.includes('--patch')) {
   if (args.filter(arg => arg === '--patch').length !== 1) process.exit(2);
   const entries = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
   const patch = entries.find(entry => entry.id === 'agent-default-model');
-  if (patch?.config.model !== 'deepseek-flash') process.exit(2);
+  if (patch?.config.model !== 'deepseek-flash' || patch.config.provider !== 'opencode-go') process.exit(2);
   if (process.env.OPENTV_DSH_PATCH && (entries.length !== 2 || entries[0].insert[0].id !== 'fixture' ||
       patch.config.temperature !== 0.5)) process.exit(2);
 }

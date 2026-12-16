@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { clearAgentDiscoveryCache } from '../../server/agents/discovery.ts';
+import { AgentRuntime } from '../../server/agents/runtime.ts';
+import { ProjectStore } from '../../server/projects/store.ts';
+import { ProviderService } from '../../server/providers/store.ts';
+
+const model = 'gemini-4-neon-high';
+
+async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv-launch-'));
+  const original = process.env;
+  t.after(async () => {
+    process.env = original;
+    clearAgentDiscoveryCache();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const config = path.join(dir, 'config.json');
+  process.env = { HOME: dir, PATH: dir, OPENTV_CONFIG_PATH: config, OPENTV_TELEMETRY: '0' };
+  await writeFile(config, JSON.stringify({ settings: { customAgentModels: { dsh: ['other/deepseek-v4.1-flash'] } } }));
+  await writeFile(path.join(dir, agentId), `#!${process.execPath}
+const args = process.argv.slice(2);
+${script}`, { mode: 0o700 });
+  clearAgentDiscoveryCache();
+  const projectStore = new ProjectStore(dir);
+  const { project } = await projectStore.createProject({ name: 'Fixture' });
+  const runtime = new AgentRuntime({ projectStore, providers: new ProviderService(config) });
+  return async (modelId: string, permissionMode: 'auto' | 'on-request' = 'auto', mode: 'auto' | 'plan' = 'auto') => {
+    const session = await runtime.createSession(project.id, { agentId, modelId, mode, permissionMode });
+    const result = await runtime.sendMessage(project.id, session.id, { content: 'Create two nodes' });
+    return result.messages.at(-1)?.content;
+  };
+}
+
+test('DSH preserves the profile provider, accepts explicit routes and leaves Default alone', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const send = await fixture(t, 'dsh', `
+if (args.includes('--dump-config')) {
+  console.log('- id: agent-default-model\\n  config: ' + (process.env.PROFILE_CONFIG || '{provider: opencode-go}'));
+} else if (args.includes('--patch')) {
+  const entries = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
+  const {provider, model} = entries.find(row => row.id === 'agent-default-model').config;
+  console.log(provider + '/' + model);
+} else if (process.env.MISSING_PROVIDER) {
+  console.error('$.provider missing required value');
+  process.exitCode = 1;
+} else console.log('unpatched');
+`);
+  assert.equal(await send('deepseek-v4.1-flash'), 'opencode-go/deepseek-v4.1-flash');
+  process.env.PROFILE_CONFIG = '{model: old, private: never-display}';
+  await assert.rejects(send('deepseek-v4.1-flash'), (error: Error) => {
+    assert.match(error.message, /agent-default-model\.provider/);
+    assert.doesNotMatch(error.message, /never-display/);
+    return true;
+  });
+  assert.equal(await send('other/deepseek-v4.1-flash'), 'other/deepseek-v4.1-flash');
+  assert.equal(await send('default'), 'unpatched');
+  process.env.MISSING_PROVIDER = '1';
+  await assert.rejects(send('default'), /agent-default-model\.provider/);
+});
+
+test('agy negotiates explicit models over ACP and preserves fallback permissions', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const send = await fixture(t, 'agy', `
+const fs = require('node:fs');
+const scenario = fs.existsSync(__dirname + '/scenario') ? fs.readFileSync(__dirname + '/scenario', 'utf8') : '';
+if (args[0] === 'acp') {
+  if (args.length !== 1) process.exit(2);
+  let selected = 'unchanged';
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { id, method, params } = JSON.parse(line);
+    let result = {};
+    if (method === 'session/new') {
+      result.sessionId = 'fixture';
+      if (scenario === 'config') result.configOptions = [{ id: 'route', category: 'model', currentValue: 'old' }];
+      else result.models = { currentModelId: scenario === 'current' ? '${model}' : 'old' };
+    }
+    if (method === 'session/set_model') {
+      if (['fallback', 'error', 'auth'].includes(scenario)) {
+        console.log(JSON.stringify({ id, error: { code: -32601, message: 'unsupported' } }));
+        return;
+      }
+      selected = params.modelId;
+    }
+    if (method === 'session/set_config_option') selected = params.configId + '=' + params.value;
+    if (method === 'session/prompt') console.log(JSON.stringify({
+      method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: selected } } },
+    }));
+    console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+} else if (args[0] === '--input-format') {
+  fs.readFileSync(0, 'utf8');
+  if (scenario === 'error') {
+    console.error('flags provided but not defined: -bad\\nUsage of agy:\\nremote-control\\nupdate\\nusage');
+    process.exitCode = 2;
+  } else if (scenario === 'auth') {
+    console.log(JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'authentication failed' } }));
+  } else console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: args.join(' ') } }));
+}
+`);
+  assert.equal(await send('default'), 'unchanged');
+  assert.equal(await send(model), model);
+  await writeFile(path.join(process.env.HOME!, 'scenario'), 'current');
+  assert.equal(await send(model), 'unchanged');
+  await writeFile(path.join(process.env.HOME!, 'scenario'), 'config');
+  assert.equal(await send(model), 'route=' + model);
+  await writeFile(path.join(process.env.HOME!, 'scenario'), 'fallback');
+  const stream = '--input-format stream-json --output-format stream-json';
+  const flags = stream + ' --model ' + model;
+  assert.equal(await send(model), flags + ' --dangerously-skip-permissions');
+  assert.equal(await send(model, 'on-request'), flags);
+  assert.equal(await send(model, 'auto', 'plan'), stream + ' --mode plan --model ' + model);
+  await writeFile(path.join(process.env.HOME!, 'scenario'), 'error');
+  await assert.rejects(send(model), /flags provided but not defined: -bad/);
+  await writeFile(path.join(process.env.HOME!, 'scenario'), 'auth');
+  await assert.rejects(send(model), /authentication failed/);
+});
