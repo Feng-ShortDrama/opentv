@@ -5,13 +5,13 @@ import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiFilmAiLine from 'open-design-ui/icons/film-ai-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiHdLine from 'open-design-ui/icons/hd-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
-import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
@@ -472,7 +472,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'batch-sb',
           title: isZh ? '分镜批量生成' : 'Batch Storyboard',
           desc: isZh ? '故事输入 -> AI 导演台自动生成多镜工作流' : 'Premise -> AI Director auto-DAG',
-          icon: <RiStackLine size={16} aria-hidden="true" />,
+          icon: <RiFilmAiLine size={16} aria-hidden="true" />,
           keywords: 'storyboard director batch 分镜 批量 导演',
           onClick: spawnBatchStoryboard,
         },

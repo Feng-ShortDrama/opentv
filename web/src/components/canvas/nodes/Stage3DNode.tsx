@@ -5,8 +5,8 @@ import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
 import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiNodeTree from 'open-design-ui/icons/node-tree';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
-import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -438,7 +438,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               syncing ? (
                 <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <RiStackLine size={12} aria-hidden="true" />
+                <RiNodeTree size={12} aria-hidden="true" />
               )
             }
           >

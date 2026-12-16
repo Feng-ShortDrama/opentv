@@ -4,10 +4,10 @@ import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiFunctionLine from 'open-design-ui/icons/function-line';
 import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
+import RiListIndefinite from 'open-design-ui/icons/list-indefinite';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
-import RiStackLine from 'open-design-ui/icons/stack-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -62,7 +62,7 @@ export const LeftToolRail: React.FC = () => {
   };
 
   const topItems: Array<{ id: Exclude<DrawerKind, null>; label: string; icon: React.ReactNode }> = [
-    { id: 'nodes', label: isZh ? '节点列表' : 'Nodes', icon: <RiStackLine size={16} aria-hidden="true" /> },
+    { id: 'nodes', label: isZh ? '节点列表' : 'Nodes', icon: <RiListIndefinite size={16} aria-hidden="true" /> },
     { id: 'materials', label: isZh ? '素材广场' : 'Materials', icon: <RiPaletteLine size={16} aria-hidden="true" /> },
     { id: 'assets', label: isZh ? '资产库' : 'Assets', icon: <RiFolderOpenLine size={16} aria-hidden="true" /> },
     { id: 'add', label: isZh ? '添加节点' : 'Add', icon: <RiAddBoxLine size={16} aria-hidden="true" /> },

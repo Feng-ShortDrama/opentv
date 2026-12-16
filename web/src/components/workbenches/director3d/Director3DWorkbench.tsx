@@ -23,6 +23,7 @@ import RiGroupLine from 'open-design-ui/icons/group-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutLeftLine from 'open-design-ui/icons/layout-left-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiNodeTree from 'open-design-ui/icons/node-tree';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiScreenshot2Line from 'open-design-ui/icons/screenshot-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
@@ -1371,7 +1372,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               syncingAll ? (
                 <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <RiStackLine size={13} aria-hidden="true" />
+                <RiNodeTree size={13} aria-hidden="true" />
               )
             }
           >
