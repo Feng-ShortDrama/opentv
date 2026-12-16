@@ -468,8 +468,13 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         const target = '.otv-node-actions button:nth-last-child(2)'; // Duplicate
         await page.waitForSelector(target);
         await page.waitForSelector('.otv-param-dock');
-        // Wait for the first fit animation before sampling the actual pointer target.
-        await page.waitForFunction(() => {
+        // A centered node can still be zooming vertically during the first fit.
+        await page.waitForFunction(async () => {
+          const viewport = document.querySelector<HTMLElement>('.react-flow__viewport');
+          if (!viewport) return false;
+          const transform = viewport.style.transform;
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          if (viewport.style.transform !== transform) return false;
           const card = document.querySelector('.react-flow__node.selected')?.getBoundingClientRect();
           const stage = document.querySelector('.react-flow')?.getBoundingClientRect();
           const dock = document.querySelector('.otv-param-dock')?.getBoundingClientRect();
@@ -988,6 +993,15 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.equal(info.inViewport, true, `${triggerId} popover must stay inside viewport`);
         assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear canvas and node controls (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} popover must be 100% hittable`);
+
+        if (triggerId === 'dock-more-btn') {
+          const offset = await page.$eval('[data-testid="dock-more-popover"]', popover => {
+            const checkbox = popover.querySelector('input[type="checkbox"]')!;
+            const seed = popover.querySelector('.otv-form-row span')!;
+            return checkbox.getBoundingClientRect().left - seed.getBoundingClientRect().left;
+          });
+          assert.equal(offset, 0, 'Negative prompt checkbox and seed label must share a left edge');
+        }
 
         if (triggerId === 'dock-presets-btn') {
           assert.equal(info.tabVisibility.length, 7, 'All 7 preset tabs (including quick prompts) must exist');
