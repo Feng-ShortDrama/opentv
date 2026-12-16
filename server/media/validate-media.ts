@@ -113,7 +113,8 @@ function runMediaCommand(
   timeoutMs: number,
   signal?: AbortSignal,
   stallMs?: number,
-): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+  streamStdout?: boolean,
+): Promise<{ stdout: string; stderr: string; exitCode: number | null; stdoutBytes: number }> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
@@ -123,6 +124,7 @@ function runMediaCommand(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
+    let stdoutStoredBytes = 0;
     let stderrBytes = 0;
     let timedOut = false;
     let aborted = false;
@@ -167,10 +169,11 @@ function runMediaCommand(
 
     child.stdout?.on('data', (chunk: Buffer) => {
       stallTimer?.refresh();
-      if (stdoutBytes >= MAX_OUTPUT_BYTES) return;
-      const slice = chunk.subarray(0, MAX_OUTPUT_BYTES - stdoutBytes);
+      stdoutBytes += chunk.length;
+      if (streamStdout || stdoutStoredBytes >= MAX_OUTPUT_BYTES) return;
+      const slice = chunk.subarray(0, MAX_OUTPUT_BYTES - stdoutStoredBytes);
       stdoutChunks.push(slice);
-      stdoutBytes += slice.length;
+      stdoutStoredBytes += slice.length;
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderrBytes >= MAX_OUTPUT_BYTES) return;
@@ -201,6 +204,7 @@ function runMediaCommand(
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
         exitCode: code,
+        stdoutBytes,
       });
     });
   });
@@ -236,23 +240,31 @@ async function decodeWithFfmpeg(
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; missingDecoder?: boolean }> {
   signal?.throwIfAborted();
-  const args = [
-    '-v', 'level+warning', '-nostats', '-progress', 'pipe:1', '-xerror', '-abort_on', 'empty_output_stream',
-    '-err_detect', 'explode', '-threads', '2', '-filter_threads', '1', '-i', filePath,
-    '-map', kind === 'audio' ? '0:a:0' : '0:V:0',
-    ...(kind === 'video' ? ['-map', '0:a:0?'] : []),
-    ...(kind === 'audio' ? ['-af', 'asettb=1/sr,asetpts=N'] : ['-enc_time_base:v', '1:1000000']),
-    '-f', 'null', '-',
-  ];
+  const flacAudio = kind === 'audio' && hasValidFlacHeader(header, header.length);
+  const args = flacAudio
+    ? [
+        '-v', 'level+warning', '-nostats', '-xerror', '-abort_on', 'empty_output_stream',
+        '-err_detect', 'explode', '-threads', '2', '-filter_threads', '1', '-i', filePath,
+        '-map', '0:a:0', '-ac', '1', '-f', 's16le', 'pipe:1',
+      ]
+    : [
+        '-v', 'level+warning', '-nostats', '-progress', 'pipe:1', '-xerror', '-abort_on', 'empty_output_stream',
+        '-err_detect', 'explode', '-threads', '2', '-filter_threads', '1', '-i', filePath,
+        '-map', kind === 'audio' ? '0:a:0' : '0:V:0',
+        ...(kind === 'video' ? ['-map', '0:a:0?'] : []),
+        ...(kind === 'audio' ? ['-af', 'asettb=1/sr,asetpts=N'] : ['-enc_time_base:v', '1:1000000']),
+        '-f', 'null', '-',
+      ];
   try {
-    const res = await runMediaCommand(ffmpeg, args, MAX_DECODE_MS, signal, DECODE_STALL_MS);
+    const res = await runMediaCommand(ffmpeg, args, MAX_DECODE_MS, signal, DECODE_STALL_MS, flacAudio);
     if (res.exitCode === 0 && !/\[(?:error|fatal|panic)\]|filesize and duration do not match/i.test(res.stderr)) {
-      if (kind === 'audio' && hasValidFlacHeader(header, header.length)) {
+      if (flacAudio) {
         const streamInfo = header.readBigUInt64BE(18);
-        const rate = Number(streamInfo >> 44n);
         const samples = Number(streamInfo & 0xfffffffffn);
-        const micros = Number([...res.stdout.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1]);
-        if (samples > 0 && !(Math.round(micros * rate / 1e6) >= samples)) return { ok: false };
+        const decodedSamples = Math.floor(res.stdoutBytes / 2);
+        if (samples > 0 && (res.stdoutBytes % 2 !== 0 || decodedSamples !== samples)) {
+          return { ok: false };
+        }
       }
       return { ok: true };
     }
@@ -373,6 +385,88 @@ async function detectIsoBmffContainer(
   return AUDIO_MAJOR_BRAND_RE.test(brand) ? 'audio' : 'video';
 }
 
+async function hasCompleteJpeg(
+  readAt: (position: number) => Promise<Buffer>,
+  size: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (size < 4) return false;
+  let cacheStart = -1;
+  let cache: Buffer = Buffer.alloc(0);
+  const load = async (position: number): Promise<Buffer> => {
+    if (position >= cacheStart && position < cacheStart + cache.length) {
+      return cache.subarray(position - cacheStart);
+    }
+    signal?.throwIfAborted();
+    cacheStart = position;
+    cache = await readAt(position);
+    return cache;
+  };
+  const byteAt = async (position: number): Promise<number | undefined> => {
+    if (position < 0 || position >= size) return undefined;
+    const slice = await load(position);
+    return slice.length > 0 ? slice[0] : undefined;
+  };
+  const scanEntropy = async (start: number): Promise<number | undefined> => {
+    let position = start;
+    while (position < size) {
+      const slice = await load(position);
+      if (slice.length === 0) return undefined;
+      const ff = slice.indexOf(0xff);
+      if (ff < 0) {
+        position += slice.length;
+        continue;
+      }
+      const markerStart = position + ff;
+      let after = markerStart + 1;
+      while (true) {
+        const next = await byteAt(after);
+        if (next === undefined) return undefined;
+        if (next !== 0xff) {
+          if (next === 0x00 || next === 0x01 || (next >= 0xd0 && next <= 0xd7)) {
+            position = after + 1;
+            break;
+          }
+          return markerStart;
+        }
+        after += 1;
+      }
+    }
+    return undefined;
+  };
+
+  let position = 2;
+  let sawSos = false;
+  while (position < size) {
+    if (await byteAt(position) !== 0xff) return false;
+    let codePosition = position + 1;
+    let code = await byteAt(codePosition);
+    while (code === 0xff) {
+      codePosition += 1;
+      code = await byteAt(codePosition);
+    }
+    if (code === undefined || code === 0x00 || code === 0xd8) return false;
+    position = codePosition + 1;
+    if (code === 0xd9) return sawSos;
+    if (code === 0x01 || (code >= 0xd0 && code <= 0xd7)) continue;
+    const hi = await byteAt(position);
+    const lo = await byteAt(position + 1);
+    if (hi === undefined || lo === undefined) return false;
+    const segmentLength = (hi << 8) | lo;
+    if (segmentLength < 2 || position + segmentLength > size) return false;
+    if (code === 0xda) {
+      sawSos = true;
+      position += segmentLength;
+      const markerPosition = await scanEntropy(position);
+      if (markerPosition === undefined) return false;
+      position = markerPosition;
+      continue;
+    }
+    position += segmentLength;
+  }
+  return false;
+}
+
 function completeOggPage(tail: Buffer): boolean {
   const last = tail.lastIndexOf('OggS');
   if (last < 0 || last + 27 > tail.length || !(tail[last + 5]! & 4)) return false;
@@ -464,7 +558,7 @@ async function inspectContainer(filePath: string, size: number, kind: MediaInput
       if (magic === 'OggS' && detectOggContainer(header, size) === kind && !completeOggPage(tail)) return null;
       if (magic === '\x89PNG' && !tail.includes('IEND\xaeB\x60\x82', 0, 'latin1')) return null;
       if (magic === 'GIF8' && tail.at(-1) !== 0x3b) return null;
-      if (jpeg && !tail.includes('\xff\xd9', 0, 'latin1')) return null;
+      if (jpeg && !await hasCompleteJpeg(readAt, size, signal)) return null;
     }
     return { header, iso: undefined };
   } finally {
