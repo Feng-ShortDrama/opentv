@@ -1,3 +1,5 @@
+import { searchDirs } from '../../toolchain.ts';
+import { buildExternalAgentEnv } from '../../agents/environment.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { posix, win32 } from 'node:path';
@@ -36,13 +38,7 @@ async function location(ctx: AgentContext) {
 export async function detectCli(ctx: AgentContext, name: 'opencode' | 'hermes') {
   const win = ctx.platform === 'win32';
   const path = win ? win32 : posix;
-  const dirs = (ctx.env.PATH ?? ctx.env.Path ?? '').split(path.delimiter)
-    .map(dir => win ? dir.trim().replace(/^"(.*)"$/, '$1') : dir);
-  dirs.push(path.join(ctx.home, '.local', 'bin'));
-  if (name === 'opencode') dirs.push(path.join(ctx.home, '.opencode', 'bin'));
-  if (win && ctx.env.APPDATA) dirs.push(path.join(ctx.env.APPDATA, 'npm'));
-  if (ctx.platform === 'darwin') dirs.push('/opt/homebrew/bin', '/usr/local/bin');
-  for (const dir of new Set(dirs.filter(path.isAbsolute))) {
+  for (const dir of searchDirs(ctx.env, ctx.platform, ctx.home)) {
     for (const suffix of win ? ['.exe', '.cmd'] : ['']) {
       const file = path.join(dir, name + suffix);
       if (!await ctx.exists(file)) continue;
@@ -50,7 +46,7 @@ export async function detectCli(ctx: AgentContext, name: 'opencode' | 'hermes') 
       if (suffix === '.cmd' || ctx.platform !== process.platform) return { installed: true };
       try {
         const { stdout, stderr } = await promisify(execFile)(file, ['--version'], {
-          cwd: ctx.home, env: ctx.env, windowsHide: true, timeout: 3000, maxBuffer: 65536,
+          cwd: ctx.home, env: buildExternalAgentEnv(ctx.env), windowsHide: true, timeout: 3000, maxBuffer: 65536,
         });
         const version = /\bv?(\d+\.\d+\.\d+)\b/i.exec(stdout + '\n' + stderr)?.[1];
         return { installed: true, version };
