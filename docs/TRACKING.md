@@ -385,6 +385,6 @@ OPENTV_TRACERT_ENV=test npm run dev
 - 仅配置 DSN 时，Crashpad 保持本地模式。原始内存可能包含项目、账号和密钥。启用原生上传前须完成隐私审批、用户告知和 Sentry 服务端内存清除与符号化保留设置，启用 Electron Symbol Server。只有单独设置构建变量 `OPENTV_SENTRY_NATIVE_REPORTS=1` 并在启动时读取到明确保存的 telemetryEnabled=true 且满足授权条件才会直传。撤回授权后本次运行不再开启原生上传。
 - 桌面候选构建使用隐藏的 Web source map 和外置的壳与服务端 source map。构建后移出打包目录，按平台归档为 `desktop-symbols-*`，保留 14 天。正式版组装期间，只有 main 上非演练、非预发布且配置了 DSN、`SENTRY_ORG`、`SENTRY_PROJECT` 及机密 `SENTRY_AUTH_TOKEN` 时才上传。符号归档不得加入发布资产。
 
-通过「帮助 → 导出诊断包」或 Ctrl/Cmd+Shift+D 收集诊断。启动失败提示也提供入口。默认 ZIP 仅含脱敏日志、转储清单、GPU 和运行环境摘要，以及可用时由本地服务提供的白名单 JSON。仅在手动选择包含转储后附带最多 32 MiB 原始内存，含转储的压缩包只能私下交给支持人员。用 manifest.json 的 incidentId 搜索 Sentry 的 incident_id，再核对 crash-marker.json、logs/sidecar.previous.log 和 recent-events.json。服务不可用时 manifest.json 记录缺失原因。
+通过「帮助 → 导出诊断包」或 Ctrl/Cmd+Shift+D 收集诊断。启动失败提示、运行期恢复页和恢复页无法显示时的原生对话框共用同一个导出入口和诊断编号。自动重载和本地服务重启期间不另弹诊断框。一次本地服务故障以首次异常或退出信息为准，重试失败只写日志，恢复健康后再记录新故障。默认 ZIP 仅含脱敏日志、转储清单、GPU 和运行环境摘要，以及可用时由本地服务提供的白名单 JSON。仅在手动选择包含转储后附带最多 32 MiB 原始内存，含转储的压缩包只能私下交给支持人员。用 manifest.json 的 incidentId 搜索 Sentry 的 incident_id，再核对 crash-marker.json、logs/sidecar.previous.log 和 recent-events.json。服务不可用时 manifest.json 记录缺失原因。
 
 「帮助 → 打开日志文件夹」可查看 main、renderer、updater 和 sidecar 四路日志。每个文件最多 2 MiB，保留上次启动日志及两份 sidecar 滚动归档。日志级别由 `OPENTV_LOG_LEVEL` 控制，可选 debug、info（默认）、warn、error。原始进程输出只提取已知状态和错误分类，调试级别同样不保存自由文本。

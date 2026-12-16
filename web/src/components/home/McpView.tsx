@@ -638,6 +638,12 @@ export function McpView() {
             ? '请先将 OpenDesign TV.app移至「应用程序」并重新打开，再重试同步。'
             : 'Move OpenDesign TV.app to /Applications and relaunch before syncing.',
         });
+      } else if (s.failedHosts?.length) {
+        setSyncNotice({
+          ok: false,
+          message: isZh ? `以下宿主同步失败，请检查配置。 ${s.failedHosts.join('、')}`
+            : `Could not sync these hosts. Check their configuration. ${s.failedHosts.join(', ')}`,
+        });
       } else if (s.synced) {
         setSyncNotice({
           ok: true,

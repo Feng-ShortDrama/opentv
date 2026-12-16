@@ -264,6 +264,16 @@ test('external source maps and deterministic Debug IDs stay separate from instal
   }
 });
 
+test('NSIS cleanup targets the packaged entry only for actual uninstalls and has a deadline', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const macro = hook.split('!macro customUnInstall')[1]?.split('!macroend')[0];
+  assert.match(macro, /\$\{IfNot\} \$\{isUpdated\}[\s\S]+nsExec::Exec \/TIMEOUT=30000/);
+  assert.ok(macro.includes('ELECTRON_RUN_AS_NODE'));
+  assert.ok(macro.includes('resources\\app-server\\server\\mcp\\cleanup-cli.mjs'));
+  const build = await readFile(new URL('build.mjs', import.meta.url), 'utf8');
+  assert.ok(build.includes('../server/mcp/cleanup-cli.ts'));
+});
+
 test('H3 uses the packaged OpenH264 encoder for both video and audiovisual output', () => {
   const patched = useBundledEncoder('"libx264", "-preset", "fast", "-crf", "18",\n"libx264",\n "-preset", "fast", "-crf", "18"');
   assert.equal(patched.match(/libopenh264/g)?.length, 2);

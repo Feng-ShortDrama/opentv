@@ -7,6 +7,7 @@ import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../
 import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
 import { DesktopLogger } from './logger.ts';
 import { createReporter, endpoints, type Role } from './sentry.ts';
+import { isRecoveryPage } from './recoveryPage.ts';
 import { readRecord } from './sentry-session.ts';
 
 declare const __OPENTV_SENTRY_DSN__: string;
@@ -97,22 +98,21 @@ export function startDiagnostics(options: {
     reporter.capture(role, reason, fault, id, fatal);
   }
 
-  function showMessage(message: MessageBoxOptions) {
-    const win = options.window();
+  function showMessage(message: MessageBoxOptions, win = options.window()) {
     return win && !win.isDestroyed() ? dialog.showMessageBox(win, message) : dialog.showMessageBox(message);
   }
 
-  function showSaveDialog(save: SaveDialogOptions) {
-    const win = options.window();
+  function showSaveDialog(save: SaveDialogOptions, win = options.window()) {
     return win && !win.isDestroyed() ? dialog.showSaveDialog(win, save) : dialog.showSaveDialog(save);
   }
 
-  async function exportArchive(client?: unknown) {
+  async function exportArchive(client?: unknown, parent?: BrowserWindow) {
     if (exporting) return;
     exporting = true;
     const cn = zh();
     try {
-      const incident = marker?.incidentId ?? id;
+      const snapshot = marker;
+      const incident = snapshot?.incidentId ?? id;
       let includeMemory = false;
       if (dumps(crashDumps).length) {
         const choice = await showMessage({
@@ -121,20 +121,20 @@ export function startDiagnostics(options: {
             : 'Memory may contain credentials and project content. Share dumps only with support in private.',
           buttons: cn ? ['仅脱敏信息', '包含转储', '取消'] : ['Redacted only', 'Include dumps', 'Cancel'],
           defaultId: 0, cancelId: 2,
-        });
-        if (choice.response === 2) return;
+        }, parent);
+        if (parent?.isDestroyed() || choice.response === 2) return;
         includeMemory = choice.response === 1;
       }
       const result = await showSaveDialog({
         defaultPath: 'OpenDesign-TV-' + incident + (includeMemory ? '-private' : '') + '.zip',
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
-      });
+      }, parent);
       if (result.canceled || !result.filePath) return;
       const sidecar = await options.archive(client).catch(() => undefined);
-      const data = await createDesktopArchive({ logs, crashDumps, includeMemory, incidentId: incident, version, channel, gpu, marker, sidecar });
+      const data = await createDesktopArchive({ logs, crashDumps, includeMemory, incidentId: incident, version, channel, gpu, marker: snapshot, sidecar });
       await writeFile(result.filePath, data, { mode: 0o600 });
     } catch {
-      dialog.showErrorBox('OpenDesign TV', cn ? '无法保存诊断包。' : 'Unable to save diagnostics.');
+      if (!parent?.isDestroyed()) dialog.showErrorBox('OpenDesign TV', cn ? '无法保存诊断包。' : 'Unable to save diagnostics.');
     } finally { exporting = false; }
   }
 
@@ -144,19 +144,12 @@ export function startDiagnostics(options: {
     }
   }
 
-  let recovering: Promise<void> | undefined;
-  function recovery(startup: boolean) {
-    return recovering ??= showRecovery(startup).finally(() => { recovering = undefined; });
-  }
-
-  async function showRecovery(startup: boolean) {
+  async function showStartupFailure() {
     const cn = zh();
     const result = await showMessage({
       type: 'info', title: 'OpenDesign TV',
-      message: startup ? (cn ? '无法启动 OpenDesign TV' : 'Unable to start OpenDesign TV')
-        : (cn ? '应用进程意外退出' : 'An application process stopped unexpectedly'),
-      detail: (cn ? '诊断编号 ' : 'Incident ID ') + id + (startup ? '' : cn
-        ? '\n请退出并重新打开 OpenDesign TV。' : '\nQuit and restart OpenDesign TV to continue.'),
+      message: cn ? '无法启动 OpenDesign TV' : 'Unable to start OpenDesign TV',
+      detail: (cn ? '诊断编号 ' : 'Incident ID ') + id,
       buttons: cn ? ['关闭', '导出诊断包…', '打开日志文件夹'] : ['Close', 'Export Diagnostics…', 'Open Logs Folder'],
       defaultId: 0, cancelId: 0,
     });
@@ -177,10 +170,14 @@ export function startDiagnostics(options: {
   process.on('uncaughtException', uncaught);
   process.on('unhandledRejection', rejection);
   app.on('render-process-gone', (_event, contents, details) => {
-    // The main window's webContents handler also coordinates launch health.
+    // The renderer guard handles the workspace, including intentional reloads.
     // Electron emits both notifications for the same process.
     if (contents === options.window()?.webContents || options.stopping() ||
         details.reason === 'clean-exit' || details.reason === 'killed') return;
+    if (isRecoveryPage(contents)) {
+      logger.log('renderer', 'warn', 'recovery_page_failed', { reason: details.reason, code: details.exitCode });
+      return;
+    }
     capture('renderer', details.reason, null, true, details.exitCode);
   });
   app.on('child-process-gone', (_event, details) => {
@@ -197,17 +194,28 @@ export function startDiagnostics(options: {
   });
 
   let lastError = 0;
+  // A fault IPC, exit notification and failed restart attempts can all
+  // describe one outage. Preserve the first cause until a healthy boot.
   let sidecarFault = false;
+  function sidecarFailure(reason: string, fault: unknown = null, code?: number | null) {
+    if (options.stopping()) return;
+    if (sidecarFault) {
+      logger.log('sidecar', 'warn', 'recovery_pending', { reason, code });
+      return;
+    }
+    sidecarFault = true;
+    capture('sidecar', reason, fault, true, code);
+  }
   return {
     logger, incidentId: id, exportArchive, openLogs,
     sidecar: {
       logger,
+      ready() { sidecarFault = false; },
       message(message: unknown) {
         const entry = message as { type: string; reason: string; fault: unknown; scope: string; category: string; status?: number };
         if (message === 'opentv:consent-changed') refreshConsent();
         if (entry?.type === 'fault' && sidecarFaults.some(reason => reason === entry.reason)) {
-          sidecarFault = true;
-          capture('sidecar', entry.reason, entry.fault);
+          sidecarFailure(entry.reason, entry.fault);
         }
         if (entry?.type === 'diagnostic' && /^[a-z_]{1,24}$/.test(entry.scope) && /^[a-z_]{1,32}$/.test(entry.category)) {
           logger.log('sidecar', 'warn', entry.scope, {
@@ -216,15 +224,18 @@ export function startDiagnostics(options: {
         }
       },
       exited(code: number | null, signal: NodeJS.Signals | null) {
-        if (!sidecarFault) capture('sidecar', signal ?? 'unexpected_exit', null, true, code);
-        sidecarFault = false;
-        if (options.window() && !options.stopping()) void recovery(false);
+        sidecarFailure(signal ?? 'unexpected_exit', null, code);
       },
     },
-    rendererGone(details: { reason: string; exitCode: number }, runtime: boolean) {
-      if (details.reason === 'clean-exit' || details.reason === 'killed') return;
-      capture('renderer', details.reason, null, true, details.exitCode);
-      if (runtime) void recovery(false);
+    serviceUnhealthy() { sidecarFailure('health_check_failed'); },
+    rendererHung() { logger.log('renderer', 'warn', 'unresponsive'); },
+    rendererLoadFailed() {
+      // A failed recovery navigation is a symptom, not another process crash.
+      if (marker?.incidentId === id) logger.log('renderer', 'warn', 'load-failed');
+      else capture('renderer', 'load-failed', null, false);
+    },
+    rendererGone(reason: string, exitCode: number) {
+      capture('renderer', reason, null, true, exitCode);
     },
     rendererError(reason: unknown, fault: unknown) {
       if (typeof reason !== 'string' || !rendererFaults.some(item => item === reason) || Date.now() - lastError < 250) return;
@@ -244,7 +255,7 @@ export function startDiagnostics(options: {
         capture('main', 'startup_failed', faultSummary(error));
       }
       await Promise.race([reporter.flush(), new Promise(resolve => setTimeout(resolve, 3500).unref())]);
-      await recovery(true);
+      await showStartupFailure();
     },
   };
 }

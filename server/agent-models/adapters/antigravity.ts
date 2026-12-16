@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
+import { buildExternalAgentEnv } from '../../agents/environment.ts';
+import { searchDirs } from '../../toolchain.ts';
 import type { AgentAdapter, AgentContext, DetectResult, FieldEdit, SwitchTarget } from '../types.ts';
 
 const restartHint = '请重启 Antigravity 桌面版，并在新终端中启动 agy。';
@@ -128,10 +130,8 @@ async function cli(ctx: AgentContext, probeVersion: boolean): Promise<Installati
   const { path, home, local, env } = paths(ctx);
   const windows = ctx.platform === 'win32';
   const dirs = [
-    ...(env.PATH ?? '').split(path.delimiter)
-      .map(dir => windows ? dir.trim().replace(/^"(.*)"$/, '$1') : dir)
-      .filter(dir => path.isAbsolute(dir)),
-    ...(windows ? [path.join(local, 'agy/bin')] : [home('.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']),
+    ...searchDirs(env, ctx.platform, ctx.home),
+    ...(windows ? [path.join(local, 'agy/bin')] : ['/usr/bin']),
     home('.gemini/bin'),
   ];
   for (const dir of new Set(dirs)) {
@@ -140,7 +140,8 @@ async function cli(ctx: AgentContext, probeVersion: boolean): Promise<Installati
     if (!probeVersion || ctx.platform !== process.platform) return {};
     try {
       const { stdout, stderr } = await run(binary, ['--version'], {
-        cwd: path.parse(binary).root, env: { ...ctx.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+        cwd: path.parse(binary).root,
+        env: buildExternalAgentEnv(ctx.env, undefined, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }),
         timeout: 3000, maxBuffer: 16384, windowsHide: true,
       });
       return { version: /\bv?(\d+\.\d+\.\d+)\b/.exec(stdout + '\n' + stderr)?.[1] };

@@ -269,3 +269,15 @@ test('gateway plans remove the API suffix and omit blank model IDs', async t => 
   assert.equal(plan.edits.find(e => e.path[1] === 'url')?.value, 'https://link.invalid');
   assert.deepEqual(plan.edits.find(e => e.path[1] === 'list')?.value, [{ modelId: 'b' }]);
 });
+
+test('agy discovery uses toolchain bins and isolates the sidecar environment', { skip: process.platform !== 'linux' }, async t => {
+  const { ctx } = await fixture(t);
+  Object.assign(ctx.env, { ELECTRON_RUN_AS_NODE: '1', OPENTV_DESKTOP_APP: '1', OPENTV_PARENT_PID: '32', HTTPS_PROXY: 'keep' });
+  const bin = join(ctx.home, '.volta/bin');
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, 'agy'), `#!/bin/sh
+[ -z "$ELECTRON_RUN_AS_NODE$OPENTV_DESKTOP_APP$OPENTV_PARENT_PID" ] &&
+[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] && [ "$HTTPS_PROXY" = keep ] && echo v1.2.15
+`, { mode: 0o700 });
+  assert.equal((await adapter.detect(ctx)).version, '1.2.15');
+});

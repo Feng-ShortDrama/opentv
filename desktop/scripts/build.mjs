@@ -62,7 +62,7 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
 const { metafile } = await build({
   ...common,
   metafile: true,
-  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../cli/index.ts', '../server/agents/pi-smoke.ts'],
+  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../cli/index.ts', '../server/agents/pi-smoke.ts', '../server/mcp/cleanup-cli.ts'],
   outbase: '..',
   outdir: '.stage',
   outExtension: { '.js': '.mjs' },

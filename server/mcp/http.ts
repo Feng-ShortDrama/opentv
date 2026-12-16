@@ -1,3 +1,4 @@
+import { stringify as stringifyYaml } from 'yaml';
 import { mediaType, trustedSource, type Peer } from '../request-guard.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -58,7 +59,7 @@ export interface McpClientSnippet {
   id: string;
   hostId: string;
   name: string;
-  format: 'json' | 'toml';
+  format: 'json' | 'toml' | 'yaml';
   pathHint: string;
   setupCommand: string;
   stdioSetupCommand: string;
@@ -261,6 +262,9 @@ export function getClientConfigs(
         ? '~/.config/Claude/claude_desktop_config.json'
         : '~/Library/Application Support/Claude/claude_desktop_config.json';
 
+  const hermesStdio = stringifyYaml({ mcp_servers: { opentv: {
+    command: externalNode.command, args: [managedLauncherPath], ...(externalNode.env ? { env: externalNode.env } : {}),
+  } } });
   const opencodeStdio = JSON.stringify(
     {
       mcp: {
@@ -492,6 +496,20 @@ export function getClientConfigs(
       config:
         root: ${JSON.stringify(repoDir)}`,
       },
+    },
+    {
+      id: 'hermes',
+      hostId: 'hermes',
+      name: 'Hermes Agent',
+      format: 'yaml',
+      pathHint: 'Hermes active profile / config.yaml',
+      setupCommand: 'npm run setup -- --host hermes',
+      stdioSetupCommand: 'npm run setup -- --host hermes',
+      httpSetupCommand: 'npm run setup -- --host hermes --transport http',
+      supportsOneClickSetup: true,
+      configText: hermesStdio,
+      stdioConfigText: hermesStdio,
+      httpConfigText: stringifyYaml({ mcp_servers: { opentv: { url: endpoint } } }),
     },
     {
       id: 'opencode',

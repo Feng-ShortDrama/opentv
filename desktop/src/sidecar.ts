@@ -5,7 +5,8 @@ import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { toolchainDirs } from '../../server/toolchain.ts';
+import { existsSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,38 +54,8 @@ export function augmentDesktopPath(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const home = os.homedir();
   const delimiter = platform === 'win32' ? ';' : path.delimiter;
-  const candidates = platform === 'win32'
-    ? [
-        path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Links'),
-        path.join(home, 'scoop', 'shims'),
-        path.join(env.ProgramData || 'C:\\ProgramData', 'chocolatey', 'bin'),
-        path.join(env.ProgramFiles || 'C:\\Program Files', 'ffmpeg', 'bin'),
-      ]
-    : [
-        '/opt/homebrew/bin',
-        '/opt/homebrew/sbin',
-        '/usr/local/bin',
-        path.join(home, '.local', 'bin'),
-        path.join(home, '.volta', 'bin'),
-        path.join(home, '.asdf', 'shims'),
-      ];
-
-  if (platform !== 'win32') {
-    const nvmDir = path.join(home, '.nvm', 'versions', 'node');
-    if (existsSync(nvmDir)) {
-      try {
-        const versions = readdirSync(nvmDir).sort().reverse();
-        if (versions[0]) {
-          candidates.push(path.join(nvmDir, versions[0], 'bin'));
-        }
-      } catch {
-        // Ignore unreadable nvm directory.
-      }
-    }
-  }
-
+  const candidates = toolchainDirs(env, platform);
   const existing = basePath.split(delimiter).filter(Boolean);
   const seen = new Set(existing.map(dir => (platform === 'win32' ? dir.toLowerCase() : dir)));
   const merged = [...existing];
@@ -92,8 +63,7 @@ export function augmentDesktopPath(
     const key = platform === 'win32' ? dir.toLowerCase() : dir;
     if (existsSync(dir) && !seen.has(key)) {
       seen.add(key);
-      if (platform === 'win32') merged.push(dir);
-      else merged.unshift(dir);
+      merged.push(dir);
     }
   }
   return merged.join(delimiter);
@@ -149,21 +119,22 @@ export async function findFreePort(host = '127.0.0.1'): Promise<number> {
 
 export async function waitForServerHealth(
   origin: string,
-  options: { timeoutMs?: number; isAlive?: () => boolean } = {},
+  options: { timeoutMs?: number; isAlive?: () => boolean; pid?: number } = {},
 ): Promise<void> {
   const timeoutMs = options.timeoutMs ?? 45_000;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
+  let slow = false;
 
   while (Date.now() < deadline) {
     if (options.isAlive && !options.isAlive()) {
       throw new Error('OpenDesign TV backend process exited before becoming healthy.');
     }
-    try {
-      if (await checkServerHealth(origin)) return;
-    } catch {
-      // Retry until timeout.
+    if (!slow && Date.now() >= deadline - timeoutMs + 10_000) {
+      slow = true;
+      console.warn('[opentv-sidecar] still waiting for startup after 10s');
     }
+    if (await checkServerHealth(origin, options.pid)) return;
     const waitMs = HEALTH_POLL_INTERVALS_MS[Math.min(attempt, HEALTH_POLL_INTERVALS_MS.length - 1)]!;
     attempt += 1;
     await new Promise(resolve => setTimeout(resolve, waitMs));
@@ -174,6 +145,7 @@ export async function waitForServerHealth(
 
 interface SidecarDiagnostics {
   logger: DesktopLogger;
+  ready: () => void;
   message: (message: unknown) => void;
   exited: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
@@ -218,7 +190,9 @@ export class DesktopSidecarManager {
   private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
-  private exitedUnexpectedly = false;
+  onUnexpectedExit?: () => void;
+  private stopTask?: Promise<void>;
+  private lastPort?: number;
   private _origin = '';
   private _appUrl = '';
 
@@ -258,20 +232,26 @@ export class DesktopSidecarManager {
   }
 
   isRunning(): boolean {
-    return Boolean(this.child && this.child.exitCode === null && !this.exitedUnexpectedly);
+    return Boolean(this.child && this.child.exitCode === null && this.child.signalCode === null && !this.stopping);
+  }
+
+  async healthy() {
+    return this.isRunning() && checkServerHealth(this.origin, this.child?.pid);
   }
 
   async ensureStarted(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
     return await this.start();
   }
 
-  async start(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
-    // Idempotent: reopening a closed window or refocusing the studio must reuse
-    // the already-running managed sidecar instead of spawning a duplicate.
+  async start(signal?: AbortSignal): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
+    signal?.throwIfAborted();
+    // Reopening a window or refocusing the studio must reuse the running child.
     if (this.isRunning() && this._appUrl && this._origin) {
       return { appUrl: this._appUrl, apiOrigin: this._origin, managed: true };
     }
-
+    if (this.stopTask || this.child) await this.stop();
+    signal?.throwIfAborted();
+    this.stopping = false;
     const devUrl = process.env.OPENTV_DESKTOP_DEV_URL?.trim();
     const devApi = process.env.OPENTV_DESKTOP_API_URL?.trim();
     if (!this.packaged && !desktopEnvironment?.candidate && devUrl && devApi) {
@@ -281,10 +261,6 @@ export class DesktopSidecarManager {
       return { appUrl: devUrl, apiOrigin: devApi, managed: false };
     }
 
-    if (this.child && this.child.exitCode === null) {
-      await this.stop();
-    }
-
     const compiled = path.join(this.appRoot, 'server', 'index.mjs');
     const serverEntry = existsSync(compiled) ? compiled : path.join(this.appRoot, 'server', 'index.ts');
     if (!existsSync(serverEntry)) {
@@ -292,12 +268,11 @@ export class DesktopSidecarManager {
     }
 
     const networkEnv = await sidecarNetworkEnv(process.env, this.resolveProxy);
-    const { port } = await resolvePreferredPort('127.0.0.1', this.preferredPort);
+    const { port } = await resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort);
+    if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
     const origin = `http://127.0.0.1:${port}`;
     this._origin = origin;
     this._appUrl = origin;
-    this.stopping = false;
-    this.exitedUnexpectedly = false;
 
     const installMarkerCandidates = [
       path.join(this.appRoot, 'shared', 'install-attribution.json'),
@@ -318,6 +293,7 @@ export class DesktopSidecarManager {
       PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),
+      OPENTV_PORT: String(port),
       HOST: '127.0.0.1',
       OPENTV_PROJECTS_DIR: this.projectsDir,
       OPENTV_API_ENV: API_ENV,
@@ -357,10 +333,11 @@ export class DesktopSidecarManager {
       child.stderr?.pipe(process.stderr, { end: false });
     }
     log?.log('sidecar', 'info', 'spawn');
-    child.on('message', message => this.diagnostics?.message(message));
     child.stdout?.on('data', chunk => log?.output('sidecar', 'info', chunk.toString('utf8')));
     child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
     child.on('message', (msg: unknown) => {
+      if (this.child !== child || this.stopping) return;
+      this.diagnostics?.message(msg);
       if (
         msg &&
         typeof msg === 'object' &&
@@ -376,22 +353,26 @@ export class DesktopSidecarManager {
       spawnError = error;
       if (this.child === child && !child.pid) this.child = null;
     });
-    child.on('exit', (code, signal) => {
+    let ready = false;
+    child.once('exit', (code, signal) => {
+      if (this.child !== child) return;
+      this.child = null;
       log?.log('sidecar', 'info', 'exit', { code, signal, stopping: this.stopping });
-      if (this.child === child && !this.stopping) {
-        this.diagnostics?.exited(code, signal);
-        this.exitedUnexpectedly = true;
-      }
-      if (this.child === child) {
-        this.child = null;
-      }
+      if (this.stopping) return;
+      this.diagnostics?.exited(code, signal);
+      if (ready) this.onUnexpectedExit?.();
     });
 
     try {
       await waitForServerHealth(origin, {
-        timeoutMs: 45_000,
-        isAlive: () => !spawnError && child.exitCode === null && child.signalCode === null,
+        timeoutMs: this.packaged ? 90_000 : 45_000,
+        pid: child.pid,
+        isAlive: () => !spawnError && this.child === child && this.isRunning(),
       });
+      if (this.child !== child || !this.isRunning()) throw new Error('Sidecar startup cancelled');
+      this.lastPort = port;
+      ready = true;
+      this.diagnostics?.ready();
     } catch (error) {
       await this.stop();
       throw spawnError ?? error;
@@ -405,13 +386,19 @@ export class DesktopSidecarManager {
   }
 
   async stop(timeoutMs = 3_500): Promise<void> {
+    this.stopping = true;
+    if (this.stopTask) return this.stopTask;
+    this.stopTask = this.stopChild(timeoutMs).finally(() => { this.stopTask = undefined; });
+    return this.stopTask;
+  }
+
+  private async stopChild(timeoutMs: number) {
     const child = this.child;
-    if (!child || child.exitCode !== null) {
+    if (!child || child.exitCode !== null || child.signalCode != null) {
       this.child = null;
       return;
     }
-    this.stopping = true;
-    await new Promise<void>(resolve => {
+    await new Promise<void>((resolve, reject) => {
       let settled = false;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
@@ -448,7 +435,11 @@ export class DesktopSidecarManager {
         } catch {
           // Process already exited.
         }
-        setTimeout(done, 400);
+        if (!settled) killTimer = setTimeout(() => {
+          if (child.exitCode !== null || child.signalCode != null) return done();
+          child.removeListener('exit', done);
+          reject(new Error('Sidecar did not exit after SIGKILL'));
+        }, 1_500);
       }, timeoutMs);
     });
   }

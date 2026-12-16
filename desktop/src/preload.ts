@@ -48,6 +48,13 @@ const rawPlatform = typeof process !== 'undefined' ? process.platform : 'linux';
 const platform: DesktopPlatform =
   rawPlatform === 'darwin' || rawPlatform === 'win32' ? rawPlatform : 'linux';
 
+ipcRenderer.on('opentv:service-offline', () => {
+  window.dispatchEvent(new Event('opentv:service-offline'));
+});
+ipcRenderer.on('opentv:service-recovered', () => {
+  window.dispatchEvent(new Event('opentv:service-recovered'));
+});
+
 // Replay the current state if Settings opens after a menu check has started.
 let checking = false;
 const updateListeners = new Set<(checking: boolean) => void>();
