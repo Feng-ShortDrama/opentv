@@ -58,6 +58,8 @@ test('browser files are excluded from Node and partitioned exactly once, includi
 
 test('isolated retries report recovered files and never re-run healthy siblings', t => {
   const box = sandbox(t);
+  // Windows runs the agent suite without an artifact directory.
+  Reflect.deleteProperty(box.env, 'OPENTV_TEST_ARTIFACTS');
   box.fixture('crash', '/* launchBrowser */ if (first) throw new Error("Page crashed!");');
   box.fixture('healthy', '/* launchBrowser */');
   const result = box.run();

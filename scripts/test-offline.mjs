@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { liveCases, liveFiles } from './test-live-exclusions.mjs';
 import { quarantine } from './test-quarantine.mjs';
@@ -105,7 +105,8 @@ function run(group, batch, concurrency, classify = false) {
   ];
   if (classify || dir) {
     const reporter = classify ? new URL('./test-browser-reporter.mjs', import.meta.url).href : 'tap';
-    args.push('--test-reporter=' + reporter, '--test-reporter-destination=' + (dir ? join(dir, group + '.tap') : devNull));
+    // Node flushes reporter destinations with fsync, which fails on Windows NUL.
+    args.push('--test-reporter=' + reporter, '--test-reporter-destination=' + join(dir || scratch, group + '.tap'));
   }
   const result = spawnSync(process.execPath, [...args, ...batch], {
     stdio: 'inherit', env: { ...process.env, OPENTV_TEST_MODE: '1', OPENTV_BROWSER_REPORT: report },
