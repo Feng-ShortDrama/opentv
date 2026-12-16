@@ -41,11 +41,17 @@ OpenDesign TV は、**オープンソース・ローカルファーストの Hig
 
 ## ⚡ クイックスタート
 
-動作要件：**Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
-
 ### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 
-ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases) で順次公開予定）：
+ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応。
+
+**最新の安定版をダウンロード**
+
+[macOS (Apple シリコン)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[すべてのバージョン、リリースノート、予備のダウンロード先](https://github.com/nexu-io/opendesign-tv/releases)
+
+ソースから実行するには **Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）が必要です。
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git
