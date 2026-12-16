@@ -78,6 +78,7 @@ export function useDocumentMeta(): void {
         academy: '短剧与漫剧实战学院 · OpenDesign TV',
         featured: '全部模板 · OpenDesign TV',
         challenge: '创作者挑战赛与榜单 · OpenDesign TV',
+        skills: '技能广场 · OpenDesign TV',
       };
       const tabTitlesEn: Record<string, string> = {
         home: 'OpenDesign TV — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio',
@@ -89,6 +90,7 @@ export function useDocumentMeta(): void {
         academy: 'Short Drama & Motion Comic Academy · OpenDesign TV',
         featured: 'All templates · OpenDesign TV',
         challenge: 'Creator Arena & Challenges · OpenDesign TV',
+        skills: 'Skills · OpenDesign TV',
       };
       const titles = isZh ? tabTitlesZh : tabTitlesEn;
       title = homeTab === 'pricing' ? `${pricingLabels[locale]} · OpenDesign TV` : titles[homeTab] ?? titles.home;

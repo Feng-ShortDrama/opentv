@@ -12,7 +12,8 @@ export type HomeTab =
   | 'pricing'
   | 'academy'
   | 'featured'
-  | 'challenge';
+  | 'challenge'
+  | 'skills';
 
 export type ViewMode = 'canvas' | 'storyboard';
 
@@ -28,6 +29,7 @@ export const HOME_TAB_PATHS: Record<HomeTab, string> = {
   academy: '/academy',
   featured: '/featured',
   challenge: '/challenge',
+  skills: '/skills',
 };
 
 const PATH_TO_HOME_TAB: Record<string, HomeTab> = Object.fromEntries(

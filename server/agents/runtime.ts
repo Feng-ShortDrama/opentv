@@ -85,6 +85,7 @@ import {
 } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
+import { getSkillStore, SkillStore } from '../skills/store.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import { WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
@@ -191,6 +192,7 @@ export interface AgentRuntimeDeps {
   providers?: ProviderService;
   executor?: WorkflowExecutor;
   templateStore?: TemplateStore;
+  skillStore?: SkillStore;
   mcpUrl?: string;
   repoRoot?: string;
 }
@@ -233,6 +235,7 @@ export interface SendAgentMessageInput {
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
   mentions?: MentionItem[];
+  skillIds?: string[];
   attachments?: AssetRef[];
   selectedNodeIds?: string[];
   choiceCardResponse?: AgentChoiceCardResponse;
@@ -1276,6 +1279,7 @@ export class AgentRuntime {
   readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
+  readonly skillStore: SkillStore;
   private readonly executor?: WorkflowExecutor;
   private defaultMcpUrl: string;
   private readonly repoRoot: string;
@@ -1317,6 +1321,7 @@ export class AgentRuntime {
     this.projectStore = deps.projectStore;
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
+    this.skillStore = deps.skillStore ?? getSkillStore();
     this.executor = deps.executor;
     this.defaultMcpUrl = deps.mcpUrl ?? 'http://127.0.0.1:41730/mcp';
     this.repoRoot = deps.repoRoot ?? DEFAULT_REPO_ROOT;
@@ -4364,6 +4369,7 @@ ${choiceHint}
       mode: input.mode ?? session.mode,
       permissionMode: input.permissionMode ?? session.permissionMode,
       mentions: input.mentions,
+      ...(input.skillIds?.length ? { skillIds: input.skillIds } : {}),
       attachments: input.attachments,
       selectedNodeIds: input.selectedNodeIds,
       createdAt: now,
@@ -4601,7 +4607,9 @@ ${choiceHint}
       createdAt: new Date().toISOString(), status: 'completed',
       agentId: session.agentId, canvasId: canvas.id, expectedRevision: canvas.revision,
       explicitSettings: input.explicitSettings, selectedNodeIds: input.selectedNodeIds,
-      choiceCardResponse: input.choiceCardResponse, mentions: input.mentions, attachments: input.attachments,
+      choiceCardResponse: input.choiceCardResponse, mentions: input.mentions,
+      ...(input.skillIds?.length ? { skillIds: input.skillIds } : {}),
+      attachments: input.attachments,
     };
     const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
       m.agentId === session.agentId && m.canvasId === canvas.id;
@@ -4639,13 +4647,26 @@ ${choiceHint}
     const piHistory = pi ? prior.slice(-16) : [];
     const firstUser = piHistory.findIndex(m => m.role === 'user');
     const leadingReplies = firstUser < 0 ? piHistory : piHistory.slice(0, firstUser);
+    const skillMentionIds = (input.mentions ?? [])
+      .filter((m) => m.kind === 'skill')
+      .map((m) => m.id);
+    const mergedSkillIds = [...new Set([...(input.skillIds ?? []), ...skillMentionIds])];
+    const mountedSkills = session.textOnly
+      ? { skills: [], promptBlock: '', enforcePlanOnly: false }
+      : mergedSkillIds.length > 0
+        ? await this.skillStore.buildMountedSkillsContext(mergedSkillIds, input.content)
+        : await this.skillStore
+            .buildMountedSkillsContext([], input.content)
+            .catch(() => ({ skills: [], promptBlock: '', enforcePlanOnly: false }));
+    const effectiveMode: AgentExecutionMode = mountedSkills.enforcePlanOnly ? 'plan' : session.mode;
     const project = await this.projectStore.getProject(projectId);
     const buildTurn = (canvas: CanvasDocument) => session.textOnly ? userMsg.content : buildTurnContext({
-      project, canvas, mode: session.mode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
+      project, canvas, mode: effectiveMode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
       decisions, summary, choiceCardResponse: input.choiceCardResponse,
       previousMessages: stdinHistory && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
       recentHistory: oneShot || leadingReplies.length
         ? summarizeConversationDigest(oneShot ? prior : leadingReplies, 4) : undefined,
+      skills: mountedSkills.promptBlock || undefined,
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
@@ -4656,7 +4677,7 @@ ${choiceHint}
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!,
       structuralRevision: computeStructuralCanvasRevision(canvas),
-      mode: session.mode,
+      mode: effectiveMode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
       videoVersions: requestedVideoVersions(input.content, selected),
@@ -4679,7 +4700,8 @@ ${choiceHint}
           && binding.selectedNodeIds.every(id => targets.has(id))
         : !scope;
       const canSteer = live.agentId === session.agentId && live.canvasId === canvas.id
-        && live.mode === session.mode && live.permissionMode === session.permissionMode && live.modelId === session.modelId
+        && binding.mode === effectiveMode && live.permissionMode === session.permissionMode && live.modelId === session.modelId
+        && !mountedSkills.promptBlock
         && binding.revision === canvas.revision && sameScope
         && JSON.stringify(binding.requiredProviderIds) === JSON.stringify(requiredProviderIds);
       if (canSteer && !existingRun.stopped && existingRun.liveHandle?.steer) {
@@ -4783,7 +4805,7 @@ ${choiceHint}
     pi: boolean,
     report?: TurnReporter,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
-    const turn = { ...session };
+    const turn = { ...session, mode: context.guard.binding.mode };
     const { agentId, mode } = turn;
     let turnError: unknown;
     const native = agentId === NATIVE_AGENT_ID;
@@ -5111,7 +5133,7 @@ ${choiceHint}
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
           deps: {
             conversationKey: conversationKey(turn), turn: context.guard,
-            projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore,
+            projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore, skillStore: this.skillStore,
             executor: this.executor ?? new WorkflowExecutor(this.projectStore, createWorkflowProviderAdapter(this.providers)),
           },
           context: {

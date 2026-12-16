@@ -1577,11 +1577,15 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
   });
+  // The global account can load before the active project and its local spend.
+  await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
   await page.waitForSelector('[data-testid="canvas-cost-pill"]');
   await page.waitForFunction(() => {
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
     return text.includes('$42.58');
   });
+  // The account balance can render before the active project and its spend load.
+  await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
   await capture('after-03-canvas-header-nexu');
 
   // Open Billing & Spend popover and verify clear distinction between cloud balance ($42.5750) and local project spend ($0.2250).
