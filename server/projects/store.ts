@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
@@ -40,6 +41,7 @@ import type {
   MaterialPreset,
   NodeType,
   VideoOrder,
+  ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
@@ -296,6 +298,7 @@ export interface CreateProjectInput {
   kind?: ProjectMetadata['kind'];
   aspectRatio?: AspectRatio;
   tags?: string[];
+  adaptationMeta?: ProjectAdaptationMeta;
   initialCanvasName?: string;
   initialNodes?: CanvasNode[];
   initialEdges?: CanvasEdge[];
@@ -440,6 +443,20 @@ export class ProjectStore {
     } finally {
       if (!lost) await release();
     }
+  }
+
+  // A canvas mutator may register assets and set a cover while already holding
+  // project.json. Serialize those nested writes without reacquiring the file lock.
+  private readonly canvasWrites = new AsyncLocalStorage<{
+    id: string; active: boolean; tail: Promise<void>;
+  }>();
+
+  private async withMetadataWrite<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const scope = this.canvasWrites.getStore();
+    if (!scope?.active || scope.id !== projectId) return this.withProjectLock(projectId, fn);
+    const next = scope.tail.then(fn);
+    scope.tail = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   private async withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
@@ -650,6 +667,7 @@ export class ProjectStore {
       ],
       totalCostUsd: 0,
       tags: input.tags ?? [],
+      ...(input.adaptationMeta ? { adaptationMeta: { ...input.adaptationMeta, canvasId: canvas.id } } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -677,7 +695,7 @@ export class ProjectStore {
       >
     >,
   ): Promise<ProjectMetadata> {
-    return this.withProjectLock(projectId, async () => {
+    return this.withMetadataWrite(projectId, async () => {
       const project = await this.getProject(projectId);
       const updated: ProjectMetadata = {
         ...project,
@@ -910,11 +928,18 @@ export class ProjectStore {
       edges?: CanvasEdge[];
       viewport?: CanvasViewport;
       activate?: boolean;
+      agentSource?: { canvasId: string; revision: string };
       preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (input.agentSource) {
+        const source = await this.getCanvas(projectId, input.agentSource.canvasId);
+        if (source.revision !== input.agentSource.revision) {
+          throw new CanvasRevisionConflictError(input.agentSource.revision, source.revision ?? '');
+        }
+      }
       const nextOrder =
         project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
       const id = input.id
@@ -950,6 +975,7 @@ export class ProjectStore {
           file,
           order: nextOrder,
           nodeCount: doc.nodes.length,
+          ...(input.agentSource ? { agentSourceCanvasId: input.agentSource.canvasId } : {}),
           updatedAt: now,
         },
       ];
@@ -958,7 +984,7 @@ export class ProjectStore {
       await writeNewCanvas(path.join(project.rootDir, file), doc);
       await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
         ...project,
-        activeCanvasId: input.activate === false ? project.activeCanvasId : id,
+        activeCanvasId: input.agentSource || input.activate === false ? project.activeCanvasId : id,
         canvases: nextCanvases,
         updatedAt: now,
       });
@@ -1081,7 +1107,16 @@ export class ProjectStore {
           throw new CanvasRevisionConflictError(options.expectedRevision, currentRevision);
         }
       }
-      const { patch, meta } = await mutator(canvas);
+      const scope = { id: projectId, active: true, tail: Promise.resolve() };
+      const { patch, meta } = await this.canvasWrites.run(scope, async () => {
+        try {
+          return await mutator(canvas);
+        } finally {
+          // Detached callbacks must acquire their own lock after this scope closes.
+          scope.active = false;
+          await scope.tail;
+        }
+      });
       const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options);
       return { canvas: updated, meta };
     });
@@ -1324,12 +1359,11 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
-      const nextEdges = canvas.edges.filter((e) => {
-        if (opts.edgeId && e.id === opts.edgeId) return false;
-        if (opts.source && opts.target && e.source === opts.source && e.target === opts.target) {
-          return false;
-        }
-        return true;
+      // A supplied ID and endpoints must describe the same edge. Never remove their union.
+      const nextEdges = canvas.edges.filter(e => {
+        if (opts.edgeId) return e.id !== opts.edgeId || (opts.source !== undefined && opts.source !== e.source) ||
+          (opts.target !== undefined && opts.target !== e.target);
+        return !opts.source || !opts.target || e.source !== opts.source || e.target !== opts.target;
       });
       if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);
@@ -1352,7 +1386,7 @@ export class ProjectStore {
     mutate: (index: Record<string, AssetItem>) => boolean | void | Promise<boolean | void>,
   ): Promise<void> {
     // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
-    await this.withProjectLock(project.id, async () => {
+    await this.withMetadataWrite(project.id, async () => {
       const index = await this.readAssetIndex(project.rootDir);
       if (await mutate(index) === false) return;
       await writeJsonAtomic(
@@ -1377,6 +1411,7 @@ export class ProjectStore {
       if (entry.isDirectory()) {
         await this.walkAssetFiles(full, projectRoot, out);
       } else if (entry.isFile()) {
+        if (/^readme(\.(md|markdown|txt))?$/i.test(entry.name)) continue;
         const info = await stat(full);
         const relativePath = path.relative(projectRoot, full).split(path.sep).join('/');
         out.push({
@@ -1836,6 +1871,19 @@ export class ProjectStore {
     // Compare native relative paths. Asset index keys use "/" on every platform.
     const expectedParent = path.relative(project.rootDir, parent);
     const root = await realpath(project.rootDir);
+    if (!existsSync(parent)) {
+      // Recursive mkdir could follow a symlink and create folders outside the indexed path.
+      let directory = root;
+      for (const segment of relativePath.split('/').slice(0, -1)) {
+        directory = path.join(directory, segment);
+        try {
+          await mkdir(directory);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!(await lstat(directory)).isDirectory()) return 'changed';
+        }
+      }
+    }
     if (path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
     const staging = path.join(parent, '.recover-' + randomUUID());
     const file = await open(staging, 'wx', 0o600);
@@ -1848,7 +1896,10 @@ export class ProjectStore {
           const { done, value } = await reader.read();
           if (done) break;
           received += value.byteLength;
-          if (entry.sizeBytes != null && received > entry.sizeBytes) return 'mismatch';
+          if (entry.sizeBytes != null && received > entry.sizeBytes) {
+            await reader.cancel().catch(() => {});
+            return 'mismatch';
+          }
           hash.update(value);
           await file.writeFile(value);
         }
@@ -1865,7 +1916,12 @@ export class ProjectStore {
           // Exclusive publication also protects a file restored manually during the upload.
           await link(staging, destination);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed';
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return 'changed';
+          // A direct copy can expose partial bytes and rename can replace a concurrent restore.
+          if (code && ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) {
+            return 'manual-restore';
+          }
           throw error;
         }
         this.notifyWrite(project.id);

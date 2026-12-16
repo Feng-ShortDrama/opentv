@@ -7,7 +7,7 @@ import {
   type NodeModelAvailability,
 } from './nodeModelAvailability';
 
-export function useNodeAvailabilityEvaluator() {
+export function useNodeAvailabilityEvaluator(forExecution = false) {
   const models = useAppStore(s => s.models);
   const providers = useAppStore(s => s.providers);
   const accountStatus = useAppStore(s => s.accountStatus);
@@ -31,6 +31,7 @@ export function useNodeAvailabilityEvaluator() {
     );
     return (node: CanvasNode): NodeModelAvailability =>
       evaluateCanvasNodeAvailability({
+        forExecution,
         node,
         models,
         textModels: textSelection.textModels,
@@ -44,6 +45,7 @@ export function useNodeAvailabilityEvaluator() {
         isZh,
       });
   }, [
+    forExecution,
     models,
     providers,
     accountStatus,
@@ -68,7 +70,7 @@ export function useMissingAccountModel() {
   );
 }
 
-export function useNodeModelAvailability(node: CanvasNode): NodeModelAvailability {
-  const evaluate = useNodeAvailabilityEvaluator();
+export function useNodeRunAvailability(node: CanvasNode): NodeModelAvailability {
+  const evaluate = useNodeAvailabilityEvaluator(true);
   return useMemo(() => evaluate(node), [evaluate, node]);
 }

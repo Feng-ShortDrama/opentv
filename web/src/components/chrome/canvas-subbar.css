@@ -54,12 +54,12 @@
 }
 
 /* Control-height lock: override open-design-ui h-9/size-9 below 768px so controls never overflow the bar */
-.otv-row2-inner [data-odui-component='button']:not(.otv-canvas-tab):not(.otv-badge) {
+.otv-row2-inner [data-odui-component='button']:not(.otv-canvas-action):not(.otv-badge) {
   height: var(--od-control);
   flex-shrink: 0;
 }
 
-.otv-row2[data-host-chrome='true'] .otv-row2-inner [data-odui-component='button']:not(.otv-canvas-tab):not(.otv-badge) {
+.otv-row2[data-host-chrome='true'] .otv-row2-inner [data-odui-component='button']:not(.otv-canvas-action):not(.otv-badge) {
   height: var(--od-control-sm);
 }
 
@@ -74,92 +74,88 @@
   height: var(--od-control-sm);
 }
 
-.otv-subbar-sync-pill,
-.otv-subbar-sync-error-btn,
-.otv-subbar-jobs-pill,
-.otv-subbar-models-pill,
-.otv-subbar-cost-pill {
-  height: var(--od-control-sm);
-  padding: 0 var(--od-space-10);
-}
-
-.otv-subbar-sync-error-btn,
-.otv-subbar-jobs-pill,
-.otv-subbar-models-pill,
-.otv-subbar-cost-pill {
-  cursor: pointer;
-}
-
-.otv-subbar-more-btn {
-  display: none;
-}
-
-/* Left Cluster: Project Title & Canvas Tabs */
-.otv-inline-title {
-  height: var(--od-control);
-  padding: 0 var(--od-space-8);
-  flex: 0 1 180px;
-  min-width: 96px;
-  max-width: 210px;
-  border-radius: var(--otv-radius-xs);
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--otv-text-1);
-  font-weight: 600;
-  font-size: var(--od-text-md);
-  outline: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.otv-inline-title:hover {
-  background: var(--otv-surface-2);
-}
-
-.otv-inline-title:focus {
-  background: var(--otv-inset);
-  border-bottom: 1px solid var(--otv-accent);
-}
-
-.otv-canvas-tabs {
-  display: flex;
-  align-items: center;
-  gap: var(--od-space-4);
-  flex: 0 1 auto;
-  overflow-x: auto;
-  scrollbar-width: none;
-  min-width: 0;
-}
-
-.otv-canvas-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.otv-canvas-tab {
+.otv-subbar-sync-pill {
   display: inline-flex;
   align-items: center;
   gap: var(--od-space-6);
-  height: var(--od-control);
-  padding: 0 var(--od-space-10);
-  border-radius: var(--otv-radius-sm);
-  background: transparent;
-  color: var(--otv-text-2);
-  font-size: var(--od-text-sm);
-  font-weight: 500;
+  height: var(--od-control-sm);
+  padding: 0 var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
   white-space: nowrap;
-  cursor: pointer;
   flex-shrink: 0;
 }
 
-.otv-canvas-tab:hover {
+.otv-subbar-sync-pill.is-syncing {
+  color: var(--otv-warning);
+}
+
+.otv-subbar-sync-pill.is-error {
+  color: var(--otv-danger);
+}
+
+.otv-subbar-sync-error-btn,
+.otv-subbar-jobs-pill {
+  height: var(--od-control-sm);
+  padding: 0 var(--od-space-10);
+  cursor: pointer;
+}
+
+.otv-row2-right :is(.otv-subbar-share-btn, .otv-subbar-export-btn) {
+  padding-inline: var(--od-space-10);
+  white-space: nowrap;
+}
+
+.otv-subbar-jobs-pill.otv-subbar-jobs-idle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--otv-text-2);
+}
+
+.otv-subbar-jobs-pill.otv-subbar-jobs-idle:hover {
   background: var(--otv-hover);
   color: var(--otv-text-1);
 }
 
-.otv-canvas-tab.active {
-  background: var(--otv-surface-2);
+.otv-subbar-more-btn {
+  display: inline-flex;
+}
+
+/* Current canvas, create and switch */
+.otv-current-canvas,
+.otv-row2-left .otv-canvas-action {
+  display: inline-flex;
+  align-items: center;
+  height: var(--od-space-28);
+  border-radius: var(--otv-radius-sm);
   color: var(--otv-text-1);
+}
+
+.otv-current-canvas {
+  gap: var(--od-space-6);
+  width: 140px;
+  min-width: 0;
+  padding-inline: var(--od-space-8);
+  background: var(--otv-surface-2);
+  font-size: var(--od-text-sm);
+}
+
+.otv-current-canvas svg,
+.otv-canvas-switcher-name-group svg {
+  flex-shrink: 0;
+}
+
+.otv-row2-left .otv-canvas-action {
+  width: var(--od-space-28);
+  flex-shrink: 0;
+  justify-content: center;
+  background: var(--otv-surface-1);
+}
+
+.otv-row2-left .otv-canvas-action:hover,
+.otv-row2-left .otv-canvas-action[aria-expanded='true'] {
+  background: var(--otv-hover);
 }
 
 /* Overflow Menu */
@@ -182,8 +178,6 @@
     display: none;
   }
   .otv-subbar-sync-pill,
-  .otv-subbar-models-pill,
-  .otv-subbar-icon-pill,
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
     width: var(--od-control-sm);
     min-width: var(--od-control-sm);
@@ -198,21 +192,6 @@
   }
 }
 
-@container canvas-subbar (max-width: 1220px) {
-  .otv-subbar-cost-pill,
-  .otv-subbar-save-template-btn {
-    display: none;
-  }
-  .otv-subbar-more-btn {
-    display: inline-flex;
-  }
-  .otv-inline-title {
-    flex: 0 1 140px;
-    min-width: 72px;
-    max-width: 140px;
-  }
-}
-
 @container canvas-subbar (max-width: 960px) {
   .otv-row2-inner {
     padding: 0 var(--od-space-8);
@@ -222,45 +201,19 @@
   .otv-row2-right {
     gap: var(--od-space-4);
   }
-  .otv-inline-title,
-  .otv-canvas-tab,
-  .otv-row2-inner [data-odui-component='button']:not(.otv-canvas-tab):not(.otv-badge),
+  .otv-row2-inner [data-odui-component='button']:not(.otv-canvas-action):not(.otv-badge),
   .otv-row2-inner [data-odui-component='icon-button'] {
     height: var(--od-control-sm);
   }
   .otv-row2-inner [data-odui-component='icon-button'] {
     width: var(--od-control-sm);
   }
-  .otv-inline-title {
-    flex: 0 1 112px;
-    min-width: 56px;
-    max-width: 112px;
-    padding: 0 var(--od-space-6);
-  }
-  .otv-canvas-tab {
-    padding: 0 var(--od-space-8);
-  }
   .otv-subbar-models-pill {
     display: none;
-  }
-  .otv-subbar-label-chrome {
-    display: none;
-  }
-  .otv-subbar-share-btn {
-    width: var(--od-control-sm);
-    min-width: var(--od-control-sm);
-    padding-inline: 0;
-    gap: 0;
-    justify-content: center;
   }
 }
 
 @container canvas-subbar (max-width: 820px) {
-  .otv-inline-title {
-    flex: 0 1 96px;
-    min-width: 52px;
-    max-width: 96px;
-  }
   .otv-subbar-sync-pill {
     display: none;
   }
@@ -277,37 +230,7 @@
   }
 }
 
-@container canvas-subbar (max-width: 680px) {
-  .otv-canvas-tab:not(.active) {
-    display: none;
-  }
-  .otv-canvas-tab.active {
-    padding: 0 var(--od-space-6);
-    max-width: 108px;
-  }
-  .otv-canvas-tab.active > span:first-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .otv-subbar-label-primary {
-    display: none;
-  }
-  .otv-subbar-export-btn {
-    width: var(--od-control-sm);
-    min-width: var(--od-control-sm);
-    padding-inline: 0;
-    gap: 0;
-    justify-content: center;
-  }
-}
-
 @container canvas-subbar (max-width: 580px) {
-  .otv-inline-title {
-    flex: 0 1 88px;
-    min-width: 48px;
-    max-width: 88px;
-  }
   .otv-subbar-undo-btn,
   .otv-subbar-redo-btn,
   .otv-subbar-share-btn,
@@ -321,15 +244,8 @@
     padding: 0 var(--od-space-6);
     gap: var(--od-space-4);
   }
-  .otv-brand-emblem,
-  .otv-canvas-tabs,
-  .otv-subbar-add-canvas-btn {
+  .otv-brand-emblem {
     display: none;
-  }
-  .otv-inline-title {
-    flex: 1 1 80px;
-    min-width: 44px;
-    max-width: 150px;
   }
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
     display: none;
@@ -338,22 +254,55 @@
 
 /* ==================== Canvas Switcher & Delete Confirm ==================== */
 .otv-canvas-switcher-popover {
-  width: min(272px, calc(100vw - var(--od-space-24)));
+  width: min(220px, calc(100vw - var(--od-space-24)));
+  max-height: min(400px, var(--available-height, 70vh));
+  overflow-y: auto;
   padding: var(--od-space-8);
   display: flex;
   flex-direction: column;
   gap: var(--od-space-4);
 }
 
-.otv-canvas-switcher-row {
-  gap: var(--od-space-4);
+.otv-canvas-switcher-popover .otv-canvas-switcher-title {
+  padding: var(--od-space-2) var(--od-space-6) var(--od-space-4);
+  font-size: var(--od-text-sm);
+  color: var(--otv-text-3);
+  font-weight: 500;
 }
 
-.otv-canvas-switcher-item {
+.otv-form-row.otv-canvas-switcher-row {
+  flex-shrink: 0;
+  gap: 0;
+  padding-right: var(--od-space-2);
+  border-radius: var(--otv-radius-sm);
+}
+
+.otv-canvas-switcher-row:hover {
+  background: var(--otv-hover);
+}
+
+.otv-canvas-switcher-row.active {
+  background: var(--otv-surface-2);
+}
+
+.otv-canvas-switcher-row .otv-canvas-switcher-item {
+  display: flex;
+  align-items: center;
+  height: var(--od-space-32);
+  padding: 0 var(--od-space-6) 0 var(--od-space-10);
   flex: 1;
   min-width: 0;
   justify-content: space-between;
   gap: var(--od-space-6);
+  font-size: var(--od-text-md);
+  color: var(--otv-text-1);
+}
+
+@media (hover: hover) {
+  .otv-canvas-switcher-row:not(:hover):not(:has(> button:focus-visible)) > button:not(.otv-canvas-switcher-item),
+  .otv-canvas-switcher-row:not(:hover):not(:has(> button:focus-visible)) .otv-canvas-switcher-count {
+    opacity: 0;
+  }
 }
 
 .otv-canvas-switcher-name-group {
@@ -373,13 +322,6 @@
   border-radius: var(--otv-radius-xs);
   background: var(--otv-surface-2);
   border: 1px solid var(--otv-border-subtle);
-}
-
-.otv-canvas-switcher-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--od-space-6);
-  flex-shrink: 0;
 }
 
 .otv-canvas-switcher-active-pill {

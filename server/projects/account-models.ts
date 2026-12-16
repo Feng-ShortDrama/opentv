@@ -5,6 +5,7 @@ import {
   missingAccountModelMessage,
   missingAccountRequirement,
   requiresSpecializedModel,
+  resolveUnsupportedMediaFallback,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -14,7 +15,10 @@ import {
   inferModeFromModelId,
   isModelAvailable,
   openDesignModelSupportsRequest,
+  pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  speechVoicePatch,
+  speechVoiceState,
 } from '../../shared/model-capabilities.ts';
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
 import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
@@ -56,7 +60,11 @@ export async function normalizeCanvasMedia(service: ProviderService, nodes: Canv
 }
 
 // Take one snapshot before entering a canvas mutation. Never run or change existing nodes.
-export async function loadGraphModels(service: ProviderService, inputs: Partial<CanvasNodeData>[] = []) {
+export async function loadGraphModels(
+  service: ProviderService,
+  inputs: Partial<CanvasNodeData>[] = [],
+  opts: { allowFallbackOnly?: boolean } = {},
+) {
   const providers = await service.listProviders();
   const hasOpenDesignProvider = providers.some(p => p.kind === 'opendesign-account' && p.enabled);
   const atlasHasKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
@@ -69,13 +77,23 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
       : false;
   const account = !atlasHasKey && hasOpenDesignProvider && signedIn;
   const loadAccountCatalog = account || (hasOpenDesignProvider && signedIn && wantsOpenDesignPin);
-  if (!loadAccountCatalog && !inputs.length) return;
-  const { models, warnings } = loadAccountCatalog ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
-    : { models: [], warnings: [] };
+  if (!loadAccountCatalog && !inputs.length && !opts.allowFallbackOnly) return;
+  const { models, warnings } = loadAccountCatalog
+    ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
+    : opts.allowFallbackOnly
+      ? await service.listModelsWithWarnings()
+      : { models: [], warnings: [] };
+  const hasCatalogFailureForModality = (modality: ModelModality) =>
+    warnings.some(
+      w =>
+        (w.code === 'provider_catalog_failed' ||
+          (modality === 'text' ? w.code === 'text_catalog_failed' : w.code === 'media_catalog_failed')) &&
+        (!w.modality || w.modality === modality),
+    );
   const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
-  function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
+  function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true, allowUnsupportedExternal = false) {
     if (type === 'audio' && data.providerId) {
       const provider = providers.find(item => item.id === data.providerId);
       if (provider?.kind === 'openai-compatible' || isArkProvider(data.providerId, '')) {
@@ -84,37 +102,93 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
         if (isModelAvailable(entry) && entry) {
           if (getSpeechVoices(entry).length) Object.assign(data, reconcileNodeParamsForModel(type, data, entry));
         } else if (isArkProvider(data.providerId, provider?.baseUrl ?? '') || entry?.available === false) {
-          data.model = data.voiceId = data.speakerVoice = undefined;
+          data.model = undefined;
         }
         return;
       }
     }
-    if (!account) return;
+    if (!account) {
+      if (
+        allowUnsupportedExternal &&
+        allowAlternative &&
+        (type === 'image' || type === 'video') &&
+        !hasCatalogFailureForModality(type)
+      ) {
+        const fallback = resolveUnsupportedMediaFallback(type, data, {
+          models,
+          providers,
+          signedIn,
+          allowAtlasCloudProvider: true,
+        });
+        if (fallback) Object.assign(data, fallback);
+      }
+      return;
+    }
     const modality = accountModality(type, data);
     if (!modality) return;
     const candidates = accountCandidates(models, modality, data);
-    const requested = data.model ?? '';
+    const requested = data.model?.trim() ?? '';
+    // Never silently replace an explicit opendesign:* pin if missing from the current workspace catalog.
+    if (requested.startsWith('opendesign:')) {
+      const exact = candidates.find(
+        m => m.id === requested || m.aliases?.some(alias => alias.toLowerCase() === requested.toLowerCase()),
+      );
+      if (!exact) return;
+      Object.assign(data, { model: exact.id, providerId: exact.providerId });
+      if (type === 'audio' && exact.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(exact).length) return;
+      Object.assign(data, reconcileNodeParamsForModel(type, data, exact));
+      return;
+    }
     const match = modality === 'audio' && !allowAlternative
       ? candidates.find(model => model.id === requested && model.providerId === data.providerId)
       : matchAccountPreset(requested, modality, candidates, data.mode);
-    // Only substitute a different family for new Atlas presets, never an explicit custom model.
-    if (!match && (!allowAlternative || requiresSpecializedModel(data))) return;
-    if (!match && requested && (modality === 'audio' || (data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
-    const target = match ?? candidates.find(m => m.id === defaults?.[modality])
-      ?? candidates.find(m => m.isDefault) ?? candidates[0];
+    // Only substitute a different family for new Atlas presets (or unsupported template models when allowed),
+    // and never substitute from an incomplete/stale catalog when a provider/media catalog warning is active.
+    if (!match && (!allowAlternative || requiresSpecializedModel(data) || hasCatalogFailureForModality(modality))) return;
+    if (!match && requested && (modality === 'audio' || (!allowUnsupportedExternal && data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
+    const target =
+      match ??
+      (modality === 'image' || modality === 'video'
+        ? pickPreferredOpenDesignModel(modality, candidates, {
+            preferredModelId: defaults?.[modality],
+            mode: data.mode,
+          })
+        : candidates.find(m => m.id === defaults?.[modality]) ??
+          candidates.find(m => m.isDefault) ??
+          candidates[0]);
     if (!target) return;
     Object.assign(data, { model: target.id, providerId: target.providerId });
+    if (!match && target.id !== requested && typeof data.label === 'string' && data.label.trim()) {
+      const suffixRe = /\s*[·・-]\s*(?:MiniMax\s+H3(?:\s*Dev)?|H3(?:\s*Dev)?|HappyWan|Magi-?2|Seedance(?:\s*2\.5(?:\s*Flash)?)?|Nano\s*Banana\s*\d?)$/i;
+      if (suffixRe.test(data.label)) {
+        data.label = data.label.replace(suffixRe, ` · ${target.displayName}`);
+      }
+    }
     if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;
     Object.assign(data, reconcileNodeParamsForModel(type, data, target));
   }
 
   function report(nodes: CanvasNode[]) {
     const blockedNodes: BlockedNode[] = [];
+    function checkVoice(nodeId: string, data: CanvasNodeData, model: ModelDescriptor) {
+      if (model.modality !== 'audio' || !model.categories.includes('TEXT-TO-SPEECH')) return;
+      if (speechVoiceState(model, data).blocked) {
+        blockedNodes.push({
+          nodeId, label: data.label, modality: 'audio',
+          reason: 'Choose a supported voice for this shot before generating. 请为本镜选择可用音色后再生成。',
+        });
+      }
+    }
     for (const { id, type, data } of nodes) {
       const request = (type === 'image' || type === 'video' || type === 'audio') && mediaRequest(providers, type, data.model, data.providerId);
       if (request) {
         const media = select(type, request);
         if (!isModelAvailable(media.entry)) {
+          // For signed-in OpenDesign accounts with a bare (provider-less) template image/video model,
+          // let unresolved preset/template models fall through to the OpenDesign catalog guidance below.
+          if (account && type !== 'audio' && !request.providerId && !request.prefix) {
+            // fall through to account catalog reporting
+          } else {
           const targetProviderId = media.providerId ?? request.providerId;
           const targetProvider = targetProviderId
             ? providers.find(provider => provider.id === targetProviderId)
@@ -138,12 +212,19 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
                   ? `${targetProvider.name} is disabled. 请在模型供应商设置中启用 ${targetProvider.name}。`
                   : missingMediaModel(media.providerId, type, media.model),
           });
+          continue;
+          }
+        } else if (type === 'audio' && media.entry) {
+          checkVoice(id, data, media.entry);
+          continue;
         } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
           const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
           const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
           if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
+          continue;
+        } else {
+          continue;
         }
-        continue;
       }
       const modality = accountModality(type, data);
       if (!modality) continue;
@@ -194,12 +275,40 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
             modality,
             reason: missingAccountModelMessage('specialized', false),
           });
+        } else if (type === 'audio') {
+          checkVoice(id, data, exact);
         }
         continue;
       }
       if (!account) continue;
       const missing = missingAccountRequirement(modality, data, models, providers);
-      if (!missing) continue;
+      if (!missing) {
+        if (requestedModel && !requestedModel.startsWith('opendesign:')) {
+          const candidates = accountCandidates(models, modality, data);
+          if (
+            !matchAccountPreset(requestedModel, modality, candidates, data.mode) &&
+            !providers.some(
+              (p) =>
+                p.enabled &&
+                p.kind === 'openai-compatible' &&
+                Boolean(p.baseUrl?.trim()) &&
+                (!requiresCompatibleKey(p.id, p.baseUrl ?? '') || Boolean(p.hasApiKey)),
+            )
+          ) {
+            const suggestionsEn = candidates.slice(0, 3).map((m) => `${m.displayName} (${m.id})`).join(', ');
+            const suggestionsZh = candidates.slice(0, 3).map((m) => `${m.displayName} (${m.id})`).join('、');
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality,
+              reason: candidates.length
+                ? `Model "${requestedModel}" is not available in the current OpenDesign workspace catalog (available: ${suggestionsEn}). Switch to an available OpenDesign model or configure an AtlasCloud API key in Settings. 当前 OpenDesign 账号目录不含模型「${requestedModel}」且尚未配置 AtlasCloud API Key，请切换为可用模型（如 ${suggestionsZh}）或前往设置配置 AtlasCloud 密钥。`
+                : missingAccountModelMessage(modality, false),
+            });
+          }
+        }
+        continue;
+      }
       const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');
       const explicitMissingProvider =
         data.providerId && data.providerId !== 'opendesign-account'
@@ -273,11 +382,11 @@ export function reconcileAudioNodeModelUpdate(
   const requestedMode = canonicalizeAudioRequest(patch.mode, patch.audioTrackKind);
   const takeMode = role === 'voiceover' || role === 'bgm' || role === 'sfx' ? canonicalizeAudioRequest(undefined, role) : undefined;
   const voice = patch.voiceId ?? patch.speakerVoice ?? (requestedMode && takeMode && requestedMode !== takeMode ? undefined : take?.voiceId);
-  if (typeof voice === 'string') patch.voiceId = patch.speakerVoice = voice;
+  if (typeof voice === 'string' || take) patch.voiceId = patch.speakerVoice = voice ?? '';
   const cleared = Object.hasOwn(patch, 'model') && patch.model === undefined;
   const modelChanged = patch.model !== undefined && patch.model !== current.model;
   const providerChanged = patch.providerId !== undefined && patch.providerId !== current.providerId;
-  if (!cleared && !modelChanged && !providerChanged && !take && !requestedMode) return;
+  if (!cleared && !modelChanged && !providerChanged && !take && !requestedMode && voice === undefined) return;
 
   const id = resolveModelAlias(patch.model ?? current.model ?? '');
   const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&
@@ -297,14 +406,5 @@ export function reconcileAudioNodeModelUpdate(
     patch.mode = mode;
     patch.audioTrackKind = mode === 'text-to-music' ? 'bgm' : mode === 'text-to-sfx' ? 'sfx' : 'voiceover';
   }
-  if (cleared || mode === 'text-to-music' || mode === 'text-to-sfx') {
-    patch.voiceId = patch.speakerVoice = undefined;
-    return;
-  }
-  if (!modelChanged && !providerChanged && !take?.voiceId) return;
-  if (target && getSpeechVoices(target).length) {
-    Object.assign(patch, reconcileNodeParamsForModel('audio', { ...current, ...patch }, target));
-  } else if (voice === undefined) {
-    patch.voiceId = patch.speakerVoice = undefined;
-  }
+  Object.assign(patch, speechVoicePatch(current, patch, target));
 }

@@ -1,4 +1,5 @@
-import { Keyboard, X } from 'lucide-react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -32,6 +33,7 @@ export function ShortcutsModal() {
     },
     { key: 'V / H', desc: isZh ? '切换选择指针 / 抓手平移工具' : 'Switch Select / Hand tool' },
     { key: `${mod} + 0 / 1 / +/-`, desc: isZh ? '适应画面 / 100% / 放大缩小' : 'Fit view / 100% / Zoom in & out' },
+    { key: 'Shift + L', desc: t.workspace.autoLayoutDesc },
     { key: `${mod} + Z / Shift+Z`, desc: isZh ? '撤销 / 重做画布修改' : 'Undo / Redo canvas changes' },
     { key: `${mod} + C / V / D`, desc: isZh ? '复制 / 粘贴 / 创建节点副本' : 'Copy / Paste / Duplicate nodes' },
     { key: 'Double Click / Right Click', desc: isZh ? '快速创建节点或打开画布右键菜单' : 'Quick add node or open context menu' },
@@ -46,7 +48,7 @@ export function ShortcutsModal() {
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Keyboard size={16} />
+            <RiKeyboardBoxLine size={16} />
             <h2 className="otv-modal-title">{t.modals.shortcutsTitle}</h2>
           </div>
           <IconButton
@@ -54,7 +56,7 @@ export function ShortcutsModal() {
             variant="ghost"
             size="md"
             aria-label={isZh ? '关闭' : 'Close'}
-            icon={<X size={16} aria-hidden="true" />}
+            icon={<RiCloseLine size={16} aria-hidden="true" />}
             onClick={closeModal}
           />
         </div>

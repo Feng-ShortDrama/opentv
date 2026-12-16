@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
-import type { TurnGuard } from '../agents/turn-guard.ts';
+import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
@@ -31,7 +31,17 @@ import type {
 import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
-import { ffmpegMedia } from '../media/ffmpeg.ts';
+import {
+  detectRemakeShots,
+  extractShotAssets,
+  ffmpegMedia,
+  probeRemakeInput,
+  trimRemakeSource,
+} from '../media/ffmpeg.ts';
+import { downloadVideo } from '../remake/url-ingest.ts';
+import type { AdaptService } from '../remake/adapt.ts';
+import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
+import { createAdaptMcpTools } from './adapt-tools.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
@@ -125,7 +135,7 @@ function openExternalBrowserDetached(url: string): boolean {
 }
 
 export const OPENTV_MCP_INSTRUCTIONS =
-  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
+  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, reference-drama adaptation, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director for canvas orchestration or opentv://skills/drama-adaptation when breaking down a reference video/URL for adaptation, use opentv_adapt_analyze / opentv_adapt_list_sources / opentv_adapt_get_source / opentv_adapt_draft_script / opentv_adapt_build_workflow for reusable 1-to-N short-drama adaptation shared with the /remake UI, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
 
 export interface McpSessionState {
   currentProjectId?: string;
@@ -145,6 +155,8 @@ export interface McpDeps {
   providers: ProviderService;
   executor: WorkflowExecutor;
   templateStore?: TemplateStore;
+  adaptService?: AdaptService;
+  onProjectCreated?: (projectId: string) => void | Promise<void>;
   state?: McpSessionState;
   turn?: TurnGuard;
   tracker?: OpenTvTracker;
@@ -331,6 +343,19 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     description: 'How to model parametric 3D scenes & props with Sculta-Pipe and wire multi-view renders into HappyWan/Magi2/H3 workflows.',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-3d-sculta'),
+  },
+  {
+    uri: 'opentv://skills/drama-adaptation',
+    name: 'opentv-drama-adaptation',
+    title: 'OpenTV Short-Drama Adaptation Playbook',
+    description: 'Reference video/link breakdown -> characters & power relationships -> 3 adaptation proposals -> autonomous OpenTV canvas workflow authoring.',
+    mimeType: 'text/markdown',
+    read: async () => {
+      // MCP clients cannot follow relative filesystem links inside SKILL.md.
+      const sop = loadCreativeSopBundle(path.join(REPO_ROOT, 'skills', 'opentv-drama-adaptation'));
+      const introduction = await readSkillMarkdown('opentv-drama-adaptation');
+      return [introduction, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
+    },
   },
   {
     uri: 'opentv://project/current/canvas',
@@ -1208,6 +1233,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const canvas = await deps.projectStore.createCanvas(String(args.projectId), {
         name: args.name,
         activate: args.activate,
+        agentSource: deps.turn?.binding,
       });
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -1547,13 +1573,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             if (chosen.textContent !== undefined) {
               takePatch.outputText = chosen.textContent;
             }
-            if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
+            // A visual take changes the selected result. Only explicit edits change the next request.
+            const restoreSettings = existing.type !== 'image' && existing.type !== 'video';
+            if (restoreSettings && chosen.modelId && args.model === undefined && rawData?.model === undefined) {
               takePatch.model = chosen.modelId;
               if (args.providerId === undefined && rawData?.providerId === undefined) {
                 takePatch.providerId = chosen.providerId;
               }
             }
             if (
+              restoreSettings &&
               chosen.aspectRatio !== undefined &&
               args.aspectRatio === undefined &&
               rawData?.aspectRatio === undefined
@@ -1561,6 +1590,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               takePatch.aspectRatio = chosen.aspectRatio;
             }
             if (
+              restoreSettings &&
               chosen.resolution !== undefined &&
               args.resolution === undefined &&
               rawData?.resolution === undefined
@@ -1568,6 +1598,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               takePatch.resolution = chosen.resolution;
             }
             if (
+              restoreSettings &&
               chosen.durationSec !== undefined &&
               args.durationSec === undefined &&
               rawData?.durationSec === undefined
@@ -2329,6 +2360,193 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'opentv_analyze_reference',
+    title: 'Ingest & Break Down Reference Video',
+    description:
+      'Ingest a reference short-drama URL (Douyin/Bilibili/YouTube/Xiaohongshu/MP4) or local/project video, optionally trim [startSec, endSec], detect shot cuts with FFmpeg, extract representative frames and audio into the project, and return structured shot metadata for visual breakdown & adaptation workflow authoring.',
+    inputShape: {
+      projectId: z.string().min(1),
+      canvasId: z.string().optional(),
+      videoUrl: z.string().url().optional(),
+      filePath: z.string().min(1).optional(),
+      relativePath: z.string().min(1).optional(),
+      startSec: z.number().finite().nonnegative().optional(),
+      endSec: z.number().finite().positive().optional(),
+      maxDurationSec: z.number().finite().min(1).max(300).optional(),
+      maxShots: z.number().int().min(1).max(60).optional(),
+    },
+    handler: async (args, deps) => {
+      const projectId = String(args.projectId);
+      const sources = [args.videoUrl, args.filePath, args.relativePath].filter(Boolean);
+      if (sources.length !== 1) {
+        throw new Error('Provide exactly one of videoUrl, filePath, or relativePath.');
+      }
+
+      const project = await deps.projectStore.getProject(projectId);
+      const canvas = await deps.projectStore.getCanvas(projectId, args.canvasId ? String(args.canvasId) : undefined);
+      const maxDurationSec =
+        typeof args.maxDurationSec === 'number' ? Math.max(1, Math.min(300, args.maxDurationSec)) : 180;
+      const maxShots =
+        typeof args.maxShots === 'number' ? Math.max(1, Math.min(60, Math.floor(args.maxShots))) : 30;
+
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-adapt-ref-'));
+      try {
+        let srcPath: string;
+        if (args.videoUrl) {
+          srcPath = await downloadVideo(String(args.videoUrl), tmpDir);
+        } else if (args.filePath) {
+          const validated = await validateExternalMediaPath(String(args.filePath), {
+            allowedExtensions: VIDEO_EXTENSIONS,
+            projectsRoot: deps.projectStore.projectsRoot,
+          });
+          srcPath = validated.realPath;
+        } else {
+          srcPath = await deps.projectStore.resolveAssetAbsolutePath(projectId, String(args.relativePath));
+        }
+
+        const probe = await probeRemakeInput(srcPath, 'video');
+        if (probe.durationSec > 14400) {
+          throw new Error('Reference videos over 4 hours are not supported.');
+        }
+
+        const start = typeof args.startSec === 'number' ? args.startSec : 0;
+        const requestedEnd = typeof args.endSec === 'number' ? args.endSec : start + maxDurationSec;
+        const end = Math.min(requestedEnd, probe.durationSec, start + maxDurationSec);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 0.5) {
+          throw new Error('Invalid trim range: endSec must be at least 0.5s after startSec within the source duration.');
+        }
+
+        let workingVideo = srcPath;
+        if (start > 0 || end < probe.durationSec) {
+          const trimmedPath = path.join(tmpDir, 'reference-trim.mp4');
+          await trimRemakeSource(srcPath, trimmedPath, start, end - start);
+          workingVideo = trimmedPath;
+        }
+
+        const detected = await detectRemakeShots(workingVideo, { maxDurationSec, maxShots });
+        const extractDir = path.join(tmpDir, 'shots');
+        const extracted = await extractShotAssets(workingVideo, detected.shots, extractDir, detected.hasAudio);
+
+        const importedVideo = await deps.projectStore.importAssetFile(projectId, workingVideo, {
+          filename: 'reference-source.mp4',
+          role: 'reference',
+          canvasId: canvas.id,
+          source: 'uploaded',
+        });
+        const importedAudio = extracted.fullAudioPath
+          ? await deps.projectStore.importAssetFile(projectId, extracted.fullAudioPath, {
+              filename: path.basename(extracted.fullAudioPath),
+              role: 'voiceover',
+              canvasId: canvas.id,
+              source: 'generated',
+            })
+          : null;
+
+        const shots: Array<{
+          index: number;
+          startSec: number;
+          endSec: number;
+          durationSec: number;
+          frameRelativePath: string;
+          frameAbsolutePath: string;
+        }> = [];
+        for (const shot of detected.shots) {
+          const assetPaths = extracted.shots[shot.index];
+          const importedFrame = await deps.projectStore.importAssetFile(projectId, assetPaths.framePath, {
+            filename: `adapt-ref-shot-${String(shot.index + 1).padStart(2, '0')}.jpg`,
+            role: 'first_frame',
+            canvasId: canvas.id,
+            source: 'generated',
+          });
+          const frameAbsolutePath = await deps.projectStore.resolveAssetAbsolutePath(
+            projectId,
+            importedFrame.relativePath,
+          );
+          shots.push({
+            index: shot.index,
+            startSec: shot.startSec,
+            endSec: shot.endSec,
+            durationSec: shot.durationSec,
+            frameRelativePath: importedFrame.relativePath,
+            frameAbsolutePath,
+          });
+        }
+
+        const manifestRelPath = path.posix.join('sessions', 'adaptation', 'reference-shots.json');
+        const manifestAbsPath = path.join(project.rootDir, 'sessions', 'adaptation', 'reference-shots.json');
+        await mkdir(path.dirname(manifestAbsPath), { recursive: true });
+        await writeFile(
+          manifestAbsPath,
+          JSON.stringify(
+            {
+              projectId,
+              canvasId: canvas.id,
+              sourceKind: args.videoUrl ? 'url' : args.filePath ? 'file' : 'asset',
+              trimRange: { startSec: start, endSec: end },
+              aspectRatio: detected.aspectRatio,
+              width: detected.width,
+              height: detected.height,
+              durationSec: detected.durationSec,
+              hasAudio: detected.hasAudio,
+              sourceVideoRelativePath: importedVideo.relativePath,
+              audioRelativePath: importedAudio?.relativePath ?? null,
+              shots: shots.map(({ frameAbsolutePath: _abs, ...portable }) => portable),
+              createdAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+
+        emitEvent({
+          type: 'assets:updated',
+          projectId,
+          canvasId: canvas.id,
+          payload: { assetCount: shots.length + 1 + (importedAudio ? 1 : 0) },
+        });
+        if (deps.state) {
+          deps.state.currentProjectId = projectId;
+          deps.state.currentCanvasId = canvas.id;
+        }
+
+        const sourceVideoAbsolutePath = await deps.projectStore.resolveAssetAbsolutePath(
+          projectId,
+          importedVideo.relativePath,
+        );
+        const audioAbsolutePath = importedAudio
+          ? await deps.projectStore.resolveAssetAbsolutePath(projectId, importedAudio.relativePath)
+          : null;
+
+        return {
+          ok: true,
+          projectId,
+          canvasId: canvas.id,
+          aspectRatio: detected.aspectRatio,
+          width: detected.width,
+          height: detected.height,
+          durationSec: detected.durationSec,
+          hasAudio: detected.hasAudio,
+          trimRange: { startSec: start, endSec: end },
+          sourceVideo: {
+            relativePath: importedVideo.relativePath,
+            absolutePath: sourceVideoAbsolutePath,
+          },
+          audioTrack: importedAudio && audioAbsolutePath
+            ? { relativePath: importedAudio.relativePath, absolutePath: audioAbsolutePath }
+            : null,
+          manifestPath: manifestRelPath,
+          shotCount: shots.length,
+          shots,
+          nextStepHint:
+            'Inspect the extracted shot frames visually (via OpenDesign VLM or native vision), summarize characters, power/conflict relationships, and viral hooks, propose 3 adaptation directions, then build the adapted canvas workflow with opentv_extract_entities + opentv_batch_build_workflow. Read opentv://skills/drama-adaptation for full director rules.',
+        };
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     name: 'opentv_inspect_media',
     title: 'Inspect Media with FFprobe',
     description:
@@ -2619,7 +2837,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name, providers: deps.providers },
+          { name: args.name, providers: deps.providers, agentSource: deps.turn?.binding },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -3082,6 +3300,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return { canvasRevision: updated.canvas.revision, node: updated.node, stage3d: nextStage, created: false };
     },
   },
+  ...createAdaptMcpTools({
+    validateExternalMediaPath,
+    videoExtensions: VIDEO_EXTENSIONS,
+  }),
 ];
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
@@ -3094,6 +3316,11 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_list_canvases: 'project',
   opentv_create_canvas: 'project',
   opentv_open_preview: 'project',
+  opentv_adapt_analyze: 'asset',
+  opentv_adapt_list_sources: 'project',
+  opentv_adapt_get_source: 'project',
+  opentv_adapt_draft_script: 'canvas',
+  opentv_adapt_build_workflow: 'project',
   opentv_get_canvas: 'canvas',
   opentv_get_node: 'canvas',
   opentv_add_node: 'canvas',
@@ -3106,6 +3333,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_list_assets: 'asset',
   opentv_import_asset: 'asset',
   opentv_extract_entities: 'asset',
+  opentv_analyze_reference: 'asset',
   opentv_inspect_media: 'asset',
   opentv_build_3d_sculta: 'asset',
   opentv_render_3d_views: 'asset',
@@ -3235,6 +3463,13 @@ export async function callOpenTvMcpTool(
     );
     deps.signal?.throwIfAborted();
     const { turn } = deps;
+    // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
+    const projectId = parsed.projectId || deps.state?.currentProjectId;
+    if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && projectId) {
+      const project = await deps.projectStore.getProject(String(projectId));
+      if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
+      parsed.canvasId = project.canvases[0].id;
+    }
     const run = () => tool.handler(turn ? {
       ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,
       expectedRevision: turn.binding.revision,

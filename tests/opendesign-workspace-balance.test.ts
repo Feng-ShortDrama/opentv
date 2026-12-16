@@ -16,6 +16,8 @@ import {
   extractUpstreamCostUsd,
   generateOpenDesignAudio,
   getAgentLinkProfile,
+  getOpenDesignBearer,
+  getOpenDesignCacheEpoch,
   normalizeOpenDesignRow,
   parseOpenDesignBillingSnapshot,
   parseOpenDesignBillingSummary,
@@ -25,6 +27,7 @@ import {
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
   computeEstimatedCostUsd,
+  findCuratedModel,
   estimateModelGenerationCostUsd,
   quoteModelGenerationCostUsd,
   resolveModelAlias,
@@ -772,7 +775,76 @@ test('fails closed without querying personal billing summary when /api/v1/worksp
   state.workspacesStatus = 200;
 });
 
-test('getAgentLinkProfile reconciles persisted revoked workspace on cold cache and fails closed when workspaces fail', async (t) => {
+test('OPEND-7211: concurrent cold runs leave the foreground workspace and scope intact', { timeout: 10000 }, async t => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const both = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  state.beforeWorkspaces = async () => {
+    if (++calls === 2) both.resolve();
+    await release.promise;
+  };
+  const run = () => providers.withWorkflowAccount(undefined, async () => (await providers.getAccountStatus()).workspaceId);
+  const runs = Promise.all([run(), run()]);
+  await both.promise;
+  state.beforeWorkspaces = undefined;
+  const foreground = await providers.setActiveOpenDesignWorkspace('ws_nexu_team');
+  const epoch = getOpenDesignCacheEpoch();
+  release.resolve();
+  assert.deepEqual(await runs, ['ws_personal_amy', 'ws_personal_amy']);
+  const current = await providers.getAccountStatus();
+  assert.equal(current.workspaceId, 'ws_nexu_team');
+  assert.equal(current.accountScope, foreground.accountScope);
+  assert.equal(getOpenDesignCacheEpoch(), epoch);
+
+  await providers.withWorkflowAccount(current.accountScope, async () => {
+    state.workspacesStatus = 503;
+    assert.equal((await providers.getAccountStatus(true)).activeWorkspace, undefined);
+    assert.equal((await providers.getAccountStatus()).activeWorkspace?.workspaceId, 'ws_nexu_team');
+  });
+});
+
+test('OPEND-7211: direct text rechecks membership and rejects a workspace switch before dispatch', async t => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  await providers.setActiveOpenDesignWorkspace('ws_nexu_team');
+  const generate = (beforeDispatch?: () => Promise<void>) => providers.generateText({
+    model: 'opendesign:deepseek-v4.1-flash',
+    messages: [{ role: 'user', content: 'hello' }], beforeDispatch,
+  });
+  const memberships = Object.values(state.workspacesByToken)[0]!;
+  const removed = memberships.shift()!;
+  assert.equal(removed.workspaceId, 'ws_nexu_team');
+  await assert.rejects(generate(), { name: 'WorkspaceUnavailableError' });
+  await assert.rejects(providers.getAgentLinkProfile('dispatch'), { name: 'WorkspaceUnavailableError' });
+  memberships.unshift(removed);
+  await assert.rejects(generate(async () => {
+    await providers.setActiveOpenDesignWorkspace('ws_personal_amy');
+  }), { name: 'WorkspaceUnavailableError' });
+  state.workspacesStatus = 503;
+  await assert.rejects(generate(), { name: 'WorkspaceUnavailableError' });
+  assert.equal(state.recordedHeaders.filter(r => r.url.endsWith('/chat/completions')).length, 0);
+  state.workspacesStatus = 200;
+  assert.match((await generate()).content, /ws_personal_amy/);
+});
+
+test('OPEND-7211: workflow submission and later retrieval use the same account identity', async t => {
+  const { providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('bob');
+  const { accountScope } = await providers.getAccountStatus(true);
+  const submitted = await providers.withWorkflowAccount(accountScope, () =>
+    getOpenDesignBearer(undefined, accountScope, true));
+  const retrieved = await getOpenDesignBearer(undefined, accountScope);
+  assert.ok(submitted && retrieved);
+  assert.equal(submitted.userId, 'bob-user-2');
+  assert.equal(submitted.email, 'bob@example.com');
+  assert.equal(submitted.userId, retrieved.userId);
+  assert.equal(submitted.email, retrieved.email);
+  assert.equal(submitted.workspaceId, retrieved.workspaceId);
+});
+
+test('getAgentLinkProfile requires confirmation before using a fallback for a revoked preference', async (t) => {
   const { providers, state, signInAs } = await createWorkspaceFixture(t);
   await signInAs('amy');
   await writeFile(
@@ -786,14 +858,14 @@ test('getAgentLinkProfile reconciles persisted revoked workspace on cold cache a
   clearOpenDesignCaches();
 
   const reconciled = await providers.getAgentLinkProfile();
-  assert.equal(reconciled?.workspaceId, 'ws_personal_amy');
+  assert.equal(reconciled, null);
+  assert.equal((await providers.getAccountStatus()).workspaceConfirmationRequired, true);
 
   clearOpenDesignCaches();
   state.workspacesStatus = 500;
   const failed = await providers.getAgentLinkProfile();
-  assert.ok(failed);
-  assert.equal(failed?.workspaceId, undefined);
-  assert.ok(failed?.runtimeKey);
+  assert.equal(failed, null);
+  assert.equal((await providers.getAccountStatus()).workspaceConfirmationRequired, undefined);
   state.workspacesStatus = 200;
 });
 
@@ -894,10 +966,12 @@ test('OPEND-7130: speech catalog and schema fallback both use the selected works
   const { state, signInAs } = await createWorkspaceFixture(t);
   await signInAs('amy');
   const request = { model: 'opendesign:byteplus-tts-2', prompt: '你好', workspaceId: 'ws_nexu_team', voice: 'Puck' };
-  await generateOpenDesignAudio(request);
+  await assert.rejects(generateOpenDesignAudio(request), /no supported voice/);
+  await generateOpenDesignAudio({ ...request, voice: 'ws_nexu_team-voice' });
   clearOpenDesignCaches();
   state.mediaStatus = 503;
-  await generateOpenDesignAudio(request);
+  await assert.rejects(generateOpenDesignAudio(request), /no supported voice/);
+  await generateOpenDesignAudio({ ...request, voice: 'ws_nexu_team-fallback' });
   assert.deepEqual(state.speechVoices, ['ws_nexu_team-voice', 'ws_nexu_team-fallback']);
 });
 
@@ -1021,6 +1095,7 @@ test('account status syncs workspaces and balances, switches to team workspace, 
 
   const audOut = await providers.generateAudio({
     model: 'opendesign:byteplus-tts-2',
+    voice: 'ws_nexu_team-voice',
     prompt: '  你好🌍  ',
   });
   assert.equal(audOut.estimatedCostUsd, 0.00009);
@@ -1169,7 +1244,8 @@ test('getAgentLinkProfile isolates accounts without user.id, reconciles revoked 
   const reconciled = await providers.getAccountStatus(true);
   assert.equal(reconciled.workspaceId, 'ws_personal_amy');
   const reconciledLink = await providers.getAgentLinkProfile();
-  assert.equal(reconciledLink?.workspaceId, 'ws_personal_amy');
+  assert.equal(reconciledLink, null);
+  assert.equal(reconciled.workspaceConfirmationRequired, true);
 });
 
 test('OPEND-7175: a delayed status response cannot restore a previous account or its balance', async (t) => {
@@ -1248,7 +1324,6 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
     await signInAs('amy');
     const status = await providers.getAccountStatus(true);
     assert.ok(status.accountScope);
-    clearOpenDesignCaches();
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     state.beforeWorkspaces = async () => {
@@ -1256,14 +1331,16 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
       started.resolve();
       await release.promise;
     };
-    const pending = fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
+    // Run requests no longer start a status refresh. Race a foreground one instead.
+    const refreshing = providers.getAccountStatus(true);
+    await started.promise;
+    await signInAs('bob', false);
+    const response = await fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': status.accountScope! },
     });
-    await started.promise;
-    await signInAs('bob', false);
     release.resolve();
-    const response = await pending;
+    await assert.rejects(refreshing, /account changed/);
     assert.equal(response.status, 409, action);
     assert.deepEqual(await response.json(), {
       code: 'account_changed',
@@ -1331,24 +1408,36 @@ test('OPEND-7175: returning to home synchronizes the account, plan and balance w
     return expected.every(value => text?.includes(value));
   }, {}, values);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  await expectSidebar('Amy Shang', 'Go 套餐', '$0.4345');
+  const identity = await page.$eval('[data-testid="sidebar-user-btn"]', button => {
+    const name = button.querySelector('.otv-sidebar-name')!.getBoundingClientRect();
+    const plan = button.querySelector('.otv-sidebar-plan')!.getBoundingClientRect();
+    const usage = document.querySelector('[data-testid="account-usage"]')!.getBoundingClientRect();
+    return {
+      afterName: plan.left > name.right && plan.top < name.bottom && plan.bottom > name.top,
+      aboveUsage: plan.bottom <= usage.top,
+      inside: plan.right <= button.getBoundingClientRect().right,
+    };
+  });
+  assert.deepEqual(identity, { afterName: true, aboveUsage: true, inside: true });
   await capture('01-amy');
   const other = await browser.newPage();
   await other.bringToFront();
   await signInAs('bob');
   await page.bringToFront();
-  await expectSidebar('Bob', 'PRO', '$9.50');
+  await expectSidebar('Bob', 'Pro 套餐', '$9.50');
   await capture('02-bob');
   await other.bringToFront();
   await signOut();
   await page.bringToFront();
   await page.waitForSelector('[data-testid="sidebar-quick-signin-btn"]');
   assert.doesNotMatch(await page.$eval('[data-testid="account-usage"]', el => el.textContent ?? ''), /\$/);
+  assert.equal(await page.$('.otv-sidebar-plan'), null);
   await capture('03-signed-out');
   await other.bringToFront();
   await signInAs('amy');
   await page.bringToFront();
-  await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  await expectSidebar('Amy Shang', 'Go 套餐', '$0.4345');
   await capture('04-amy');
 });
 
@@ -1469,26 +1558,40 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.evaluate(() => {
     document.querySelectorAll<HTMLButtonElement>('.otv-toast button').forEach((b) => b.click());
   });
-  await page.click('[data-testid="account-refresh-btn"]');
+  // The workspace balance renders before the account's model and voice refresh finishes.
+  // Wait for an actionable button so a click during the disabled state cannot be lost.
+  await page.locator('[data-testid="account-refresh-btn"]:enabled').click();
   await page.waitForFunction(
     () => document.querySelector('[data-testid="account-cloud-balance"]')?.textContent?.trim() === '$42.5750',
   );
   await capture('after-02-settings-account-nexu-updated');
 
-  // 3. Canvas Header: topbar shows `nexu` + `$42.58` (NOT unlabeled `$0.0000`) and Popover shows both cloud balance & local project spend.
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  const usageLink = '[data-testid="account-usage"]';
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('$42.575'), {}, usageLink);
+  assert.equal(await page.$eval(usageLink, el => el.textContent?.trim()), '余额 $42.575');
+  await page.click(usageLink);
+  await page.waitForSelector('[data-testid="usage-view"]');
+
+  // 3. Canvas Header: Row 1 account pill shows `$42.58` (NOT unlabeled `$0.0000`) and Popover shows workspace `nexu`, cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('[data-testid="canvas-cost-pill"]');
   await page.waitForFunction(() => {
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
-    return text.includes('nexu') && text.includes('$42.58');
+    return text.includes('$42.58');
   });
   await capture('after-03-canvas-header-nexu');
 
   // Open Billing & Spend popover and verify clear distinction between cloud balance ($42.5750) and local project spend ($0.2250).
   await page.click('[data-testid="canvas-cost-pill"]');
   await page.waitForSelector('[data-testid="canvas-billing-popover"]', { visible: true });
+  const popWorkspace = await page.$eval(
+    '[data-testid="canvas-popover-workspace-badge"]',
+    (el) => el.textContent?.trim() ?? '',
+  );
+  assert.ok(popWorkspace.includes('nexu'), `Expected popover workspace badge to include nexu, got: ${popWorkspace}`);
   const popCloud = await page.$eval(
     '[data-testid="canvas-popover-cloud-balance"]',
     (el) => el.textContent?.trim(),
@@ -1517,6 +1620,105 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
     return text.includes('$0.4345');
   });
+});
+
+test('OPEND-7176/7229/7243/7238: pricing, saved tier failures and delayed checkout follow the active workspace', async t => {
+  const executablePath = process.env.CHROME_PATH;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+  const { home, runtime, providers, signInAs, state } = await createWorkspaceFixture(t);
+  const workspaces = Object.values(state.workspacesByToken).flat();
+  const amy = workspaces.find(w => w.workspaceId === 'ws_personal_amy')!;
+  const bob = workspaces.find(w => w.workspaceId === 'ws_personal_bob')!;
+  bob.planTier = 'plus';
+  await signInAs('amy');
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { project, canvas } = await studio.store.createProject({ name: 'Tier history', kind: 'short-drama', aspectRatio: '9:16' });
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [{
+    id: 'saved-video', type: 'video', position: { x: 100, y: 100 },
+    data: { nodeType: 'video', label: 'Shot', status: 'error', errorCode: 'tier_limit_exceeded',
+      model: 'opendesign:happywan', providerId: 'opendesign-account' },
+  }] });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.setViewport({ width: 1440, height: 900 });
+  const tag = '.otv-plan-tag--member';
+  const pill = '.otv-member-status-pill';
+  const cta = '[data-testid="node-error-cta-tier_limit_exceeded"]';
+  const text = (selector: string) => page.$eval(selector, el => el.textContent?.trim() ?? '');
+  const canvasUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
+  const label = '[data-testid="settings-usage-plan-label"]';
+  const openPlans = async () => {
+    await page.waitForSelector('[data-testid="settings-nav-usage"]');
+    await page.click('[data-testid="settings-nav-usage"]');
+    await page.waitForSelector(label);
+    await page.click('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button');
+    await page.waitForSelector(tag);
+  };
+  const openCanvas = async () => {
+    await page.goto(canvasUrl);
+    await page.waitForSelector('.otv-node-error-strip');
+  };
+  await page.evaluateOnNewDocument(() => {
+    if (!localStorage.getItem('od.opentv.v1.locale')) localStorage.setItem('od.opentv.v1.locale', 'en-US');
+  });
+  await openCanvas();
+  await page.click('[data-testid="open-pricing-btn"]');
+  await openPlans();
+  assert.equal(await text(pill), 'Current · Go');
+  assert.equal(await text(tag), 'Multimodal');
+  assert.equal(await text('[data-testid="pricing-modal-upgrade-link"]'), 'Upgrade to Plus');
+  const shot = quoteModelGenerationCostUsd(findCuratedModel('h3-developer-t2v')!, { durationSec: 5, resolution: '720p' });
+  assert.equal(shot, 0.075);
+  const estimate = await text('.otv-member-pass-metrics');
+  assert.ok(estimate?.includes(`~$${(shot * 12).toFixed(2)}`));
+  assert.match(estimate, /H3 Developer T2V · 720p · Video only, 12 shots × 5s = 60s at \$0.015\/s/);
+
+  amy.planTier = 'free';
+  amy.balanceUsd = '0';
+  amy.rechargeCreditsUsd = '0';
+  await signInAs('amy');
+  await page.evaluate(() => localStorage.setItem('od.opentv.v1.locale', 'zh-CN'));
+  await openCanvas();
+  assert.match(await text(cta), /升级 Plus/);
+  await page.click('[data-testid="open-pricing-btn"]');
+  await openPlans();
+  assert.match(await text('.otv-member-pass-metrics'), /仅视频，12 镜 × 5 秒 = 60 秒，按 \$0.015\/秒估算/);
+  await signInAs('bob');
+  await openCanvas();
+  assert.match(await text('.otv-node-error-strip'), /上次生成/);
+  assert.equal(await page.$(cta), null);
+  assert.equal((await studio.store.getCanvas(project.id, canvas.id))?.nodes[0].data.errorCode, 'tier_limit_exceeded');
+  await page.click('[data-testid="open-pricing-btn"]');
+  await openPlans();
+  assert.equal(await text(pill), '当前 · Plus');
+  assert.equal(await text(tag), '当前权益');
+
+  await signInAs('amy');
+  await page.goto(`${url}/settings/account`);
+  await openPlans();
+  assert.match(await text(label), /Free/);
+  assert.equal(await text(pill), '当前 · Free 免费版');
+  assert.equal(await text(tag), '推荐 · 含多模态');
+  assert.equal(await text('[data-testid="pricing-modal-upgrade-link"]'), '升级 Plus');
+  await page.evaluate(() => document.addEventListener('click', e => e.preventDefault(), { once: true }));
+  await page.click('[data-testid="pricing-modal-upgrade-link"]');
+  const other = await browser.newPage();
+  await other.bringToFront();
+  const returned = page.waitForResponse(res => res.url().endsWith('/account/status?refresh=true'));
+  await page.bringToFront();
+  await returned;
+  assert.equal(await text('[data-testid="usage-cloud-balance"]'), '$0.0000');
+  amy.planTier = 'plus';
+  amy.balanceUsd = amy.subscriptionCreditsUsd = '10';
+  await page.waitForFunction(() => document.querySelector('[data-testid="usage-cloud-balance"]')?.textContent?.includes('$10.0000'));
+  assert.match(await text(label), /Plus/);
+  assert.equal(await text(tag), '当前权益');
 });
 
 async function loginBrowser(t: TestContext) {
@@ -1579,7 +1781,7 @@ test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', 
 
   unavailable = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(sel => /OpenTV 开源社区版|OpenTV Open Source/.test(
+  await page.waitForFunction(sel => /OpenDesign TV 开源社区版|OpenDesign TV Open Source/.test(
     document.querySelector(sel)?.textContent ?? ''), {}, headline);
   assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
 });
@@ -1688,8 +1890,15 @@ test('OPEND-7138: only confirmed catalog rejection overrides local sign-in and a
   assert.equal((await refresh()).signedIn, true);
   state.mediaStatus = 401;
   assert.equal((await refresh()).signedIn, true);
+  const active = await providers.getAccountStatus();
   state.linkStatus = 401;
-  const expired = await refresh();
+  await providers.listModelsWithWarnings({ providerId: 'opendesign-account', refresh: true });
+  const expired = await providers.withWorkflowAccount(active.accountScope, async () => {
+    const status = await providers.getAccountStatus(true);
+    assert.equal(await providers.getAgentLinkProfile(), null);
+    await assert.rejects(getOpenDesignBearer(undefined, active.accountScope, true), /original workspace/);
+    return status;
+  });
   assert.equal(expired.signedIn, false);
   assert.equal(expired.accountScope, undefined);
   assert.equal(expired.billing, undefined);

@@ -103,7 +103,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `pricing_modal` | `open_pricing` / `open_upgrade` / `open_recharge` | `target`、`source_product`（`'opentv'`）、`hook_id`、`entry_id`、`entry_occurred_at`、`od_entry_source`、`outbound_utm_source`、`outbound_utm_medium`、`outbound_utm_campaign` | Pricing 弹窗跳转官网套餐 / 升级订阅 / 积分充值 |
 | `settings_account` | `open_go` / `open_console` | 同上 | 设置中心 → 账号页跳转 OpenDesign Go / 账号账单控制台 |
 | `settings_usage` | `manage_subscription` / `open_recharge` | 同上 | 设置中心 → 订阅与用量页跳转官网套餐 / 订阅管理 / 积分充值 |
-| `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
+| `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 或通用计费提示显示余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
 
 ### 4.3 服务端与 MCP 终态事件私参
 
@@ -206,6 +206,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | URL 参数 | 值规范 | 用途 |
 | --- | --- | --- |
+| `workspaceId` | OpenTV 已确认的当前工作区 | 仅用于控制台升级和充值路由，关闭归因时保留，不写入点击事件 |
 | `od_origin` | 固定 `opentv` | 对齐 AMR `openDesignAmrSourceProductSchema` |
 | `od_entry_source` | `opentv_<hook_id>` | 对齐 AMR `openDesignAmrEntrySourceSchema` |
 | `od_entry_id` | 每次点击独立生成的 UUID v4 | 与 `element_clicked.properties.entry_id` **精确一致**，点击后自动轮换新 UUID |
@@ -221,11 +222,12 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 - **隐私退化规则**：当用户关闭遥测开关、开启 DNT/GPC、或环境强制关闭遥测时，`AttributedOutboundLink` 响应退化为干净目标 URL（不附带任何 `od_*` / `utm_*` 追踪参数），且点击不发送任何埋点。
 - **闭集 `OPENTV_HOOK_IDS` 清单**：
   - 定价入口：`home_banner_pricing`、`sidebar_pricing`、`canvas_header_pricing`、`settings_usage_pricing`
-  - 内置 Agent 计费错误：`agent_topup`、`agent_upgrade`。只接受校验通过的 OpenDesign HTTPS 地址，清除原有归因参数后再按用户授权生成链接。
+  - 内置 Agent 计费错误和通用计费提示：`agent_topup`、`agent_upgrade`。只接受校验通过的 OpenDesign HTTPS 地址，清除原有归因参数后再按用户授权生成链接。
   - 定价弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`
   - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`
   - MCP 登录入口：`mcp_account_signin`（`surface=external_mcp`）。`opentv_account_login` 和 `opentv_account_status` 每次调用各记录一次 `tool_call_finished`。仅发起登录的调用绑定 `account_sign_in_result`，已登录、复用流程及轮询不重复计数。授权链接、凭据和 vela 输出不得上报。
   - 其他登录入口：`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`（节点或恢复条，复用 `account/signin_click`）
+  - 未登录的独立版用户点击控制台升级或充值入口时打开公开价格页，确认工作区后才可跳转至计费控制台。
   - 多模态转化的 area / element（element 与 hook_id 相同）为 `canvas_node_error/node_402_topup`、`canvas_node_error/node_403_upgrade`、`model_picker/model_picker_upgrade`、`export_modal/export_first_upgrade`
 
 ### 5.4 仓库 README 与宣发外链规范

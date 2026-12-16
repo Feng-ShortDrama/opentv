@@ -566,8 +566,7 @@
 .otv-picker-model-name {
   color: var(--otv-text-1);
   font-weight: 600;
-  flex: 0 0 auto;
-  max-width: calc(100% - var(--od-space-48));
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -594,7 +593,8 @@
 
 .otv-picker-popover {
   position: fixed;
-  z-index: 160;
+  /* Stay above transient error toasts (z-index: 200) when switching models after a failed turn. */
+  z-index: 210;
   display: flex;
   flex-direction: column;
   background: var(--otv-elevated);
@@ -825,6 +825,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .otv-picker-cap-note {
@@ -3325,6 +3326,7 @@
 
 .otv-mention-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--od-space-4);
   padding: var(--od-space-4) var(--od-space-6);
@@ -3350,10 +3352,32 @@
   color: var(--otv-accent-text);
 }
 
+@container agent-panel (max-width: 360px) {
+  .otv-mention-tabs {
+    gap: var(--od-space-2);
+    padding-inline: var(--od-space-4);
+  }
+
+  .otv-mention-tab {
+    gap: var(--od-space-2);
+    padding-inline: var(--od-space-4);
+  }
+}
+
 .otv-mention-list {
   max-height: 200px;
   overflow-y: auto;
   padding: var(--od-space-4);
+}
+
+.otv-mention-types {
+  margin-bottom: var(--od-space-4);
+}
+
+.otv-mention-models {
+  max-height: 154px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .otv-mention-empty {
@@ -3371,11 +3395,6 @@
 
 /* Composer Settings Popover */
 .otv-composer-settings-popover {
-  position: absolute;
-  right: 10px;
-  left: 10px;
-  bottom: calc(100% + 6px);
-  z-index: 50;
   display: flex;
   flex-direction: column;
   gap: var(--od-space-10);
@@ -3386,6 +3405,12 @@
   background: var(--otv-elevated);
   border: 1px solid var(--otv-border);
   box-shadow: var(--otv-shadow-lg);
+}
+
+.otv-od-positioner .otv-composer-settings-popover {
+  width: min(calc(var(--anchor-width) - var(--od-space-20)), var(--available-width));
+  max-height: min(340px, var(--available-height));
+  overscroll-behavior: contain;
 }
 
 .otv-composer-settings-group {
@@ -3858,4 +3883,39 @@
     background: none;
     color: var(--otv-text-2);
   }
+}
+
+.otv-agent-composer.otv-text-service {
+  display: grid;
+  gap: var(--od-space-10);
+  padding: var(--od-space-12);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-xs);
+  line-height: 1.55;
+  max-height: 75%;
+  overflow: auto;
+}
+.otv-text-service textarea, .otv-text-service pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--od-space-8);
+  font: inherit;
+  background: var(--otv-surface-1);
+  border-radius: var(--otv-radius-sm);
+  color: inherit;
+  min-width: 0;
+}
+.otv-text-service textarea { resize: vertical; }
+.otv-text-target, .otv-text-service p {
+  color: var(--otv-text-2);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.otv-text-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--od-space-4);
 }

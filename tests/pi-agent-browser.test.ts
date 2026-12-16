@@ -24,13 +24,13 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   });
   delete process.env.OPENTV_PI_AGENT;
   let missing = false;
-  const received: string[] = [];
+  const received: { model: string; messages: unknown[]; tools?: unknown }[] = [];
   const link = httpServer(async (req, res) => {
     if (req.url === '/mini/models') return res.end(JSON.stringify({ data: [{ id: 'gpt-4o' }] }));
     if (req.url === '/mini/chat/completions') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      received.push(JSON.parse(raw).model);
+      received.push(JSON.parse(raw));
       const choices = [{ index: 0, delta: { role: 'assistant', content: 'Mini received' }, finish_reason: 'stop' }];
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
@@ -177,14 +177,35 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const unchanged = (await (await fetch(sessionUrl)).json()).session;
   assert.equal(unchanged.modelId, saved.modelId);
   assert.deepEqual(unchanged.messages, saved.messages);
-  assert.deepEqual(received, []);
+  assert.equal(received.length, 0);
   await page.click('.otv-agent-composer .otv-picker-trigger');
   await page.locator('.otv-picker-model-select[data-model="' + modelId + '"]').click();
-  await page.focus(composer);
-  await page.keyboard.press('Enter');
+  const originalUrl = sessionUrl;
+  const action = (name: string) => page.locator('::-p-aria([name="' + name + '"][role="button"])').click();
+  await visible('Switch services in a blank chat');
+  await action('Open blank chat');
+  await page.waitForSelector('.otv-text-service textarea', { visible: true });
+  assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
+  const original = (await (await fetch(originalUrl)).json()).session;
+  assert.equal(original.modelId, saved.modelId);
+  assert.deepEqual(original.messages, saved.messages);
+  assert.equal(original.localDraft.content, 'Continue');
+  await page.type(composer, 'New message');
+  await action('Review');
+  await visible('Review message');
+  assert.equal(received.length, 0);
+  assert.deepEqual(changes, ['patch']); // Save the draft on the original session only.
+  await action('Send message');
   await visible('Mini received');
+  assert.notEqual(sessionUrl, originalUrl);
+  const fresh = (await (await fetch(sessionUrl)).json()).session;
+  assert.equal(fresh.textOnly, true);
+  assert.equal(fresh.returnSessionId, original.id);
   assert.deepEqual(changes, ['patch', 'turn']);
-  assert.deepEqual(received, ['gpt-4o']);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].model, 'gpt-4o');
+  assert.deepEqual(received[0].messages, [{ role: 'user', content: 'New message' }]);
+  assert.equal(received[0].tools, undefined);
   assert.equal((await sendDirect('byok:Mini-B:gpt-4o')).status, 409);
   assert.equal((await sendDirect('opendesign:director')).status, 409);
   missing = false;
@@ -194,7 +215,9 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'generate');
   await page.keyboard.press('Enter');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true, timeout: 12_000 });
   await visible('运行画布节点');
+  assert.doesNotMatch(await page.$eval('.otv-approval-dock', el => (el as HTMLElement).innerText), /opentv_run_node/);
   await visible('本次操作可能扣费');
   await click('拒绝', 'approve');
   await visible('你已拒绝本次可能产生的扣费，操作未执行。');
@@ -302,22 +325,26 @@ test('first stage messages and setup replay persist the actual session destinati
     ['setup-panel', 'opendesign:director'], ['setup-home', 'opendesign:director'],
     ['setup-reload', 'opendesign:director'], ['setup-deleted', 'opendesign:director'],
     ['setup-empty', ''], ['setup-retry', 'opendesign:director'],
-    ['setup-default', 'opendesign:director'], ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
+    ['setup-default', 'opendesign:director'], ['setup-local', 'opendesign:director'],
+    ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
   ] as const) {
-    await t.test(scenario, async () => {
+    await t.test(scenario, async scenarioTest => {
       const legacy = scenario === 'setup-retry' || scenario === 'atlas' ? 'Legacy stored brief' : undefined;
       const canvas = await handle.store.createCanvas(project.id, { activate: true, nodes: [{
         id: 'stage', type: 'stage3d', position: { x: 120, y: 120 },
         data: { nodeType: 'stage3d', label: 'Stage', status: 'idle', prompt: legacy },
       }] });
       const sessions = () => runtime.listSessions(project.id, { canvasId: canvas.id });
-      const existing = scenario === 'setup-default'
+      let signedIn = ['account', 'auto', 'home', 'empty'].includes(scenario);
+      const local = scenario === 'setup-local';
+      if (local) scenarioTest.mock.method(handle.providers, 'getAgentSessionIdentity',
+        async () => signedIn ? { owner: 'A/one', login: 'login' } : undefined);
+      const existing = scenario === 'setup-default' || local
         ? await runtime.createSession(project.id, { canvasId: canvas.id, modelId: 'default' }) : undefined;
       const checkUnchanged = async () => {
-        assert.deepEqual((await sessions()).map(s => s.id), existing ? [existing.id] : []);
+        assert.deepEqual((await sessions()).map(s => s.id), existing && !(local && signedIn) ? [existing.id] : []);
       };
       const before = sent.length;
-      let signedIn = ['account', 'auto', 'home', 'empty'].includes(scenario);
       const compatible = scenario.endsWith('compatible');
       let configured = !scenario.startsWith('setup');
       const catalog = Promise.withResolvers<void>();
@@ -442,6 +469,11 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector(login);
           await checkUnchanged();
           assert.equal(sent.length, before);
+          if (existing && local) {
+            // A second local window saves unrelated work while setup is visible.
+            existing.localDraft = { content: 'local only' };
+            await runtime.saveSession(existing);
+          }
           const confirm = '[data-testid="provider-setup-continue-btn"]';
           if (!compatible && scenario !== 'setup-atlas') {
             const ready = page.waitForResponse(res => res.url().includes('/models?refresh=true'));
@@ -584,9 +616,15 @@ test('first stage messages and setup replay persist the actual session destinati
             assert.equal(turn.followUpMode, 'queue');
           }
         }
-        // Inference is stubbed. A pre-existing default session is reused,
-        // and only a newly created session has a persisted destination yet.
-        if (existing) assert.equal(saved[0].id, existing.id);
+        // A sign-in may only carry the explicitly confirmed draft into a fresh session.
+        if (existing && local) {
+          assert.notEqual(saved[0].id, existing.id);
+          assert.equal(saved[0].accountOwner, 'A/one');
+          assert.deepEqual(saved[0].messages, []);
+          assert.doesNotMatch(JSON.stringify(turns[before]), /local only/);
+          signedIn = false;
+          assert.equal((await sessions())[0].localDraft?.content, 'local only');
+        } else if (existing) assert.equal(saved[0].id, existing.id);
         else assert.equal(saved[0].modelId, modelId);
         assert.deepEqual(sent.slice(before), [{ sessionId: saved[0].id, canvasId: canvas.id, modelId }]);
         assert.deepEqual(turns[before].selectedNodeIds, ['stage']);
@@ -711,4 +749,5 @@ test('legacy Stage3D clears the stored prompt on acceptance across reloads while
   assert.equal(saved.stage3d?.lightingPreset, 'golden');
   assert.equal(received.length, 1);
   assert.match(received[0], /New dock brief/);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /opentv_build_3d_sculta|Three\.js Y-up|projectId:/);
 });

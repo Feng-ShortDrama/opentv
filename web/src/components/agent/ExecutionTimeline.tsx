@@ -3,40 +3,37 @@ import { actionBlockMessage, generationLabel, mayUseCredits } from '@shared/agen
 import { getTranslations } from '@/i18n';
 import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
-import {
-  AlertTriangle,
-  BookOpen,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Copy,
-  Cpu,
-  Crosshair,
-  FileCode2,
-  FolderSearch,
-  Globe,
-  Layers,
-  ListChecks,
-  Loader2,
-  Lock,
-  Pause,
-  Pencil,
-  Play,
-  RefreshCw,
-  Repeat,
-  ShieldCheck,
-  Sparkles,
-  Terminal,
-  ThumbsDown,
-  ThumbsUp,
-  User,
-  Workflow,
-  Wrench,
-  X,
-  XCircle,
-} from 'lucide-react';
+import RiFileSearchLine from 'open-design-ui/icons/file-search-line';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiCloseCircleLine from 'open-design-ui/icons/close-circle-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiCrosshair2Line from 'open-design-ui/icons/crosshair-2-line';
+import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiGlobeLine from 'open-design-ui/icons/globe-line';
+import RiListCheck3 from 'open-design-ui/icons/list-check-3';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiLockLine from 'open-design-ui/icons/lock-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPencilLine from 'open-design-ui/icons/pencil-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiRepeatLine from 'open-design-ui/icons/repeat-line';
+import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
+import RiThumbDownLine from 'open-design-ui/icons/thumb-down-line';
+import RiThumbUpLine from 'open-design-ui/icons/thumb-up-line';
+import RiTimeLine from 'open-design-ui/icons/time-line';
+import RiToolsLine from 'open-design-ui/icons/tools-line';
+import RiUserLine from 'open-design-ui/icons/user-line';
 import { buildAssetUrl } from '@shared/asset-urls';
 import {
   ComposerAttachmentTray,
@@ -365,27 +362,27 @@ function groupMessagesIntoTurns(session: AgentSession, isSessionActive: boolean)
 }
 
 function categoryIcon(cat?: AgentToolCategory, status?: AgentToolEvent['status'], waitingApproval?: boolean) {
-  if (waitingApproval) return <ShieldCheck size={14} className="otv-tool-icon-waiting" />;
-  if (status === 'running') return <Loader2 size={14} className="otv-spin otv-tool-icon-running" />;
-  if (status === 'failed') return <XCircle size={14} className="otv-tool-icon-failed" />;
+  if (waitingApproval) return <RiShieldCheckLine size={14} className="otv-tool-icon-waiting" />;
+  if (status === 'running') return <RiLoader4Line size={14} className="otv-spin otv-tool-icon-running" />;
+  if (status === 'failed') return <RiCloseCircleLine size={14} className="otv-tool-icon-failed" />;
   switch (cat) {
     case 'file_read':
     case 'search':
-      return <FolderSearch size={14} className="otv-tool-icon-read" />;
+      return <RiFileSearchLine size={14} className="otv-tool-icon-read" />;
     case 'file_edit':
     case 'file_write':
     case 'file_delete':
-      return <FileCode2 size={14} className="otv-tool-icon-edit" />;
+      return <RiFileCodeLine size={14} className="otv-tool-icon-edit" />;
     case 'command':
-      return <Terminal size={14} className="otv-tool-icon-cmd" />;
+      return <RiTerminalBoxLine size={14} className="otv-tool-icon-cmd" />;
     case 'web':
-      return <Globe size={14} className="otv-tool-icon-web" />;
+      return <RiGlobeLine size={14} className="otv-tool-icon-web" />;
     case 'canvas':
-      return <Layers size={14} className="otv-tool-icon-canvas" />;
+      return <RiStackLine size={14} className="otv-tool-icon-canvas" />;
     case 'media':
-      return <Sparkles size={14} className="otv-tool-icon-media" />;
+      return <RiSparkling2Line size={14} className="otv-tool-icon-media" />;
     default:
-      return <Wrench size={14} className="otv-tool-icon-ok" />;
+      return <RiToolsLine size={14} className="otv-tool-icon-ok" />;
   }
 }
 
@@ -415,7 +412,7 @@ function resolveLivePhaseMeta(
       }
       return { icon: 'spin', text: isZh ? `正在连接 ${rawLabel}…` : `Connecting to ${rawLabel}…` };
     }
-    const target = engineLabel || 'OpenTV Agent';
+    const target = engineLabel || 'OpenDesign TV Agent';
     return { icon: 'spin', text: isZh ? `正在连接 ${target}…` : `Connecting to ${target}…` };
   }
   if (phase === 'waiting_approval' || hasPendingApproval) {
@@ -442,7 +439,7 @@ const LivePlanCard = React.memo<{ plan?: AgentPlanEntry[]; isZh: boolean }>(({ p
     <div className="otv-plan-card">
       <div className="otv-plan-header">
         <span className="otv-plan-title">
-          <ListChecks size={13} />
+          <RiListCheck3 size={13} />
           <span>{isZh ? '执行步骤' : 'Plan'}</span>
         </span>
         <span className="otv-plan-count">
@@ -454,9 +451,9 @@ const LivePlanCard = React.memo<{ plan?: AgentPlanEntry[]; isZh: boolean }>(({ p
           <li key={idx} className="otv-plan-row" data-status={item.status}>
             <span className="otv-plan-indicator" aria-hidden="true">
               {item.status === 'completed' ? (
-                <CheckCircle2 size={13} />
+                <RiCheckboxCircleLine size={13} />
               ) : item.status === 'in_progress' ? (
-                <Loader2 size={13} className="otv-spin" />
+                <RiLoader4Line size={13} className="otv-spin" />
               ) : (
                 <span className="otv-plan-dot" />
               )}
@@ -503,7 +500,7 @@ const ReasoningStepRow = React.memo<{
         onClick={() => hasBody && setUserExpanded((prev) => !(prev ?? isStreaming))}
       >
         <span className="otv-reasoning-icon" data-streaming={isStreaming || undefined} aria-hidden="true">
-          {isStreaming ? <Loader2 size={13} className="otv-spin" /> : <Sparkles size={13} />}
+          {isStreaming ? <RiLoader4Line size={13} className="otv-spin" /> : <RiSparkling2Line size={13} />}
         </span>
         <span className={isStreaming ? 'otv-reasoning-label otv-shimmer-text' : 'otv-reasoning-label'}>
           {isStreaming ? (
@@ -523,7 +520,7 @@ const ReasoningStepRow = React.memo<{
         {hasBody && (
           <span className="otv-step-trail">
             <span className="otv-step-chevron" aria-hidden="true">
-              <ChevronDown size={13} />
+              <RiArrowDownSLine size={13} />
             </span>
           </span>
         )}
@@ -591,7 +588,7 @@ const ToolStepRow = React.memo<{
         data-category={ev.category || 'tool'}
       >
         {healedAttempts > 0 ? (
-          <RefreshCw size={13} />
+          <RiRefreshLine size={13} />
         ) : (
           categoryIcon(ev.category, ev.status, ev.waitingApproval)
         )}
@@ -628,7 +625,7 @@ const ToolStepRow = React.memo<{
         ) : null}
         {hasDetail && (
           <span className="otv-step-chevron" aria-hidden="true">
-            <ChevronDown size={13} />
+            <RiArrowDownSLine size={13} />
           </span>
         )}
       </span>
@@ -667,7 +664,7 @@ const ToolStepRow = React.memo<{
             onClick={() => requestFocusNode(ev.nodeId!)}
             title={isZh ? '在画布中定位该节点' : 'Locate node on canvas'}
           >
-            <Crosshair size={12} />
+            <RiCrosshair2Line size={12} />
             <span>{isZh ? '定位' : 'Locate'}</span>
           </Button>
         )}
@@ -696,7 +693,7 @@ const ToolStepRow = React.memo<{
                     className="otv-md-file-chip"
                     onClick={() => openFilePreview(projectId, f.path, f.lineStart)}
                   >
-                    <FileCode2 size={11} />
+                    <RiFileCodeLine size={11} />
                     <span>{f.path}</span>
                   </Button>
                 ))}
@@ -707,7 +704,7 @@ const ToolStepRow = React.memo<{
             <details className="otv-tool-raw-details" open={ev.status === 'failed'}>
               <summary className="otv-tool-raw-summary">
                 <span>{isZh ? '查看技术详情' : 'View technical details'}</span>
-                <ChevronDown size={12} />
+                <RiArrowDownSLine size={12} />
               </summary>
               {ev.inputPreview && (
                 <div className="otv-step-detail-block">
@@ -748,7 +745,7 @@ const PrepStepsGroupRow = React.memo<{
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className="otv-tool-status" data-status="completed" data-category="search">
-          <BookOpen size={13} />
+          <RiBookOpenLine size={13} />
         </span>
         <span className="otv-tool-label">
           {isZh ? '已检查项目与画布上下文' : 'Reviewed project & canvas context'}
@@ -759,7 +756,7 @@ const PrepStepsGroupRow = React.memo<{
         <span className="otv-step-trail">
           {totalMs >= 1000 && <span className="otv-step-time">{formatDurationMs(totalMs)}</span>}
           <span className="otv-step-chevron" aria-hidden="true">
-            <ChevronDown size={13} />
+            <RiArrowDownSLine size={13} />
           </span>
         </span>
       </Button>
@@ -964,7 +961,7 @@ const WorkLogSection = React.memo<{
             )}
           </span>
           <span className="otv-work-chevron" data-open={expanded || undefined} aria-hidden="true">
-            <ChevronDown size={13} />
+            <RiArrowDownSLine size={13} />
           </span>
         </span>
         <span className="otv-work-summary-right">
@@ -1037,13 +1034,13 @@ const WorkLogSection = React.memo<{
             <div className="otv-live-reply-phase" role="status" aria-live="polite">
               <span className="otv-live-reply-icon" aria-hidden="true">
                 {livePhase.icon === 'spin' ? (
-                  <Loader2 size={13} className="otv-spin" />
+                  <RiLoader4Line size={13} className="otv-spin" />
                 ) : livePhase.icon === 'edit' ? (
-                  <Pencil size={13} />
+                  <RiPencilLine size={13} />
                 ) : livePhase.icon === 'shield' ? (
-                  <ShieldCheck size={13} />
+                  <RiShieldCheckLine size={13} />
                 ) : (
-                  <Sparkles size={13} />
+                  <RiSparkling2Line size={13} />
                 )}
               </span>
               <span className="otv-live-status-label otv-shimmer-text">{livePhase.text}</span>
@@ -1129,11 +1126,11 @@ const UserMessageBubble = React.memo<{
             {mentions.map((m) => (
               <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
                 {m.kind === 'node' ? (
-                  <Workflow size={10} aria-hidden="true" />
+                  <RiFlowChart size={10} aria-hidden="true" />
                 ) : m.kind === 'entity' ? (
-                  <User size={10} aria-hidden="true" />
+                  <RiUserLine size={10} aria-hidden="true" />
                 ) : m.kind === 'model' ? (
-                  <Cpu size={10} aria-hidden="true" />
+                  <RiCpuLine size={10} aria-hidden="true" />
                 ) : (
                   <FileKindIcon name={m.label || m.relativePath || m.value} size={10} />
                 )}
@@ -1176,7 +1173,7 @@ const UserMessageBubble = React.memo<{
                   ? `展开完整内容 (${lineCount} 行)`
                   : `Show full prompt (${lineCount} lines)`}
             </span>
-            <ChevronDown
+            <RiArrowDownSLine
               size={12}
               className={`otv-user-toggle-chevron ${expanded ? 'is-open' : ''}`}
             />
@@ -1198,7 +1195,7 @@ const UserMessageBubble = React.memo<{
               onClick={handleCopy}
               title={copied ? (isZh ? '已复制' : 'Copied') : isZh ? '复制问题' : 'Copy prompt'}
               aria-label={copied ? (isZh ? '已复制' : 'Copied') : isZh ? '复制问题' : 'Copy prompt'}
-              icon={copied ? <Check size={12} /> : <Copy size={12} />}
+              icon={copied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
             />
           )}
         </div>
@@ -1211,15 +1208,15 @@ UserMessageBubble.displayName = 'UserMessageBubble';
 function approvalKindIcon(kind: AgentApproval['kind']) {
   switch (kind) {
     case 'command':
-      return <Terminal size={15} />;
+      return <RiTerminalBoxLine size={15} />;
     case 'file':
-      return <FileCode2 size={15} />;
+      return <RiFileCodeLine size={15} />;
     case 'generation':
-      return <Sparkles size={15} />;
+      return <RiSparkling2Line size={15} />;
     case 'canvas':
-      return <Layers size={15} />;
+      return <RiStackLine size={15} />;
     default:
-      return <ShieldCheck size={15} />;
+      return <RiShieldCheckLine size={15} />;
   }
 }
 
@@ -1252,7 +1249,7 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
     Object.hasOwn(titles, approval.target)
       ? titles[approval.target as keyof typeof titles]
       : undefined;
-  const paid = mayUseCredits(approval.target);
+  const paid = !approval.charge?.localOnly && mayUseCredits(approval.target);
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
   const [openedAt] = useState(Date.now);
@@ -1306,10 +1303,12 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
               {isZh ? `请在 ${seconds} 秒内确认，超时将不执行` : `Confirm within ${seconds}s or this action will be skipped`}
             </strong>
           )}
-          {paid && <strong className="otv-approval-charge">{copy.charge}</strong>}
+          {approval.charge?.changed && <strong className="otv-approval-charge">{copy.chargeChanged}</strong>}
+          {paid && <strong className="otv-approval-charge">{approval.charge?.workspace
+            ? copy.chargeWorkspace + approval.charge.workspace : copy.charge}</strong>}
           <p className="otv-approval-summary">
             {display.summary}
-            {approval.target !== 'opentv_run_workflow' && approval.detail &&
+            {!approval.charge && approval.target !== 'opentv_run_workflow' && approval.detail &&
               approval.detail.length <= 160 &&
               !display.summary.includes(approval.detail) && (
                 <> · <code>{approval.detail}</code></>
@@ -1318,11 +1317,17 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
         </div>
       </div>
 
-      {display.technicalDetail && (
+      {approval.charge && (
+        <pre className="otv-approval-pre">{approval.charge.settings ?? approval.detail}
+          {approval.charge.videoAudio?.map(({ id, enabled }) =>
+            '\n' + id + ' · ' + (enabled ? copy.audioEnabled : copy.audioDisabled))}
+        </pre>
+      )}
+      {display.technicalDetail && (!approval.charge || approval.charge.settings) && (
         <details className="otv-approval-details">
           <summary className="otv-approval-details-toggle">
             <span>{isZh ? '查看技术详情' : 'View details'}</span>
-            <ChevronDown size={13} />
+            <RiArrowDownSLine size={13} />
           </summary>
           <pre className="otv-approval-pre">{display.technicalDetail}</pre>
         </details>
@@ -1338,18 +1343,20 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
           loading={busy}
           onClick={() => void act('approve', false)}
         >
-          <Check size={14} />
+          <RiCheckLine size={14} />
           <span>{isZh ? '确认执行' : 'Approve'}</span>
         </Button>
-        <Button
-          variant="plain"
-          type="button"
-          className="otv-approval-btn"
-          disabled={busy || sending}
-          onClick={() => void act('approve', true)}
-        >
-          <span>{isZh ? '本会话始终允许' : 'Always allow'}</span>
-        </Button>
+        {!approval.charge && (
+          <Button
+            variant="plain"
+            type="button"
+            className="otv-approval-btn"
+            disabled={busy || sending}
+            onClick={() => void act('approve', true)}
+          >
+            <span>{isZh ? '本会话始终允许' : 'Always allow'}</span>
+          </Button>
+        )}
         <Button
           variant="plain"
           type="button"
@@ -1488,7 +1495,7 @@ const TurnFooter = React.memo<{
             onClick={handleCopy}
             title={isZh ? '复制回答' : 'Copy response'}
             aria-label={isZh ? '复制回答' : 'Copy response'}
-            icon={copied ? <Check size={12} /> : <Copy size={12} />}
+            icon={copied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
           />
           <IconButton
             variant="plain"
@@ -1497,7 +1504,7 @@ const TurnFooter = React.memo<{
             title={isZh ? '有帮助' : 'Helpful'}
             aria-label={isZh ? '有帮助' : 'Helpful'}
             aria-pressed={existingFeedback?.rating === 'positive'}
-            icon={<ThumbsUp size={12} />}
+            icon={<RiThumbUpLine size={12} />}
           />
           <IconButton
             variant="plain"
@@ -1506,7 +1513,7 @@ const TurnFooter = React.memo<{
             title={isZh ? '需改进' : 'Needs improvement'}
             aria-label={isZh ? '需改进' : 'Needs improvement'}
             aria-pressed={existingFeedback?.rating === 'negative'}
-            icon={<ThumbsDown size={12} />}
+            icon={<RiThumbDownLine size={12} />}
           />
         </div>
       </div>
@@ -1537,7 +1544,7 @@ const TurnFooter = React.memo<{
               className="otv-turn-feedback-close"
               aria-label={isZh ? '关闭' : 'Close'}
               onClick={() => setTrayRating(null)}
-              icon={<X size={13} />}
+              icon={<RiCloseLine size={13} />}
             />
           </div>
           <div className="otv-feedback-tags">
@@ -1733,7 +1740,7 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
               role="status"
               aria-live="polite"
             >
-              <Sparkles size={14} className="otv-choice-streaming-icon" aria-hidden="true" />
+              <RiSparkling2Line size={14} className="otv-choice-streaming-icon" aria-hidden="true" />
               <span>{isZh ? '正在整理确认选项…' : 'Preparing direction choices…'}</span>
             </div>
           )}
@@ -1801,6 +1808,47 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
   },
 );
 TimelineTurnBlock.displayName = 'TimelineTurnBlock';
+
+function CodexLoginNotice({ isZh, onCopy }: { isZh: boolean; onCopy: (value: string) => void }) {
+  const inspect = useAppStore(s => s.inspectLocalAgent);
+  const [status, setStatus] = useState<'idle' | 'checking' | 'ready' | 'missing' | 'unknown'>('idle');
+  const check = async () => {
+    setStatus('checking');
+    const info = await inspect('codex');
+    setStatus(info?.auth === 'ready' ? 'ready' : info?.auth === 'missing' ? 'missing' : 'unknown');
+  };
+  const ready = status === 'ready';
+  return (
+    <div className="otv-recovery-card is-auth" role="status">
+      <div className="otv-recovery-icon" aria-hidden="true">{ready ? <RiCheckLine size={16} /> : <RiLockLine size={16} />}</div>
+      <div className="otv-recovery-copy">
+        <strong className="otv-recovery-title otv-recovery-header">
+          {ready ? (isZh ? 'Codex 已登录' : 'Signed in to Codex')
+            : status === 'unknown' ? (isZh ? '暂时无法检查 Codex' : 'Unable to check Codex')
+              : (isZh ? 'Codex 需要登录' : 'Sign in to Codex')}
+        </strong>
+        <p className="otv-recovery-msg">
+          {ready ? (isZh ? '原消息未重发。请核对后手动继续。' : 'Nothing was resent. Review your message before continuing.')
+            : (isZh ? '请在终端完成登录后重新检查。手动画布仍可使用。' : 'Sign in from a terminal, then check again. You can still edit the canvas.')}
+        </p>
+        {!ready && <>
+          <div className="otv-recovery-command">
+            <code>codex login</code>
+            <IconButton variant="plain" className="otv-icon-action" icon={<RiFileCopyLine size={12} />}
+              aria-label={isZh ? '复制登录命令' : 'Copy command'} onClick={() => onCopy('codex login')} />
+          </div>
+          <div className="otv-recovery-actions">
+            <Button type="button" variant="plain" className="otv-recovery-btn"
+              disabled={status === 'checking'} onClick={() => void check()}>
+              <RiRefreshLine size={13} />
+              {status === 'checking' ? (isZh ? '正在检查…' : 'Checking…') : (isZh ? '重新检查 Codex' : 'Check Codex again')}
+            </Button>
+          </div>
+        </>}
+      </div>
+    </div>
+  );
+}
 
 export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
   session,
@@ -1932,7 +1980,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       {session.errorCode === 'QUEUE_BLOCKED' && (
         <div className="otv-recovery-card is-failed" role="alert">
           <div className="otv-recovery-header">
-            <AlertTriangle size={14} />
+            <RiAlertLine size={14} />
             <span>{isZh ? '排队消息未发送' : 'Queued message not sent'}</span>
           </div>
           <div className="otv-recovery-msg">
@@ -1947,7 +1995,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
         session.turnError && (
         <div className={`otv-recovery-card is-${session.state}`} role="alert">
           <div className="otv-recovery-icon" aria-hidden="true">
-            <AlertTriangle size={16} />
+            <RiAlertLine size={16} />
           </div>
           <div className="otv-recovery-copy">
             <strong className="otv-recovery-title otv-recovery-header">
@@ -1974,7 +2022,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                   onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')
                 }
               >
-                <RefreshCw size={13} />
+                <RiRefreshLine size={13} />
                 <span>{isZh ? '重新尝试' : 'Retry'}</span>
               </Button>
             </div>
@@ -1983,10 +2031,12 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       )}
 
       {/* Auth recovery card */}
-      {!session.turnError && session.error && session.errorCode === 'AUTH_ERROR' && (
+      {!session.turnError && session.error && session.errorCode === 'AUTH_ERROR' && (session.agentId === 'codex' ? (
+        <CodexLoginNotice onCopy={copyWithFallback} key={session.id + session.updatedAt} isZh={isZh} />
+      ) : (
         <div className="otv-recovery-card is-auth" role="alert">
           <div className="otv-recovery-icon" aria-hidden="true">
-            <Lock size={16} />
+            <RiLockLine size={16} />
           </div>
           <div className="otv-recovery-copy">
             <strong className="otv-recovery-title otv-recovery-header">
@@ -2008,7 +2058,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                   aria-label={isZh ? '复制登录命令' : 'Copy command'}
                   title={isZh ? '复制登录命令' : 'Copy command'}
                   onClick={() => copyWithFallback(authRecovery.loginCommand!)}
-                  icon={<Copy size={12} />}
+                  icon={<RiFileCopyLine size={12} />}
                 />
               </div>
             )}
@@ -2021,7 +2071,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                   data-primary="true"
                   onClick={onSignInAgent}
                 >
-                  <Terminal size={13} />
+                  <RiTerminalBoxLine size={13} />
                   <span>{isZh ? '去设置登录' : 'Open sign-in settings'}</span>
                 </Button>
               )}
@@ -2034,7 +2084,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                   onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')
                 }
               >
-                <RefreshCw size={13} />
+                <RiRefreshLine size={13} />
                 <span>{isZh ? '重试' : 'Retry'}</span>
               </Button>
               {onSwitchAgent &&
@@ -2047,14 +2097,14 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                     disabled={isSessionActive}
                     onClick={() => onSwitchAgent(alt.id)}
                   >
-                    <Repeat size={13} />
+                    <RiRepeatLine size={13} />
                     <span>{isZh ? `改用 ${alt.label}` : `Use ${alt.label}`}</span>
                   </Button>
                 ))}
             </div>
           </div>
         </div>
-      )}
+      ))}
 
       {/* General failure / timeout recovery card */}
       {!session.turnError && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
@@ -2063,7 +2113,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
           role="alert"
         >
           <div className="otv-recovery-icon" aria-hidden="true">
-            {session.errorCode === 'TIMEOUT' ? <Clock size={16} /> : <AlertTriangle size={16} />}
+            {session.errorCode === 'TIMEOUT' ? <RiTimeLine size={16} /> : <RiAlertLine size={16} />}
           </div>
           <div className="otv-recovery-copy">
             <strong className="otv-recovery-title otv-recovery-header">
@@ -2097,7 +2147,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                   onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')
                 }
               >
-                <Play size={13} />
+                <RiPlayLine size={13} />
                 <span>{isZh ? '继续执行' : 'Continue'}</span>
               </Button>
             </div>
@@ -2109,7 +2159,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       {showInterruptedCard && (
         <div className="otv-recovery-card is-cancelled" role="status">
           <div className="otv-recovery-icon" aria-hidden="true">
-            <Pause size={16} />
+            <RiPauseLine size={16} />
           </div>
           <div className="otv-recovery-copy">
             <strong className="otv-recovery-title otv-recovery-header">
@@ -2137,7 +2187,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                   onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')
                 }
               >
-                <Play size={13} />
+                <RiPlayLine size={13} />
                 <span>{isZh ? '继续执行' : 'Continue'}</span>
               </Button>
             </div>

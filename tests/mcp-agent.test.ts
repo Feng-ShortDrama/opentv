@@ -103,7 +103,13 @@ function toolContract(tools: Array<{ name: string; inputSchema: InputSchema }>) 
 const publishedTools = {
   opentv_account_login: [],
   opentv_account_status: [],
+  opentv_adapt_analyze: [],
+  opentv_adapt_build_workflow: ['analysisId'],
+  opentv_adapt_draft_script: ['analysisId'],
+  opentv_adapt_get_source: ['analysisId'],
+  opentv_adapt_list_sources: [],
   opentv_add_node: ['position.x', 'position.y', 'projectId', 'type'],
+  opentv_analyze_reference: ['projectId'],
   opentv_batch_build_workflow: ['nodes', 'nodes[].position.x', 'nodes[].position.y', 'nodes[].type', 'projectId'],
   opentv_build_3d_sculta: [],
   opentv_cancel_job: ['jobId'],
@@ -199,12 +205,12 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     t.mock.method(deps.executor, 'runNode', async () => {
       throw new MissingProviderCredentialsError(failure);
     });
-    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
     assert.equal(run.isError, true);
     assert.match(run.content[0].text, /opentv_account_login/);
     for (const provider of ['fal', 'AtlasCloud', 'WaveSpeed']) {
       failure = `${provider} API key is missing. token=private-value`;
-      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
       assert.equal(result.isError, true);
       assert.ok(result.content[0].text.includes(`${provider} API key is missing`));
       assert.doesNotMatch(JSON.stringify(result), /private-value/);
@@ -1887,7 +1893,11 @@ esac
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
       assert.equal(cfg.tools.length, Object.keys(publishedTools).length);
-      assert.equal(cfg.resources.length, 5);
+      assert.equal(cfg.resources.length, 6);
+      assert.ok(
+        cfg.resources.some((r) => r.uri === 'opentv://skills/drama-adaptation'),
+        'Expected opentv://skills/drama-adaptation MCP resource',
+      );
       const clientIds = new Set(cfg.clients.map((c) => c.id));
       for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'claude-desktop', 'vscode', 'dsh', 'opencode', 'workbuddy', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
@@ -1929,7 +1939,7 @@ esac
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
       assert.equal(doc.mcp.toolCount, cfg.tools.length);
-      assert.equal(doc.mcp.resourceCount, 5);
+      assert.equal(doc.mcp.resourceCount, 6);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
       assert.ok((doc.modelsSummary?.catalogTotal ?? 0) > 0);
@@ -2115,6 +2125,19 @@ esac
       assert.notEqual(inspectedByNode.isError, true);
       assert.equal(inspectedByNode.structuredContent!.allPlayable, true);
       assert.equal(inspectedByNode.structuredContent!.assetCount, 1);
+
+      // 7b. opentv_analyze_reference extracts shots, frames, audio & portable manifest
+      const analyzed = await mcpCall('opentv_analyze_reference', {
+        projectId,
+        canvasId,
+        relativePath: importedAsset.relativePath,
+      });
+      assert.notEqual(analyzed.isError, true);
+      assert.equal(analyzed.structuredContent!.ok, true);
+      assert.ok(Number(analyzed.structuredContent!.shotCount) >= 1);
+      assert.equal(analyzed.structuredContent!.manifestPath, 'sessions/adaptation/reference-shots.json');
+      assert.ok(Array.isArray(analyzed.structuredContent!.shots));
+      assert.ok(String(analyzed.structuredContent!.shots[0].frameRelativePath).startsWith('assets/'));
 
       // 8. opentv_list_jobs & opentv_get_job work cleanly
       const jobsList = await mcpCall('opentv_list_jobs', { projectId });
@@ -2370,6 +2393,7 @@ esac
       // 5. opentv_update_node rejects out-of-bounds data.activeTakeIndex and syncs take metadata
       await handle.store.updateNode(projectId, canvasId, nodeId, {
         data: {
+          model: 'next-image-model',
           takeHistory: [
             {
               id: 't1',
@@ -2408,7 +2432,9 @@ esac
         activeTakeIndex: 0,
       });
       assert.notEqual(syncedTake.isError, true);
-      assert.equal(syncedTake.structuredContent?.node.data.model, 'model-take-1');
+      assert.equal(syncedTake.structuredContent?.node.data.model, 'next-image-model');
+      assert.equal(syncedTake.structuredContent?.node.data.activeTakeIndex, 0);
+      assert.equal(syncedTake.structuredContent?.node.data.takeHistory?.[0]?.modelId, 'model-take-1');
       assert.equal(syncedTake.structuredContent?.node.data.lastCostUsd, 0.12);
       assert.equal(syncedTake.structuredContent?.node.data.lastDurationMs, 2400);
 
@@ -3663,7 +3689,10 @@ if (args.at(-1).includes('FAIL')) {
     );
     await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
 
-    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id);
+    await assert.rejects(executor.runNode(projectId, execCanvas.id, bareAud.id), /choose a supported voice/);
+    assert.equal(submittedCalls.some(call => call.path === '/api/v1/media/audio/speech'), false);
+    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id, { overrides: { voiceId: 'bp1' } });
+    assert.equal(audRun.node.data.takeHistory?.at(-1)?.voiceId, 'bp1');
     assert.equal(audRun.node.data.status, 'completed');
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');

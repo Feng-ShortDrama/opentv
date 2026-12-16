@@ -1,25 +1,10 @@
-/* Floating & Pinned Drawers, Left Rail Indicator, Material Visual Cards & Tool Sections.
+/* Floating & Pinned Drawers, Material Visual Cards & Tool Sections.
  * Uses strictly --otv-* and --od-* semantic tokens (zero literal colors, zero backdrop-filter).
  */
 
-/* ==================== Left Rail Active Accent Indicator ==================== */
-.otv-rail-btn {
-  position: relative;
-}
-
-.otv-rail-btn.active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: var(--od-space-8);
-  bottom: var(--od-space-8);
-  width: 2.5px;
-  border-radius: var(--otv-radius-pill);
-  background: var(--otv-accent);
-}
-
 /* ==================== Floating / Pinned Drawer Shell ==================== */
 .otv-drawer {
+  anchor-name: --otv-toast-drawer;
   transition: width 160ms ease, box-shadow 160ms ease;
 }
 
@@ -185,8 +170,17 @@
 
 .otv-drawer-row-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--od-space-6);
+}
+
+.otv-asset-scope {
+  flex: 1 0 max-content;
+}
+
+.otv-asset-scope [role='tab'] {
+  flex: 1 0 auto;
 }
 
 .otv-drawer-badge-sm {
@@ -207,7 +201,7 @@
 .otv-menu-item-lead {
   display: flex;
   align-items: center;
-  gap: var(--od-space-10);
+  gap: var(--od-space-12);
   min-width: 0;
 }
 
@@ -227,56 +221,16 @@
 .otv-menu-item-title {
   font-size: var(--od-text-md);
   font-weight: 600;
+  line-height: 1.25;
 }
 
 .otv-menu-item-desc {
   font-size: var(--od-text-xs);
-  line-height: 1.4;
+  line-height: 1.3;
 }
 
 .otv-menu-item-plus {
   flex-shrink: 0;
-}
-
-/* ==================== Semantic Node & Tool Icon Badges ==================== */
-.otv-node-badge-text {
-  background: var(--otv-surface-3);
-  color: var(--otv-text-1);
-}
-
-.otv-node-badge-script {
-  background: var(--otv-gold-soft);
-  color: var(--otv-gold);
-}
-
-.otv-node-badge-image {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
-}
-
-.otv-node-badge-video {
-  background: var(--otv-cyan-soft);
-  color: var(--otv-cyan);
-}
-
-.otv-node-badge-stage3d {
-  background: var(--otv-warning-soft);
-  color: var(--otv-warning);
-}
-
-.otv-node-badge-editor {
-  background: var(--otv-success-soft);
-  color: var(--otv-success);
-}
-
-.otv-node-badge-audio {
-  background: var(--otv-gold-soft);
-  color: var(--otv-gold);
-}
-
-.otv-node-badge-director {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent);
 }
 
 /* ==================== AllTools Categorized Sections & Templates ==================== */
@@ -291,7 +245,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-6);
-  padding: 0 var(--od-space-2);
 }
 
 .otv-tool-section-title {
@@ -310,20 +263,19 @@
 .otv-drawer-expanded .otv-tool-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--od-space-8);
+  gap: var(--od-space-8) var(--od-space-16);
 }
 
 .otv-tool-row-chevron {
   color: var(--otv-text-3);
   opacity: 0.55;
   flex-shrink: 0;
-  transition: transform 140ms ease, opacity 140ms ease, color 140ms ease;
+  transition: opacity 140ms ease, color 140ms ease;
 }
 
 .otv-menu-node-item:hover .otv-tool-row-chevron {
   opacity: 1;
   color: var(--otv-text-1);
-  transform: translateX(2px);
 }
 
 .otv-template-grid {
@@ -496,6 +448,11 @@
   margin-top: var(--od-space-2);
 }
 
+.otv-menu-item-title-row .otv-badge,
+.otv-material-card-tags .otv-badge {
+  background: var(--otv-bg);
+}
+
 .otv-material-visual-card {
   position: relative;
   width: 100%;
@@ -563,7 +520,7 @@
 }
 
 .otv-list-row-compact {
-  padding: var(--od-space-6) var(--od-space-8);
+  padding-block: var(--od-space-6);
 }
 
 .otv-node-thumb {

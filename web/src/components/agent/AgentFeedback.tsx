@@ -1,6 +1,7 @@
 import { safeRechargeUrl } from '@shared/link-billing';
 import { external, getHost } from '@/host';
 import { getTranslations } from '@/i18n';
+import { workspaceUnavailable } from '@/i18n/pricing';
 import { Button } from 'open-design-ui/button';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
 import type { AgentTurnError } from '@shared/types';
@@ -23,8 +24,19 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   const locale = useAppStore((s) => s.locale);
   const openSettings = useAppStore((s) => s.openSettings);
   const copy = getTranslations(locale).agentFeedback;
-  if (error.code === 'dsh_missing_provider') return <div role="alert">{copy.dshMissingProvider}</div>;
-  if (error.code === 'dsh_config_error') return <div role="alert">{copy.dshConfigError}</div>;
+  if (error.code === 'dsh_missing_provider' || error.code === 'dsh_config_error') {
+    return (
+      <div role="alert">
+        {error.code === 'dsh_missing_provider' ? copy.dshMissingProvider : copy.dshConfigError}
+        {error.message && (
+          <details>
+            <summary>{locale === 'zh-CN' ? '技术详情' : 'Technical details'}</summary>
+            {error.message}
+          </details>
+        )}
+      </div>
+    );
+  }
   if (error.code === 'aborted') {
     return <div className="otv-muted">{copy.stopped}</div>;
   }
@@ -41,6 +53,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   if (error.code === 'rate_limited') {
     return <div role="alert">{copy.slow}</div>;
   }
+  if (error.code === 'workspace_unavailable') return <div role="alert">{workspaceUnavailable[locale]}</div>;
   if (error.code === 'model_unavailable') {
     return <div role="alert">{copy.model}</div>;
   }

@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, UserPlus } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -11,7 +13,7 @@ import {
   supportsVisualPresets,
 } from '@shared/node-presets';
 import type { MaterialCategory, MaterialPreset } from '@shared/types';
-import { MaterialVisualPreview, getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
+import { MaterialVisualPreview } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
@@ -146,17 +148,14 @@ export const MaterialSquareDrawer: React.FC = () => {
       <Tabs
         variant="line"
         size="sm"
+        className="otv-od-tabs-scroll"
         value={category}
         onValueChange={(value) => setCategory(value as MaterialCategory)}
       >
-        <TabsList scrollable aria-label={isZh ? '素材分类' : 'Material categories'}>
+        <TabsList aria-label={isZh ? '素材分类' : 'Material categories'}>
           <TabsIndicator />
           {MATERIAL_CATEGORY_TABS.map((tab) => (
-            <TabsTrigger
-              key={tab.id}
-              value={tab.id}
-              icon={getMaterialCategoryIcon(tab.id, 14)}
-            >
+            <TabsTrigger key={tab.id} value={tab.id} className="px-2">
               {isZh ? tab.label : tab.labelEn}
             </TabsTrigger>
           ))}
@@ -186,11 +185,12 @@ export const MaterialSquareDrawer: React.FC = () => {
           type="button"
           variant="primary"
           size="sm"
+          className="gap-1 px-2.5"
           icon={
             category === 'character' ? (
-              <UserPlus size={13} aria-hidden="true" />
+              <RiUserAddLine size={13} aria-hidden="true" />
             ) : (
-              <Plus size={13} aria-hidden="true" />
+              <RiAddLine size={13} aria-hidden="true" />
             )
           }
           onClick={() => setCreatingChar((v) => !v)}
@@ -297,7 +297,7 @@ export const MaterialSquareDrawer: React.FC = () => {
                       variant="secondary"
                       size="xs"
                       aria-label={isZh ? '删除预设' : 'Delete preset'}
-                      icon={<Trash2 size={12} aria-hidden="true" />}
+                      icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                       onClick={(e) => {
                         e.stopPropagation();
                         deleteUserPreset(preset.id);

@@ -1,13 +1,11 @@
 import { useRef, useState } from 'react';
-import {
-  Clapperboard,
-  FolderOpen,
-  Layers,
-  Plus,
-  Search,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -57,25 +55,27 @@ export function ProjectsView() {
       <div className="otv-page-header">
         <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="otv-project-header-actions">
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            icon={<FolderOpen size={14} aria-hidden="true" />}
+            aria-description={t.home.linkFolder}
+            icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
             onClick={() => openModal('link-folder')}
           >
-            <span>{t.home.linkFolder}</span>
+            <span>{t.home.projectActions.linkFolder}</span>
           </Button>
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            icon={<Upload size={14} aria-hidden="true" />}
+            aria-description={importing ? undefined : t.home.projectActions.importHint}
+            icon={<RiUpload2Line size={14} aria-hidden="true" />}
             disabled={!!importing}
             onClick={() => fileRef.current?.click()}
           >
-            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}</span>
+            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.projectActions.importBundle}</span>
           </Button>
           <input
             ref={fileRef}
@@ -103,11 +103,12 @@ export function ProjectsView() {
             variant="primary"
             size="sm"
             data-testid="projects-new-btn"
-            icon={<Plus size={14} aria-hidden="true" />}
+            aria-description={t.app.newProject}
+            icon={<RiAddLine size={14} aria-hidden="true" />}
             disabled={busy}
             onClick={() => void handleQuickNew()}
           >
-            <span>{t.app.newProject}</span>
+            <span>{t.home.projectActions.newProject}</span>
           </Button>
         </div>
       </div>
@@ -139,7 +140,7 @@ export function ProjectsView() {
         </Tabs>
 
         <div className="otv-search-wrap" style={{ width: 'min(240px, 100%)', maxWidth: '100%' }}>
-          <Search size={14} className="otv-subtle" />
+          <RiSearchLine size={14} className="otv-subtle" />
           <input
             type="text"
             placeholder={t.home.searchProjects}
@@ -161,7 +162,7 @@ export function ProjectsView() {
         </div>
       ) : filtered.length === 0 ? (
         <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
-          <Clapperboard size={24} className="otv-subtle" />
+          <RiClapperboardLine size={24} className="otv-subtle" />
           <p className="otv-muted" style={{ margin: 0 }}>{projects.length ? t.home.noMatches : t.home.noProjects}</p>
         </div>
       ) : (
@@ -191,11 +192,18 @@ export function ProjectsView() {
                         {locale === 'zh-CN' ? '更新于' : 'Updated'} {timestamp}
                       </time>
                       {p.canvases?.length > 1 && (
-                        <span><Layers size={12} aria-hidden="true" /> {p.canvases.length} {locale === 'zh-CN' ? '个画布' : 'canvases'}</span>
+                        <span><RiStackLine size={12} aria-hidden="true" /> {p.canvases.length} {locale === 'zh-CN' ? '个画布' : 'canvases'}</span>
                       )}
                     </div>
                   </div>
                 </Link>
+                {p.adaptationMeta?.sourceAnalysisId && (
+                  <Link className="otv-project-meta" data-testid="project-adaptation-link"
+                    to={'/remake?session=' + encodeURIComponent(p.adaptationMeta.sourceAnalysisId) +
+                      (p.adaptationMeta.runId ? '&run=' + encodeURIComponent(p.adaptationMeta.runId) : '')}>
+                    {locale === 'zh-CN' ? '改编自' : 'Adapted from '}{p.adaptationMeta.sourceTitle}
+                  </Link>
+                )}
                 <div className="otv-project-actions">
                   <ProjectDownload projectId={p.id} projectLabel={label} />
                   <IconButton
@@ -205,7 +213,7 @@ export function ProjectsView() {
                     onClick={() => void deleteProject(p.id)}
                     title={t.app.delete}
                     aria-label={`${t.app.delete} ${label}`}
-                    icon={<Trash2 size={13} aria-hidden="true" />}
+                    icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                   />
                 </div>
               </article>

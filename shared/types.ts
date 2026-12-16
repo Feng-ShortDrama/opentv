@@ -67,6 +67,7 @@ export type AssetRole =
   | 'output';
 
 export interface CanvasRef {
+  agentSourceCanvasId?: string;
   id: string;
   name: string;
   file: string;
@@ -97,6 +98,13 @@ export interface VideoOrder {
   take: NodeTake;
 }
 
+export interface ProjectAdaptationMeta {
+  sourceAnalysisId: string;
+  runId: string;
+  sourceTitle: string;
+  canvasId?: string;
+}
+
 export interface ProjectMetadata {
   videoOrders?: VideoOrder[];
   schemaVersion?: number;
@@ -114,6 +122,7 @@ export interface ProjectMetadata {
   archivedTakeUsage?: TakeUsage[];
   entities?: StoryEntity[];
   tags?: string[];
+  adaptationMeta?: ProjectAdaptationMeta;
   sourceTemplateId?: string;
   createdAt: string;
   updatedAt: string;
@@ -144,6 +153,10 @@ export interface NodeTake {
   modelId?: string;
   providerId?: string;
   voiceId?: string;
+  inputFingerprint?: string;
+  /** Submitted settings for this take, independent of the editable node. */
+  mode?: string;
+  outscale?: number;
   aspectRatio?: AspectRatio;
   resolution?: string;
   durationSec?: number;
@@ -151,10 +164,16 @@ export interface NodeTake {
   costUsd?: number;
   durationMs?: number;
   textContent?: string;
+  /** Only file-derived dimensions and durations are present on these outputs.
+   * Older video outputs may instead contain the requested duration. */
+  outputMetadataSource?: 'file';
   outputAssets?: AssetRef[];
 }
 
 export interface ScriptShot {
+  handoff?: 'continue' | 'reverse' | 'reset';
+  sceneId?: string;
+  lines?: import('./scene-dialogue.ts').SceneLine[];
   id: string;
   index: number;
   title: string;
@@ -353,6 +372,17 @@ export interface EditorTimelineState {
   lastRenderedAssetPath?: string;
 }
 
+export interface AdaptProductionSettings {
+  autoFilmReview?: boolean;
+  autoRetake?: boolean;
+  directVideo?: boolean;
+  imageModel: string;
+  videoModel: string;
+  audioModel: string;
+  audioSyncMode: 'native' | 'tts';
+  burnSubtitles: boolean;
+}
+
 export interface CanvasNodeData extends Record<string, unknown> {
   label: string;
   nodeType: NodeType;
@@ -369,6 +399,11 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
+  adaptProduction?: AdaptProductionSettings;
+  adaptDirection?: { summary: string; action: string };
+  adaptImageInput?: { edge: CanvasEdge; prompt?: string; mode?: string; native: boolean };
+  keepClipAudio?: boolean;
+  burnSubtitles?: boolean;
   voiceId?: string;
   seed?: number;
   fps?: number;
@@ -376,6 +411,19 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
+  adaptContinuity?: {
+    assetId: string;
+    status: 'observed' | 'unavailable';
+    ending?: string;
+    sourceAssetId?: string;
+  };
+  adaptFilmReview?: {
+    assetId: string;
+    status: 'passed' | 'issues' | 'unavailable';
+    issues: Array<{ atSec: number; shotNumber?: number; reason: string; suggestion: string; kind: 'picture' | 'motion' | 'sound' | 'story' }>;
+    retake?: { shotNumber: number; outcome: 'accepted' | 'kept' | 'failed' };
+  };
+  adaptFrameReview?: { key: string; frameId: string; status: 'clear' | 'hold' | 'unavailable'; correction?: string };
   inputAssets?: AssetRef[];
   outputAssets?: AssetRef[];
   outputText?: string;
@@ -391,6 +439,14 @@ export interface CanvasNodeData extends Record<string, unknown> {
   staleReason?: string;
   staleSince?: string;
   speakerVoice?: string;
+  voiceSource?: 'selected' | 'default' | 'unconfirmed' | 'built-in';
+  previousVoice?: {
+    model: string;
+    providerId?: string;
+    voiceId: string;
+    source: 'selected' | 'default';
+  };
+  speakerName?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
   editorTimeline?: EditorTimelineState;
@@ -530,7 +586,7 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
 }
 
 export type AssetRecoveryStatus =
-  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed';
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed' | 'manual-restore';
 
 export interface AssetItem extends AssetRef {
   /** Recorded at ingestion. Older project files may not have a digest. */
@@ -611,6 +667,7 @@ export interface ModelCapabilities {
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;
+  acceptsVoiceId?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
   supportsOmniReferenceExtend?: boolean;
@@ -704,6 +761,10 @@ export interface AccountStatus {
   workspaceType?: OpenDesignWorkspaceType;
   workspaceRole?: string;
   activeWorkspace?: OpenDesignWorkspaceSummary;
+  /** An available fallback is only a proposal until the user selects it. */
+  workspaceConfirmationRequired?: boolean;
+  /** Only a verified empty list or a legacy 404 without a saved selection. */
+  personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
   accountScope?: string;
@@ -790,13 +851,29 @@ export interface AgentTurnError {
   details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
 }
 
+export interface AgentCanvasReceipt {
+  kind: 'created' | 'edited';
+  canvasId: string;
+  name: string;
+  revision: string;
+  changes?: {
+    added: string[];
+    updated: string[];
+    deleted: string[];
+    connected: string[];
+    disconnected: string[];
+  };
+}
+
 export interface AgentMessage {
+  omitFromContext?: boolean;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
   canvasId?: string;
+  canvasReceipt?: AgentCanvasReceipt;
   modelId?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
@@ -841,7 +918,22 @@ export interface AgentQueuedMessage {
   updatedAt: number;
 }
 
+export interface AgentTextTarget {
+  id: string;
+  providerId: string;
+  host: string;
+  endpointId: string;
+  accountAlias: string;
+}
+
 export interface AgentSession {
+  textTarget?: AgentTextTarget;
+  textOnly?: boolean;
+  returnSessionId?: string;
+  /** Local draft saved when the composer opens an isolated conversation. */
+  localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
+  /** Opaque local account and workspace binding, independent of credential rotation. */
+  accountOwner?: string;
   turnError?: AgentTurnError;
   canUndoDeletion?: boolean;
   id: string;

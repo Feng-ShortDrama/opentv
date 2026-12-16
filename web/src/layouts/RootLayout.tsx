@@ -1,7 +1,8 @@
 import { PortalContainer } from '../productRoot';
 import { use, useCallback, useEffect } from 'react';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
-import { AlertTriangle, LogIn } from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
@@ -15,6 +16,7 @@ import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
 import { BillingNotice } from '../components/common/BillingNotice';
+import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplateAutoLayout';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
 import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
@@ -99,6 +101,8 @@ export function RootLayout() {
     }
   }, [openProject, navigate, createProject]);
 
+  // The remake studio polls its own workflow, including on background tabs.
+  const pauseWhenHidden = !hosted && !hostChrome && pathToHomeTab(location.pathname) === 'remake';
   useEffect(() => subscribeEvents((evt) => {
       handleAppEvent(evt);
       if (evt.type === 'studio:open') {
@@ -112,7 +116,7 @@ export function RootLayout() {
           void navigate(homeTabToPath(targetView as HomeTab));
         }
       }
-    }, activeProjectId), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings]);
+    }, activeProjectId, { pauseWhenHidden }), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings, pauseWhenHidden]);
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -139,6 +143,7 @@ export function RootLayout() {
       } else if (tplId && initialParams?.get('clone') === '1') {
         const cloned = await createProjectFromTemplate(tplId).catch(() => null);
         if (cloned) {
+          markCanvasPendingTemplateLayout(cloned.id, cloned.activeCanvasId ?? cloned.canvases?.[0]?.id);
           void navigate(buildWorkspacePath(cloned.id, 'canvas', cloned.activeCanvasId), {
             replace: true,
           });
@@ -328,7 +333,7 @@ export function RootLayout() {
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-              <AlertTriangle size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
+              <RiAlertLine size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
               <span>
                 {locale === 'zh-CN'
                   ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
@@ -342,7 +347,7 @@ export function RootLayout() {
                 size="sm"
                 disabled={!canLogin}
                 title={canLogin ? undefined : t.app.hostSignInUnavailable}
-                icon={<LogIn size={12} aria-hidden="true" />}
+                icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
               >
                 <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
@@ -380,6 +385,8 @@ export function RootLayout() {
           {toasts.map((toast) => (
             <Alert
               key={toast.id}
+              className="otv-toast"
+              compact
               variant={toast.kind}
               description={toast.billing
                 ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} />

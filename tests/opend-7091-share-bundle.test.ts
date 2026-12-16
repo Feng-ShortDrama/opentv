@@ -279,11 +279,11 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       exportText: document.querySelector('[data-testid="export-settings-btn"]')?.textContent?.trim(),
       bodyHasOldCopy: document.body.innerText.includes('Publish & Share'),
     }));
-    assert.equal(enBar.shareText, 'Share bundle');
+    assert.equal(enBar.shareText, 'Export & Share');
     assert.equal(enBar.exportText, 'Export video');
     assert.equal(enBar.bodyHasOldCopy, false);
 
-    // Click Share bundle -> must open modal directly on bundle tab, 0 clipboard calls, 0 rootDir text
+    // Click Export & Share -> must open modal directly on bundle tab, 0 clipboard calls, 0 rootDir text
     await page.click('[data-testid="share-bundle-btn"]');
     await page.waitForSelector('[data-testid="export-modal"]', { visible: true, timeout: 10_000 });
     await page.waitForSelector('[data-testid="export-bundle-panel"]', { visible: true, timeout: 10_000 });
@@ -319,19 +319,36 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.doesNotMatch(enModal.modalText, /agent conversations|agent sessions/i);
     assert.equal(enModal.bodyLeaksRootDir, false, 'UI must never display or toast local project.rootDir');
 
+    const expectDialogFocus = async () => {
+      await page.waitForSelector('[data-testid="export-modal"] [role="dialog"]:focus-within', { timeout: 3000 });
+      for (const reverse of [false, true]) {
+        if (reverse) await page.keyboard.down('Shift');
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press('Tab');
+          // Base UI forwards focus through an invisible guard at each end.
+          await page.waitForSelector('[data-testid="export-modal"] [role="dialog"]:focus-within', { timeout: 1500 });
+        }
+        if (reverse) await page.keyboard.up('Shift');
+      }
+    };
+    await expectDialogFocus();
+
     // Switch to Video tab inside modal -> Export confirm appears; Escape closes modal
     await page.click('[data-testid="export-tab-video"]');
     await page.waitForSelector('[data-testid="export-confirm"]', { visible: true, timeout: 10_000 });
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
+    await page.waitForSelector('[data-testid="share-bundle-btn"]:focus', { timeout: 3000 });
 
     // Clicking Export video opens directly on video tab
     await page.click('[data-testid="export-settings-btn"]');
     await page.waitForSelector('[data-testid="export-confirm"]', { visible: true, timeout: 10_000 });
     const videoSelected = await page.$eval('[data-testid="export-tab-video"]', (el) => el.getAttribute('aria-selected'));
     assert.equal(videoSelected, 'true');
+    await page.waitForSelector('[data-testid="export-filename"]:focus', { timeout: 3000 });
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
+    await page.waitForSelector('[data-testid="export-settings-btn"]:focus', { timeout: 3000 });
 
     // Bundle download must stay disabled while canvas sync is in-flight ('syncing')
     let releaseSave: (() => void) | null = null;
@@ -394,6 +411,12 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
 
+    // When the filename is disabled, opening Export must still move focus off the canvas.
+    await page.click('[data-testid="export-settings-btn"]');
+    await expectDialogFocus();
+    await page.click('[data-testid="export-modal"] .otv-modal-header button');
+    await page.waitForSelector('[data-testid="export-settings-btn"]:focus', { timeout: 3000 });
+
     // 2. Chinese UI verification
     await page.evaluate((prefix) => {
       localStorage.setItem(prefix + 'locale', 'zh-CN');
@@ -409,7 +432,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       exportText: document.querySelector('[data-testid="export-settings-btn"]')?.textContent?.trim(),
       bodyHasOldCopy: document.body.innerText.includes('发布与分享'),
     }));
-    assert.equal(zhBar.shareText, '分享项目包');
+    assert.equal(zhBar.shareText, '导出与分享');
     assert.equal(zhBar.exportText, '导出成片');
     assert.equal(zhBar.bodyHasOldCopy, false);
 
@@ -462,16 +485,18 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       timeout: 20_000,
     });
     await page.waitForSelector('.react-flow__node', { visible: true, timeout: 10_000 });
+    await page.locator('[data-testid="canvas-switcher-btn"]').click();
+    await page.waitForSelector('.otv-canvas-switcher-item');
     const importedView = await page.evaluate(() => {
       const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('.react-flow__node img'));
       return {
         nodeCount: document.querySelectorAll('.react-flow__node').length,
-        canvasTabs: document.querySelectorAll('.otv-canvas-tab').length,
+        canvasItems: document.querySelectorAll('.otv-canvas-switcher-item').length,
         loadedImages: imgs.filter((img) => img.complete && img.naturalWidth > 0).length,
       };
     });
     assert.equal(importedView.nodeCount, 1);
-    assert.equal(importedView.canvasTabs, 2);
+    assert.equal(importedView.canvasItems, 2);
     assert.ok(importedView.loadedImages >= 1, 'Imported project media asset must render in second environment');
     assert.deepEqual(pageErrors, [], `Unexpected browser page errors: ${pageErrors.join('; ')}`);
   });

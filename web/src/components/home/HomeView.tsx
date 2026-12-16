@@ -1,26 +1,22 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowUp,
-  Clapperboard,
-  Compass,
-  Cpu,
-  FileArchive,
-  FileUp,
-  Film,
-  Folder,
-  FolderOpen,
-  FolderUp,
-  Layers,
-  Plus,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Upload,
-  Wand2,
-  Workflow,
-  X,
-  Zap,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFileUploadLine from 'open-design-ui/icons/file-upload-line';
+import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiFolderFill from 'open-design-ui/icons/folder-fill';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFolderUploadLine from 'open-design-ui/icons/folder-upload-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -33,17 +29,16 @@ import {
   deriveImportProjectName,
   partitionHomeImportFiles,
 } from '@shared/asset-drop';
-import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { useAppStore } from '../../store/useAppStore';
+import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
+import { GenerationModelMentions } from '../agent/GenerationModelMentions';
 import { useProjectActions } from '../chrome/ProjectActions';
-import { ModelAvatar } from '../common/BrandIcons';
 import {
   ComposerAttachmentTray,
   type ComposerAttachmentItem,
@@ -57,6 +52,7 @@ import {
 } from '../../utils/composerFiles';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { PillRail } from './PillRail';
+import { RecentProjects } from './RecentProjects';
 
 interface StagedLocalFile extends ComposerAttachmentItem {
   file: File;
@@ -73,10 +69,9 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const defaultAspectRatio = useAppStore((s) => s.defaultAspectRatio);
-  const { busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
+  const { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
-  const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
@@ -91,19 +86,30 @@ export function HomeView() {
 
   const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
 
-  const drafts = useAppStore((s) => (s.standalone ? undefined : s.preferences));
-  const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
-  const setPrompt = useCallback(
-    (next: string | ((prev: string) => string)) => {
-      updatePrompt((prev) => {
-        const value = typeof next === 'function' ? next(prev) : next;
-        drafts?.set('homeDraft', value);
-        return value;
-      });
-    },
-    [drafts],
-  );
-  const [stagedFiles, setStagedFiles] = useState<StagedLocalFile[]>([]);
+  const drafts = useAppStore((s) => s.preferences);
+  const scope = agentDraftScope(accountStatus);
+  const storageKey = homeDraftKey(accountStatus);
+  const [texts, updateTexts] = useState<Record<string, string>>({});
+  // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
+  const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
+    ? s.modal.pendingAction.draft.content : undefined);
+  const savedPrompt = useMemo(() => {
+    try { return storageKey && drafts.get(storageKey); }
+    catch { return null; }
+  }, [drafts, storageKey]);
+  const prompt = texts[scope] ?? savedPrompt ?? '';
+  const setPrompt = useCallback((next: React.SetStateAction<string>) => {
+    const value = typeof next === 'function' ? next(prompt) : next;
+    // Acceptance may arrive after navigation unmounted the composer.
+    try { if (storageKey) drafts.set(storageKey, value); }
+    catch { /* Keep editing in memory if storage is full or disabled. */ }
+    updateTexts(prev => ({ ...prev, [scope]: value }));
+  }, [scope, storageKey, drafts, prompt]);
+  const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
+  const stagedFiles = files[scope] ?? [];
+  const setStagedFiles = useCallback((next: React.SetStateAction<StagedLocalFile[]>) => {
+    updateFiles(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
+  }, [scope]);
   const [composerDragging, setComposerDragging] = useState(false);
   const [isImportDragOver, setIsImportDragOver] = useState(false);
   const [executionMode, setExecutionMode] = useState<AgentExecutionMode>('auto');
@@ -112,7 +118,11 @@ export function HomeView() {
   const permissionMode: AgentPermissionMode = localPermissionMode ?? userPermissionMode ?? 'auto';
   const setPermissionMode = setLocalPermissionMode;
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(() => defaultAspectRatio);
-  const [mentions, setMentions] = useState<MentionItem[]>([]);
+  const [references, updateReferences] = useState<Record<string, MentionItem[]>>({});
+  const mentions = references[scope] ?? [];
+  const setMentions = useCallback((next: React.SetStateAction<MentionItem[]>) => {
+    updateReferences(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
+  }, [scope]);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionTab, setMentionTab] = useState<'model' | 'file'>('model');
   const [slashOpen, setSlashOpen] = useState(false);
@@ -202,6 +212,8 @@ export function HomeView() {
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const importDragDepthRef = useRef(0);
   const composerDragDepthRef = useRef(0);
+  const filesByAccount = useRef(files);
+  filesByAccount.current = files;
   const stagedFilesRef = useRef<StagedLocalFile[]>([]);
   stagedFilesRef.current = stagedFiles;
 
@@ -230,41 +242,23 @@ export function HomeView() {
     };
   }, [mentionOpen, slashOpen, settingsOpen]);
 
-  const mentionModelItems = useMemo<MentionItem[]>(() => {
-    const signedIn = Boolean(accountStatus?.signedIn);
-    return models
-      .filter(
-        (m) =>
-          isModelAvailable(m) && (signedIn || m.providerKind !== 'opendesign-account'),
-      )
-      .slice(0, 24)
-      .map((m) => ({
-        kind: 'model',
-        id: m.id,
-        label: m.displayName || m.name,
-        sublabel: `${m.modality} · ${m.priceLabel || m.costTier}`,
-        value: `@model:${m.id}`,
-        modality: m.modality,
-      }));
-  }, [models, accountStatus?.signedIn]);
-
   const slashCommands = useMemo(
     () => [
       {
         cmd: '/plan',
-        icon: <Compass size={13} aria-hidden="true" />,
+        icon: <RiCompass3Line size={13} aria-hidden="true" />,
         label: isZh ? '切换方案规划模式' : 'Switch to Plan mode',
         action: 'mode:plan' as const,
       },
       {
         cmd: '/ask',
-        icon: <ShieldCheck size={13} aria-hidden="true" />,
+        icon: <RiShieldCheckLine size={13} aria-hidden="true" />,
         label: isZh ? '开启逐步确认操作模式' : 'Enable step-by-step approvals',
         action: 'perm:on-request' as const,
       },
       {
         cmd: '/story',
-        icon: <Film size={13} aria-hidden="true" />,
+        icon: <RiFilmLine size={13} aria-hidden="true" />,
         label: isZh ? '创建古风短剧分镜工作流' : 'Create short-drama workflow',
         text: isZh
           ? '为我策划一部 4 个镜头的古风短剧分镜，先和我分步确认风格、节奏和配音方案，再搭建完整画布。'
@@ -272,7 +266,7 @@ export function HomeView() {
       },
       {
         cmd: '/storyboard',
-        icon: <Wand2 size={13} aria-hidden="true" />,
+        icon: <RiMagicLine size={13} aria-hidden="true" />,
         label: isZh ? '策划多镜分镜并搭建链路' : 'Plan storyboard & wire pipeline',
         text: isZh
           ? '围绕我的创意拆解分镜与人物视觉设定，列出清晰步骤并逐步补全画面、视频与配音剪辑链路。'
@@ -312,10 +306,8 @@ export function HomeView() {
     }
   };
 
-  const hasNonDefaultSettings =
-    executionMode !== 'auto' ||
-    permissionMode === 'on-request' ||
-    aspectRatio !== defaultAspectRatio;
+  const hasModeChip = executionMode !== 'auto' || permissionMode === 'on-request';
+  const hasNonDefaultSettings = hasModeChip || aspectRatio !== defaultAspectRatio;
 
   useEffect(() => {
     if (attachFolderInputRef.current) {
@@ -325,7 +317,7 @@ export function HomeView() {
 
   useEffect(() => {
     return () => {
-      for (const item of stagedFilesRef.current) {
+      for (const item of Object.values(filesByAccount.current).flat()) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
@@ -597,16 +589,16 @@ export function HomeView() {
   };
 
   const quickStarters = [
-    { id: 'short-drama', icon: Clapperboard, ...t.home.quickPills.shortDrama },
-    { id: 'comic-drama', icon: Sparkles, ...t.home.quickPills.comicDrama },
-    { id: 'product-promo', icon: Film, ...t.home.quickPills.productPromo },
-    { id: 'xianxia-opening', icon: Wand2, ...t.home.quickPills.xianxiaOpening },
-    { id: 'low-cost-video', icon: Layers, ...t.home.quickPills.lowCostVideo },
+    { id: 'short-drama', ...t.home.quickPills.shortDrama },
+    { id: 'comic-drama', ...t.home.quickPills.comicDrama },
+    { id: 'product-promo', ...t.home.quickPills.productPromo },
+    { id: 'xianxia-opening', ...t.home.quickPills.xianxiaOpening },
+    { id: 'low-cost-video', ...t.home.quickPills.lowCostVideo },
   ];
 
   return (
     <div className="otv-home-view" data-testid="home-view">
-      <section className="otv-home-hero-grid" aria-label={t.app.home}>
+      <section className="otv-home-hero-grid" data-projects={projects.length} aria-label={t.app.home}>
         <Button
           type="button"
           variant="plain"
@@ -616,7 +608,7 @@ export function HomeView() {
           data-testid="new-canvas-card"
         >
           <span className="otv-hero-plus-tile" aria-hidden="true">
-            <Plus size={22} strokeWidth={2.2} />
+            <RiAddLine size={22} />
           </span>
           <span className="otv-hero-title">{t.home.newCanvasTitle}</span>
         </Button>
@@ -653,18 +645,20 @@ export function HomeView() {
             className="otv-hero-card otv-hero-card--import"
             disabled={busy}
             onClick={() => filesInputRef.current?.click()}
+            title={t.home.importFilesHint}
             data-testid="import-files-card"
           >
-            <Folder
-              size={36}
-              fill="currentColor"
-              strokeWidth={1.4}
-              className="otv-hero-folder-icon"
-              aria-hidden="true"
-            />
-            <span className="otv-hero-title">{t.home.importFilesTitle}</span>
-            <span className="otv-hero-hint">
-              {isImportDragOver ? t.home.importFilesDropHint : t.home.importFilesHint}
+            <span className="otv-hero-folder-icon" aria-hidden="true">
+              <RiFolderFill size={32} />
+              <span className="otv-hero-folder-sheets" />
+            </span>
+            <span className="otv-hero-title">
+              {isImportDragOver ? t.home.importFilesDropHint : (
+                <>
+                  <span className="otv-hero-long-title">{t.home.importFilesTitle}</span>
+                  <span className="otv-hero-short-title">{isZh ? '导入文件' : 'Import'}</span>
+                </>
+              )}
             </span>
           </Button>
           <input
@@ -680,6 +674,7 @@ export function HomeView() {
             }}
           />
         </div>
+        {projects.length > 0 && <RecentProjects projects={projects} />}
       </section>
 
       <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
@@ -713,7 +708,7 @@ export function HomeView() {
           >
             {composerDragging && (
               <div className="otv-composer-drop-overlay" aria-hidden="true">
-                <Upload size={20} />
+                <RiUpload2Line size={20} />
                 <span>{t.home.composerDropHint}</span>
               </div>
             )}
@@ -723,7 +718,7 @@ export function HomeView() {
               onRemove={removeStagedFile}
               onClear={clearStagedFiles}
             />
-            {(mentions.length > 0 || hasNonDefaultSettings) && (
+            {(mentions.length > 0 || hasModeChip) && (
               <div className="otv-agent-chips-row otv-home-chips-row">
                 {permissionMode === 'on-request' && (
                   <Button
@@ -737,7 +732,7 @@ export function HomeView() {
                     }}
                     title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
                   >
-                    <ShieldCheck size={11} />
+                    <RiShieldCheckLine size={11} />
                     <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
                   </Button>
                 )}
@@ -764,24 +759,9 @@ export function HomeView() {
                     </span>
                   </Button>
                 )}
-                {aspectRatio !== defaultAspectRatio && (
-                  <Button
-                    variant="plain"
-                    type="button"
-                    className="otv-mode-status-chip"
-                    onClick={() => {
-                      setSettingsOpen((v) => !v);
-                      setMentionOpen(false);
-                      setSlashOpen(false);
-                    }}
-                    title={isZh ? '点击切换画面比例' : 'Click to change aspect ratio'}
-                  >
-                    <span>{aspectRatio}</span>
-                  </Button>
-                )}
                 {mentions.map((m) => (
                   <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
-                    <Cpu size={10} aria-hidden="true" />
+                    <RiCpuLine size={10} aria-hidden="true" />
                     <span>{m.label}</span>
                     <Button
                       variant="plain"
@@ -794,7 +774,7 @@ export function HomeView() {
                         )
                       }
                     >
-                      <X size={10} />
+                      <RiCloseLine size={10} />
                     </Button>
                   </span>
                 ))}
@@ -805,7 +785,7 @@ export function HomeView() {
               rows={1}
               aria-label={t.home.composerPlaceholder}
               placeholder={t.home.composerPlaceholder}
-              value={prompt}
+              value={setupPrompt ?? prompt}
               onChange={(e) => {
                 const val = e.target.value;
                 setPrompt(val);
@@ -852,7 +832,7 @@ export function HomeView() {
                         title={t.home.importLocalTitle}
                         aria-label={t.home.importLocalTitle}
                         data-testid="home-import-menu"
-                        icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
+                        icon={<RiAddLine size={20} aria-hidden="true" />}
                       />
                     }
                   />
@@ -861,35 +841,35 @@ export function HomeView() {
                       data-testid="home-attach-files"
                       onClick={() => attachFilesInputRef.current?.click()}
                     >
-                      <FileUp size={15} aria-hidden="true" />
+                      <RiFileUploadLine size={15} aria-hidden="true" />
                       {t.home.attachFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-attach-folder"
                       onClick={() => attachFolderInputRef.current?.click()}
                     >
-                      <FolderUp size={15} aria-hidden="true" />
+                      <RiFolderUploadLine size={15} aria-hidden="true" />
                       {t.home.attachFolderMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-import-files"
                       onClick={() => filesInputRef.current?.click()}
                     >
-                      <Layers size={15} aria-hidden="true" />
+                      <RiStackLine size={15} aria-hidden="true" />
                       {t.home.importFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="link-folder-btn"
                       onClick={() => openModal('link-folder')}
                     >
-                      <FolderOpen size={15} aria-hidden="true" />
+                      <RiFolderOpenLine size={15} aria-hidden="true" />
                       {t.home.linkFolder}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-import-zip"
                       onClick={() => zipInputRef.current?.click()}
                     >
-                      <FileArchive size={15} aria-hidden="true" />
+                      <RiFileZipLine size={15} aria-hidden="true" />
                       {t.home.importZip}
                     </DropdownItem>
                   </DropdownContent>
@@ -935,10 +915,10 @@ export function HomeView() {
                     setSlashOpen(false);
                     setSettingsOpen(false);
                   }}
-                  title={isZh ? '引用模型或附加本地文件' : 'Reference model or attach file'}
-                  aria-label={isZh ? '引用模型或附加本地文件' : 'Reference model or attach file'}
+                  title={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
+                  aria-label={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
                   data-testid="home-mention-btn"
-                  icon={<Workflow size={14} strokeWidth={1.75} />}
+                  icon={<RiFlowChart size={14} />}
                 />
                 <IconButton
                   variant="plain"
@@ -952,7 +932,7 @@ export function HomeView() {
                   title={isZh ? '快捷指令' : 'Quick commands'}
                   aria-label={isZh ? '快捷指令' : 'Quick commands'}
                   data-testid="home-slash-btn"
-                  icon={<Zap size={14} strokeWidth={1.75} />}
+                  icon={<RiFlashlightLine size={14} />}
                 />
                 <AgentModelPicker
                   agentId={selectedAgentId}
@@ -985,7 +965,7 @@ export function HomeView() {
                   aria-label={isZh ? '确认策略、工作模式与画面比例' : 'Confirmation, workflow mode & ratio'}
                   aria-expanded={settingsOpen}
                 >
-                  <SlidersHorizontal size={14} strokeWidth={1.7} />
+                  <RiEqualizerLine size={14} />
                 </Button>
                 <IconButton
                   type="button"
@@ -996,7 +976,7 @@ export function HomeView() {
                   onClick={() => void handleComposerLaunch()}
                   title={t.home.composerLaunch}
                   aria-label={t.home.composerLaunch}
-                  icon={<ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />}
+                  icon={<RiArrowUpLine size={17} aria-hidden="true" />}
                   data-testid="home-composer-launch"
                 />
               </div>
@@ -1012,8 +992,8 @@ export function HomeView() {
                     className={`otv-mention-tab ${mentionTab === 'model' ? 'is-active' : ''}`}
                     onClick={() => setMentionTab('model')}
                   >
-                    <Cpu size={12} aria-hidden="true" />
-                    <span>{isZh ? '模型' : 'Models'}</span>
+                    <RiCpuLine size={12} aria-hidden="true" />
+                    <span>{isZh ? '生成模型' : 'Generation models'}</span>
                   </Button>
                   <Button
                     variant="plain"
@@ -1021,7 +1001,7 @@ export function HomeView() {
                     className={`otv-mention-tab ${mentionTab === 'file' ? 'is-active' : ''}`}
                     onClick={() => setMentionTab('file')}
                   >
-                    <FolderOpen size={12} aria-hidden="true" />
+                    <RiFolderOpenLine size={12} aria-hidden="true" />
                     <span>{isZh ? '本地文件' : 'Local files'}</span>
                   </Button>
                 </div>
@@ -1038,7 +1018,7 @@ export function HomeView() {
                         }}
                       >
                         <span className="otv-home-mention-lead">
-                          <FileUp size={13} aria-hidden="true" />
+                          <RiFileUploadLine size={13} aria-hidden="true" />
                           <span className="otv-truncate">{t.home.attachFilesMenuItem}</span>
                         </span>
                       </Button>
@@ -1052,31 +1032,13 @@ export function HomeView() {
                         }}
                       >
                         <span className="otv-home-mention-lead">
-                          <FolderUp size={13} aria-hidden="true" />
+                          <RiFolderUploadLine size={13} aria-hidden="true" />
                           <span className="otv-truncate">{t.home.attachFolderMenuItem}</span>
                         </span>
                       </Button>
                     </>
-                  ) : mentionModelItems.length === 0 ? (
-                    <div className="otv-mention-empty">{isZh ? '暂无可引用模型' : 'No models'}</div>
                   ) : (
-                    mentionModelItems.map((item) => (
-                      <Button
-                        variant="plain"
-                        key={`${item.kind}:${item.id}`}
-                        type="button"
-                        className="otv-picker-row"
-                        onClick={() => addMention(item)}
-                      >
-                        <span className="otv-home-mention-lead">
-                          <ModelAvatar modelId={item.id} size="xs" preferMark />
-                          <span className="otv-truncate">{item.label}</span>
-                        </span>
-                        {item.sublabel && (
-                          <span className="otv-mention-sublabel">{item.sublabel}</span>
-                        )}
-                      </Button>
-                    ))
+                    <GenerationModelMentions isZh={isZh} onSelect={addMention} />
                   )}
                 </div>
               </div>
@@ -1197,9 +1159,19 @@ export function HomeView() {
             )}
           </div>
 
-          <PillRail variant="examples">
+          <PillRail>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-composer-query-pill"
+              data-testid="home-adapt-drama-btn"
+              disabled={busy}
+              onClick={() => void navigate('/remake')}
+            >
+              <RiFilmLine size={13} aria-hidden="true" className="otv-composer-query-pill-icon" />
+              <span>{t.home.quickPills.remake}</span>
+            </Button>
             {quickStarters.map((item) => {
-              const Icon = item.icon;
               const isSelected = prompt.trim() === item.prompt.trim();
               return (
                 <Button
@@ -1210,15 +1182,16 @@ export function HomeView() {
                   aria-pressed={isSelected}
                   onClick={() => {
                     setPrompt(item.prompt);
-                    composerInputRef.current?.focus();
+                    const input = composerInputRef.current;
+                    input?.focus();
+                    if (!isSelected && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+                      input?.animate(
+                        [{ opacity: 0.35, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
+                        { duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+                      );
+                    }
                   }}
                 >
-                  <Icon
-                    size={13}
-                    strokeWidth={1.8}
-                    className="otv-composer-query-pill-icon"
-                    aria-hidden="true"
-                  />
                   <span>{item.label}</span>
                 </Button>
               );

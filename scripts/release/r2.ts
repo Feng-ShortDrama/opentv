@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { sha256, type Manifest } from './manifest.ts';
+
+const testInstallScriptPath = fileURLToPath(new URL('./install-test-mac.sh', import.meta.url));
 
 export interface Store {
   get(key: string, path: string): string | undefined;
@@ -29,7 +32,9 @@ export function r2Store(bucket: string, endpoint: string): Store {
     put(key, path, etag) {
       const headers = key.endsWith('/latest.json')
         ? ['--content-type', 'application/json', '--cache-control', 'no-cache']
-        : ['--content-type', 'application/octet-stream', '--content-disposition', 'attachment'];
+        : key.endsWith('/install.sh')
+          ? ['--content-type', 'text/x-shellscript; charset=utf-8', '--cache-control', 'no-cache']
+          : ['--content-type', 'application/octet-stream', '--content-disposition', 'attachment'];
       aws('put-object', key, '--body', path, ...headers, ...(etag ? ['--if-match', etag] : ['--if-none-match', '*']));
     },
     async check(url, size) {
@@ -43,6 +48,10 @@ export function r2Store(bucket: string, endpoint: string): Store {
 
 export function latestKey(manifest: Manifest) {
   return `opentv/desktop/${manifest.channel}/latest.json`;
+}
+
+export function installScriptKey(manifest: Manifest) {
+  return `opentv/desktop/${manifest.channel}/install.sh`;
 }
 
 export async function publish(manifest: Manifest, dir: string, store: Store) {
@@ -64,6 +73,11 @@ export async function publish(manifest: Manifest, dir: string, store: Store) {
     const published = Date.parse(current.publishedAt);
     if (!Number.isFinite(published)) throw new Error('Invalid existing latest.json');
     if (published > Date.parse(manifest.publishedAt)) return 'Kept newer latest.json';
+  }
+  if (manifest.channel === 'test') {
+    const scriptKey = installScriptKey(manifest);
+    const scriptEtag = store.get(scriptKey, previous);
+    store.put(scriptKey, testInstallScriptPath, scriptEtag);
   }
   store.put(key, join(dir, 'latest.json'), etag);
   return `Updated ${key}`;

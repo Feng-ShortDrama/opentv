@@ -17,26 +17,32 @@ import {
   matchOpenDesignModel,
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
 } from '../../../../shared/model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from '../../../../shared/model-presets.ts';
 import {
+  connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
+  resolveCanvasVideoMode,
 } from '../../../../shared/node-validation.ts';
 import type {
   AccountStatus,
+  CanvasDocument,
   CanvasNode,
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ProviderConfig,
 } from '../../../../shared/types.ts';
+import type { ExpectedVideoSpecs, VideoSpec } from '../../../../shared/workflow-scope.ts';
 
 export type CatalogLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type CatalogAvailabilityState = 'loading' | 'error' | 'ready';
 
 export type NodeModelUnavailableKind =
+  | 'catalog_pending'
   | 'missing_account_modality'
   | 'missing_account_specialized'
   | 'account_model_not_in_catalog'
@@ -49,6 +55,7 @@ export type NodeModelUnavailableKind =
 export type NodeModelAvailability =
   | {
       ready: true;
+      videoSpec?: VideoSpec;
       catalogState: CatalogAvailabilityState;
     }
   | {
@@ -164,19 +171,12 @@ function providerSatisfiesNodeWithoutAccount(
     const provider = providers.find((p) => p.id === currentModel.providerId);
     if (provider?.enabled) return true;
   }
+  // During a refresh the model list may be empty. Use the same prefix and bare
+  // Ark model routing as the credential check, even on canvases without a pin.
+  const target = resolveExplicitByokTarget({ node, nodeModality: getModalityForNode(node.type), modelId, providers });
+  if (target) return isByokProviderConfigured(target.provider);
   const providerId = node.data.providerId || currentModel?.providerId;
-  const provider = providerId
-    ? providers.find((p) => p.id === providerId)
-    : undefined;
-  if (!provider?.enabled) return false;
-  if (provider.kind === 'local-video') return true;
-  if (provider.kind === 'opendesign-account') return false;
-  if (provider.kind === 'openai-compatible') {
-    if (!provider.baseUrl?.trim()) return false;
-    if (requiresCompatibleKey(provider.id, provider.baseUrl) && !provider.hasApiKey && !provider.apiKey?.trim()) return false;
-    return true;
-  }
-  return Boolean(provider.hasApiKey || provider.apiKey?.trim());
+  return isByokProviderConfigured(providers.find(p => p.id === providerId));
 }
 
 export function shouldShowCatalogErrorNotice(params: {
@@ -189,17 +189,15 @@ export function shouldShowCatalogErrorNotice(params: {
   modelsStatus?: CatalogLoadStatus;
 }): boolean {
   const { node, availability, accountStatus, providers, modelId, currentModel, modelsStatus } = params;
-  if (!availability.ready || availability.catalogState !== 'error') return false;
+  if (availability.catalogState !== 'error') return false;
+  if (!availability.ready) return availability.kind === 'catalog_pending';
   if (node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node)) {
     return false;
   }
-  if (nodeUsesOpenDesignAccount(node, accountStatus, providers)) return true;
   const effectiveModelId = modelId ?? node.data.model;
   if (effectiveModelId?.startsWith('opendesign:')) return true;
-  if (modelsStatus === 'error') {
-    return !providerSatisfiesNodeWithoutAccount(node, effectiveModelId, currentModel, providers);
-  }
-  return false;
+  if (providerSatisfiesNodeWithoutAccount(node, effectiveModelId, currentModel, providers)) return false;
+  return modelsStatus === 'error' || nodeUsesOpenDesignAccount(node, accountStatus, providers);
 }
 
 function isLocalVideoModelId(modelId: string): boolean {
@@ -492,7 +490,10 @@ export function resolveMappedOpenDesignModel(params: {
   if (
     isLocalVideoModelId(modelId) ||
     /^(?:fal:|wavespeed:)/i.test(modelId) ||
-    (node.data.providerId && !['atlascloud', 'opendesign-account'].includes(node.data.providerId))
+    (node.data.providerId && !['atlascloud', 'opendesign-account'].includes(node.data.providerId)) ||
+    (node.data.providerId === 'atlascloud' &&
+      !modelId.startsWith('opendesign:') &&
+      Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud')))
   ) {
     return undefined;
   }
@@ -845,20 +846,34 @@ export function evaluateNodeModelAvailability(
       currentModel?.displayName ??
       (displayModelId ? (findCuratedModel(displayModelId)?.displayName ?? displayModelId) : undefined);
 
-    // Explicit non-AtlasCloud BYOK providers never fall back to OpenDesign; require their key/config or switching model.
-    if (target.strictProvider) {
+    // Explicit non-AtlasCloud BYOK providers, and AtlasCloud nodes that already produced
+    // AtlasCloud BYOK takes, never silently fall back to OpenDesign credits.
+    const hadPriorAtlasCloudTake =
+      target.kind === 'atlascloud' &&
+      node.data.providerId === 'atlascloud' &&
+      !explicitModel.startsWith('opendesign:') &&
+      Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud'));
+    if (target.strictProvider || hadPriorAtlasCloudTake) {
       return {
         ready: false,
         catalogState,
         kind: 'byok_model_unavailable',
         suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
         canSwitchWorkspace: false,
-        reason: formatExplicitByokReason({
-          target,
-          nodeModality,
-          modelLabel,
-          isZh,
-        }),
+        reason: hadPriorAtlasCloudTake
+          ? isZh
+            ? modelLabel
+              ? `当前模型「${modelLabel}」此前使用 AtlasCloud 自备密钥运行，当前密钥已清空。为避免未经确认切换到平台计费，请重新填写 AtlasCloud API Key，或手动切换到 OpenDesign 云端模型。`
+              : `该节点此前使用 AtlasCloud 自备密钥运行，当前密钥已清空。为避免未经确认切换到平台计费，请重新填写 AtlasCloud API Key，或手动切换到 OpenDesign 云端模型。`
+            : modelLabel
+              ? `Model "${modelLabel}" previously ran with your AtlasCloud BYOK key, which is now missing. Re-enter your AtlasCloud API key or explicitly switch to an OpenDesign Cloud model to avoid unexpected platform billing.`
+              : `This node previously ran with your AtlasCloud BYOK key, which is now missing. Re-enter your AtlasCloud API key or explicitly switch to an OpenDesign Cloud model to avoid unexpected platform billing.`
+          : formatExplicitByokReason({
+              target,
+              nodeModality,
+              modelLabel,
+              isZh,
+            }),
       };
     }
 
@@ -913,7 +928,33 @@ export function evaluateNodeModelAvailability(
   return { ready: true, catalogState };
 }
 
+export function videoSettingChanges(nodes: CanvasNode[], specs: ExpectedVideoSpecs) {
+  const changes: string[] = [];
+  for (const { id, data } of nodes) {
+    const next = specs[id];
+    if (!next) continue;
+    const duration = data.durationSec ?? 5;
+    const resolution = data.resolution ?? '720p';
+    if (duration === next.durationSec && resolution.toLowerCase() === next.resolution.toLowerCase()) continue;
+    changes.push(`${data.label || data.title || id} · ${duration}s ${resolution} → ${next.durationSec}s ${next.resolution}`);
+  }
+  return changes;
+}
+
+export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean) {
+  const changes = videoSettingChanges(nodes, specs);
+  if (!changes.length) return true;
+  const message = isZh
+    ? '当前模型不支持原视频规格。确定使用以下规格运行，或取消后在节点参数中重新选择。'
+    : 'The current model no longer supports these video settings. Confirm to run with the changes below, or cancel to choose settings in the node.';
+  return window.confirm([message, ...changes].join('\n'));
+}
+
 export function evaluateCanvasNodeAvailability(params: {
+  canvas?: CanvasDocument;
+  plannedNodeIds?: ReadonlySet<string>;
+  preferredVideoModelId?: string;
+  forExecution?: boolean;
   node: CanvasNode;
   models: readonly ModelDescriptor[];
   textModels?: readonly ModelDescriptor[];
@@ -950,7 +991,7 @@ export function evaluateCanvasNodeAvailability(params: {
     accountStatus,
   });
 
-  return evaluateNodeModelAvailability({
+  const result = evaluateNodeModelAvailability({
     ...params,
     nodeModality,
     modelId,
@@ -959,4 +1000,48 @@ export function evaluateCanvasNodeAvailability(params: {
     textModels,
     selectedTextModelId,
   });
+  if (params.forExecution && result.ready && node.type === 'video') {
+    let model = mappedOpenDesignModel ?? currentModel;
+    if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
+        node.data.providerId === 'opendesign-account')) {
+      const { canvas, plannedNodeIds } = params;
+      const hasImage = node.data.inputAssets?.some(asset => asset.kind === 'image') ||
+        canvas?.edges.some(edge => {
+          if (edge.target !== node.id) return false;
+          const source = canvas.nodes.find(item => item.id === edge.source);
+          if (!source) return false;
+          const assets = connectedImageAssets(source, 'video', edge.targetHandle?.trim());
+          return assets && (plannedNodeIds?.has(source.id) || assets.some(asset => asset.kind === 'image'));
+        });
+      model = pickPreferredOpenDesignModel('video', odModelsForModality, {
+        preferredModelId: params.preferredVideoModelId,
+        mode: resolveCanvasVideoMode(params.canvas, node, hasImage),
+      });
+    }
+    // Match the executor defaults before checking the account catalog.
+    const durationSec = node.data.durationSec ?? 5;
+    const resolution = node.data.resolution ?? '720p';
+    // A configured BYOK route can share an alias with an account model.
+    const patch = model?.providerKind === 'opendesign-account' &&
+      !providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)
+      ? reconcileNodeParamsForModel('video', { durationSec, resolution }, model)
+      : {};
+    result.videoSpec = { durationSec: patch.durationSec ?? durationSec, resolution: patch.resolution ?? resolution };
+  }
+  // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
+  if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
+      node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||
+      providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)) return result;
+  const needsCatalog = modelId?.startsWith('opendesign:') || node.data.providerId === 'opendesign-account' ||
+    nodeUsesOpenDesignAccount(node, accountStatus, providers);
+  if (!needsCatalog) return result;
+  const loading = result.catalogState === 'loading';
+  return {
+    ready: false,
+    catalogState: result.catalogState,
+    kind: 'catalog_pending',
+    reason: params.isZh
+      ? loading ? '正在检查可用模型，请稍后运行。' : '未能加载模型列表，请刷新后重试。'
+      : loading ? 'Checking available models. Try again shortly.' : 'Unable to load models. Refresh and try again.',
+  };
 }

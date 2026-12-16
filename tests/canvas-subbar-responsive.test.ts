@@ -97,6 +97,13 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
       );
 
+      const exportAction = await page.$eval('[data-testid="export-settings-btn"]', el => ({
+        visibleText: (el as HTMLElement).innerText.trim(),
+        hasIcon: Boolean(el.querySelector('svg')),
+      }));
+      assert.ok(exportAction.visibleText, `export-settings-btn must show text at ${width}px`);
+      assert.equal(exportAction.hasIcon, false);
+
       const snapshot = await page.evaluate(() => {
         const subbar = document.querySelector<HTMLElement>('[data-testid="canvas-sub-bar"]');
         const left = document.querySelector<HTMLElement>('.otv-row2-left');
@@ -121,7 +128,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
           .map((el) => {
             const r = el.getBoundingClientRect();
             const labelSpan = el.querySelector<HTMLElement>(
-              '.otv-subbar-label-chrome, .otv-subbar-label-actions, .otv-subbar-label-primary, .otv-hide-label-md',
+              '.otv-subbar-label-actions, .otv-hide-label-md',
             );
             const labelHidden = labelSpan ? getComputedStyle(labelSpan).display === 'none' : false;
             return {
@@ -175,6 +182,16 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
       });
 
       assert.ok(snapshot, `Snapshot should exist at ${width}px`);
+      const trailingActions = [
+        ...(width > 580 ? ['share-bundle-btn'] : []),
+        'export-settings-btn',
+        ...(snapshot.moreBtnVisible ? ['canvas-subbar-more-btn'] : []),
+      ];
+      assert.deepEqual(
+        snapshot.visibleRightControls.slice(-trailingActions.length).map(ctrl => ctrl.testId),
+        trailingActions,
+        `Expected Share next to Export and More at the far right at ${width}px`,
+      );
       assert.ok(
         snapshot.scrollWidth <= snapshot.clientWidth + 1,
         `SubBar overflowed horizontally at ${width}px: scrollWidth=${snapshot.scrollWidth}, clientWidth=${snapshot.clientWidth}`,
@@ -212,10 +229,10 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
 
       if (width === 1321) {
         assert.equal(snapshot.labelMdVisible, true, 'Expected .otv-hide-label-md visible at 1321px');
-        assert.equal(snapshot.moreBtnVisible, false, 'Expected more button hidden at 1321px');
+        assert.equal(snapshot.moreBtnVisible, true, 'Expected more button visible at 1321px');
       } else if (width === 1320) {
         assert.equal(snapshot.labelMdVisible, false, 'Expected .otv-hide-label-md hidden at 1320px');
-        assert.equal(snapshot.moreBtnVisible, false, 'Expected more button hidden at 1320px');
+        assert.equal(snapshot.moreBtnVisible, true, 'Expected more button visible at 1320px');
       } else if (width <= 1220) {
         assert.equal(snapshot.moreBtnVisible, true, `Expected more button visible at ${width}px`);
       }
@@ -231,31 +248,17 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
 
     const menu740 = await page.evaluate(() => ({
       hasModels: Boolean(document.querySelector('[data-testid="more-menu-models"]')),
-      hasBilling: Boolean(document.querySelector('[data-testid="more-menu-billing"]')),
       hasSaveTemplate: Boolean(document.querySelector('[data-testid="more-menu-save-template"]')),
+      hasShare: Boolean(document.querySelector('[data-testid="more-menu-share"]')),
       hasUndo: Boolean(document.querySelector('[data-testid="more-menu-undo"]')),
     }));
     assert.deepEqual(menu740, {
       hasModels: true,
-      hasBilling: true,
       hasSaveTemplate: true,
+      hasShare: false,
       hasUndo: false,
     });
 
-    await page.click('[data-testid="more-menu-billing"]');
-    await page.waitForSelector('[data-testid="canvas-billing-popover"]', { visible: true, timeout: 5_000 });
-    const billingBox = await page.$eval('[data-testid="canvas-billing-popover"]', (el) => {
-      const r = el.getBoundingClientRect();
-      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
-    });
-    assert.ok(
-      billingBox.left >= 4 && billingBox.right <= 736 && billingBox.top >= 30,
-      `Billing popover out of bounds at 740px: ${JSON.stringify(billingBox)}`,
-    );
-    await page.keyboard.press('Escape');
-
-    await page.click('[data-testid="canvas-subbar-more-btn"]');
-    await page.waitForSelector('[data-testid="more-menu-save-template"]', { visible: true, timeout: 5_000 });
     await page.click('[data-testid="more-menu-save-template"]');
     await page.waitForSelector('.otv-popover input[placeholder="模板名称"]', { visible: true, timeout: 5_000 });
     const tplBox = await page.$eval('.otv-popover', (el) => {
@@ -285,20 +288,16 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
         hasUndo: Boolean(document.querySelector('[data-testid="more-menu-undo"]')),
         hasRedo: Boolean(document.querySelector('[data-testid="more-menu-redo"]')),
         hasModels: Boolean(document.querySelector('[data-testid="more-menu-models"]')),
-        hasBilling: Boolean(document.querySelector('[data-testid="more-menu-billing"]')),
         hasSaveTemplate: Boolean(document.querySelector('[data-testid="more-menu-save-template"]')),
-        hasShare: Boolean(document.querySelector('[data-testid="more-menu-share"]')),
-        hasSignIn: Boolean(document.querySelector('[data-testid="more-menu-signin"]')),
+        shareText: document.querySelector('[data-testid="more-menu-share"]')?.textContent?.trim(),
         rect: r ? { left: r.left, right: r.right } : null,
       };
     });
     assert.equal(menu520.hasUndo, true);
     assert.equal(menu520.hasRedo, true);
     assert.equal(menu520.hasModels, true);
-    assert.equal(menu520.hasBilling, true);
     assert.equal(menu520.hasSaveTemplate, true);
-    assert.equal(menu520.hasShare, true);
-    assert.equal(menu520.hasSignIn, true);
+    assert.equal(menu520.shareText, '导出与分享');
     assert.ok(
       menu520.rect && menu520.rect.left >= 4 && menu520.rect.right <= 516,
       `More menu clipped at 520px: ${JSON.stringify(menu520.rect)}`,

@@ -200,7 +200,7 @@ async function main() {
     await page.waitForSelector('dialog[open] video', { hidden: true });
     assert.equal(await countProjects(), projectCount);
     assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
-    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenTV');
+    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenDesign TV');
     assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
     assert.equal(await page.$('.otv-row1-start button'), null);
     await page.click('[data-testid="home-import-menu"]');
@@ -336,16 +336,19 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true });
 
-    // 3. Verify Multi-Project Tabs + Multi-Canvas Tabs + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
-    await page.click('[data-testid="add-canvas-btn"]');
-    await sleep(350);
-    const canvasTabCount = await page.evaluate(
-      () => document.querySelectorAll('.otv-canvas-tab').length,
-    );
-    assert.ok(canvasTabCount >= 2, `Expected >=2 canvas tabs, got ${canvasTabCount}`);
+    // 3. Verify Multi-Project Tabs + Canvas Switcher + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
+    assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
+    await page.locator('[data-testid="add-canvas-btn"]').click();
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="canvas-switcher-btn"]')?.dataset.canvasCount) >= 2);
+    await page.locator('[data-testid="canvas-switcher-btn"]').click();
+    await page.waitForSelector('.otv-canvas-switcher-item[aria-current="page"]');
+    const canvasCount = await page.$$eval('.otv-canvas-switcher-item', items => items.length);
+    assert.ok(canvasCount >= 2, `Expected >=2 canvases, got ${canvasCount}`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="canvas-switcher-popover"]', { hidden: true });
 
-    const addProjMeta = await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="tab-add-project-btn"]');
+    const switcherMeta = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="tab-switcher-btn"]');
       const tabs = Array.from(document.querySelectorAll('.otv-row1-tabs [role="tab"]'));
       const lastTab = tabs[tabs.length - 1];
       const btnRect = btn?.getBoundingClientRect();
@@ -355,10 +358,11 @@ async function main() {
         gapFromLastTab: btnRect && tabRect ? Math.round(btnRect.left - tabRect.right) : 0,
       };
     });
-    assert.equal(addProjMeta.title, '新建项目', `Expected Row-1 + tooltip "新建项目", got "${addProjMeta.title}"`);
-    assert.ok(addProjMeta.gapFromLastTab <= 24, `Expected Row-1 + button adjacent to last tab, got gap ${addProjMeta.gapFromLastTab}px`);
+    assert.equal(switcherMeta.title, '切换或打开项目');
+    assert.ok(switcherMeta.gapFromLastTab <= 24, 'Project switcher should follow the last tab');
 
-    await page.click('[data-testid="tab-add-project-btn"]');
+    await page.click('[data-testid="tab-switcher-btn"]');
+    await page.locator('[data-testid="tab-add-project-btn"]').click();
     await page.waitForFunction(
       () => document.querySelectorAll('.otv-row1-tabs [role="tab"]').length >= 2,
       { timeout: 10_000 },

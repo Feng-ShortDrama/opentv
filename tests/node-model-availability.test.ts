@@ -1727,13 +1727,14 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         return {
           disabled: btn.disabled,
           text: btn.textContent?.trim() ?? '',
+          cost: btn.parentElement?.querySelector('.otv-dock-cost')?.textContent,
           unavailable: btn.dataset.unavailable ?? '',
           wrapTitle: btn.parentElement?.getAttribute('title') ?? '',
           catalogState: btn.closest('.otv-param-dock')?.getAttribute('data-catalog-state') ?? '',
         };
       });
 
-    // ---- 1. Catalog LOADING state must NEVER falsely lock ----
+    // ---- 1. Catalog refresh blocks dispatch without marking the model unavailable ----
     holdModelsRequest = true;
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
     await selectNode('node-audio-od');
@@ -1742,7 +1743,9 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const loadingState = await readDockRun();
     assert.equal(loadingState.catalogState, 'loading');
-    assert.equal(loadingState.disabled, false, 'loading state must not disable run button');
+    assert.equal(loadingState.text, '正在检查模型');
+    assert.equal(loadingState.cost, undefined);
+    assert.equal(loadingState.disabled, true, 'loading must block account dispatch');
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     holdModelsRequest = false;
     while (pendingModelsResolvers.length > 0) {
@@ -1933,7 +1936,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const recoveredVideo = await readDockRun();
     assert.equal(recoveredVideo.disabled, false);
 
-    // ---- 4. Upstream media_catalog_failed (HTTP 503) & local /api/models HTTP 500 must NOT lock ----
+    // ---- 4. Upstream media_catalog_failed (HTTP 503) & local /api/models HTTP 500 block dispatch but allow retry ----
     mediaCatalogStatus = 503;
     clearOpenDesignCaches();
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
@@ -1941,19 +1944,22 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await page.waitForSelector('[data-testid="dock-catalog-error-notice"]', { visible: true });
     const upstreamErrDock = await readDockRun();
     assert.equal(upstreamErrDock.catalogState, 'error');
-    assert.equal(upstreamErrDock.disabled, false, 'media_catalog_failed must not lock dock run button');
-    assert.match(upstreamErrDock.text, /估价待定/);
+    assert.equal(upstreamErrDock.disabled, true);
+    assert.equal(upstreamErrDock.text, '目录加载失败');
+    assert.equal(upstreamErrDock.cost, undefined);
+    assert.equal(await page.$eval('.otv-node-actions button[aria-label="运行此节点"]',
+      (el) => (el as HTMLButtonElement).disabled), true);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
-    await capture('03-catalog-error-not-locked');
+    await capture('03-catalog-error-retry');
 
-    // Local /api/models HTTP 500 also stays non-blocking.
+    // Local /api/models HTTP 500 leaves catalog retry available.
     forceModelsHttp500 = true;
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
     await selectNode('node-audio-od');
     await page.waitForSelector('[data-testid="dock-catalog-error-notice"]', { visible: true });
     const http500Dock = await readDockRun();
     assert.equal(http500Dock.catalogState, 'error');
-    assert.equal(http500Dock.disabled, false, 'local /api/models 500 must not lock dock run button');
+    assert.equal(http500Dock.disabled, true);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
 
     // Retry catalog after upstream recovers to HTTP 200 -> transitions cleanly back to ready+blocked.
@@ -1989,13 +1995,21 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const wsRecoveredDock = await readDockRun();
     assert.equal(wsRecoveredDock.disabled, false);
-    assert.equal(wsRecoveredDock.text, '生成 ~$0.00018');
+    assert.equal(wsRecoveredDock.text, '生成');
+    assert.equal(wsRecoveredDock.cost, '~$0.00018');
     await page.$eval('.otv-dock-prompt-rich', editor => {
       editor.textContent = '列车即将进站'.repeat(200);
       editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
-    await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '字数 1200');
-    assert.equal((await readDockRun()).text, '生成 ~$0.036');
+    await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '1200');
+    const updatedDock = await readDockRun();
+    assert.equal(updatedDock.text, '生成');
+    assert.equal(updatedDock.cost, '~$0.036');
+    assert.ok(await page.$eval('[data-testid="dock-run-btn"]', button => {
+      const cost = button.previousElementSibling;
+      return cost?.id === button.getAttribute('aria-describedby') &&
+        cost.getBoundingClientRect().right < button.getBoundingClientRect().left;
+    }));
     await capture('04-workspace-recovered-enabled');
 
     // ---- 6. Switch back to Go Personal (0 audio models), configure BYOK AtlasCloud key -> auto-recovers ----
@@ -2028,6 +2042,30 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         document.querySelector('.otv-param-dock')?.getAttribute('data-catalog-state') === 'ready' &&
         !document.querySelector('[data-testid="dock-model-unavailable-banner"]'),
     );
+    // The model is available again, but Gemini has no declared default. Neither a new shot
+    // nor a different provider's old voice can silently pick the first suggestion.
+    const confirmAtlasVoice = async () => {
+      const ready = await readDockRun();
+      assert.equal(ready.catalogState, 'ready');
+      assert.equal(ready.disabled, true);
+      assert.match(ready.text, /选择音色/);
+      await page.click('[data-testid="dock-params-btn"]');
+      const panel = '.otv-dock-popover-params';
+      await page.waitForSelector(panel + ' [title="Puck"]');
+      assert.equal(await page.$(panel + ' .otv-chip[title][aria-pressed="true"]'), null);
+      await page.click(panel + ' [title="Puck"]');
+      assert.equal((await readDockRun()).disabled, true);
+      await page.$$eval(panel + ' button', buttons => {
+        const confirm = buttons.find(button => button.textContent?.includes('确认音色'));
+        if (!(confirm instanceof HTMLButtonElement)) throw new Error('Missing voice confirmation');
+        confirm.click();
+      });
+      await page.waitForSelector(panel, { hidden: true });
+      await page.waitForSelector('[data-testid="dock-run-btn"]:enabled');
+      assert.equal(runRequests, 0);
+      assert.equal(mediaGenerateHits, 0);
+    };
+    await confirmAtlasVoice();
     const atlasRecoveredDock = await readDockRun();
     assert.equal(atlasRecoveredDock.disabled, false);
     assert.match(atlasRecoveredDock.text, /生成/);
@@ -2037,9 +2075,118 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
     await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
+    await confirmAtlasVoice();
     const byokSwitchedDock = await readDockRun();
     assert.equal(byokSwitchedDock.disabled, false);
     assert.match(byokSwitchedDock.text, /生成/);
     await capture('05-byok-recovered-enabled');
   });
+});
+
+it('OPEND-7221 waits for the account catalog only at dispatch, and OPEND-7196 checks the exact H3 model', () => {
+  const node = makeVideoNode({ model: 'opendesign:minimax-h3', mode: 'text-to-video' });
+  const common = {
+    node, models: [MAGI_VIDEO], providers: [OD_PROVIDER, ATLAS_WITH_KEY],
+    accountStatus: SIGNED_IN_MULTI_WS, standalone: true, modelWarnings: [], isZh: true,
+  };
+  for (const modelsStatus of ['loading', 'error'] as const) {
+    const pending = { ...common, modelsStatus, modelsLoaded: false };
+    assert.equal(evaluateCanvasNodeAvailability(pending).ready, true);
+    const result = evaluateCanvasNodeAvailability({ ...pending, forExecution: true });
+    assert.equal(result.ready, false);
+    assert.equal(result.catalogState, modelsStatus);
+    const local = makeVideoNode({ model: 'local/minimax-h3', providerId: 'local-minimax-h3' });
+    const text: CanvasNode = { ...node, type: 'text', data: { label: 'copy', nodeType: 'text', status: 'idle' } };
+    for (const independent of [text, local]) {
+      assert.equal(evaluateCanvasNodeAvailability({ ...pending, forExecution: true, node: independent }).ready, true);
+    }
+  }
+  const missing = evaluateCanvasNodeAvailability({ ...common, modelsLoaded: true, modelsStatus: 'ready', forExecution: true });
+  assert.equal(missing.ready, false);
+  assert.equal(missing.kind, 'account_model_not_in_catalog');
+});
+
+for (const [model, providerId] of [
+  ['fal:magi-2', 'fal'], ['fal:magi-2'], ['wavespeed:magi-2', 'wavespeed'], ['wavespeed:magi-2'],
+  ['doubao-seedance-1-5-pro', 'volcengine-ark'], ['volcengine-ark/doubao-seedance-1-5-pro'], ['doubao-seedance-1-5-pro'],
+  ['doubao-seedream-4-5'], ['volcengine-ark/doubao-seedream-4-5'],
+]) {
+  it(`#223 configured BYOK runs without the account catalog: ${providerId ?? 'inferred'} ${model}`, () => {
+    const providers: ProviderConfig[] = [
+      OD_PROVIDER, ATLAS_NO_KEY,
+      { id: 'fal', name: 'Fal', kind: 'fal', enabled: true, hasApiKey: true },
+      { id: 'wavespeed', name: 'WaveSpeed', kind: 'wavespeed', enabled: true, hasApiKey: true },
+      { id: 'volcengine-ark', name: 'Ark', kind: 'openai-compatible', enabled: true,
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', hasApiKey: true },
+    ];
+    for (const modelsStatus of ['loading', 'error'] as const) {
+      const node: CanvasNode = model.includes('seedream')
+        ? { id: 'image', type: 'image', position: { x: 0, y: 0 },
+            data: { label: 'Image', nodeType: 'image', status: 'idle', model, providerId, mode: 'text-to-image' } }
+        : makeVideoNode({ model, providerId, mode: 'text-to-video' });
+      const params = {
+        node, models: [], providers,
+        modelsStatus, modelsLoaded: false, modelWarnings: [], isZh: false, accountStatus: SIGNED_IN_MULTI_WS,
+      };
+      const result = evaluateCanvasNodeAvailability({ ...params, forExecution: true });
+      assert.equal(result.ready, true, `${modelsStatus}: ${result.ready ? 'ready' : result.kind}`);
+      assert.equal(shouldShowCatalogErrorNotice({ ...params, availability: result }), false);
+    }
+  });
+}
+
+it('OPEND-7140: a configured Ark video ignores account limits for the same model alias', () => {
+  const model = 'doubao-seedance-1-5-pro';
+  const result = evaluateCanvasNodeAvailability({
+    node: makeVideoNode({ model, providerId: undefined, mode: 'text-to-video', durationSec: 8, resolution: '1080p' }),
+    models: [{ ...MAGI_VIDEO, id: `opendesign:${model}`, aliases: [model],
+      capabilities: { durations: [4], resolutions: ['480p'] } }],
+    providers: [OD_PROVIDER, ATLAS_NO_KEY, {
+      id: 'volcengine-ark', name: 'Ark', kind: 'openai-compatible', enabled: true,
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', hasApiKey: true,
+    }],
+    accountStatus: SIGNED_IN_SINGLE_WS, forExecution: true, modelsLoaded: true,
+    modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.deepEqual(result.ready && result.videoSpec, { durationSec: 8, resolution: '1080p' });
+});
+
+it('OPEND-7140: an unbound video uses the preferred account model for confirmation', () => {
+  const lite = {
+    ...MAGI_VIDEO, id: 'opendesign:lite',
+    capabilities: { durations: [4], resolutions: ['480p'] },
+  };
+  const input = {
+    node: makeVideoNode({ model: undefined, providerId: undefined, durationSec: 8, resolution: '1080p' }),
+    providers: [OD_PROVIDER, ATLAS_NO_KEY], accountStatus: SIGNED_IN_SINGLE_WS,
+    forExecution: true, modelsLoaded: true, modelWarnings: [], isZh: false,
+  };
+  const only = evaluateCanvasNodeAvailability({ ...input, models: [lite] });
+  assert.deepEqual(only.ready && only.videoSpec, { durationSec: 4, resolution: '480p' });
+  const preferred = evaluateCanvasNodeAvailability({
+    ...input, models: [MAGI_VIDEO, lite], preferredVideoModelId: lite.id,
+  });
+  assert.deepEqual(preferred.ready && preferred.videoSpec, { durationSec: 4, resolution: '480p' });
+});
+
+it('OPEND-7140: a connected stage capture selects the image-to-video default without a frame handle', () => {
+  const node = makeVideoNode({ model: undefined, mode: undefined, durationSec: 8, resolution: '1080p' });
+  const stage: CanvasNode = {
+    id: 'stage', type: 'stage3d', position: { x: 0, y: 0 },
+    data: { label: 'Stage', nodeType: 'stage3d', status: 'completed', stage3d: {
+      actors: [], cameras: [{ id: 'a', label: 'Frame', position: [0, 1, 0], target: [0, 0, 0], lastCapturePath: 'frame.png' }],
+    } },
+  };
+  const result = evaluateCanvasNodeAvailability({
+    node,
+    canvas: { nodes: [stage, node], edges: [{ id: 'edge', source: stage.id, target: node.id }] } as CanvasDocument,
+    models: [
+      { ...MAGI_VIDEO, categories: ['TEXT-TO-VIDEO'], supportedModes: ['text-to-video'] },
+      { ...MAGI_VIDEO, id: 'opendesign:frame', categories: ['IMAGE-TO-VIDEO'], supportedModes: ['image-to-video'],
+        capabilities: { durations: [4], resolutions: ['480p'] } },
+    ],
+    providers: [OD_PROVIDER], accountStatus: SIGNED_IN_SINGLE_WS,
+    forExecution: true, modelsLoaded: true, modelWarnings: [], isZh: false,
+  });
+  assert.deepEqual(result.ready && result.videoSpec, { durationSec: 4, resolution: '480p' });
 });

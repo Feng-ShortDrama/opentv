@@ -63,6 +63,8 @@ interface TrackingEventDraftLike {
 
 // Only standalone owns the browser SDK. The mounted entry leaves analytics
 // to its host and never imports the client or accumulates a local queue.
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 type TrackingLoader = () => Promise<typeof import('./tracert-client')>;
 let loadTracking: TrackingLoader | undefined;
 export function registerTrackingLoader(loader: TrackingLoader): void {
@@ -101,7 +103,7 @@ let currentLocale = 'zh';
 let latestAccount: AccountStatus | null = null;
 let lastIdentifiedUserId: string | null = null;
 let bootQueue: QueuedEvent[] = [];
-let pendingInitialLanding: RawLandingSnapshot | null = captureInitialLanding();
+let pendingInitialLanding: RawLandingSnapshot | null = mounted ? null : captureInitialLanding();
 let lastSeenLocationSearch: string | null = null;
 let utmSyncedOnce = false;
 let currentUtmSnapshot: UtmAttributionSnapshot = Object.freeze({
@@ -276,6 +278,7 @@ function notifyStatusListeners(): void {
 }
 
 export function subscribeTrackingStatus(listener: () => void): () => void {
+  if (mounted) return () => {};
   statusListeners.add(listener);
   return () => {
     statusListeners.delete(listener);
@@ -530,7 +533,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
 }
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
-  if (!loadTracking) return;
+  if (mounted || !loadTracking) return;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
@@ -562,6 +565,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 }
 
 export function syncTrackingConsent(enabled: boolean): void {
+  if (mounted) return;
   consentEnabled = Boolean(enabled);
   if (consentEnabled !== true || isBrowserDntEnabled()) {
     bootQueue = [];
@@ -583,6 +587,7 @@ export function syncTrackingConsent(enabled: boolean): void {
 }
 
 export function syncTrackingIdentity(account: AccountStatus | null): void {
+  if (mounted) return;
   latestAccount = account;
   if (lensClient && shouldCollectNow()) {
     applyIdentity(lensClient, account);
@@ -590,6 +595,7 @@ export function syncTrackingIdentity(account: AccountStatus | null): void {
 }
 
 export function syncTrackingLocale(locale: string): void {
+  if (mounted) return;
   currentLocale = locale;
   if (lensClient && shouldCollectNow()) {
     try {
@@ -605,7 +611,7 @@ export function trackEvent(
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (!loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
+  if (mounted || !loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
   if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked)) return;
 
   const surface = detectClientSurface();
@@ -643,6 +649,7 @@ export function trackUiClick(
   element: string,
   properties?: Record<string, unknown>,
 ): void {
+  if (mounted) return;
   trackEvent('element_clicked', {
     area,
     element,
@@ -650,7 +657,16 @@ export function trackUiClick(
   });
 }
 
+const MOUNTED_TRACKING_STATUS: WebTrackingStatus = Object.freeze({
+  configured: false,
+  locked: false,
+  reason: 'unconfigured',
+  dntBlocked: false,
+  active: false,
+});
+
 export function getTrackingRuntimeStatus(): WebTrackingStatus {
+  if (mounted) return MOUNTED_TRACKING_STATUS;
   if (!cachedStatusSnapshot) {
     cachedStatusSnapshot = buildStatusSnapshot();
   }
@@ -658,6 +674,7 @@ export function getTrackingRuntimeStatus(): WebTrackingStatus {
 }
 
 export function isOutboundAttributionAllowed(): boolean {
+  if (mounted) return false;
   return getTrackingRuntimeStatus().active;
 }
 
@@ -666,7 +683,7 @@ export function createTrackingEntryId(): string {
 }
 
 export function getTrackingAttributionHeaders(): Record<string, string> {
-  if (!shouldCollectNow()) return {};
+  if (mounted || !shouldCollectNow()) return {};
   return buildUtmSnapshotHeaders(syncInboundUtmAttribution());
 }
 
@@ -690,6 +707,7 @@ export function trackOutboundClick(input: {
   target: OutboundConversionTarget;
   link: BuiltOutboundLink;
 }): void {
+  if (mounted) return;
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
   if (!input.link.attributed) return;
   trackEvent(
@@ -712,7 +730,7 @@ export function trackOutboundClick(input: {
 }
 
 export async function flushWebTracking(timeoutMs = 2000): Promise<void> {
-  if (!lensClient || !shouldCollectNow()) return;
+  if (mounted || !lensClient || !shouldCollectNow()) return;
   try {
     await lensClient.flush({ timeoutMs });
   } catch {

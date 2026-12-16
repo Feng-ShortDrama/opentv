@@ -112,6 +112,51 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.equal(stickyBottom.top, 236);
   });
 
+  it('fits dock menus between canvas chrome and node actions (OPEND-7327)', () => {
+    const input = {
+      triggerRect: { top: 365, bottom: 571, left: 631, right: 712, width: 81, height: 206 },
+      popoverSize: { width: 348, height: 282 },
+      viewport: { width: 1280, height: 800 },
+      bounds: { top: 115, bottom: 751, left: 57, right: 925 },
+      align: 'end' as const,
+    };
+    const above = computeDockPopoverLayout(input);
+    assert.equal(above.placement, 'top');
+    assert.equal(800 - above.bottom! - above.maxHeight, 127);
+
+    const nodeActions = { left: 406, right: 576, top: 186.4, bottom: 224.4 };
+    const below = computeDockPopoverLayout({ ...input, nodeActions });
+    assert.equal(below.placement, 'bottom');
+    assert.equal(below.top, 579);
+    assert.equal(below.top + below.maxHeight, 739);
+
+    const narrow = computeDockPopoverLayout({
+      ...input, nodeActions,
+      bounds: { ...input.bounds, right: 385, bottom: 605 },
+    });
+    assert.equal(narrow.placement, 'top');
+    assert.equal(narrow.left, 69);
+    assert.equal(narrow.maxWidth, 304);
+    assert.equal(800 - narrow.bottom! - narrow.maxHeight, 127);
+
+    const flippedDock = computeDockPopoverLayout({
+      ...input,
+      triggerRect: { ...input.triggerRect, top: 180, bottom: 386 },
+      nodeActions: { ...nodeActions, top: 400, bottom: 438 },
+    });
+    assert.equal(flippedDock.placement, 'bottom');
+    assert.equal(flippedDock.top, 446);
+    assert.equal(flippedDock.top + flippedDock.maxHeight, 739);
+
+    const cramped = computeDockPopoverLayout({
+      ...input,
+      triggerRect: { ...input.triggerRect, top: 165, bottom: 415 },
+      bounds: { ...input.bounds, bottom: 450 },
+    });
+    assert.equal(cramped.maxHeight, 60);
+    assert.equal(800 - cramped.bottom! - cramped.maxHeight, 127);
+  });
+
   it('undoes and redoes a style independently of adding a video node (OPEND-7135)', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -148,6 +193,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.ok(original.id);
     assert.equal(original.prompt, prompt);
     assert.equal(original.styled, 'false');
+    const previews = '.otv-dock-visual-strip .otv-material-visual-preview';
+    assert.equal(await page.$(previews), null);
+    assert.deepEqual(await page.$$eval('.otv-dock-visual-card', buttons =>
+      buttons.map(button => button.getBoundingClientRect().height)), [28, 28, 28]);
 
     const style = OFFICIAL_MATERIAL_PRESETS.find(p => p.id === 'style-guofeng-cyber-comic')!;
     await page.locator('.otv-dock-visual-card').click();
@@ -159,10 +208,94 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     }, [style.name, style.nameEn]);
     const styled = { ...original, prompt: `${prompt}, ${style.promptSnippet}`, styled: 'true' };
     assert.deepEqual(await readNode(), styled);
+    assert.equal(await page.$$eval(previews, items => items.length), 1);
+    await page.locator('[data-testid="undo-btn"]').click();
+    assert.deepEqual(await readNode(), original);
+    assert.equal(await page.$(previews), null);
+    await page.locator('[data-testid="redo-btn"]').click();
+    assert.deepEqual(await readNode(), styled);
+
+    // The material drawer also applies presets directly to the selected node.
+    await page.locator('[data-testid="undo-btn"]').click();
+    const materials = '.otv-rail-btn:is([aria-label="素材广场"],[aria-label="Materials"])';
+    await page.locator(materials).click();
+    await page.waitForSelector('[role="tab"]');
+    await page.$$eval('[role="tab"]', tabs => {
+      const tab = tabs.find(el => /^(风格|Styles)$/.test(el.textContent?.trim() ?? ''));
+      if (!(tab instanceof HTMLElement)) throw new Error('Missing style tab');
+      tab.click();
+    });
+    await page.waitForFunction(
+      names => Array.from(document.querySelectorAll('.otv-material-card'))
+        .some(item => names.some(name => item.textContent?.includes(name))),
+      {}, [style.name, style.nameEn],
+    );
+    await page.$$eval('.otv-material-card', (items, names) => {
+      const card = items.find(item => names.some(name => item.textContent?.includes(name)));
+      if (!(card instanceof HTMLElement)) throw new Error('Missing material card');
+      card.click();
+    }, [style.name, style.nameEn]);
+    await page.locator(materials).click();
+    assert.deepEqual(await readNode(), styled);
     await page.locator('[data-testid="undo-btn"]').click();
     assert.deepEqual(await readNode(), original);
     await page.locator('[data-testid="redo-btn"]').click();
     assert.deepEqual(await readNode(), styled);
+  });
+
+  it('uses the same compact frame across every canvas node type', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+
+    const root = await makeTempDir('opentv-dock-frame-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    t.after(() => handle.close());
+    const browser = await puppeteer.launch({
+      executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const types = ['text', 'script', 'director', 'image', 'video', 'audio', 'stage3d', 'editor'] as const;
+    const { project, canvas } = await handle.store.createProject({ name: 'Dock frames' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: types.map((type, i) => ({
+        id: type, type, position: { x: (i % 4) * 640, y: Math.floor(i / 4) * 760 },
+        data: { label: type, nodeType: type, status: 'idle', prompt: 'A rainy street' },
+      })),
+      edges: [],
+    });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    for (const type of types) {
+      const selector = `.react-flow__node[data-id="${type}"]`;
+      await page.waitForSelector(selector);
+      await page.$eval(selector, el => (el as HTMLElement).click());
+      await page.waitForSelector(selector + '.selected', { timeout: 5000 });
+      await page.waitForSelector('.otv-param-dock');
+      const frame = await page.$eval('.otv-param-dock', el => {
+        const style = getComputedStyle(el);
+        const composer = el.querySelector('.otv-dock-composer-box');
+        return {
+          border: style.borderWidth,
+          padding: style.padding,
+          innerBackground: composer && getComputedStyle(composer).backgroundColor,
+        };
+      });
+      assert.equal(frame.border, '4px', type);
+      assert.equal(frame.padding, '10px 10px 8px', type);
+      if (type !== 'stage3d' && type !== 'editor') {
+        assert.equal(frame.innerBackground, 'rgba(0, 0, 0, 0)', type);
+      }
+    }
   });
 
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
@@ -224,6 +357,36 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.ok(geometry.cardBottom <= geometry.dockTop && geometry.dockBottom <= height,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
+        if (type === 'video' || type === 'image') {
+          await page.focus('.otv-dock-prompt-input');
+          await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(20).slice(0, 588));
+          const count = '.otv-dock-char-count';
+          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
+          await page.$eval('.otv-dock-prompt-input', editor => {
+            const text = editor.firstChild!;
+            window.getSelection()!.setBaseAndExtent(text, 0, text, 80);
+          });
+          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '80/588', {}, count);
+          const layout = await page.evaluate(() => {
+            const dock = document.querySelector<HTMLElement>('.otv-param-dock')!;
+            const editor = dock.querySelector<HTMLElement>('.otv-dock-prompt-input')!;
+            const footer = dock.querySelector('.otv-dock-footer-bar')!.getBoundingClientRect();
+            const counter = dock.querySelector('.otv-dock-char-count')!.getBoundingClientRect();
+            return {
+              height: dock.offsetHeight,
+              footerHeight: footer.height,
+              dockScrolls: dock.scrollHeight > dock.clientHeight,
+              editorScrolls: editor.scrollHeight > editor.clientHeight,
+              countClear: editor.getBoundingClientRect().bottom <= counter.top && counter.bottom <= footer.top,
+              footerVisible: footer.bottom <= dock.getBoundingClientRect().bottom,
+            };
+          });
+          assert.deepEqual(layout, {
+            height: 224, footerHeight: 36, dockScrolls: false, editorScrolls: true, countClear: true, footerVisible: true,
+          }, label);
+          await page.keyboard.press('ArrowRight');
+          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
+        }
         await page.locator(target).click();
         await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
           timeout: 5000,
@@ -238,7 +401,24 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     await page.setViewport({ width: 900, height: 734 });
     const { project, canvas } = await handle.store.createProject({ name: 'Manual pan' });
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.locator('.otv-rail-btn[aria-label="全部功能"], .otv-rail-btn[aria-label="Tools"]').click();
+    await page.waitForSelector('.otv-drawer-header');
     await page.locator('[data-testid="rail-sculta-3d-btn"]').click();
+    await page.waitForSelector('.otv-toast');
+    const notification = await page.$eval('.otv-toast', el => {
+      const rect = el.getBoundingClientRect();
+      const header = document.querySelector('.otv-drawer-header')!.getBoundingClientRect();
+      const close = document.querySelector('.otv-drawer-header-actions button:last-child')!;
+      const button = close.getBoundingClientRect();
+      return {
+        clear: rect.top >= header.bottom && rect.top < innerHeight / 2,
+        drawerClickable: close.contains(document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2)),
+        compact: rect.height <= 40 && rect.right <= innerWidth,
+      };
+    });
+    assert.deepEqual(notification, { clear: true, drawerClickable: true, compact: true });
+    await page.click('.otv-toast [data-slot="alert-close"]');
+    await page.waitForSelector('.otv-toast', { hidden: true });
     await page.waitForSelector('[data-testid="open-director-3d-btn"]');
     await page.waitForFunction(() => {
       const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
@@ -424,6 +604,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           if (!pop) return null;
           const rect = pop.getBoundingClientRect();
           const style = window.getComputedStyle(pop);
+          const stage = document.querySelector('.otv-flow-wrap')!.getBoundingClientRect();
+          const bar = document.querySelector('.otv-canvas-bottom-bar')!.getBoundingClientRect();
+          const actions = document.querySelector('.otv-node-actions')?.getBoundingClientRect();
           const vw = window.innerWidth;
           const vh = window.innerHeight;
           const points: Array<[number, number]> = [
@@ -450,6 +633,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
             placement: pop.dataset.popoverPlacement ?? null,
             zIndex: style.zIndex,
             inBodyPortal: pop.parentElement === document.body,
+            inCanvas: rect.top >= stage.top + 11 && rect.bottom <= bar.top - 11 &&
+              rect.left >= stage.left + 11 && rect.right <= stage.right - 11,
+            clearOfActions: !actions || rect.top >= actions.bottom || rect.bottom <= actions.top ||
+              rect.left >= actions.right || rect.right <= actions.left,
             inViewport:
               rect.left >= 0 &&
               rect.top >= 0 &&
@@ -516,6 +703,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.equal(info.inBodyPortal, true, `${triggerId} popover must portal to document.body`);
         assert.equal(info.zIndex, '90', `${triggerId} popover must render above floating agent panel (z-index: 90)`);
         assert.equal(info.inViewport, true, `${triggerId} popover must stay inside viewport`);
+        assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear canvas and node controls (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} popover must be 100% hittable`);
 
         if (triggerId === 'dock-presets-btn') {
@@ -597,6 +785,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       }
       for (const [triggerId, kind] of [
         ['dock-presets-btn', 'presets'],
+        ['dock-add-ref-btn', 'add-ref'],
+        ['dock-at-ref-btn', 'at-ref'],
         ['dock-models-btn', 'models'],
         ['dock-modes-btn', 'modes'],
         ['dock-params-btn', 'params'],
@@ -605,6 +795,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         const info = await inspectActivePopover();
         assert.ok(info, `${triggerId} in 900x600 must open`);
         assert.equal(info.inViewport, true, `${triggerId} in 900x600 must stay in viewport`);
+        assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear controls at 900x600 (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} in 900x600 must be 100% hittable`);
         if (triggerId === 'dock-presets-btn') {
           for (const tab of info.tabVisibility) {
