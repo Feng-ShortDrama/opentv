@@ -1,17 +1,15 @@
 import { useState } from 'react';
-import {
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  LogIn,
-  LogOut,
-  Plus,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Trash2,
-  Zap,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiEyeLine from 'open-design-ui/icons/eye-line';
+import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
+import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -196,7 +194,7 @@ export function ModelManagerPanel() {
               type="button"
               variant="secondary"
               size="lg"
-              icon={<RefreshCw size={13} aria-hidden="true" />}
+              icon={<RiRefreshLine size={13} aria-hidden="true" />}
               onClick={() => void refreshAccount()}
             >
               <span>{t.app.refresh}</span>
@@ -206,7 +204,7 @@ export function ModelManagerPanel() {
                 type="button"
                 variant="secondary"
                 size="lg"
-                icon={<LogOut size={13} aria-hidden="true" />}
+                icon={<RiLogoutBoxRLine size={13} aria-hidden="true" />}
                 onClick={() => void logoutOpenDesign()}
               >
                 <span>{t.app.signOut}</span>
@@ -216,7 +214,7 @@ export function ModelManagerPanel() {
                 type="button"
                 variant="primary"
                 size="lg"
-                icon={<LogIn size={13} aria-hidden="true" />}
+                icon={<RiLoginBoxLine size={13} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'model_manager_signin' })}
               >
                 <span>{t.app.signIn}</span>
@@ -248,7 +246,7 @@ export function ModelManagerPanel() {
             type="button"
             variant="primary"
             size="lg"
-            icon={<Plus size={14} aria-hidden="true" />}
+            icon={<RiAddLine size={14} aria-hidden="true" />}
             onClick={() => setShowAddProvider((v) => !v)}
             data-testid="add-provider-btn"
           >
@@ -355,7 +353,7 @@ export function ModelManagerPanel() {
                     size="lg"
                     disabled={saving}
                     loading={testingId === p.id}
-                    icon={<Zap size={13} aria-hidden="true" />}
+                    icon={<RiFlashlightLine size={13} aria-hidden="true" />}
                     onClick={() => void handleTest(p)}
                   >
                     <span>{testingId === p.id ? t.settings.testing : t.settings.testConnection}</span>
@@ -380,7 +378,7 @@ export function ModelManagerPanel() {
                       onClick={() => void deleteProvider(p.id)}
                       aria-label={t.app.delete}
                       title={t.app.delete}
-                      icon={<Trash2 size={14} aria-hidden="true" />}
+                      icon={<RiDeleteBinLine size={14} aria-hidden="true" />}
                     />
                   )}
                 </div>
@@ -410,7 +408,7 @@ export function ModelManagerPanel() {
                         size="sm"
                         onClick={() => setRevealedKeys((prev) => ({ ...prev, [p.id]: !revealed }))}
                         aria-label={revealed ? (locale === 'zh-CN' ? '隐藏密钥' : 'Hide API key') : (locale === 'zh-CN' ? '显示密钥' : 'Show API key')}
-                        icon={revealed ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                        icon={revealed ? <RiEyeOffLine size={13} aria-hidden="true" /> : <RiEyeLine size={13} aria-hidden="true" />}
                       />
                     </div>
                   </div>
@@ -430,7 +428,7 @@ export function ModelManagerPanel() {
 
               {testRes && (
                 <div className={`otv-badge ${testRes.ok ? 'otv-badge-success' : 'otv-badge-danger'}`}>
-                  <CheckCircle2 size={12} />
+                  <RiCheckboxCircleLine size={12} />
                   <span>{testRes.message}</span>
                 </div>
               )}
@@ -478,7 +476,7 @@ export function ModelManagerPanel() {
           </div>
 
           <div className="otv-search-wrap" style={{ width: 240 }}>
-            <Search size={14} className="otv-subtle" />
+            <RiSearchLine size={14} className="otv-subtle" />
             <input
               type="text"
               placeholder={t.settings.searchModels}
@@ -511,7 +509,7 @@ export function ModelManagerPanel() {
                     <span className="otv-badge">{m.modality}</span>
                     {savings && (
                       <span className="otv-badge otv-badge-cyan">
-                        <Sparkles size={10} />
+                        <RiSparkling2Line size={10} />
                         {savings}
                       </span>
                     )}

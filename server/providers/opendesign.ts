@@ -2415,6 +2415,45 @@ export function createOpenDesignTaskFailureError(
   return new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}`);
 }
 
+function formatElapsedZh(elapsedMs: number): string {
+  const sec = Math.max(1, Math.round(elapsedMs / 1000));
+  if (sec < 60) return `${sec} 秒`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${min} 分 ${rem} 秒` : `${min} 分钟`;
+}
+
+function resolveUpstreamPollProgress(
+  task: Record<string, any>,
+  elapsedMs: number,
+  pollCount: number,
+): { progress: number; message: string } {
+  const rawStatus = String(task.status ?? '').toLowerCase();
+  const stageLabel =
+    rawStatus === 'queued' || rawStatus === 'pending' || rawStatus === 'submitted'
+      ? '云端排队中'
+      : rawStatus === 'downloading' || rawStatus === 'uploading'
+        ? '云端处理中'
+        : '云端生成中';
+
+  const rawProg = task.progress ?? task.percent ?? task.percentage;
+  let pct: number | undefined;
+  if (typeof rawProg === 'number' && Number.isFinite(rawProg) && rawProg > 0) {
+    pct = rawProg <= 1 ? Math.round(rawProg * 100) : Math.round(rawProg);
+  }
+  if (pct === undefined) {
+    const elapsedSec = Math.max(0, elapsedMs / 1000);
+    // Asymptotic curve: starts at 15%, rises steadily during multi-minute video jobs, caps at 88% until download.
+    const timePct = 15 + Math.round(73 * (1 - Math.exp(-elapsedSec / 90)));
+    pct = Math.min(88, Math.max(15 + Math.min(pollCount, 5), timePct));
+  }
+  pct = Math.max(12, Math.min(90, pct));
+  return {
+    progress: pct,
+    message: `${stageLabel}（已等待 ${formatElapsedZh(elapsedMs)}）`,
+  };
+}
+
 async function pollOpenDesignTask(
   taskUrl: string,
   token: string,
@@ -2423,21 +2462,32 @@ async function pollOpenDesignTask(
   workspaceId?: string,
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
+  onProgress?: (progress: number, message?: string) => void,
 ): Promise<Record<string, any>> {
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
     ...buildOpenDesignWorkspaceHeaders(workspaceId),
   };
+  let pollCount = 0;
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     await delay(2_500, undefined, { signal });
+    pollCount += 1;
     const res = await fetch(taskUrl, {
       headers: pollHeaders,
       signal: signal ?? AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
-      if (res.status >= 500 || res.status === 429) continue;
+      if (res.status >= 500 || res.status === 429) {
+        const elapsedMs = Date.now() - startedAt;
+        onProgress?.(
+          Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
+          `云端轮询中（已等待 ${formatElapsedZh(elapsedMs)}）`,
+        );
+        continue;
+      }
       if (res.status === 401 || res.status === 402 || res.status === 403) {
         const errText = await res.text().catch(() => '');
         throw new OpenDesignMediaError(modality, res.status, errText);
@@ -2450,6 +2500,8 @@ async function pollOpenDesignTask(
       await onFailed?.();
       throw createOpenDesignTaskFailureError(modality, String(task.status), task.error);
     }
+    const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
+    onProgress?.(progress, message);
   }
   throw new Error('OpenDesign media generation timed out');
 }
@@ -2529,6 +2581,7 @@ export function buildOpenDesignImagePayload(
 
 export async function generateOpenDesignImage(opts: {
   beforeDispatch?: () => Promise<void>;
+  onProgress?: (progress: number, message?: string) => void;
   model: string;
   prompt: string;
   aspectRatio?: string;
@@ -2600,6 +2653,7 @@ export async function generateOpenDesignImage(opts: {
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
+  opts.onProgress?.(18, '已提交云端，正在生成图片...');
   const task = await pollOpenDesignTask(
     `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(submitted.task_id)}`,
     auth.token,
@@ -2607,7 +2661,10 @@ export async function generateOpenDesignImage(opts: {
     opts.signal,
     auth.workspaceId,
     'image',
+    undefined,
+    opts.onProgress,
   );
+  opts.onProgress?.(92, '图片已生成，正在下载...');
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
@@ -2815,6 +2872,7 @@ export type BeforeVideoDispatch = (
 export async function generateOpenDesignVideo(opts: {
   beforeDispatch?: BeforeVideoDispatch;
   onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
+  onProgress?: (progress: number, message?: string) => void;
   model: string;
   mode?: string;
   prompt: string;
@@ -2970,6 +3028,7 @@ export async function generateOpenDesignVideo(opts: {
     taskId: submitted.task_id, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
   };
   await opts.onReceipt?.({ ...receipt, status: 'pending' }, spec);
+  opts.onProgress?.(15, '已提交云端，正在排队生成视频...');
   const task = await pollOpenDesignTask(
     taskUrl,
     auth.token,
@@ -2978,10 +3037,12 @@ export async function generateOpenDesignVideo(opts: {
     auth.workspaceId,
     'video',
     async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
+    opts.onProgress,
   );
   invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
+  opts.onProgress?.(92, '视频已生成，正在下载成片...');
   const buf = await downloadVideo(taskUrl, auth, opts.signal);
   return {
     buffers: [buf],

@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Download, Loader2, X } from 'lucide-react';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { api } from '@/api/client';
 import { FileKindIcon } from '@/components/common/ComposerAttachmentTray';
@@ -90,7 +94,7 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
                   window.setTimeout(() => setCopied(false), 1400);
                 }}
               >
-                {copied ? <Check size={12} /> : <Copy size={12} />}
+                {copied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
                 <span>{copied ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
               </Button>
             )}
@@ -100,7 +104,7 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
                 href={mediaUrl}
                 download={filePreview.path.split('/').pop() || 'file'}
               >
-                <Download size={12} aria-hidden="true" />
+                <RiDownload2Line size={12} aria-hidden="true" />
                 <span>{isZh ? '下载' : 'Download'}</span>
               </a>
             )}
@@ -110,7 +114,7 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
               className="otv-icon-action"
               aria-label={isZh ? '关闭预览' : 'Close preview'}
               onClick={closeFilePreview}
-              icon={<X size={15} />}
+              icon={<RiCloseLine size={15} />}
             />
           </div>
         </div>
@@ -140,7 +144,7 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
             </div>
           ) : loading ? (
             <div className="otv-file-modal-loading">
-              <Loader2 size={18} className="otv-spin" />
+              <RiLoader4Line size={18} className="otv-spin" />
               <span>{isZh ? '加载文件内容...' : 'Loading file...'}</span>
             </div>
           ) : error ? (

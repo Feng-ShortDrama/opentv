@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -57,7 +58,7 @@ export function AgentManagerPanel() {
             type="button"
             variant="secondary"
             size="lg"
-            icon={<RefreshCw size={13} aria-hidden="true" />}
+            icon={<RiRefreshLine size={13} aria-hidden="true" />}
             onClick={() => void refreshAgents()}
           >
             <span>{t.app.refresh}</span>
@@ -66,7 +67,7 @@ export function AgentManagerPanel() {
             type="button"
             variant="primary"
             size="lg"
-            icon={<Plus size={13} aria-hidden="true" />}
+            icon={<RiAddLine size={13} aria-hidden="true" />}
             onClick={() => setShowCustomForm((v) => !v)}
           >
             <span>{locale === 'zh-CN' ? '添加自定义 Agent' : 'Add Custom Agent'}</span>
@@ -131,7 +132,7 @@ export function AgentManagerPanel() {
           <div className="otv-form-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
               <AgentAvatar agentId="opentv-native" size="sm" />
-              <strong>{locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Native Creative Agent'}</strong>
+              <strong>{locale === 'zh-CN' ? 'OpenDesign TV 内置创作 Agent' : 'OpenDesign TV Native Creative Agent'}</strong>
             </div>
             <span className="otv-badge otv-badge-success">Built-in</span>
           </div>

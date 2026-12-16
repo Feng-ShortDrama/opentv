@@ -2,9 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { Stage3DActor } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
-import { formatUserError } from '@/utils/errorDisplay';
+import type { Stage3DActor } from '@shared/types';
 
 export type GlbLightingPreset = 'studio' | 'cyber' | 'golden';
 export type GlbCameraPreset =
@@ -308,7 +307,8 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
   autoFrameOnLoadRef.current = autoFrameOnLoad;
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const isZh = useAppStore(s => s.locale === 'zh-CN');
+  const [error, setError] = useState<'preview' | 'model' | null>(null);
 
   const engineRef = useRef<{
     scene: THREE.Scene;
@@ -363,13 +363,8 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
         alpha: false,
         powerPreference: 'high-performance',
       });
-    } catch (err) {
-      setError(
-        formatUserError(
-          err instanceof Error ? `WebGL initialization failed: ${err.message}` : 'WebGL is not available in this browser.',
-          useAppStore.getState().locale,
-        ),
-      );
+    } catch {
+      setError('preview');
       return;
     }
 
@@ -899,15 +894,10 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
         setLoading(false);
       },
       undefined,
-      (loadErr) => {
+      () => {
         if (cancelled) return;
         setLoading(false);
-        setError(
-          formatUserError(
-            loadErr instanceof Error ? `Failed to load GLB: ${loadErr.message}` : 'Failed to load 3D model.',
-            useAppStore.getState().locale,
-          ),
-        );
+        setError('model');
       },
     );
 
@@ -963,10 +953,10 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
           }}
         >
           <div style={{ fontWeight: 600, color: 'var(--otv-text-2)' }}>
-            Interactive 3D GLB Viewport
+            {isZh ? '3D 模型预览' : '3D model preview'}
           </div>
           <div>
-            Click a preset or click Build 3D to preview & orbit any camera angle
+            {isZh ? '选择预设或生成模型后，拖动查看不同角度' : 'Select a preset or build a model, then drag to rotate the view.'}
           </div>
         </div>
       )}
@@ -985,7 +975,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             fontWeight: 500,
           }}
         >
-          Loading 3D model...
+          {isZh ? '正在加载 3D 模型…' : 'Loading 3D model…'}
         </div>
       )}
 
@@ -1003,7 +993,9 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             fontSize: 'var(--od-text-xs)',
           }}
         >
-          {error}
+          {error === 'preview'
+            ? (isZh ? '无法打开 3D 预览，请检查浏览器的硬件加速设置' : 'Cannot open 3D preview. Check browser hardware acceleration.')
+            : (isZh ? '模型加载失败，请检查文件是否完整' : 'Unable to load the model. Check the file and try again.')}
         </div>
       )}
     </div>

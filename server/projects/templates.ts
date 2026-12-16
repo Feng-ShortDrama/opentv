@@ -28,7 +28,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     id: 'tpl-short-drama-9x16',
     name: '9:16 都市悬疑短剧模板',
     description:
-      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与 FFmpeg 竖屏成片。',
+      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与竖屏成片。',
     category: 'short-drama',
     aspectRatio: '9:16',
     tags: ['短剧', 'AI导演', '1/10成本'],
@@ -117,7 +117,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
         type: 'editor',
         position: { x: 2010, y: 200 },
         data: {
-          label: 'FFmpeg 竖屏成片',
+          label: '竖屏成片',
           nodeType: 'editor',
           status: 'idle',
           aspectRatio: '9:16',
@@ -432,7 +432,12 @@ export function getTemplatesFilePath(): string {
 }
 
 async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
-  const routing = template.builtin && providers ? await loadGraphModels(providers) : undefined;
+  const routing = template.builtin && providers
+    ? await loadGraphModels(
+        providers,
+        template.nodes.map((node) => ({ ...node.data, type: node.type })),
+      )
+    : undefined;
   const idMap = new Map<string, string>();
   const nodes: CanvasNode[] = template.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;

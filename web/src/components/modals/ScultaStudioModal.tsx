@@ -1,21 +1,19 @@
 import { animateSpinner } from '@/utils/animateSpinner';
 import { formatUserError } from '@/utils/errorDisplay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Box,
-  Camera,
-  CheckCircle2,
-  Cpu,
-  Film,
-  Grid3x3,
-  Image as ImageIcon,
-  Layers,
-  Loader2,
-  Play,
-  Sparkles,
-  Sun,
-  X,
-} from 'lucide-react';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCameraLine from 'open-design-ui/icons/camera-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGridLine from 'open-design-ui/icons/grid-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiSunLine from 'open-design-ui/icons/sun-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {
@@ -217,7 +215,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
       if (err instanceof JobCancelledError) return;
       const msg = err instanceof Error ? err.message : String(err);
       setBuildError(formatUserError(msg, isZh ? 'zh-CN' : 'en-US'));
-      pushToast(msg, 'error');
+      pushToast(isZh ? '3D 建模失败，请检查建模代码' : 'Could not build the 3D model. Check the code.', 'error');
     } finally {
       setBuilding(false);
     }
@@ -244,7 +242,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
     const blob = await captureRef.current();
     if (!blob) {
       throw new Error(
-        isZh ? '无法截取 3D 画布，请检查 WebGL 状态' : 'Failed to capture 3D viewport',
+        isZh ? '无法截取 3D 预览，请重新加载场景后再试' : 'Failed to capture 3D viewport',
       );
     }
 
@@ -385,8 +383,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
           mode: 'image-to-image',
           outputAssets: [toAssetRef(sheetAsset)],
           prompt: isZh
-            ? `3D 空间一致性参考图（${labelBase}），可连线到多图生视频 (Ref2VA) 锁定场景结构`
-            : `3D spatial consistency sheet (${labelBase}) for multi-reference Ref2VA video generation`,
+            ? `3D 空间一致性参考图（${labelBase}），可连线到多图生视频 锁定场景结构`
+            : `3D spatial consistency sheet (${labelBase}) for multi-reference video generation`,
         },
       });
       pushToast(
@@ -436,12 +434,12 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
             <span className="otv-brand-icon" style={{ width: 26, height: 26 }}>
-              <Box size={15} />
+              <RiBox3Line size={15} />
             </span>
             <div style={{ minWidth: 0 }}>
               <h2 className="otv-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
                 <span>
-                  {isZh ? 'Sculta 3D 场景白模工作室' : 'Sculta 3D Blocking Studio'}
+                  {isZh ? '3D 建模工作室' : '3D Modeling Studio'}
                 </span>
                 {status && (
                   <span
@@ -452,17 +450,14 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                           ? 'otv-badge-cyan'
                           : 'otv-badge-warning'
                     }`}
-                    title={status.hint}
                   >
-                    <Cpu size={11} />
+                    <RiCpuLine size={11} />
                     <span>
                       {status.mode === 'native'
-                        ? `Native ${status.version ?? 'sculta'}`
+                        ? (isZh ? '建模工具已就绪' : 'Ready')
                         : status.mode === 'npx'
-                          ? `npx sculta-3d (WASM)`
-                          : isZh
-                            ? '未检测到 Sculta'
-                            : 'Sculta missing'}
+                          ? (isZh ? '首次使用可能下载建模工具' : 'May download modeling tools on first use')
+                          : (isZh ? '建模工具不可用' : 'Modeling tools unavailable')}
                     </span>
                   </span>
                 )}
@@ -502,7 +497,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
               size="md"
               onClick={closeModal}
               aria-label={isZh ? '关闭' : 'Close'}
-              icon={<X size={16} aria-hidden="true" />}
+              icon={<RiCloseLine size={16} aria-hidden="true" />}
             />
           </div>
         </div>
@@ -542,9 +537,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 }}
               >
                 <span>{isZh ? '短剧 / 漫剧一键 3D 预设' : '1-Click 3D Scene Presets'}</span>
-                <span className="otv-subtle" style={{ fontWeight: 400 }}>
-                  Sculta-Pipe
-                </span>
+                {status?.mode === 'missing' && (
+                  <details><summary>{isZh ? '安装说明' : 'Setup instructions'}</summary>{status.hint}</details>
+                )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}>
                 {presets.map((preset) => {
@@ -559,7 +554,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                       onClick={() => handleSelectPreset(preset)}
                       title={preset.description}
                     >
-                      <Sparkles size={11} aria-hidden="true" />
+                      <RiSparkling2Line size={11} aria-hidden="true" />
                       <span>{isZh ? preset.name : preset.nameEn}</span>
                     </Button>
                   );
@@ -597,7 +592,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 size="md"
                 style={{ width: '100%' }}
                 value={renderView}
-                ariaLabel={isZh ? '零 GPU 棚拍预览图视角' : 'Studio render view'}
+                ariaLabel={isZh ? '棚拍预览图视角' : 'Studio render view'}
                 onValueChange={(val) => setRenderView(val as StudioViewOption)}
                 options={[
                   { value: 'quad', label: isZh ? '4 视角 Quad' : 'Quad (4-view)' },
@@ -673,9 +668,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={building || !project || status?.mode === 'missing'}
                   icon={
                     building ? (
-                      <Loader2 ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Play size={13} aria-hidden="true" />
+                      <RiPlayLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleBuild()}
@@ -707,7 +702,10 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   wordBreak: 'break-word',
                 }}
               >
-                {buildError}
+                <details>
+                  <summary>{isZh ? '查看建模错误详情' : 'View build error details'}</summary>
+                  {buildError}
+                </details>
               </div>
             )}
 
@@ -732,7 +730,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   }}
                 >
                   <span className="otv-badge otv-badge-success">
-                    <CheckCircle2 size={11} />
+                    <RiCheckboxCircleLine size={11} />
                     <span>{lastResult.durationMs}ms</span>
                   </span>
                   {lastResult.lintSummary && (
@@ -780,8 +778,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                       </div>
                       <div className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
                         {isZh
-                          ? '已保存到项目 assets/3d/ 并渲染棚拍预览图'
-                          : 'Saved to assets/3d/ with studio preview PNG'}
+                          ? '已保存到项目的 3D 素材，并生成棚拍预览图'
+                          : 'Saved to the project’s 3D assets with a studio preview'}
                       </div>
                     </div>
                   </div>
@@ -838,7 +836,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     style={{ height: 26, padding: '0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}
                     onClick={() => setLightingPreset(lt.id)}
                   >
-                    <Sun size={11} aria-hidden="true" />
+                    <RiSunLine size={11} aria-hidden="true" />
                     <span>{isZh ? lt.zh : lt.en}</span>
                   </Button>
                 ))}
@@ -850,12 +848,12 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   onClick={() => setShowGrid((v) => !v)}
                   title={isZh ? '显示/隐藏地面网格' : 'Toggle ground grid'}
                 >
-                  <Grid3x3 size={11} aria-hidden="true" />
+                  <RiGridLine size={11} aria-hidden="true" />
                   <span>{isZh ? '网格' : 'Grid'}</span>
                 </Button>
                 {meshStats.triangles > 0 && (
                   <span className="otv-badge otv-badge-accent">
-                    <Layers size={11} />
+                    <RiStackLine size={11} />
                     <span>
                       {meshStats.meshes}m · {meshStats.triangles.toLocaleString()} tris
                     </span>
@@ -914,9 +912,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={!activeGlbUrl || capturing !== null}
                   icon={
                     capturing === 'image' ? (
-                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Camera size={13} aria-hidden="true" />
+                      <RiCameraLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleCaptureToImageNode()}
@@ -938,9 +936,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={!activeGlbUrl || capturing !== null}
                   icon={
                     capturing === 'video' ? (
-                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Film size={13} aria-hidden="true" />
+                      <RiFilmLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleCaptureAndWireVideo()}
@@ -958,9 +956,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={(!lastResult?.previewAsset && !activeGlbPath) || capturing !== null}
                   icon={
                     capturing === 'sheet' ? (
-                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <ImageIcon size={13} aria-hidden="true" />
+                      <RiImageLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleAddStudioSheet()}

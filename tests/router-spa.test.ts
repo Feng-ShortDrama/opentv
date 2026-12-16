@@ -723,8 +723,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const input = '.otv-node-clean-textarea';
       const retry = '[data-testid="retry-canvas-save"]';
       const switchTab = async () => {
-        await page.waitForSelector('.otv-canvas-tab:not(.active)', { timeout: 5_000 });
-        await page.click('.otv-canvas-tab:not(.active)');
+        await page.locator('[data-testid="canvas-switcher-btn"]').click();
+        await page.locator('.otv-canvas-switcher-item:not([aria-current])').click();
       };
       await page.goto(url + path);
       await page.waitForSelector(input);
@@ -963,15 +963,14 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
     await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id), { waitUntil: 'domcontentloaded' });
     const jobs = '.otv-subbar-jobs-pill';
-    const modelsBtn = '.otv-subbar-icon-pill.otv-badge';
+    const moreBtn = '[data-testid="canvas-subbar-more-btn"]';
     const tip = '.otv-icon-tooltip:popover-open';
-    await page.waitForSelector(modelsBtn, { visible: true });
+    await page.waitForSelector(jobs, { visible: true });
     for (const [selector, label] of [
       ['.otv-row1-right [data-odui-component="icon-button"]', 'Feedback'],
       ['.otv-subbar-sync-pill', 'Synced'],
-      [jobs, 'Jobs'],
-      [modelsBtn, 'Model Manager'],
-      ['.otv-row2-right [data-odui-component="avatar"]', 'Account menu'],
+      [jobs, 'Activity'],
+      ['.otv-row1-right [data-odui-component="avatar"]', 'Account menu'],
     ]) {
       await page.hover(selector);
       await page.waitForSelector(tip);
@@ -981,15 +980,16 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     await page.focus(jobs);
     await page.keyboard.press('Tab');
     await page.waitForSelector(tip);
-    assert.equal(await page.$eval(tip, el => el.textContent), 'Model Manager');
+    assert.equal(await page.$eval(tip, el => el.textContent), 'More actions');
     await page.keyboard.press('Escape');
     assert.equal(await page.$(tip), null);
+    assert.ok(await page.$(moreBtn));
 
     await page.setViewport({ width: 1321, height: 800 });
-    await page.hover(modelsBtn);
-    assert.equal(await page.$eval(modelsBtn, el => (el as HTMLElement).innerText), '1/10 Cost');
+    await page.hover(jobs);
+    assert.equal(await page.$eval(jobs, el => (el as HTMLElement).innerText), 'Activity');
     // Native titles are suppressed immediately while a delegated tooltip is pending.
-    assert.equal(await page.$eval(modelsBtn, el => el.getAttribute('title')), 'Model Manager');
+    assert.equal(await page.$eval(jobs, el => el.getAttribute('title')), 'Activity');
     assert.equal(await page.$(tip), null);
   });
 
@@ -1130,8 +1130,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
       const titleSelector = '.otv-tab-pill.active [data-testid="project-title-input"]';
       assert.ok(await page.$('.otv-row1-tabs + [data-testid="tab-switcher-btn"]'));
-      assert.ok(await page.$('.otv-canvas-tabs + [data-testid="canvas-switcher-btn"]'));
-      assert.equal(await page.$('[data-testid="tab-add-project-btn"], [data-testid="add-canvas-btn"]'), null);
+      assert.ok(await page.$('.otv-current-canvas + [data-testid="add-canvas-btn"] + [data-testid="canvas-switcher-btn"]'));
+      assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
       assert.equal(await page.$$eval('[data-testid="project-title-input"]', items => items.length), 1);
       await page.type(titleSelector, ' draft');
       await page.keyboard.press('Escape');
@@ -1188,12 +1188,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('.react-flow__node', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
 
-      // Switch to Canvas 1 via CanvasSubBar tab, then verify Back/Forward restores Canvas 2 & Canvas 1 nodes
-      await page.evaluate(() => {
-        const tabs = [...document.querySelectorAll('.otv-canvas-tab')];
-        const firstTab = tabs.find((el) => !el.classList.contains('active'));
-        (firstTab as HTMLButtonElement | undefined)?.click();
-      });
+      // Switch via the canvas list, then verify Back/Forward restores both canvases.
+      await page.locator('[data-testid="canvas-switcher-btn"]').click();
+      await page.locator(`[data-testid="canvas-menu-item-${canvas1.id}"]`).click();
       await page.waitForFunction(
         (expected) => window.location.pathname === expected,
         { timeout: 10_000 },

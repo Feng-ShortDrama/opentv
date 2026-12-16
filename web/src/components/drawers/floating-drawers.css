@@ -20,6 +20,7 @@
 
 /* ==================== Floating / Pinned Drawer Shell ==================== */
 .otv-drawer {
+  anchor-name: --otv-toast-drawer;
   transition: width 160ms ease, box-shadow 160ms ease;
 }
 
@@ -185,8 +186,17 @@
 
 .otv-drawer-row-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--od-space-6);
+}
+
+.otv-asset-scope {
+  flex: 1 0 max-content;
+}
+
+.otv-asset-scope [role='tab'] {
+  flex: 1 0 auto;
 }
 
 .otv-drawer-badge-sm {
