@@ -1,22 +1,6 @@
-/* Floating & Pinned Drawers, Left Rail Indicator, Material Visual Cards & Tool Sections.
+/* Floating & Pinned Drawers, Material Visual Cards & Tool Sections.
  * Uses strictly --otv-* and --od-* semantic tokens (zero literal colors, zero backdrop-filter).
  */
-
-/* ==================== Left Rail Active Accent Indicator ==================== */
-.otv-rail-btn {
-  position: relative;
-}
-
-.otv-rail-btn.active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: var(--od-space-8);
-  bottom: var(--od-space-8);
-  width: 2.5px;
-  border-radius: var(--otv-radius-pill);
-  background: var(--otv-accent);
-}
 
 /* ==================== Floating / Pinned Drawer Shell ==================== */
 .otv-drawer {
@@ -504,6 +488,10 @@
   gap: var(--od-space-4);
   flex-wrap: wrap;
   margin-top: var(--od-space-2);
+}
+
+.otv-material-card-tags .otv-badge {
+  background: var(--otv-bg);
 }
 
 .otv-material-visual-card {

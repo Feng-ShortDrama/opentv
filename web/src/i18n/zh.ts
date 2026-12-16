@@ -225,7 +225,7 @@ export const zh = {
     emptyQuickPrompts: '暂无可用预设提示词',
     emptyCategoryPresets: '该分类暂无可用预设',
     materialApplyToNode: '点击卡片将直接应用到当前选中节点：{label}',
-    materialCreateReferenceNode: '未选中支持风格预设的节点时，点击卡片将在画布新建参考节点',
+    materialCreateReferenceNode: '点击卡片，新建参考节点',
   },
   usage: {
     title: '用量与费用',
