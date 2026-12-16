@@ -55,6 +55,10 @@ jobs:
           BASE_SHA=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="$PR_BASE_SHA"
+            # A shallow rerun may only have the current merge commit's parents.
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+              BASE_SHA=$(git rev-parse --verify HEAD^1)
+            fi
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
             BASE_SHA="$PUSH_BEFORE_SHA"
           fi
@@ -485,7 +489,7 @@ jobs:
   checks:
     name: OpenTV checks
     needs: [scope, core, browser]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 2
     steps:

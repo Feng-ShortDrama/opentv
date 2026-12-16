@@ -1,11 +1,13 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, type TestContext } from 'node:test';
 import puppeteer, { type Browser, type BrowserContext, type LaunchOptions, type Page } from 'puppeteer-core';
 
-// node:test runs each file in a fresh process. Share only Chromium, never a
-// profile or a page. Capture runner paths before fixtures replace process.env.
+// node:test runs each file in a fresh process. Keep the browser's home and
+// profile alive across fixture teardown, including after an unexpected disconnect.
+const baseEnv = { ...process.env };
+const homes = new Set<string>();
 const artifacts = process.env.OPENTV_TEST_ARTIFACTS;
 const captureAll = process.env.OPENTV_TEST_SCREENSHOTS === '1';
 const temp = tmpdir();
@@ -15,9 +17,18 @@ let worker: Promise<{ browser: Browser; controller: AbortController; options: La
 async function start(options: LaunchOptions) {
   const controller = new AbortController();
   try {
+    const home = await mkdtemp(join(temp, 'opentv-chrome-'));
+    homes.add(home);
     const browser = await puppeteer.launch({
       ...options,
-      env: { ...(options.env ?? process.env), TMPDIR: temp },
+      // Puppeteer otherwise resolves the profile in the parent's current TMPDIR.
+      userDataDir: join(home, 'profile'),
+      env: {
+        ...(options.env ?? baseEnv),
+        HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+        XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_DATA_HOME: home,
+        TMPDIR: temp, TEMP: temp, TMP: temp,
+      },
       signal: controller.signal,
     });
     browser.once('disconnected', () => {
@@ -34,7 +45,7 @@ async function start(options: LaunchOptions) {
   }
 }
 
-after(async () => {
+async function stopBrowser() {
   if (!worker) return;
   const { browser, controller } = await worker;
   worker = undefined;
@@ -44,6 +55,15 @@ after(async () => {
   } finally {
     clearTimeout(timer);
     controller.abort();
+  }
+}
+
+after(async () => {
+  try {
+    await stopBrowser();
+  } finally {
+    await Promise.all([...homes].map(home =>
+      rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
   }
 });
 
@@ -89,7 +109,12 @@ export async function launchBrowser(t: TestContext, options: LaunchOptions) {
     for (const context of contexts) {
       if (context.closed) continue;
       for (const page of await context.pages()) {
-        if (page.url() !== 'about:blank') await page.screenshot({ path: `${prefix}-${++index}.png` });
+        if (page.url() === 'about:blank') continue;
+        try {
+          await page.screenshot({ path: `${prefix}-${++index}.png` });
+        } catch (error) {
+          console.warn('Unable to capture browser page', index, error);
+        }
       }
     }
   }

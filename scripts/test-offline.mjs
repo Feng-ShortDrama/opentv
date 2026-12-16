@@ -50,8 +50,11 @@ const SLOW_TEST_ORDER = new Map([
 ].map((file, index) => [file, index]));
 
 const BROWSER_TEST_PATTERN = /launchBrowser|puppeteer|CHROME_PATH|web\/dist|WEB_DIST|'web',\s*'dist'/;
+// These tests inspect browser imports or synthesize test files as strings.
+const NODE_GUARDS = new Set(['tests/test-infrastructure.test.ts', 'tests/test-offline.test.ts']);
 const browserTestCache = new Map();
 function isBrowserTest(file) {
+  if (NODE_GUARDS.has(file)) return false;
   if (!browserTestCache.has(file)) {
     browserTestCache.set(file, BROWSER_TEST_PATTERN.test(readFileSync(file, 'utf8')));
   }
@@ -138,10 +141,11 @@ try {
     if (run('retry-' + index, [file], 1).ok) warn('FLAKY ' + file + ' passed on the isolated retry.');
     else passed = false;
   }
+  let quarantineIndex = 0;
   for (const [file, issue] of quarantine) {
     if (!/^OPEND-\d+$/.test(issue) || !isBrowserTest(file)) throw new Error('Invalid quarantine entry: ' + file);
     if (!files.includes(file)) continue;
-    const result = run('quarantine-' + issue, [file], 1);
+    const result = run(`quarantine-${issue}-${quarantineIndex++}`, [file], 1);
     warn(`QUARANTINE ${issue} ${file} ${result.ok ? 'passed' : 'failed'}`);
   }
   if (!passed) process.exitCode = 1;

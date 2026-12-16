@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { liveCases } from '../scripts/test-live-exclusions.mjs';
 
 function sandbox(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'offline-runner-'));
@@ -14,7 +15,7 @@ function sandbox(t: TestContext) {
   for (const key of ['NODE_TEST_CONTEXT', 'OPENTV_SKIP_BROWSER_TESTS', 'OPENTV_SKIP_HEAVY_3D_TESTS',
     'OPENTV_TEST_CONCURRENCY', 'OPENTV_BROWSER_CONCURRENCY']) Reflect.deleteProperty(env, key);
   return {
-    env, summary,
+    cwd, env, summary,
     fixture(name: string, body: string) {
       writeFileSync(join(cwd, 'tests/agents', name + '.test.ts'), `
         import { test } from 'node:test';
@@ -79,4 +80,19 @@ test('persistent startup failures stop after one retry, assertions and selector 
   assert.equal(result.status, 1);
   assert.equal(box.attempts('timeout'), 2, result.stdout + result.stderr);
   for (const name of ['assertion', 'selector', 'node']) assert.equal(box.attempts(name), 1);
+});
+
+test('the Node-only CI pool runs the guardrails and runner tests despite browser keywords', t => {
+  const { cwd, env } = sandbox(t);
+  writeFileSync(join(cwd, 'tests/reference-scenarios.test.ts'), liveCases.map(pattern => '// ' + pattern).join('\n'));
+  for (const name of ['test-infrastructure', 'test-offline', 'browser-helper']) {
+    writeFileSync(join(cwd, 'tests', name + '.test.ts'), '// puppeteer launchBrowser CHROME_PATH web/dist');
+  }
+  const result = spawnSync(process.execPath, [resolve('scripts/test-offline.mjs')], {
+    cwd, env: { ...env, OPENTV_SKIP_BROWSER_TESTS: '1' }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /tests\/test-infrastructure\.test\.ts/);
+  assert.match(result.stdout, /tests\/test-offline\.test\.ts/);
+  assert.doesNotMatch(result.stdout, /browser-helper/);
 });

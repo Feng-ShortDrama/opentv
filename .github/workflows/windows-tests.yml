@@ -33,7 +33,7 @@ jobs:
             desktop server shared packages/opentv mcp integrations/dsh \
             package.json package-lock.json scripts/local-h3 scripts/windows-signing \
             'scripts/*mcp.ts' 'scripts/test-*.mjs' tests/agents tests/agent-models tests/fixtures \
-            tests/opendesign-fixture.ts web/src/api/job-poll.ts web/src/api/transport.ts \
+            tests/helpers/browser.ts tests/opendesign-fixture.ts web/src/api/job-poll.ts web/src/api/transport.ts \
             web/src/store/preferences.ts web/src/utils/monetization.ts \
             'tests/agent-*.test.ts' 'tests/pi-*.test.ts' 'tests/project-*.test.ts' \
             'tests/media-*.test.ts' 'tests/ffmpeg-*.test.ts' tests/unit.test.ts \
