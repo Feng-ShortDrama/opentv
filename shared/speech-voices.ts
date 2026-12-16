@@ -42,9 +42,52 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification, canUseBuiltIn, acceptsVoiceId } as const;
 }
 
+let elevenLabsVoicesCache: Map<string, readonly [string, 'f' | 'm' | 'n']> | undefined;
+
+function getElevenLabsPresetVoices() {
+  if (!elevenLabsVoicesCache) {
+    elevenLabsVoicesCache = new Map<string, readonly [string, 'f' | 'm' | 'n']>([
+      ['21m00Tcm4TlvDq8ikWAM', ['Rachel', 'f']],
+      ['pFZP5JQG7iQjIQuC4Bku', ['Lily', 'f']],
+      ['EXAVITQu4vr4xnSDxMaL', ['Sarah', 'f']],
+      ['9BWtsMINqrJLrRacOk9x', ['Aria', 'f']],
+      ['FGY2WhTYpPnrIDTdsKH5', ['Laura', 'f']],
+      ['XB0fDUnXU5powFXDhCwa', ['Charlotte', 'f']],
+      ['cgSgspJ2msm6clMCkdW9', ['Jessica', 'f']],
+      ['XrExE9yKIg1WjnnlVkGX', ['Matilda', 'f']],
+      ['AZnzlk1XvdvUeBnXmlld', ['Domi', 'f']],
+      ['MF3mGyEYCl7XYWbV9V6O', ['Elli', 'f']],
+      ['SAz9YHcvj6GT2YYXdXww', ['River', 'n']],
+      ['ErXwobaYiN019PkySvjV', ['Antoni', 'm']],
+      ['pNInz6obpgDQGcFmaJgB', ['Adam', 'm']],
+      ['TxGEqnHWrfWFTfGW9XjX', ['Josh', 'm']],
+      ['VR6AewLTigWG4xSOukaG', ['Arnold', 'm']],
+      ['yoZ06aMxZJJ28mfd3POQ', ['Sam', 'm']],
+      ['onwK4e9ZLuTAKqWW03F9', ['Daniel', 'm']],
+      ['JBFqnCBsd6RMkjVDRZzb', ['George', 'm']],
+      ['N2lVS1w4EtoT3dr4eOWO', ['Callum', 'm']],
+      ['iP95p4xoKVk53GoZ742B', ['Chris', 'm']],
+      ['nPczCjzI2devNBz1zQrb', ['Brian', 'm']],
+      ['cjVigY5qzO86Huf0OWal', ['Eric', 'm']],
+      ['bIHbv24MWmeRgasZH58o', ['Will', 'm']],
+      ['IKne3meq5aSn9XLyUdCD', ['Charlie', 'm']],
+      ['TX3LPaxmHKxFdv7VOQHJ', ['Liam', 'm']],
+      ['pqHfZKP75CvOlQylNhV4', ['Bill', 'm']],
+    ]);
+  }
+  return elevenLabsVoicesCache;
+}
+
 export function speechVoiceLabel(id: string, isZh: boolean): string {
-  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(id);
-  if (!parts) return id.length > 16 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+  const trimmed = id.trim();
+  const eleven = getElevenLabsPresetVoices().get(trimmed);
+  if (eleven) {
+    if (!isZh) return eleven[0];
+    const role = eleven[1] === 'f' ? '女声' : eleven[1] === 'm' ? '男声' : '中性';
+    return `${eleven[0]} (${role})`;
+  }
+  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(trimmed);
+  if (!parts) return trimmed.length > 16 ? `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}` : trimmed;
   const [, language, gender, name] = parts;
   return isZh
     ? `${language === 'zh' ? '中文' : '英语'}${gender === 'female' ? '女声' : '男声'} · ${name}`

@@ -98,7 +98,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 実機で完走した完成作品（[`examples/`](examples/)）、ワンクリック複製可能な 8 種テンプレート（[`featuredCases.ts`](web/src/data/featuredCases.ts)）、5 種の純 Rust **Sculta** 3D セット（[`examples/sets/`](examples/sets/)）、16 種の監督 Skills（[`skills/`](skills/)）を同梱。
 
-### 実機完成作品 & 3D セット
+### 実機完成作品
 
 <table width="100%">
 <tr>
@@ -115,38 +115,9 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 <a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 を視聴</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">コスト明細 →</a>
 </td>
 </tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D 補助サスペンス短編"><br>
-<strong>Last Ferry（最終フェリー）</strong> · <code>16:9 サスペンス · 3D 小道具 + .opentv.zip</code><br>
-ストーリーボード 3 枚と Sculta 3D カセット（<code>cassette.glb</code>）の 2 アングルを組み合わせた即導入パッケージ。<br>
-<a href="examples/last-ferry/README.md">解説を読む</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">.opentv.zip を取得 →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D セット"><br>
-<strong>5 種の GPU 不要 Sculta 3D セット</strong> · <code>.glb + 多視点構図</code><br>
-唐風楼閣、サイバー街灯、室内ステージ、SF エアロック、プロップ台座を <code>stage3d</code> へそのまま展開。<br>
-<a href="examples/sets/README.md">5 つの 3D セットを見る →</a>
-</td>
-</tr>
 </table>
 
-### ワンクリック複製できる 8 種テンプレート
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain"><br><strong>ネオンレイン</strong><br><code>9:16 · ~$0.21</code> · 都市ミステリー</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an"><br><strong>サイバー長安</strong><br><code>16:9 · ~$0.34</code> · 中華サイバー漫劇</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker"><br><strong>青鋒破雲</strong><br><code>9:16 · ~$0.26</code> · 仙侠モーション漫劇</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal"><br><strong>ブラックカード逆転</strong><br><code>9:16 · ~$0.24</code> · 逆転爽快ドラマ</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Lip-Sync"><br><strong>デジタルリップシンク</strong><br><code>9:16 · ~$0.18</code> · UGC 広告・解説</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 同カット A/B 比較</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome"><br><strong>アイアンドーム</strong><br><code>16:9 · ~$0.20</code> · 終末メカ漫劇</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call"><br><strong>深夜の着信</strong><br><code>9:16 · ~$0.14</code> · 心理スリラー</td>
-</tr>
-</table>
+> さらに **[Last Ferry](examples/last-ferry/README.md)**（そのまま読み込める 3D サスペンス `.opentv.zip`）と **[5 種の GPU 不要 Rust Sculta 3D セット](examples/sets/README.md)** も同梱。
 
 ### Studio コア画面
 

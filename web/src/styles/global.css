@@ -2132,6 +2132,82 @@ select optgroup {
   container-name: canvas-stage;
 }
 
+.otv-canvas-stage[data-agent-launcher] {
+  --agent-launcher-space: var(--od-space-56);
+}
+
+.otv-agent-launcher {
+  position: absolute;
+  right: var(--od-space-16);
+  bottom: var(--od-space-14);
+  z-index: 24;
+}
+
+.otv-agent-launcher > button {
+  position: relative;
+}
+
+.otv-agent-launcher > button svg {
+  width: var(--od-space-20);
+  height: var(--od-space-20);
+}
+
+/* During dismissal the stage expands immediately under the outgoing panel. */
+@media (min-width: 761px) {
+  .otv-workspace[data-agent-dock="closed"] > .otv-agent-sidebar {
+    position: absolute;
+    top: 0;
+    right: var(--od-space-8);
+    bottom: var(--od-space-8);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .otv-agent-launcher > button {
+    animation: otv-agent-button-in 160ms var(--od-ease-out) 110ms backwards;
+  }
+
+  .otv-agent-launcher::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--otv-radius-pill);
+    /* Keep the glow flush with the button as it expands. */
+    background: var(--od-brand);
+    box-shadow: 0 0 11px 3px var(--od-brand);
+    pointer-events: none;
+    opacity: 0;
+    animation: otv-agent-arrive 760ms cubic-bezier(.22, .61, .36, 1) 140ms 2;
+  }
+}
+
+@keyframes otv-agent-button-in {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes otv-agent-arrive {
+  0% { opacity: 0; transform: scale(0.94); }
+  26% { opacity: 0.5; }
+  100% { opacity: 0; transform: scale(1.16); }
+}
+
+.otv-agent-approval {
+  position: absolute;
+  right: -2px;
+  top: -2px;
+  display: grid;
+  place-items: center;
+  width: var(--od-space-16);
+  height: var(--od-space-16);
+  background: var(--otv-warning);
+  border-radius: var(--otv-radius-pill);
+  color: var(--otv-bg);
+  font-size: var(--od-text-xs);
+  font-weight: 700;
+  pointer-events: none;
+}
+
 .otv-workspace-splitter {
   position: relative;
   width: var(--od-space-10);

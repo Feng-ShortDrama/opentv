@@ -98,7 +98,7 @@ npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for ho
 
 End-to-end rendered films ([`examples/`](examples/)), 8 one-click remixable templates ([`featuredCases.ts`](web/src/data/featuredCases.ts)), 5 pure-Rust **Sculta** 3D sets ([`examples/sets/`](examples/sets/)), and 16 built-in Director Skills ([`skills/`](skills/)).
 
-### Real Rendered Examples & 3D Sets
+### Real Rendered Examples
 
 <table width="100%">
 <tr>
@@ -115,38 +115,9 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 <a href="examples/comic-drama-cyber-changan/final.mp4">Watch final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Per-shot bill →</a>
 </td>
 </tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D-assisted suspense short film"><br>
-<strong>Last Ferry</strong> · <code>16:9 Suspense · Sculta 3D Prop + .opentv.zip</code><br>
-Importable 2-canvas project combining storyboard keyframes with a multi-camera 3D cassette prop (<code>cassette.glb</code>).<br>
-<a href="examples/last-ferry/README.md">Read walkthrough</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">Download .opentv.zip →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D Sets — Tang Pavilion"><br>
-<strong>5 Zero-GPU Sculta 3D Sets</strong> · <code>.glb + Multi-Angle Blocking</code><br>
-Tang Pavilion, Cyber Street Lamp, Interior Stage Room, Sci-Fi Airlock &amp; Hero Prop Pedestal ready for <code>stage3d</code>.<br>
-<a href="examples/sets/README.md">Browse all 5 3D sets →</a>
-</td>
-</tr>
 </table>
 
-### 8 Built-in Remixable Templates
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain Template"><br><strong>Neon Rain</strong><br><code>9:16 · ~$0.21</code> · Urban mystery drama</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an Template"><br><strong>Cyber Chang’an</strong><br><code>16:9 · ~$0.34</code> · Guofeng motion comic</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker Xianxia Template"><br><strong>Cloudbreaker</strong><br><code>9:16 · ~$0.26</code> · Xianxia motion comic</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal Template"><br><strong>Black Card Reveal</strong><br><code>9:16 · ~$0.24</code> · Urban twist drama</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Human Lip-Sync Template"><br><strong>Digital Lip-Sync</strong><br><code>9:16 · ~$0.18</code> · Presenter &amp; UGC ad</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan A/B Template"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · Video Arena A/B</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome Mecha Template"><br><strong>Iron Dome</strong><br><code>16:9 · ~$0.20</code> · Mecha wasteland comic</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call Thriller Template"><br><strong>Midnight Call</strong><br><code>9:16 · ~$0.14</code> · Psychological thriller</td>
-</tr>
-</table>
+> Plus **[Last Ferry](examples/last-ferry/README.md)** (importable 3D-assisted suspense `.opentv.zip` + `cassette.glb`) and **[5 Zero-GPU Rust Sculta 3D Sets](examples/sets/README.md)**.
 
 ### Studio Core Workspace
 

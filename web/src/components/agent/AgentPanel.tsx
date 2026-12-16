@@ -120,7 +120,7 @@ function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key:
   return [fields[key] ?? initial, update] as const;
 }
 
-export const AgentPanel: React.FC = () => {
+export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock }) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -1214,23 +1214,6 @@ export const AgentPanel: React.FC = () => {
 
   if (!activeProjectId) return null;
 
-  if (agentDock === 'closed') {
-    return (
-      <Button
-        variant="primary"
-        size="sm"
-        type="button"
-        className="otv-agent-reopen-pill"
-        onClick={() => setAgentDock('sidebar')}
-        title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
-      >
-        <RiSparkling2Line size={15} />
-        <span>Agent</span>
-        {unreadCount > 0 && <span className="otv-unread-badge">{unreadCount}</span>}
-      </Button>
-    );
-  }
-
   const isRunning = activeSession?.state === 'running';
   const pendingApprovals = activeSession?.approvals ?? [];
   const activeApproval = pendingApprovals[0] ?? null;
@@ -1238,7 +1221,7 @@ export const AgentPanel: React.FC = () => {
   const queuedMessages = activeSession?.queuedMessages ?? [];
   const hasNonDefaultSettings =
     currentMode !== 'auto' || currentPermissionMode === 'on-request';
-  const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
+  const panelClass = dock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const sessionScopeLabel =
     currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
 
@@ -1303,6 +1286,7 @@ export const AgentPanel: React.FC = () => {
   return (
     <aside
       className={panelClass}
+      inert={agentDock === 'closed'}
       aria-label="OpenDesign TV Agent"
       data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}
