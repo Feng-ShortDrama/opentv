@@ -808,6 +808,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const [preOptimizePrompt, setPreOptimizePrompt] = useState<string | null>(null);
 
   const uploadRef = useRef<HTMLInputElement>(null);
+  const [selectedPrompt, setSelectedPrompt] = useState('');
   const promptEditorRef = useRef<PromptMentionEditorHandle>(null);
   const atTriggerActiveRef = useRef(false);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -1666,6 +1667,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
     [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
+  const selectionLength = isAudioNode
+    ? Array.from(selectedPrompt).length
+    : computeVisiblePromptLength(selectedPrompt, promptMentionRefs, isZh);
   const costId = React.useId();
   const costLabel = useDockCostLabel({
     node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
@@ -2506,6 +2510,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             isZh={isZh}
             ariaLabel={isAudioNode ? (isZh ? '音频脚本与描述' : 'Audio prompt') : isZh ? '节点提示词' : 'Node prompt'}
             onChange={handlePromptChange}
+            onSelectionChange={setSelectedPrompt}
             onAtTrigger={handleAtTrigger}
             onSubmit={handleRun}
             onEditorMouseDown={() => {
@@ -2525,15 +2530,20 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   : 'Describe frame, motion, or dialogue, type @ to reference nodes or assets (Cmd/Ctrl+Enter to run)…'
             }
           />
-          {isAudioNode && !isRunBlocked && (
-            <span className="otv-dock-estimate-note">
-              {isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}
-            </span>
-          )}
           {(promptLength > 0 || isAudioNode) && (
-            <span className="otv-dock-char-count">
-              {isZh ? `字数 ${promptLength}` : `${promptLength} chars`}
-            </span>
+            <div className="otv-dock-prompt-meta">
+              {isAudioNode && !isRunBlocked && (
+                <span>{isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}</span>
+              )}
+              <span
+                className="otv-dock-char-count"
+                title={selectionLength
+                  ? (isZh ? '已选 / 总字数' : 'Selected / total characters')
+                  : (isZh ? '总字数' : 'Total characters')}
+              >
+                {selectionLength ? `${selectionLength}/${promptLength}` : promptLength}
+              </span>
+            </div>
           )}
         </div>
 

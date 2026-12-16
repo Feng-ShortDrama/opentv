@@ -314,22 +314,33 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.ok(geometry.hit, label);
         if (type === 'video' || type === 'image') {
           await page.focus('.otv-dock-prompt-input');
-          await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(50));
+          await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(20).slice(0, 588));
+          const count = '.otv-dock-char-count';
+          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
+          await page.$eval('.otv-dock-prompt-input', editor => {
+            const text = editor.firstChild!;
+            window.getSelection()!.setBaseAndExtent(text, 0, text, 80);
+          });
+          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '80/588', {}, count);
           const layout = await page.evaluate(() => {
             const dock = document.querySelector<HTMLElement>('.otv-param-dock')!;
             const editor = dock.querySelector<HTMLElement>('.otv-dock-prompt-input')!;
             const footer = dock.querySelector('.otv-dock-footer-bar')!.getBoundingClientRect();
+            const counter = dock.querySelector('.otv-dock-char-count')!.getBoundingClientRect();
             return {
               height: dock.offsetHeight,
               footerHeight: footer.height,
               dockScrolls: dock.scrollHeight > dock.clientHeight,
               editorScrolls: editor.scrollHeight > editor.clientHeight,
+              countClear: editor.getBoundingClientRect().bottom <= counter.top && counter.bottom <= footer.top,
               footerVisible: footer.bottom <= dock.getBoundingClientRect().bottom,
             };
           });
           assert.deepEqual(layout, {
-            height: 224, footerHeight: 36, dockScrolls: false, editorScrolls: true, footerVisible: true,
+            height: 224, footerHeight: 36, dockScrolls: false, editorScrolls: true, countClear: true, footerVisible: true,
           }, label);
+          await page.keyboard.press('ArrowRight');
+          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
         }
         await page.locator(target).click();
         await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {

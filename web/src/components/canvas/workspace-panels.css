@@ -1261,9 +1261,9 @@
 
 .otv-dock-prompt-input {
   width: 100%;
-  min-height: 76px;
-  max-height: 156px;
-  padding: var(--od-space-4) var(--od-space-2) var(--od-space-16);
+  min-height: 60px;
+  max-height: 140px;
+  padding: var(--od-space-4) var(--od-space-2) 0;
   border: 0;
   background: transparent;
   color: var(--otv-text-1);
@@ -1274,21 +1274,21 @@
   box-sizing: border-box;
 }
 
-.otv-dock-estimate-note {
-  display: block;
-  padding-top: var(--od-space-4);
-  padding-right: var(--od-space-64);
+.otv-dock-prompt-meta {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--od-space-6);
+  flex: none;
+  padding-inline: var(--od-space-2);
   font-size: var(--od-text-xs);
+  line-height: 16px;
   color: var(--otv-description);
 }
 
 .otv-dock-char-count {
-  position: absolute;
-  right: var(--od-space-2);
-  bottom: var(--od-space-2);
-  font-size: var(--od-text-xs);
-  color: var(--otv-description);
-  pointer-events: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .otv-dock-footer-bar {
@@ -1651,7 +1651,7 @@
 }
 
 .otv-dock-prompt-area {
-  position: relative;
+  min-height: 76px;
 }
 
 /* Reserve both action rows. The canvas anchor can cap the height during a manual pan. */
@@ -1700,11 +1700,6 @@
   padding-block: 0;
   align-content: safe center;
   overscroll-behavior: contain;
-}
-
-.otv-visual-dock .otv-dock-char-count {
-  position: static;
-  align-self: flex-end;
 }
 
 .otv-visual-dock .otv-dock-status-banner {
