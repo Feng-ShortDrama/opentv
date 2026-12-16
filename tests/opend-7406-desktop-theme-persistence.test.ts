@@ -7,7 +7,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import {
-  readPersistedDesktopTheme,
+  readPersistedDesktopPreferences,
   resolveDesktopConfigPath,
   resolveDesktopStartupTheme,
 } from '../desktop/src/preferences.ts';
@@ -451,7 +451,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
 
     await writeFile(expectedLocal, JSON.stringify({ settings: { theme: 'light' } }), 'utf8');
     assert.equal(
-      readPersistedDesktopTheme({ homedir: tmpDir, apiEnv: 'prod', env: {}, appRoot: tmpDir }),
+      readPersistedDesktopPreferences({ homedir: tmpDir, apiEnv: 'prod', env: {}, appRoot: tmpDir }).theme,
       'light',
     );
   });
@@ -561,16 +561,16 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     );
 
     const cfgPath = path.join(tmpDir, 'config.json');
-    assert.equal(readPersistedDesktopTheme({ configPath: cfgPath }), undefined);
+    assert.equal(readPersistedDesktopPreferences({ configPath: cfgPath }).theme, undefined);
 
     await writeFile(cfgPath, JSON.stringify({ settings: { theme: 'light' } }), 'utf8');
-    assert.equal(readPersistedDesktopTheme({ configPath: cfgPath }), 'light');
+    assert.equal(readPersistedDesktopPreferences({ configPath: cfgPath }).theme, 'light');
 
     await writeFile(cfgPath, JSON.stringify({ theme: 'system' }), 'utf8');
-    assert.equal(readPersistedDesktopTheme({ configPath: cfgPath }), 'system');
+    assert.equal(readPersistedDesktopPreferences({ configPath: cfgPath }).theme, 'system');
 
     await writeFile(cfgPath, '{invalid', 'utf8');
-    assert.equal(readPersistedDesktopTheme({ configPath: cfgPath }), undefined);
+    assert.equal(readPersistedDesktopPreferences({ configPath: cfgPath }).theme, undefined);
 
     // Startup theme resolution prevents dark flash when user selected light on dark OS,
     // and keeps nativeTheme.themeSource='system' when system or unset.
@@ -810,6 +810,14 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       const ctxLegacy2 = await browser.createBrowserContext();
       try {
         const page = await preparePage(ctxLegacy2);
+        await page.evaluateOnNewDocument(() => {
+          Object.assign(window, {
+            __OPENTV_DESKTOP__: {
+              platform: 'darwin',
+              async setLocale(locale: string) { document.documentElement.dataset.nativeLocale = locale; },
+            },
+          });
+        });
         await page.goto(sLegacy2.url, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('[data-testid="home-view"]', { visible: true });
         await page.evaluate(() => document.fonts.ready);
@@ -823,8 +831,30 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
         assert.equal(afterUpgradeRestart.lang, 'en');
         assert.equal(afterUpgradeRestart.themeColor, '#f7f8fa');
 
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.nativeLocale), 'en-US');
         if (captureDir) {
           await page.screenshot({ path: path.join(captureDir, '04-legacy-migrated-light-en-port-d.png') });
+        }
+
+        // Both the initial preference and subsequent changes reach the desktop preload.
+        await page.click('[data-testid="sidebar-user-btn"]');
+        await page.waitForSelector('[data-testid="locale-zh-btn"]', { visible: true });
+        await page.click('[data-testid="locale-zh-btn"]');
+        await page.waitForFunction(() => document.documentElement.dataset.nativeLocale === 'zh-CN');
+
+        // The preference stays on System while the resolved language changes.
+        await page.evaluateOnNewDocument(() => {
+          Object.defineProperty(navigator, 'languages', { configurable: true, value: ['en-US'] });
+        });
+        await page.goto(new URL('?lang=system', sLegacy2.url).href, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-testid="home-view"]', { visible: true });
+        for (const language of ['zh-CN', 'en-US']) {
+          await page.evaluate((next) => {
+            Object.defineProperty(navigator, 'languages', { configurable: true, value: [next] });
+            window.dispatchEvent(new Event('languagechange'));
+          }, language);
+          await page.waitForFunction((lang) => document.documentElement.dataset.nativeLocale === lang, {}, language);
+          assert.equal(await page.evaluate(() => document.documentElement.lang), language === 'en-US' ? 'en' : language);
         }
       } finally {
         await ctxLegacy2.close();

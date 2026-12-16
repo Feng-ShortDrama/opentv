@@ -5,12 +5,13 @@ import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMeta
 import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
 import type { VideoSpec, WorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import { resolveInputAsset, type ProjectAccess } from '../projects/source-access.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-async function fileDigest(store: ProjectStore, projectId: string, relativePath: string) {
-  const path = await store.resolveAssetAbsolutePath(projectId, relativePath);
+async function fileDigest(store: ProjectStore, projectId: string, relativePath: string, canAccessProject: ProjectAccess | undefined) {
+  const path = await resolveInputAsset(store, projectId, relativePath, canAccessProject);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest('hex');
@@ -19,7 +20,7 @@ async function fileDigest(store: ProjectStore, projectId: string, relativePath: 
 // Exclude execution state and the available versions. Editing the request, its incoming
 // connections or the selected upstream take must invalidate the previous result.
 export async function captureRunInputs(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode,
-  plannedUpstreamNodeIds?: ReadonlySet<string>) {
+  canAccessProject: ProjectAccess | undefined, plannedUpstreamNodeIds?: ReadonlySet<string>) {
   const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
     lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
   const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
@@ -29,7 +30,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
   const files: string[] = [];
   for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds })) {
     try {
-      files.push(await fileDigest(store, ref.sourceProjectId || project.id, ref.relativePath));
+      files.push(await fileDigest(store, ref.sourceProjectId || project.id, ref.relativePath, canAccessProject));
     } catch {
       throw new NodeValidationError('无法读取输入素材，请检查原文件。 Check the source file before running.', 'media_input_missing');
     }
@@ -52,10 +53,11 @@ export function fingerprint(snapshot: Awaited<ReturnType<typeof captureRunInputs
   return digest([projectId, canvasId, nodeId, request, incoming, aspectRatio, entities, lock, files]);
 }
 
-export async function takeFingerprints(store: ProjectStore, projectId: string, inputs: string | undefined, assets: AssetRef[]) {
+export async function takeFingerprints(store: ProjectStore, projectId: string, inputs: string | undefined, assets: AssetRef[],
+  canAccessProject: ProjectAccess | undefined) {
   const files = [];
   for (const ref of assets) {
-    files.push([ref.id, ref.relativePath, await fileDigest(store, ref.sourceProjectId || projectId, ref.relativePath)]);
+    files.push([ref.id, ref.relativePath, await fileDigest(store, ref.sourceProjectId || projectId, ref.relativePath, canAccessProject)]);
   }
   return {
     inputFingerprint: inputs ? digest([inputs, files]) : undefined,
@@ -64,7 +66,7 @@ export async function takeFingerprints(store: ProjectStore, projectId: string, i
 }
 
 export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
-  revision: string, models: readonly ModelDescriptor[]): Promise<RunReview> {
+  revision: string, models: readonly ModelDescriptor[], canAccessProject: ProjectAccess): Promise<RunReview> {
   const project = await store.getProject(projectId);
   const canvas = await store.getCanvas(projectId, canvasId);
   if (!revision || revision !== canvas.revision) throw new CanvasRevisionConflictError(revision, canvas.revision ?? '');
@@ -81,11 +83,12 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
         !take?.inputFingerprint || !assets?.length || !['image', 'video'].includes(node.type) ||
         take.modelId !== node.data.model || (node.data.providerId && take.providerId !== node.data.providerId)) continue;
     try {
-      const input = fingerprint(await captureRunInputs(store, project, canvas, node));
-      if (take.inputFingerprint !== (await takeFingerprints(store, projectId, input, assets)).inputFingerprint) continue;
+      const input = fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject));
+      if (take.inputFingerprint !== (await takeFingerprints(store, projectId, input, assets, canAccessProject)).inputFingerprint) continue;
       for (const ref of assets) {
         if (ref.kind !== 'image' && ref.kind !== 'video') throw new Error('Unexpected take output');
-        await assertValidMediaInputs([{ kind: ref.kind, absPath: await store.resolveAssetAbsolutePath(ref.sourceProjectId || projectId, ref.relativePath) }]);
+        const absPath = await resolveInputAsset(store, ref.sourceProjectId || projectId, ref.relativePath, canAccessProject);
+        await assertValidMediaInputs([{ kind: ref.kind, absPath }]);
       }
       rows[i].state = 'reuse';
       verified.set(node.id, input);
@@ -110,7 +113,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const inputs = [];
   for (const [i, node] of nodes.entries()) {
     const model = reviewModel(node, models);
-    const input = verified.get(node.id) ?? fingerprint(await captureRunInputs(store, project, canvas, node, planned));
+    const input = verified.get(node.id) ?? fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject, planned));
     const alternatives = rows[i].choices.flatMap(choice => choice.model
       ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
         .map(m => [m.id, m.supportedModes, m.capabilities])

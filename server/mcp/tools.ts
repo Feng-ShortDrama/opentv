@@ -51,12 +51,14 @@ import {
   renderScultaGlbView,
   SCULTA_PRESETS,
 } from '../media/sculta.ts';
+import { resolveInputAsset, singleProjectInputs } from '../projects/source-access.ts';
 import { exportProjectZip } from '../projects/archive.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import {
   CANVAS_REVISION_PATTERN,
   CanvasRevisionConflictError,
   ProjectStore,
+  isCanonicalProjectId,
   clientProject,
   sanitizeFilename,
   sanitizeId,
@@ -170,11 +172,42 @@ export interface McpDeps {
   locale?: string;
 }
 
+function projectAccess(deps: McpDeps) {
+  return (id: string) => isCanonicalProjectId(id) &&
+    (!deps.projectScope || id === deps.projectScope.id) &&
+    (!deps.turn || id === deps.turn.binding.projectId) &&
+    (deps.canAccessProject?.(id) ?? true);
+}
+
 function projectAccessFor(deps: McpDeps, projectId: string) {
-  const scope = deps.projectScope?.id ?? deps.turn?.binding.projectId;
-  const allowed = (id: string) => (!scope || id === scope) && (deps.canAccessProject?.(id) ?? true);
+  const allowed = projectAccess(deps);
   if (!allowed(projectId)) throw new Error('Project not found');
   return allowed;
+}
+
+function workflowAccess(deps: McpDeps, projectId: string) {
+  const allowed = projectAccessFor(deps, projectId);
+  return deps.projectScope || deps.turn ? singleProjectInputs(projectId, allowed) : allowed;
+}
+
+function hasProjectRestrictions(deps: McpDeps) {
+  return Boolean(deps.canAccessProject || deps.projectScope || deps.turn);
+}
+
+function withProjectAccess<T>(deps: McpDeps, run: () => T): T {
+  if (!hasProjectRestrictions(deps)) return run();
+  const scoped = () => deps.projectStore.withProjectAccess(projectAccess(deps), run);
+  // Direct MCP integrations may only supply project permissions. Never fall
+  // back to the standalone library if there is no enclosing host identity.
+  if (deps.canAccessProject && deps.projectStore.userDataRoot === deps.projectStore.projectsRoot) {
+    return deps.projectStore.withUserDataScope(undefined, scoped);
+  }
+  return scoped();
+}
+
+function createMcpProject<T>(deps: McpDeps, initialize: () => Promise<T>) {
+  if (deps.projectScope || deps.turn) throw new Error('Cannot create a project in project-scoped mode.');
+  return deps.projectStore.withProjectCreation(initialize);
 }
 
 export function createDefaultMcpDeps(options: {
@@ -381,8 +414,8 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     title: 'Current OpenDesign TV Project Canvas',
     description: 'Live JSON snapshot of the active or most recently updated OpenDesign TV project and its active canvas.',
     mimeType: 'application/json',
-    read: async (deps) => {
-      let projectId = deps.state?.currentProjectId;
+    read: async (deps) => withProjectAccess(deps, async () => {
+      const projectId = deps.state?.currentProjectId;
       let project: ProjectMetadata | undefined;
       if (projectId) {
         try {
@@ -408,11 +441,11 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
       }
       const canvas = await deps.projectStore.getCanvas(
         project.id,
-        deps.state?.currentCanvasId || project.activeCanvasId,
+        project.id === projectId ? deps.state?.currentCanvasId || project.activeCanvasId : project.activeCanvasId,
       );
       rememberCurrent(deps, project.id, canvas.id);
       return JSON.stringify({ project: clientProject(project), canvas }, null, 2);
-    },
+    }),
   },
 ];
 
@@ -1043,16 +1076,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           audio: models.filter((m) => m.modality === 'audio').length,
         };
       }
-      const activeProjectId = deps.state?.currentProjectId ?? projects[0]?.id ?? null;
-      const activeProject = activeProjectId
-        ? projects.find((p) => p.id === activeProjectId)
-        : projects[0];
-      const activeCanvasId =
-        deps.state?.currentProjectId &&
-        deps.state.currentProjectId === activeProjectId &&
-        deps.state.currentCanvasId
-          ? deps.state.currentCanvasId
-          : activeProject?.activeCanvasId ?? null;
+      const currentProject = projects.find(p => p.id === deps.state?.currentProjectId);
+      const currentCanvas = currentProject?.canvases.find(c => c.id === deps.state?.currentCanvasId);
+      const activeProject = currentProject ?? projects[0];
+      const activeProjectId = activeProject?.id ?? null;
+      const activeCanvasId = currentCanvas?.id ?? activeProject?.activeCanvasId ?? null;
       return {
         ok: true,
         server: {
@@ -1136,13 +1164,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             kind: args.kind,
             aspectRatio: args.aspectRatio,
           })
-        : await deps.projectStore.createProject({
+        : await createMcpProject(deps, () => deps.projectStore.createProject({
             name: String(args.name),
             description: args.description,
             kind: args.kind,
             aspectRatio: args.aspectRatio,
             tags: args.tags,
-          });
+          }));
       rememberCurrent(deps, result.project.id, result.canvas.id);
       emitEvent({
         type: 'project:updated',
@@ -1604,13 +1632,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             const enrichedOutputs = await enrichAssetRefsWithDimensions(
               {
                 resolveAssetAbsolutePath: (pid, rel) => {
-                  if (deps.projectScope && pid !== deps.projectScope.id) {
-                    throw new Error('Cross-project asset probing is not permitted in scoped mode');
-                  }
                   if (hasCallerTakeHistory && pid !== projectId) {
                     throw new Error('Cross-project asset probing is not permitted for caller-supplied takes');
                   }
-                  return deps.projectStore.resolveAssetAbsolutePath(pid, rel);
+                  return resolveInputAsset(deps.projectStore, pid, rel, projectAccess(deps));
                 },
                 probeVideoDimensions: async (absPath) => {
                   const probe = await ffmpegMedia.probeMedia(absPath);
@@ -2211,7 +2236,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
-          canAccessProject: projectAccessFor(deps, String(args.projectId)),
+          canAccessProject: workflowAccess(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
@@ -2267,7 +2292,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
-          canAccessProject: projectAccessFor(deps, String(args.projectId)),
+          canAccessProject: workflowAccess(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
@@ -2961,11 +2986,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         });
         return res;
       }
-      const res = await tplStore.instantiateProject(
+      const res = await createMcpProject(deps, () => tplStore.instantiateProject(
         deps.projectStore,
         templateId,
         { name: args.name, providers: deps.providers },
-      );
+      ));
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
         type: 'project:updated',
@@ -2997,7 +3022,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const jobId = String(args.jobId);
-      const job = deps.executor.getJob(jobId) ?? null;
+      const found = deps.executor.getJob(jobId);
+      const job = found && projectAccess(deps)(found.projectId) ? found : null;
       return {
         found: Boolean(job),
         jobId,
@@ -3017,7 +3043,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       limit: z.number().int().positive().max(200).optional(),
     },
     handler: async (args, deps) => {
-      let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined);
+      const allowed = projectAccess(deps);
+      let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined)
+        .filter(job => allowed(job.projectId));
       const guard = deps.turn;
       if (guard) jobs = jobs.filter(job => guard.canAccessJob(job));
       if (args.status) {
@@ -3041,6 +3069,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const jobId = String(args.jobId);
+      const current = deps.executor.getJob(jobId);
+      if (!current || !projectAccess(deps)(current.projectId)) return { ok: true, jobId, cancelled: false };
       const cancelled = deps.executor.cancelJob(jobId);
       const job = deps.executor.getJob(jobId);
       return {
@@ -3685,6 +3715,10 @@ export async function callOpenTvMcpTool(
   rawArgs: unknown,
   deps: McpDeps,
 ): Promise<McpToolResultPayload> {
+  return withProjectAccess(deps, () => invokeMcpTool(name, rawArgs, deps));
+}
+
+async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Promise<McpToolResultPayload> {
   const startedAt = Date.now();
   const transport = deps.transport ?? 'stdio';
   const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
@@ -3710,6 +3744,11 @@ export async function callOpenTvMcpTool(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
     deps.signal?.throwIfAborted();
+    // Restricted clients cannot select server filesystem paths for reads or writes.
+    if (hasProjectRestrictions(deps)) {
+      if (parsed.sourcePath || parsed.filePath) throw new Error('Use a project asset instead of a local file path.');
+      if (parsed.outputPath) throw new Error('Omit outputPath to export to the managed project location.');
+    }
     const { turn } = deps;
     // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
     const projectId = parsed.projectId || deps.state?.currentProjectId;
