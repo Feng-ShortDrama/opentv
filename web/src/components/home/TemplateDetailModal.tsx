@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
@@ -22,6 +22,7 @@ import {
   shouldShowWorkflowNodes,
   type ResolvedTemplateMode,
 } from './templateHelpers';
+import { TemplateCoverImage } from './TemplateCoverImage';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import templateDetailModalCss from './template-detail-modal.css?inline';
 
@@ -152,61 +153,6 @@ function defaultBeatsForCategory(
         { time: '00:22', title: '强钩子定格收尾', description: '留下一句悬念金句或新危机线索，自然衔接下一集连播。' },
       ];
   }
-}
-
-export function TemplateCoverImage({
-  src,
-  alt = '',
-  objectPosition,
-  loading = 'lazy',
-  fallback = null,
-}: {
-  src: string;
-  alt?: string;
-  objectPosition?: string;
-  loading?: 'lazy' | 'eager';
-  fallback?: ReactNode;
-}) {
-  const resolvedSrc = productMediaUrl(src);
-  const imgRef = useRef<HTMLImageElement>(null);
-  const [portraitSrc, setPortraitSrc] = useState<string | null>(null);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const portrait = portraitSrc === resolvedSrc;
-  const failed = failedSrc === resolvedSrc;
-
-  useEffect(() => {
-    const el = imgRef.current;
-    if (el?.complete && el.naturalWidth > 0 && el.naturalHeight > el.naturalWidth * 1.08) {
-      setPortraitSrc(resolvedSrc);
-    }
-  }, [resolvedSrc]);
-
-  if (failed) {
-    return <>{fallback}</>;
-  }
-
-  return (
-    <>
-      {portrait && (
-        <img src={resolvedSrc} alt="" aria-hidden="true" className="otv-cover-blur" loading={loading} />
-      )}
-      <img
-        ref={imgRef}
-        src={resolvedSrc}
-        alt={alt}
-        className={portrait ? 'otv-cover-portrait' : undefined}
-        style={portrait ? undefined : { objectPosition }}
-        loading={loading}
-        onLoad={(e) => {
-          const el = e.currentTarget;
-          if (el.naturalWidth > 0 && el.naturalHeight > el.naturalWidth * 1.08) {
-            setPortraitSrc(resolvedSrc);
-          }
-        }}
-        onError={() => setFailedSrc(resolvedSrc)}
-      />
-    </>
-  );
 }
 
 interface DetailVideoPlayerProps {

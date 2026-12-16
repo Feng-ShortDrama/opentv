@@ -45,7 +45,7 @@ import type {
   RemakeSample,
 } from '@shared/remake-types';
 import { productMediaUrl } from '../../api/transport';
-import { formatCopy, formatFileSize, remakeApi, remakeErrorMessage } from '../../api/remake';
+import { formatCopy, remakeApi, remakeErrorMessage } from '../../api/remake';
 import { LIVE_ACTION_STYLE, liveGenre, preferDirectScene, supportsCastPortrait } from '@shared/adapt-production';
 import {
   episodeLimitWarning, MAX_EPISODE_SEC, planShotTiming, preferredSceneModel, runtimeSec, supportsTimedTakes, timingNote,
@@ -55,6 +55,9 @@ import { buildAdaptStoryboardPath } from '../../router/paths';
 import { useI18n } from '../../store/useI18n';
 import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
 import { useAppStore } from '../../store/useAppStore';
+import { FEATURED_CANVAS_CASES, remixMetaLine } from '../../data/featuredCases';
+import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
+import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
 import { focusComposerExample } from '../common/composerMotion';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { AdaptProductionStage } from './AdaptProductionStage';
@@ -895,7 +898,9 @@ export function AdaptStudio() {
   const [videoUrl, setVideoUrl] = useState('');
   const [storyText, setStoryText] = useState('');
   const [storyTitle, setStoryTitle] = useState('');
-  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videos, setVideos] = useState<{ id: string; file: File }[]>([]);
+  const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
+  const videoFile = videos.find(video => video.id === selectedVideoId)?.file;
   const [videoHash, setVideoHash] = useState<string | null>(null);
   const [lookup, setLookup] = useState<{ key: string; match: AdaptSessionSummary | null } | null>(null);
   const [dropActive, setDropActive] = useState(false);
@@ -961,6 +966,7 @@ export function AdaptStudio() {
   const analysisIdRef = useRef<string | null>(null);
   analysisIdRef.current = analysis?.id ?? null;
   const sessionRequestRef = useRef(0);
+  const nextVideoId = useRef(0);
   const hashRequestRef = useRef(0);
 
   useEffect(() => () => portraitLock.current?.abort(), [activeStep]);
@@ -1658,26 +1664,43 @@ export function AdaptStudio() {
     }
   };
 
-  const acceptVideoFile = (file: File | null) => {
-    if (busy) return;
-    const error = file && validateVideo(file);
-    if (error) {
-      setAnalyzeError(t[error]);
-      return;
-    }
-    setVideoFile(file);
-    setVideoHash(null);
+  // Only the checked file is hashed, looked up and sent for analysis.
+  const selectVideo = (video?: (typeof videos)[number]) => {
     setAnalyzeError(null);
+    if (video?.id === selectedVideoId) return;
+    setSelectedVideoId(video?.id ?? null);
+    setVideoHash(null);
     const request = ++hashRequestRef.current;
-    if (file) void sha256Hex(file).then(hash => {
+    if (video) void sha256Hex(video.file).then(hash => {
       if (request === hashRequestRef.current) setVideoHash(hash);
     }).catch(() => {});
   };
 
-  const handleVideoDrop = (e: ReactDragEvent<HTMLButtonElement>) => {
+  const addVideos = (files: FileList | null) => {
+    if (busy || !files?.length) return;
+    const added = Array.from(files);
+    for (const file of added) {
+      const error = validateVideo(file);
+      if (error) {
+        setAnalyzeError(t[error]);
+        return;
+      }
+    }
+    const entries = added.map(file => ({ id: String(++nextVideoId.current), file }));
+    setVideos([...videos, ...entries]);
+    selectVideo(entries[0]);
+  };
+
+  const removeVideo = (id: string) => {
+    const remaining = videos.filter(video => video.id !== id);
+    setVideos(remaining);
+    if (id === selectedVideoId) selectVideo(remaining[0]);
+  };
+
+  const handleVideoDrop = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDropActive(false);
-    if (e.dataTransfer.files.length) acceptVideoFile(e.dataTransfer.files[0]);
+    addVideos(e.dataTransfer.files);
   };
 
   // ---------- Restoring the last open project ----------
@@ -1876,43 +1899,49 @@ export function AdaptStudio() {
                     ref={fileInputRef}
                     type="file"
                     hidden
+                    multiple
                     accept=".mp4,.mov,.webm,.m4v,.mkv"
                     onChange={(e) => {
-                      if (e.target.files?.length) acceptVideoFile(e.target.files[0]);
+                      addVideos(e.target.files);
                       e.target.value = '';
                     }}
                   />
-                  <div className="adp-drop-wrap">
+                  <div
+                    className="adp-drop-wrap"
+                    data-dragging={dropActive}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (!busy) setDropActive(true);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropActive(false);
+                    }}
+                    onDrop={handleVideoDrop}
+                  >
+                    <ComposerAttachmentTray
+                      items={videos.map(({ id, file }) => ({ id, name: file.name, sizeBytes: file.size, kind: 'video' }))}
+                      isZh={isZh}
+                      selection={{
+                        id: selectedVideoId ?? '',
+                        onSelect: id => selectVideo(videos.find(video => video.id === id)),
+                        disabled: busy,
+                      }}
+                      onRemove={busy ? undefined : removeVideo}
+                      onClear={busy ? undefined : () => { setVideos([]); selectVideo(); }}
+                    />
                     <Button
                       type="button"
                       variant="plain"
                       disabled={busy}
                       className="adp-drop"
-                      data-dragging={dropActive}
-                      data-filled={Boolean(videoFile)}
                       onClick={() => fileInputRef.current?.click()}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        setDropActive(true);
-                      }}
-                      onDragLeave={() => setDropActive(false)}
-                      onDrop={handleVideoDrop}
                     >
-                      <span className="adp-drop-icon">
-                        {videoFile ? <Film size={16} aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
-                      </span>
+                      <span className="adp-drop-icon"><Upload size={16} aria-hidden="true" /></span>
                       <span className="adp-drop-title">
-                        {dropActive ? t.dropHere : videoFile?.name ?? t.drop}
-                      </span>
-                      <span className="adp-note">
-                        {videoFile ? `${formatFileSize(videoFile.size)} · ${t.replace}` : t.fileHint}
+                        {dropActive ? t.dropHere : videos.length ? t.addVideo : t.drop}
                       </span>
                     </Button>
-                    {videoFile && (
-                      <Button type="button" variant="ghost" size="sm" className="adp-remove"
-                        aria-label={t.remove} icon={<Close size={16} />} disabled={busy}
-                        onClick={() => acceptVideoFile(null)} />
-                    )}
+                    <span className="adp-note">{videos.length ? t.selectVideo : t.fileHint}</span>
                   </div>
                 </>
               )}
@@ -1998,19 +2027,27 @@ export function AdaptStudio() {
               action={<Button variant="secondary" size="sm" onClick={refreshHistory}>{t.retry}</Button>} />
           )}
           {showSamples ? (
-            <div className="adp-starters">
-              {samples.map(sample => (
-                <Button key={sample.id} type="button" variant="plain" className="adp-starter"
-                  disabled={busy} onClick={() => selectSample(sample.id)}
-                  aria-label={`${t.select} · ${sampleTitle(sample)}`}>
-                  <span className="adp-proj-thumb">
-                    <img src={sample.coverUrl} alt="" />
-                    <span className="adp-proj-tag">{sample.aspectRatio}</span>
-                    <span className="adp-proj-status">{sourceClock(sample.durationSec)}</span>
-                  </span>
-                  <span className="adp-starter-title">{sampleTitle(sample)}<ArrowRight size={15} /></span>
-                </Button>
-              ))}
+            <div className="otv-featured-grid adp-starters">
+              {samples.map(sample => {
+                const featured = FEATURED_CANVAS_CASES.find(item => item.remakeSampleId === sample.id);
+                const title = featured ? (isZh ? featured.titleZh : featured.titleEn) : sampleTitle(sample);
+                return (
+                  <FeaturedTemplateCard
+                    key={sample.id}
+                    mode="agent-remix"
+                    title={title}
+                    subtitle={isZh ? sample.subtitle : sample.subtitleEn}
+                    metaLine={remixMetaLine(isZh, featured?.category ?? 'short-drama', sample.aspectRatio, sourceClock(sample.durationSec))}
+                    coverImage={featured?.coverImage ?? sample.coverUrl}
+                    coverPosition={featured?.coverPosition}
+                    posterGradient={featured?.posterGradient}
+                    hasSample
+                    actionLabel={`${t.select} · ${title}`}
+                    disabled={busy}
+                    onUse={() => selectSample(sample.id)}
+                  />
+                );
+              })}
             </div>
           ) : historyState === 'loading' && !historySessions.length ? (
             <div className="adp-gallery-grid" aria-busy="true">

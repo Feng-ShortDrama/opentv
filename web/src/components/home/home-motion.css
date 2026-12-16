@@ -143,6 +143,7 @@
 
   .otv-hero-card:enabled:active .otv-hero-plus-tile > svg,
   .otv-hero-card:enabled:active .otv-hero-folder-icon,
+  .adp-starters .otv-featured-poster:enabled:active .otv-featured-use,
   .otv-home-view :is(.otv-composer-query-pill, .otv-featured-use, .otv-composer-settings-btn):enabled:active {
     scale: 0.96;
   }
@@ -164,14 +165,14 @@
     transition-duration: 70ms;
   }
 
-  .otv-home-view .otv-featured-card {
+  :is(.otv-home-view, .adp-starters) .otv-featured-card {
     animation: otv-section-enter 230ms var(--home-ease) backwards;
   }
 
-  .otv-home-view .otv-featured-card:nth-child(2) { animation-delay: 20ms; }
-  .otv-home-view .otv-featured-card:nth-child(n + 3) { animation-delay: 40ms; }
+  :is(.otv-home-view, .adp-starters) .otv-featured-card:nth-child(2) { animation-delay: 20ms; }
+  :is(.otv-home-view, .adp-starters) .otv-featured-card:nth-child(n + 3) { animation-delay: 40ms; }
 
-  .otv-home-view .otv-featured-use {
+  :is(.otv-home-view, .adp-starters) .otv-featured-use {
     transition: opacity 140ms ease, translate 220ms var(--home-ease), scale 150ms var(--home-ease);
   }
 }
@@ -226,7 +227,7 @@
     scale: 1.035;
   }
 
-  .otv-home-view .otv-featured-card:not(:hover, :focus-within) .otv-featured-use {
+  :is(.otv-home-view, .adp-starters) .otv-featured-card:not(:hover, :focus-within) .otv-featured-use {
     translate: 0 6px;
     pointer-events: none;
   }

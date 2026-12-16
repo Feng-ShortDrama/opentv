@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
-import RiPlayFill from 'open-design-ui/icons/play-fill';
-import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { FeaturedTemplateCard } from './FeaturedTemplateCard';
+import { Button } from 'open-design-ui/button';
 import { useLocation, useNavigate } from 'react-router';
 import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { WorkflowTemplateCategory } from '@shared/types';
-import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
+import {
+  FEATURED_CANVAS_CASES, FEATURED_CATEGORIES as CATEGORIES, remixMetaLine, type FeaturedCanvasCase, type FeaturedCategory,
+} from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -13,9 +15,7 @@ import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout
 import {
   buildTemplateRemixPrompt,
   resolveTemplateMode,
-  TemplateCoverImage,
   TemplateDetailModal,
-  type TemplateCategoryMeta,
 } from './TemplateDetailModal';
 import { filterVisibleCategories } from './templateHelpers';
 
@@ -31,17 +31,6 @@ type ModeFilter = 'all' | 'canvas' | 'agent-remix';
 
 const HOME_VISIBLE_LIMIT = 18;
 const PAGE_BATCH_SIZE = 24;
-
-const CATEGORIES: readonly TemplateCategoryMeta[] = [
-  { id: 'recommended', zh: '推荐', en: 'Featured' },
-  { id: 'short-drama', zh: '短剧', en: 'Short Drama' },
-  { id: 'comic-drama', zh: '漫剧', en: 'Motion Comic' },
-  { id: 'pet-ip', zh: '萌宠IP', en: 'Pet IP' },
-  { id: 'game-ad', zh: '游戏买量', en: 'Game Ads' },
-  { id: 'commercial', zh: '广告带货', en: 'Commercial' },
-  { id: 'mv', zh: '科幻MV', en: 'Sci-Fi & MV' },
-  { id: 'workflow', zh: '工作流', en: 'Workflows' },
-] as const;
 
 function mapTemplateCategory(cat: WorkflowTemplateCategory): Exclude<FeaturedCategory, 'recommended'> {
   switch (cat) {
@@ -346,11 +335,6 @@ export function FeaturedTemplateWall({
     [featuredItems, category],
   );
 
-  const categoryLabelMap = useMemo(
-    () => new Map(CATEGORIES.map((c) => [c.id, zh ? c.zh : c.en])),
-    [zh],
-  );
-
   const openDetail = (item: FeaturedCanvasCase) => {
     setPreviewId(item.id);
   };
@@ -434,80 +418,38 @@ export function FeaturedTemplateWall({
             const subtitle = zh ? item.subtitleZh : item.subtitleEn;
             const sample = item.sample;
             const mode = resolveTemplateMode(item);
-            const catLabel = categoryLabelMap.get(item.category) ?? '';
             const metaLine =
               mode === 'canvas'
                 ? `${zh ? '含画布' : 'Canvas'} · ${item.nodeCount} ${zh ? '节点' : 'nodes'} · ${item.durationLabel || item.estCost}${subtitle ? ` · ${subtitle}` : ''}`
                 : mode === 'reference'
                   ? `${zh ? '画布参考' : 'Blueprint'} · ${item.nodeCount} ${zh ? '节点' : 'nodes'}${item.durationLabel ? ` · ${item.durationLabel}` : ''}${subtitle ? ` · ${subtitle}` : ''}`
-                  : `${zh ? 'AI 复刻' : 'AI Remix'} · ${catLabel} · ${item.aspectRatio}${item.durationLabel ? ` · ${item.durationLabel}` : item.episodesLabel ? ` · ${item.episodesLabel}` : ''}`;
+                  : remixMetaLine(zh, item.category, item.aspectRatio, item.durationLabel || item.episodesLabel);
 
             return (
-              <article key={item.id} className="otv-featured-card" data-has-sample={!!sample} data-mode={mode}>
-                <div className="otv-featured-cover" style={{ background: item.posterGradient }}>
-                  {item.coverImage ? (
-                    <TemplateCoverImage
-                      src={item.coverImage}
-                      objectPosition={item.coverPosition}
-                      fallback={
-                        <span className="otv-featured-fallback" aria-hidden="true">
-                          {title}
-                        </span>
-                      }
-                    />
-                  ) : (
-                    <span className="otv-featured-fallback" aria-hidden="true">
-                      {title}
-                    </span>
-                  )}
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-featured-poster"
-                    data-testid={`home-poster-${item.id}`}
-                    aria-label={`${t.home.previewSample} ${title}`}
-                    onClick={() => openDetail(item)}
-                  >
-                    {variant === 'page' && sample && (
-                      <span className="otv-featured-play" aria-hidden="true">
-                        <RiPlayFill size={18} />
-                      </span>
-                    )}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-featured-use"
-                    data-testid={variant === 'page' && item.serverTemplateId
-                      ? `remix-template-${item.serverTemplateId}`
-                      : `featured-case-${item.id}`}
-                    aria-label={`${t.home.useTemplate} ${title}`}
-                    disabled={busy}
-                    loading={openingCaseId === item.id}
-                    onClick={() => void onOpenCanvas(item)}
-                  >
-                    <span className={buttonClasses('primary', buttonSizes.lg)}>
-                      {mode === 'canvas' ? t.home.useTemplate : (zh ? '做同款' : 'Remix')}
-                    </span>
-                  </Button>
-                </div>
-                <div className="otv-featured-copy">
-                  <h3 title={title}>
-                    <Button
-                      type="button"
-                      variant="plain"
-                      className="otv-featured-title-btn"
-                      onClick={() => openDetail(item)}
-                    >
-                      {title}
-                    </Button>
-                  </h3>
-                  <p className="otv-featured-meta" title={subtitle || metaLine}>
-                    <span className="otv-featured-dot" data-mode={mode} aria-hidden="true" />
-                    <span className="otv-featured-meta-text">{metaLine}</span>
-                  </p>
-                </div>
-              </article>
+              <FeaturedTemplateCard
+                key={item.id}
+                mode={mode}
+                title={title}
+                subtitle={subtitle}
+                metaLine={metaLine}
+                coverImage={item.coverImage}
+                coverPosition={item.coverPosition}
+                posterGradient={item.posterGradient}
+                hasSample={!!sample}
+                preview={{
+                  label: `${t.home.previewSample} ${title}`,
+                  testId: `home-poster-${item.id}`,
+                  showPlay: variant === 'page' && !!sample,
+                  onOpen: () => openDetail(item),
+                }}
+                actionTestId={variant === 'page' && item.serverTemplateId
+                  ? `remix-template-${item.serverTemplateId}`
+                  : `featured-case-${item.id}`}
+                actionLabel={`${t.home.useTemplate} ${title}`}
+                disabled={busy}
+                loading={openingCaseId === item.id}
+                onUse={() => void onOpenCanvas(item)}
+              />
             );
           })}
         </div>

@@ -11,9 +11,26 @@ export type FeaturedCategory =
   | 'mv'
   | 'workflow';
 
+export const FEATURED_CATEGORIES = [
+  { id: 'recommended', zh: '推荐', en: 'Featured' },
+  { id: 'short-drama', zh: '短剧', en: 'Short Drama' },
+  { id: 'comic-drama', zh: '漫剧', en: 'Motion Comic' },
+  { id: 'pet-ip', zh: '萌宠IP', en: 'Pet IP' },
+  { id: 'game-ad', zh: '游戏买量', en: 'Game Ads' },
+  { id: 'commercial', zh: '广告带货', en: 'Commercial' },
+  { id: 'mv', zh: '科幻MV', en: 'Sci-Fi & MV' },
+  { id: 'workflow', zh: '工作流', en: 'Workflows' },
+] as const;
+
+export function remixMetaLine(zh: boolean, category: FeaturedCategory, ratio: string, duration?: string) {
+  const label = FEATURED_CATEGORIES.find(item => item.id === category);
+  return [zh ? 'AI 复刻' : 'AI Remix', zh ? label?.zh : label?.en, ratio, duration].filter(Boolean).join(' · ');
+}
+
 export interface FeaturedCanvasCase {
   id: string;
   serverTemplateId?: string;
+  remakeSampleId?: string;
   /** When set, the card navigates to this route instead of building a canvas. */
   route?: string;
   /** Real poster image that replaces the generated gradient when present. */
@@ -55,6 +72,7 @@ export interface FeaturedCanvasCase {
 export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   {
     id: 'case-neon-rain',
+    remakeSampleId: 'sample-neon-rain',
     sample: neonRain,
     serverTemplateId: 'tpl-short-drama-9x16',
     category: 'short-drama',
@@ -78,6 +96,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   },
   {
     id: 'case-cyber-changan',
+    remakeSampleId: 'sample-cyber-changan',
     sample: cyberChangan,
     serverTemplateId: 'tpl-comic-changan-16x9',
     category: 'comic-drama',
