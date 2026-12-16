@@ -153,7 +153,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | `area` | `element` | `ui_tier` | 关键维度字段 | 触发入口 |
 | --- | --- | --- | --- | --- |
-| `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `open_usage_balance` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/余额/头像菜单与右下角帮助 |
+| `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
 | `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
 | `skill_marketplace` | `filter_category` | `core` | `category`（`'all'` 或分类组 ID） | 技能广场切换分类筛选 |

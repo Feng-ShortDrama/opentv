@@ -128,7 +128,6 @@ export const UI_CLICK_REGISTRY = {
     nav_item: { tier: 'navigation' },
     open_pricing: { tier: 'core', navTarget: 'modal' },
     open_account_menu: { tier: 'navigation', navTarget: 'popover' },
-    open_usage_balance: { tier: 'navigation', navTarget: 'usage' },
     switch_theme: { tier: 'utility', navTarget: 'none' },
     switch_locale: { tier: 'utility', navTarget: 'none' },
     open_settings: { tier: 'navigation', navTarget: 'settings' },
