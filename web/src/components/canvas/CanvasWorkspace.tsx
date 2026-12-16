@@ -35,6 +35,7 @@ import {
 } from '@shared/asset-drop';
 import { isExternalAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { addNodeStylePreset } from '@shared/node-presets';
 import {
   computeCompactAutoLayout,
   computeQuickSpawnPosition,
@@ -70,6 +71,10 @@ import {
   detectClientPlatform,
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
+import {
+  validateCanvasNodeMediaHealth,
+  validateCanvasWorkflowInputs,
+} from '@shared/node-validation';
 import { CanvasBottomBar } from './CanvasBottomBar';
 import { CanvasContextMenu, type CanvasContextMenuTarget } from './CanvasContextMenu';
 import {
@@ -81,6 +86,7 @@ import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
 import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
+import { useTemplateAutoLayout } from './useTemplateAutoLayout';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -156,7 +162,15 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const canvasMediaHealth = useAppStore((s) =>
+    activeProjectId && activeCanvasId
+      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+      : undefined,
+  );
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const selectedEdgeIds = useAppStore((s) => s.selectedEdgeIds);
@@ -165,8 +179,6 @@ const CanvasInner: React.FC = () => {
   const canvasToolMode = useAppStore((s) => s.canvasToolMode);
   const canvasInputMode = useAppStore((s) => s.canvasInputMode);
   const canvasScrollbarMode = useAppStore((s) => s.canvasScrollbarMode);
-  const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
   const addNode = useAppStore((s) => s.addNode);
@@ -319,7 +331,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
-  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
@@ -415,16 +427,28 @@ const CanvasInner: React.FC = () => {
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
+      const nodes = canvas?.nodes ?? [];
       const targets = targetIds?.length
-        ? canvasNodes.filter((n) => targetIds.includes(n.id))
-        : canvasNodes;
+        ? nodes.filter((n) => targetIds.includes(n.id))
+        : nodes;
       for (const target of targets) {
         const availability = evaluateNodeAvailability(target);
         if (!availability.ready) return availability.reason;
       }
+      if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
+        const wfIssue = validateCanvasWorkflowInputs(
+          canvas,
+          targetIds,
+          locale,
+          activeEntities,
+          undefined,
+          canvasMediaHealth,
+        );
+        if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
+      }
       return undefined;
     },
-    [canvasNodes, evaluateNodeAvailability],
+    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities],
   );
   const staleRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
@@ -1117,14 +1141,7 @@ const CanvasInner: React.FC = () => {
               prompt: preset.promptSnippet,
               ...(targetType === 'text' ? { outputText: preset.promptSnippet, status: 'completed' } : {}),
               aspectRatio: preset.aspectHint ?? '9:16',
-              presets: {
-                ...(preset.category === 'character' ? { characterIds: [preset.id] } : {}),
-                ...(preset.category === 'style' ? { styleId: preset.id } : {}),
-                ...(preset.category === 'palette' ? { paletteId: preset.id } : {}),
-                ...(preset.category === 'composition' ? { compositionId: preset.id } : {}),
-                ...(preset.category === 'rhythm' ? { rhythmId: preset.id } : {}),
-                ...(preset.category === 'camera' ? { cameraId: preset.id } : {}),
-              },
+              presets: addNodeStylePreset(undefined, preset.category, preset.id).presets,
             },
           });
         } catch {
@@ -1464,23 +1481,18 @@ const CanvasInner: React.FC = () => {
     [canvasNodes, selectedNodeId, selectedNodeIds.length],
   );
 
-  // Auto-fit newly opened or template-instantiated canvases once React Flow finishes measuring nodes
-  const [fitRevision, setFitRevision] = useState(0);
-  const lastFittedCanvasRef = useRef<string | null>(null);
-  const canvasIdentity = canvas
-    ? `${canvas.projectId}:${canvas.id}:${canvasNodes.length > 0 ? 'nonempty' : 'empty'}`
-    : null;
-  useEffect(() => {
-    if (!canvasIdentity || canvasNodes.length === 0 || !nodesInitialized) return;
-    if (lastFittedCanvasRef.current === canvasIdentity) return;
-    const raf = window.requestAnimationFrame(() => {
-      lastFittedCanvasRef.current = canvasIdentity;
-      void reactFlow
-        .fitView({ padding: 0.16, maxZoom: 1, duration: 240 })
-        .then(() => setFitRevision((revision) => revision + 1));
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [canvasIdentity, canvasNodes, nodesInitialized, reactFlow, centerOnNode]);
+  const isModalOpen = useCallback(() => Boolean(useAppStore.getState().modal), []);
+  const fitRevision = useTemplateAutoLayout({
+    canvas,
+    nodesInitialized,
+    dimsTick,
+    measuredRef,
+    reactFlow,
+    setNodes,
+    dismissCanvasMenus,
+    onAutoLayout: handleAutoLayout,
+    isModalOpen,
+  });
 
   // Keep stage dimensions reactive so anchored overlays re-clamp on window/sidebar resize
   useEffect(() => {
@@ -1769,6 +1781,13 @@ const CanvasInner: React.FC = () => {
             setSpawnPicker(null);
             setQuickConnect(null);
             const availability = canvasNode ? evaluateNodeAvailability(canvasNode) : undefined;
+            const mediaIssue = canvasNode
+              ? validateCanvasNodeMediaHealth(canvas, canvasNode, {
+                  locale,
+                  entities: activeEntities,
+                  mediaHealth: canvasMediaHealth,
+                })
+              : null;
             const downstreamIds = findDownstreamNodeIds(canvasEdges, [node.id]);
             setContextMenu({
               kind: 'node',
@@ -1777,7 +1796,10 @@ const CanvasInner: React.FC = () => {
               nodeId: node.id,
               nodeLabel: canvasNode?.data.label ?? node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
-              runDisabledReason: availability && !availability.ready ? availability.reason : undefined,
+              runDisabledReason:
+                availability && !availability.ready
+                  ? availability.reason
+                  : mediaIssue?.message,
               runFromNodeDisabledReason: workflowDisabledReasonFor([node.id, ...downstreamIds]),
             });
           }}

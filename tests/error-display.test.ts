@@ -144,6 +144,26 @@ describe('formatUserError', () => {
       formatUserError('Codex exited with code 1', 'zh-CN'),
       '本地 Agent 会话意外中断，请检查工具登录状态后重试',
     );
+    assert.equal(
+      formatUserError('Compatible chat failed (HTTP 402): {"error":{"message":"Insufficient Balance"}}', 'zh-CN'),
+      'API 账户余额不足，请前往对应平台充值或切换其他模型',
+    );
+    assert.match(
+      formatUserError('Compatible chat failed (HTTP 401): Unauthorized', 'zh-CN'),
+      /API Key 无效或无权限/,
+    );
+    assert.equal(
+      formatUserError('OpenDesign Link HTTP 403: Request failed. Please retry.', 'zh-CN'),
+      '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试',
+    );
+    assert.equal(
+      formatUserError('Error: boom\n    at /home/alice/app/server.ts:12:3', 'zh-CN'),
+      '操作未能完成，请稍后重试',
+    );
+    assert.equal(
+      formatUserError('Error: boom\n    at async run (/app/x.ts:1:1)', 'zh-CN'),
+      '操作未能完成，请稍后重试',
+    );
   });
 
   it('formats Tier 4 archives and blocks unknown raw JSON/HTTP leakage while keeping clean Chinese messages', () => {

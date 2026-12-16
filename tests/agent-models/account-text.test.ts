@@ -78,6 +78,7 @@ async function fixture(t: TestContext) {
       return json({ choices: [{ message: { content: 'compatible' } }] });
     }
     if (req.url === '/atlas/api/v1/models') return json({ data: [] });
+    if (req.url === '/api/v1/workspaces' && bearer === 'Bearer ' + controlKey) return json({ items: [] });
     if (req.url === '/api/v1/media/models?include_audio=true&expand=schema' && bearer === 'Bearer ' + controlKey) {
       return json({ models: state.media });
     }
@@ -752,6 +753,7 @@ async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) 
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
     const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.pathname === apiUrl('/agents')) return reply({ agents: [] });
     if (target.pathname === apiUrl('/models')) return reply({ models: signedIn ? [cloud, local] : [local] });
     if (target.pathname === apiUrl('/providers')) {
       return reply({ providers: [{ id: 'studio', enabled: true, kind: 'openai-compatible', baseUrl: url }] });

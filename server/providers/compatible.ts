@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
 import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -139,6 +140,7 @@ export async function listCompatibleModels(opts: {
   apiKey?: string;
   customModels?: ModelDescriptor[];
   forceRefresh?: boolean;
+  preview?: boolean;
   signal?: AbortSignal;
   onCatalogFailure?: () => void;
 }): Promise<ModelDescriptor[]> {
@@ -146,7 +148,7 @@ export async function listCompatibleModels(opts: {
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
   const cacheKey = `${opts.providerId}:${baseUrl}:${opts.apiKey ? opts.apiKey.slice(-6) : ''}:${customSig}`;
   const now = Date.now();
-  const useCache = !opts.forceRefresh && !opts.signal;
+  const useCache = !opts.preview && !opts.forceRefresh && !opts.signal;
   const cached = compatibleModelsCache.get(cacheKey);
   if (useCache && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
     return cached.models;
@@ -204,17 +206,17 @@ export async function listCompatibleModels(opts: {
         });
       }
       const list = [...results.values()];
-      compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
+      if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
       return list;
     } catch {
       opts.onCatalogFailure?.();
       return [...results.values()];
     }
   })().finally(() => {
-    compatibleModelsInFlight.delete(cacheKey);
+    if (!opts.preview) compatibleModelsInFlight.delete(cacheKey);
   });
 
-  compatibleModelsInFlight.set(cacheKey, run);
+  if (!opts.preview) compatibleModelsInFlight.set(cacheKey, run);
   return run;
 }
 
@@ -477,6 +479,9 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   const refs = opts.referenceImages ?? [];
   const { size = opts.size, error } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error) throw new Error(error);
+  for (const input of refs) {
+    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+  }
   const images = await Promise.all(refs.map(input => arkImageInput(input)));
   const prompt = images.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   const res = await fetch(`${baseUrl}/images/generations`, {
@@ -538,9 +543,12 @@ async function arkVideoContent(opts: ArkVideoOptions) {
       (mode === 'reference-to-video' && !refs.length)) {
     throw new Error(`Check first frame, last frame and reference images for Ark ${mode}.`);
   }
-  const photo = async (input: string | Buffer, role: string) => ({
-    type: 'image_url', role, image_url: { url: await toAtlasMediaInput(input) },
-  });
+  const photo = async (input: string | Buffer, role: string) => {
+    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+    return {
+      type: 'image_url', role, image_url: { url: await toAtlasMediaInput(input) },
+    };
+  };
   return [
     ...(opts.prompt.trim() ? [{ type: 'text', text: opts.prompt }] : []),
     ...(opts.image ? [await photo(opts.image, 'first_frame')] : []),

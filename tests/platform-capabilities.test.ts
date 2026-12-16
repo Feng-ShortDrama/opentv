@@ -71,6 +71,18 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
 });
 
+test('an unavailable explicit text pin stays actionable in Settings and native selection', () => {
+  const saved = { ...cloud, id: 'opendesign:previous' };
+  const preferred = { text: saved.id };
+  rememberProvider(saved);
+  assert.equal(modelDefaults([cloud, saved], preferred).text, modelKey(saved));
+  for (const models of [[cloud, { ...saved, available: false }], [cloud]]) {
+    assert.equal(modelDefaults(models, preferred).text, undefined);
+    assert.equal(selectTextModels(models, [], true, saved.id).unavailable, true);
+  }
+  assert.equal(modelDefaults([{ ...cloud, available: false }, byok], preferred).text, undefined);
+});
+
 test('signed-out standalone pickers preview keyless presets without mutating the live catalog', () => {
   const preset = { ...byok, id: DEFAULT_MODEL_BY_MODALITY.text, providerId: 'atlascloud', providerKind: 'atlascloud', available: false } as const;
   const other = { ...preset, id: 'other' };
@@ -81,6 +93,8 @@ test('signed-out standalone pickers preview keyless presets without mutating the
   assert.equal(preset.available, false);
   assert.equal(selectTextModels([other, preset], [], false, other.id).selectedKey, modelKey(other));
   assert.equal(selectTextModels([other, preset, byok], [], false).selectedKey, modelKey(byok));
+  assert.equal(modelDefaults([preset, byok], DEFAULT_MODEL_BY_MODALITY).text, modelKey(byok));
+  assert.equal(modelDefaults([preset], DEFAULT_MODEL_BY_MODALITY).text, undefined);
 });
 
 test('filtered account and AtlasCloud text nodes keep their saved model', () => {
@@ -99,7 +113,8 @@ test('provider selections survive reordering, missing providers and same-id coll
   assert.equal(modelDefaults([duplicate, byok], preferred).text, undefined);
   rememberProvider(byok);
   assert.equal(modelDefaults([duplicate, byok], preferred).text, modelKey(byok));
-  assert.equal(modelDefaults([duplicate], preferred).text, undefined);
+  assert.equal(modelDefaults([duplicate, cloud], preferred).text, undefined);
+  assert.equal(modelDefaults([{ ...byok, available: false }, cloud], preferred).text, undefined);
   const missing = selectTextModels([cloud], [], true, byok.id);
   assert.equal(missing.unavailable, true);
   assert.equal(missing.selectedKey, modelKey(byok));
@@ -150,9 +165,10 @@ async function storeFixture(t: TestContext) {
   session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
   const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
+  const { AttributedOutboundLink } = await vite.ssrLoadModule('/src/components/common/AttributedOutboundLink.tsx');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary };
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink };
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
@@ -165,6 +181,31 @@ test('mounted builds start without standalone model presets', async (t) => {
   t.after(() => vite.close());
   const { initialModels } = await vite.ssrLoadModule('/web/src/platform/initialModels.ts');
   assert.deepEqual(initialModels, []);
+});
+
+test('OPEND-7290: Pro login resolves all four keyless presets to available workspace models', async (t) => {
+  const { store, apiUrl } = await storeFixture(t);
+  const kinds = ['text', 'image', 'video', 'audio'] as const;
+  const models = kinds.flatMap((modality) => [
+    { ...byok, modality, id: DEFAULT_MODEL_BY_MODALITY[modality], providerId: 'atlascloud', providerKind: 'atlascloud', available: false },
+    { ...cloud, modality, id: 'opendesign:restricted', available: false, isDefault: true },
+    { ...cloud, modality, id: 'opendesign:' + modality, available: true, isDefault: false },
+  ]);
+  models.push({ ...cloud, modality: 'text', id: 'opendesign:recommended', available: true, isDefault: true });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === apiUrl('/account/login')) return Response.json({ account: signedIn });
+    if (url.startsWith(apiUrl('/models'))) return Response.json({ models });
+    throw new Error('Unexpected request');
+  });
+  const state = store.useAppStore.getState;
+  await state().loginOpenDesign();
+  assert.deepEqual(state().modelDefaults, {
+    text: 'opendesign-account:opendesign:recommended',
+    image: 'opendesign-account:opendesign:image',
+    video: 'opendesign-account:opendesign:video',
+    audio: 'opendesign-account:opendesign:audio',
+  });
+  assert.deepEqual(state().userSettings.defaultModels, DEFAULT_MODEL_BY_MODALITY);
 });
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
@@ -241,6 +282,63 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(storage.get('od.opentv.v1.defaultModel.text'), prior);
   assert.equal(state().userSettings.defaultModels.text, cloud.id);
   assert.equal(await state().loginOpenDesign(), false);
+});
+
+test('OPEND-7210: dashboard billing notices require the current verified workspace', async t => {
+  const { store, BillingNotice, AttributedOutboundLink } = await storeFixture(t);
+  // React server rendering reads the initial Zustand snapshot.
+  const snapshot = store.useAppStore.getState();
+  const notice = () => renderToStaticMarkup(React.createElement(BillingNotice, {
+    billing: { code: 'insufficient_balance', rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=stale' },
+    zh: false,
+  }));
+  const upgrade = (targetKind = 'billing_plan', billingUrl?: string) => renderToStaticMarkup(React.createElement(AttributedOutboundLink, {
+    targetKind, billingUrl, hookId: 'export_first_upgrade', area: 'export_modal', element: 'export_first_upgrade',
+  }, 'Upgrade'));
+  snapshot.accountStatus = signedOut;
+  for (const link of [upgrade(), upgrade('billing_recharge'), upgrade('billing_plan', 'https://open-design.ai/cloud/dashboard?billing=plan'), notice()]) {
+    assert.match(link, /href="https:\/\/open-design\.ai\/(zh\/)?pricing\/"/);
+  }
+  snapshot.accountStatus = { ...signedOut, reauthRequired: true };
+  assert.doesNotMatch(upgrade(), /href=/);
+  assert.doesNotMatch(notice(), /href=/);
+  snapshot.accountStatus = signedIn;
+  assert.doesNotMatch(notice(), /href=/);
+  snapshot.accountStatus = { ...signedIn, activeWorkspace: { workspaceId: 'current' } };
+  assert.match(notice(), /workspaceId=current/);
+  assert.doesNotMatch(notice(), /workspaceId=stale/);
+  snapshot.accountStatus = { ...snapshot.accountStatus, workspaceConfirmationRequired: true };
+  assert.doesNotMatch(upgrade(), /href=/);
+  assert.doesNotMatch(notice(), /href=/);
+  snapshot.accountStatus = { ...signedIn, personalWithoutWorkspace: true };
+  assert.match(upgrade(), /href="https:\/\/open-design\.ai\/cloud\/dashboard\?billing=plan"/);
+  assert.match(notice(), /href="https:\/\/open-design\.ai\/cloud\/dashboard\?billing=recharge"/);
+  snapshot.sessionExpired = true;
+  assert.doesNotMatch(upgrade(), /href=/);
+  assert.doesNotMatch(notice(), /href=/);
+});
+
+test('OPEND-7211: a workspace failure refreshes the account without opening provider setup', async t => {
+  const { store } = await storeFixture(t);
+  const { useAppStore } = store;
+  const node = { id: 'text', type: 'text', data: { nodeType: 'text', status: 'idle', prompt: 'hello' } };
+  const canvas = { projectId: 'p', id: 'c', revision: 'r1', nodes: [node], edges: [] };
+  const refreshes: boolean[] = [];
+  useAppStore.setState({
+    locale: 'en-US', activeProjectId: 'p', activeCanvasId: 'c', canvases: { 'p:c': canvas },
+    accountStatus: signedIn, modelsLoaded: true, modelsStatus: 'ready', bootstrapped: true,
+    saveActiveCanvas: async () => {},
+    refreshAccount: async (force: boolean) => { refreshes.push(force); },
+  });
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ code: 'workspace_unavailable', error: 'Mock 409' }, { status: 409 }));
+  for (const run of [() => useAppStore.getState().runNode('text'), () => useAppStore.getState().runWorkflow({ all: true })]) {
+    await run();
+    assert.notEqual(useAppStore.getState().modal?.kind, 'provider-setup');
+    assert.match(useAppStore.getState().toasts.at(-1)?.message, useAppStore.getState().locale === 'en-US' ? /original workspace/ : /原工作区/);
+    useAppStore.setState({ locale: 'zh-CN' });
+  }
+  assert.deepEqual(refreshes, [true, true]);
 });
 
 test('standalone account changes discard the previous cloud catalog even when the new request fails', async t => {

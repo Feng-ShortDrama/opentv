@@ -37,6 +37,7 @@ export type CatalogLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type CatalogAvailabilityState = 'loading' | 'error' | 'ready';
 
 export type NodeModelUnavailableKind =
+  | 'catalog_pending'
   | 'missing_account_modality'
   | 'missing_account_specialized'
   | 'account_model_not_in_catalog'
@@ -914,6 +915,7 @@ export function evaluateNodeModelAvailability(
 }
 
 export function evaluateCanvasNodeAvailability(params: {
+  forExecution?: boolean;
   node: CanvasNode;
   models: readonly ModelDescriptor[];
   textModels?: readonly ModelDescriptor[];
@@ -950,7 +952,7 @@ export function evaluateCanvasNodeAvailability(params: {
     accountStatus,
   });
 
-  return evaluateNodeModelAvailability({
+  const result = evaluateNodeModelAvailability({
     ...params,
     nodeModality,
     modelId,
@@ -959,4 +961,20 @@ export function evaluateCanvasNodeAvailability(params: {
     textModels,
     selectedTextModelId,
   });
+  // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
+  if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
+      node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||
+      providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)) return result;
+  const needsCatalog = modelId?.startsWith('opendesign:') || node.data.providerId === 'opendesign-account' ||
+    nodeUsesOpenDesignAccount(node, accountStatus, providers);
+  if (!needsCatalog) return result;
+  const loading = result.catalogState === 'loading';
+  return {
+    ready: false,
+    catalogState: result.catalogState,
+    kind: 'catalog_pending',
+    reason: params.isZh
+      ? loading ? '正在检查可用模型，请稍后运行。' : '未能加载模型列表，请刷新后重试。'
+      : loading ? 'Checking available models. Try again shortly.' : 'Unable to load models. Refresh and try again.',
+  };
 }

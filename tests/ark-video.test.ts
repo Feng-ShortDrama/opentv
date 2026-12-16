@@ -12,6 +12,7 @@ import { createWorkflowProviderAdapter, MissingProviderCredentialsError, Provide
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { getAllowedAspectRatios, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
+import { makeValidPng } from './fixtures/media.ts';
 
 const providerId = 'volcengine-ark';
 const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -84,7 +85,7 @@ test('OPEND-7131 bare Ark IDs identify the missing key and recover without chang
   await assert.rejects(service.resolveModel(model, 'video', 'studio'), /Volcengine Ark API key/);
   await service.upsertProvider({ id: 'studio', apiKey: key });
   assert.equal((await service.resolveModel(model, 'video')).provider.id, 'studio');
-  await service.upsertProvider({ id: 'opencode-go', baseUrl: 'https://relay.example' });
+  await service.upsertProvider({ id: 'opencode-go', baseUrl: 'https://relay.example', apiKey: key });
   assert.equal((await service.resolveModel(model, 'video')).provider.id, 'studio');
   assert.equal((await service.resolveModel(image, 'image')).provider.id, 'studio');
   assert.equal(calls.length, 0);
@@ -408,7 +409,7 @@ test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in 
 
 test('OPEND-7174 MCP normalizes frame handles before saving and keeps references separate', async context => {
   const { service, root, calls } = await setup(context, [
-    Response.json({ data: [{ b64_json: 'cG5n' }] }), Response.json({ id: 'cgt-1' }),
+    Response.json({ data: [{ b64_json: makeValidPng(70, 80, 90).toString('base64') }] }), Response.json({ id: 'cgt-1' }),
     Response.json(success), new Response(mp4, { headers: { 'content-type': 'video/mp4' } }),
   ]);
   const projectStore = new ProjectStore(root);
@@ -458,8 +459,9 @@ test('OPEND-7174 MCP normalizes frame handles before saving and keeps references
 });
 
 test('canvas passes Seedream output once as first frame, polls one Ark task and persists the video', async context => {
+  const samplePngB64 = makeValidPng(12, 34, 56).toString('base64');
   const { service, root, calls } = await setup(context, [
-    Response.json({ data: [{ b64_json: 'cG5n' }] }), Response.json({ id: 'cgt-1' }),
+    Response.json({ data: [{ b64_json: samplePngB64 }] }), Response.json({ id: 'cgt-1' }),
     Response.json({ status: 'running' }), Response.json(success), new Response(mp4, { headers: { 'content-type': 'video/mp4' } }),
   ]);
   const store = new ProjectStore(root);
@@ -481,7 +483,7 @@ test('canvas passes Seedream output once as first frame, polls one Ark task and 
   assert.deepEqual(calls[1].body, {
     model, duration: 4, ratio: 'adaptive', resolution: '480p', generate_audio: false, seed: 0,
     content: [{ type: 'text', text: 'roll' },
-      { type: 'image_url', image_url: { url: 'data:image/png;base64,cG5n' }, role: 'first_frame' }],
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${samplePngB64}` }, role: 'first_frame' }],
   });
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(node => node.id === target.node.id)!;
   assert.equal(saved.data.status, 'completed');
@@ -571,7 +573,7 @@ test('a rendered 3D stage supplies an actual first frame to a legacy Seedance no
   ]);
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'Stage' });
-  const frame = await store.saveAssetBuffer(project.id, { filename: 'stage.png', buffer: Buffer.from('png') });
+  const frame = await store.saveAssetBuffer(project.id, { filename: 'stage.png', buffer: makeValidPng(99, 100, 101) });
   const source = await store.addNode(project.id, canvas.id, {
     type: 'stage3d', data: { stage3d: { actors: [], activeCameraId: 'camera', cameras: [
       { id: 'other', label: 'Other', position: [1, 0, 0], target: [0, 0, 0] },

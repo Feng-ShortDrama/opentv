@@ -32,7 +32,8 @@ import type {
   ModelModality,
   NodeType,
   ProjectMetadata,
-  ProviderConfig,
+  ProviderSaveInput,
+  ProviderTestInput,
   UserSettingsConfig,
   WorkflowTemplate,
 } from '../shared/types.ts';
@@ -72,6 +73,8 @@ import {
   type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
+import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -89,6 +92,7 @@ import {
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
   ProjectStore,
+  clientProject,
 } from './projects/store.ts';
 import { normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
@@ -109,6 +113,7 @@ import {
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
+import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
@@ -366,6 +371,9 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof VideoRecoveryAccessError) {
+      return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
+    }
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
@@ -464,7 +472,11 @@ export async function createServer(
             || (evt.type === 'agent:error' && evt.payload?.billing);
           if (!globalNotice && evt.projectId && scope !== evt.projectId) return;
           try {
-            sendEvent(evt as unknown as { type: string; [key: string]: unknown });
+            if (evt.type === 'project:updated' && evt.payload?.project) {
+              sendEvent({ ...evt, payload: { ...evt.payload, project: clientProject(evt.payload.project as ProjectMetadata) } });
+            } else {
+              sendEvent(evt as unknown as { type: string; [key: string]: unknown });
+            }
           } catch {
             cleanup();
           }
@@ -499,7 +511,7 @@ export async function createServer(
   api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
-    return c.json({ projects, warnings: warnings.size ? [...warnings] : undefined });
+    return c.json({ projects: projects.map(clientProject), warnings: warnings.size ? [...warnings] : undefined });
   });
 
   api.post('/projects', async (c) => {
@@ -559,7 +571,7 @@ export async function createServer(
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
-    return c.json(result, 201);
+    return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
   api.post('/projects/link', async (c) => {
@@ -591,7 +603,7 @@ export async function createServer(
       aspectRatio: result.project.aspectRatio,
       ctx: extractRequestTrackingContext(c.req.raw),
     });
-    return c.json(result, 201);
+    return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
   api.post('/projects/import', (c, next) => bodyLimit({
@@ -660,7 +672,7 @@ export async function createServer(
     }
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
-    return c.json({ project, canvases, activeCanvas });
+    return c.json({ project: clientProject(project), canvases, activeCanvas });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {
@@ -677,7 +689,7 @@ export async function createServer(
       projectId: project.id,
       payload: { project },
     });
-    return c.json({ project });
+    return c.json({ project: clientProject(project) });
   };
 
   api.patch('/projects/:id', handleProjectUpdate);
@@ -736,7 +748,7 @@ export async function createServer(
       model?: string;
     };
     return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: '正在提取实体' }, async ({ signal, progress }) => {
-      return extractProjectEntities(
+      const result = await extractProjectEntities(
         store,
         createWorkflowProviderAdapter(providers),
         projectId,
@@ -750,6 +762,7 @@ export async function createServer(
           model: body.model,
         },
       );
+      return { ...result, project: clientProject(result.project) };
     });
   });
 
@@ -859,6 +872,52 @@ export async function createServer(
     return c.json({ canvas });
   });
 
+  api.on(['GET', 'POST'], '/projects/:id/canvases/:cid/media-health', async (c) => {
+    const projectId = c.req.param('id');
+    const canvasId = c.req.param('cid');
+    const project = await store.getProject(projectId);
+    let canvas = await store.getCanvas(projectId, canvasId);
+    let assets: ConsumedMediaRef[] | undefined;
+    if (c.req.method === 'POST') {
+      // fail-open: request body is optional; fall back to scanning canvas assets when omitted or non-JSON
+      const body = (await c.req.json().catch(() => ({}))) as {
+        canvas?: CanvasDocument;
+        assets?: Array<{ kind?: unknown; relativePath?: unknown; label?: unknown }>;
+      };
+      if (body.canvas && typeof body.canvas === 'object' && Array.isArray(body.canvas.nodes)) {
+        canvas = body.canvas;
+      }
+      if (Array.isArray(body.assets) && body.assets.length <= 1000) {
+        const validKinds = new Set<MediaInputKind>(['image', 'video', 'audio']);
+        assets = [];
+        for (const item of body.assets) {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.kind !== 'string' ||
+            !validKinds.has(item.kind as MediaInputKind) ||
+            typeof item.relativePath !== 'string' ||
+            !item.relativePath.trim()
+          ) {
+            continue;
+          }
+          assets.push({
+            kind: item.kind as MediaInputKind,
+            relativePath: item.relativePath.trim(),
+            label: typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim()
+              : path.basename(item.relativePath.trim()),
+          });
+        }
+      }
+    }
+    const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
+      signal: c.req.raw.signal,
+      assets,
+    });
+    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -933,7 +992,7 @@ export async function createServer(
       projectId,
       payload: { project },
     });
-    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project });
+    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project: clientProject(project) });
   });
 
   // ==================== ASSETS ====================
@@ -1135,6 +1194,17 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
+  api.on(['GET', 'PUT'], '/projects/:id/assets/recovery', async c => {
+    const projectId = c.req.param('id');
+    const relativePath = c.req.query('path');
+    const assetId = c.req.query('assetId');
+    const candidate = c.req.method === 'PUT' ? c.req.raw.body : undefined;
+    if (!relativePath || !assetId || candidate === null) return c.json({ error: 'Missing asset or file' }, 400);
+    const status = await store.recoverAsset(projectId, relativePath, assetId, candidate);
+    if (candidate && status === 'ready') emitEvent({ type: 'assets:updated', projectId, payload: {} });
+    return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
@@ -1269,19 +1339,20 @@ export async function createServer(
 
   api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
-    if (expected) {
-      const accountChanged = () =>
-        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
-      try {
-        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
-          return accountChanged();
-        }
-      } catch (err) {
-        if (err instanceof MissingProviderCredentialsError) return accountChanged();
-        throw err;
+    // Bind before HttpJobs queues the callback, including clients without a scope header.
+    try {
+      await providers.withWorkflowAccount(expected, next);
+    } catch (err) {
+      if (err instanceof MissingProviderCredentialsError) {
+        return c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
       }
+      throw err;
     }
-    await next();
+  });
+
+  api.post('/projects/:id/video-orders/:orderId/recover', async c => {
+    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'));
+    return assetResponse(c, result);
   });
 
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
@@ -1310,6 +1381,7 @@ export async function createServer(
           idempotencyKey,
           expectedRevision,
           overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1395,6 +1467,7 @@ export async function createServer(
           expectedRevision: body.expectedRevision,
           concurrency: body.concurrency,
           stopOnError: body.stopOnError,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1590,6 +1663,26 @@ export async function createServer(
           signal,
         );
       }
+
+      signal?.throwIfAborted();
+      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif']);
+      await assertValidMediaInputs(
+        [
+          ...absClips.map((clip) => ({
+            absPath: clip.path,
+            kind: (imageExts.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as MediaInputKind,
+            label: path.basename(clip.path),
+            relativePath: path.relative(project.rootDir, clip.path) || path.basename(clip.path),
+          })),
+          ...absAudios.map((track) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(track.path),
+            relativePath: path.relative(project.rootDir, track.path) || path.basename(track.path),
+          })),
+        ],
+        { signal },
+      );
 
       const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
       const effectiveResolution = timeline?.resolution ?? body.resolution;
@@ -1981,7 +2074,7 @@ export async function createServer(
   });
 
   api.post('/providers', async (c) => {
-    const body = (await c.req.json()) as Partial<ProviderConfig> & { id: string };
+    const body = await c.req.json<ProviderSaveInput>();
     const provider = await providers.upsertProvider(body);
     return c.json({ provider });
   });
@@ -1992,7 +2085,14 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const result = await providers.testProvider(c.req.param('id'));
+    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
+      (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
+      (body.catalogOnly !== undefined && typeof body.catalogOnly !== 'boolean')) {
+      return c.json({ error: 'Invalid provider test input.' }, 400);
+    }
+    const result = await providers.testProvider(c.req.param('id'), body);
     return c.json(result);
   });
 
@@ -2056,7 +2156,8 @@ export async function createServer(
   });
 
   api.post('/account/logout', async (c) => {
-    const account = await providers.logoutAccount();
+    // Stop dispatch synchronously, even while the account CLI is still logging out.
+    const [, account] = await Promise.all([agentRuntime.invalidateAccountTurns(), providers.logoutAccount()]);
     return c.json({ account });
   });
 
@@ -2600,20 +2701,22 @@ export async function createServer(
   api.post('/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
-    const body = readAgentInput(await c.req.json(), projectId);
+    const raw = await c.req.json<{ stagePrompt?: unknown }>();
+    const body = readAgentInput(raw, projectId);
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const input = await agentRuntime.validateMessage(projectId, sessionId, {
       ...body, onTurnFinished: turnReporter(c.req.raw),
     });
     const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
+    const stagePrompt = !asyncReceipt && typeof raw.stagePrompt === 'string' ? raw.stagePrompt : undefined;
     let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
     return jobs.run(c, { kind: 'agent-message', projectId }, async ({ signal, jobId }) => {
       const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
         ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
       }));
       return { session };
-    }, 200, asyncReceipt ? async signal => {
-      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
+    }, 200, asyncReceipt || stagePrompt ? async signal => {
+      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal, stagePrompt });
       // The job observes this same promise on the next event loop tick.
       void turn.completion.catch(() => {});
       return { sessionId: turn.sessionId, messageId: turn.messageId };

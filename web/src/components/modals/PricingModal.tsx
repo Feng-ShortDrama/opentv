@@ -1,3 +1,4 @@
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { ArrowUpRight, Check, Crown, Gem, LogIn, X } from 'lucide-react';
 import { CURATED_MODELS, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '@shared/model-presets';
 import { useAppStore } from '../../store/useAppStore';
@@ -29,6 +30,8 @@ export function PricingModal() {
   ).slice(0, 4);
 
   const isMember = Boolean(accountStatus?.signedIn);
+  const expired = useAppStore(s => s.sessionExpired);
+  const workspace = !expired && accountStatus?.activeWorkspace;
   const memberLabel = isMember
     ? accountStatus?.displayName || accountStatus?.email || 'OpenDesign Cloud'
     : null;
@@ -200,6 +203,12 @@ export function PricingModal() {
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
                 {isMember ? (
                   <>
+                    {accountStatus?.workspaceConfirmationRequired ? <ConfirmBillingWorkspace /> : (
+                      <p className="otv-plan-desc">
+                        {workspace ? t.app.verifyBillingWorkspace(workspace.workspaceName)
+                          : !expired && accountStatus?.personalWithoutWorkspace ? t.app.verifyPersonalBilling : t.app.selectBillingWorkspace}
+                      </p>
+                    )}
                     <AttributedOutboundLink
                       targetKind="billing_plan"
                       hookId="pricing_modal_upgrade"

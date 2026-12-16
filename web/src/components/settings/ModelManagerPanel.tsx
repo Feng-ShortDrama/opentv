@@ -16,7 +16,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
-import type { ProviderConfig, ProviderKind } from '@shared/types';
+import type { ProviderConfig, ProviderEndpointExpectation, ProviderKind } from '@shared/types';
 import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { formatUserError } from '../../utils/errorDisplay';
@@ -45,8 +45,11 @@ export function ModelManagerPanel() {
   const [search, setSearch] = useState('');
   const [showAddProvider, setShowAddProvider] = useState(false);
 
-  const [drafts, setDrafts] = useState<Record<string, { apiKey: string; baseUrl: string; enabled: boolean }>>({});
+  const [drafts, setDrafts] = useState<Record<string, ProviderEndpointExpectation & {
+    apiKey: string; baseUrl: string; enabled: boolean;
+  }>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message?: string }>>({});
 
@@ -56,8 +59,10 @@ export function ModelManagerPanel() {
   const [newApiKey, setNewApiKey] = useState('');
 
   const getDraft = (p: ProviderConfig) =>
-    drafts[p.id] ?? {
-      apiKey: p.apiKey ?? '',
+    Object.hasOwn(drafts, p.id) ? drafts[p.id] : {
+      expectedKind: p.kind,
+      expectedBaseUrl: p.baseUrl,
+      apiKey: '',
       baseUrl: p.baseUrl ?? '',
       enabled: p.enabled,
     };
@@ -69,20 +74,45 @@ export function ModelManagerPanel() {
 
   const handleSaveProvider = async (p: ProviderConfig) => {
     const d = getDraft(p);
-    await saveProvider({
-      ...p,
-      enabled: d.enabled,
-      baseUrl: d.baseUrl || undefined,
-      apiKey: d.apiKey || undefined,
-    });
-    pushToast(locale === 'zh-CN' ? `已保存 ${p.name}` : `Saved ${p.name}`, 'success');
+    setSavingId(p.id);
+    try {
+      await saveProvider({
+        id: p.id,
+        ...d,
+        baseUrl: d.baseUrl.trim() || undefined,
+        apiKey: d.apiKey.trim() || undefined,
+      });
+      setDrafts(previous => {
+        const remaining = { ...previous };
+        delete remaining[p.id];
+        return remaining;
+      });
+      setTestResults(prev => ({
+        ...prev,
+        [p.id]: { ok: true, message: locale === 'zh-CN' ? `已保存 ${p.name}` : `Saved ${p.name}` },
+      }));
+    } catch (error) {
+      setTestResults(prev => ({
+        ...prev,
+        [p.id]: { ok: false, message: error instanceof Error ? error.message : 'Save failed' },
+      }));
+    } finally {
+      setSavingId(null);
+    }
   };
 
-  const handleTest = async (id: string) => {
+  const handleTest = async (provider: ProviderConfig) => {
+    const { id } = provider;
+    const draft = getDraft(provider);
     setTestingId(id);
     const currentLocale = useAppStore.getState().locale;
     try {
-      const res = await testProvider(id);
+      const res = await testProvider(id, {
+        expectedKind: draft.expectedKind,
+        expectedBaseUrl: draft.expectedBaseUrl,
+        apiKey: draft.apiKey.trim() || undefined,
+        baseUrl: draft.baseUrl.trim() || undefined,
+      });
       setTestResults((prev) => ({
         ...prev,
         [id]: {
@@ -115,6 +145,7 @@ export function ModelManagerPanel() {
     const id = `custom-${Date.now().toString(36)}`;
     await saveProvider({
       id,
+      createOnly: true,
       kind: newKind,
       name: newName.trim(),
       enabled: true,
@@ -290,7 +321,8 @@ export function ModelManagerPanel() {
 
         {providers.map((p) => {
           const d = getDraft(p);
-          const revealed = !!revealedKeys[p.id];
+          const saving = savingId === p.id;
+          const revealed = revealedKeys[p.id] === true;
           const testRes = testResults[p.id];
           return (
             <div key={p.id} className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
@@ -311,6 +343,7 @@ export function ModelManagerPanel() {
                     <input
                       type="checkbox"
                       checked={d.enabled}
+                      disabled={saving}
                       onChange={(e) => setDraft(p, { enabled: e.target.checked })}
                     />
                     <span>{d.enabled ? 'Enabled' : 'Disabled'}</span>
@@ -320,9 +353,10 @@ export function ModelManagerPanel() {
                     type="button"
                     variant="secondary"
                     size="lg"
+                    disabled={saving}
                     loading={testingId === p.id}
                     icon={<Zap size={13} aria-hidden="true" />}
-                    onClick={() => void handleTest(p.id)}
+                    onClick={() => void handleTest(p)}
                   >
                     <span>{testingId === p.id ? t.settings.testing : t.settings.testConnection}</span>
                   </Button>
@@ -331,6 +365,7 @@ export function ModelManagerPanel() {
                     type="button"
                     variant="primary"
                     size="lg"
+                    disabled={savingId !== null}
                     onClick={() => void handleSaveProvider(p)}
                   >
                     {t.settings.saveProvider}
@@ -341,6 +376,7 @@ export function ModelManagerPanel() {
                       type="button"
                       variant="ghost"
                       size="lg"
+                      disabled={saving}
                       onClick={() => void deleteProvider(p.id)}
                       aria-label={t.app.delete}
                       title={t.app.delete}
@@ -364,6 +400,7 @@ export function ModelManagerPanel() {
                       <input
                         type={revealed ? 'text' : 'password'}
                         value={d.apiKey}
+                        disabled={saving}
                         onChange={(e) => setDraft(p, { apiKey: e.target.value })}
                         placeholder={p.hasApiKey ? p.apiKeyPreview ?? '••••••••' : 'Enter API key...'}
                       />
@@ -383,6 +420,7 @@ export function ModelManagerPanel() {
                     <input
                       className="otv-input"
                       value={d.baseUrl}
+                      disabled={saving}
                       onChange={(e) => setDraft(p, { baseUrl: e.target.value })}
                       placeholder={p.kind === 'atlascloud' ? 'https://api.atlascloud.ai' : 'https://api.openai.com/v1'}
                     />

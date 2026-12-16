@@ -19,6 +19,7 @@ import {
 } from '../server/providers/store.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -876,7 +877,7 @@ esac
     try {
       const { project, canvas } = await store.createProject({ name: 'Editor commit' });
       const image = await store.saveAssetBuffer(project.id, {
-        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
       });
       const { node } = await store.addNode(project.id, canvas.id, {
         type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
@@ -929,7 +930,7 @@ esac
     try {
       const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
       const image = await handle.store.saveAssetBuffer(project.id, {
-        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
       });
       const register = t.mock.method(handle.store, 'registerExistingAsset');
       let files: string[] = [];
@@ -3188,6 +3189,7 @@ if (args.at(-1).includes('FAIL')) {
     };
 
     let apiBaseUrl = '';
+    let videoTaskId = 0;
     const mockOdServer = createHttpServer(async (req, res) => {
       const urlPath = req.url ?? '';
       const chunks: Buffer[] = [];
@@ -3288,15 +3290,15 @@ if (args.at(-1).includes('FAIL')) {
       if (urlPath === '/api/v1/media/videos/tasks') {
         submittedCalls.push({ path: urlPath, body: parsedBody });
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ task_id: 'vid-task-1' }));
+        res.end(JSON.stringify({ task_id: `video-${++videoTaskId}` }));
         return;
       }
-      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1') {
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}`) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'succeeded' }));
         return;
       }
-      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1/content') {
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) {
         res.writeHead(200, { 'Content-Type': 'video/mp4' });
         res.end(Buffer.from('fake-mp4-bytes'));
         return;

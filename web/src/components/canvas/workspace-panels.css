@@ -1446,11 +1446,6 @@
   overflow-y: auto;
 }
 
-.otv-popover.otv-dock-popover.otv-dock-popover-presets:not([data-odui-component]) {
-  width: 320px;
-  padding: var(--od-space-10);
-}
-
 .otv-popover.otv-dock-popover.otv-dock-popover-at-ref:not([data-odui-component]) {
   width: 268px;
   padding: var(--od-space-8);

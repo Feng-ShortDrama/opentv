@@ -16,6 +16,8 @@ import {
   extractUpstreamCostUsd,
   generateOpenDesignAudio,
   getAgentLinkProfile,
+  getOpenDesignBearer,
+  getOpenDesignCacheEpoch,
   normalizeOpenDesignRow,
   parseOpenDesignBillingSnapshot,
   parseOpenDesignBillingSummary,
@@ -83,6 +85,7 @@ async function createWorkspaceFixture(t: TestContext) {
     workspacesByToken: Record<string, WorkspaceMockRecord[]>;
     recordedHeaders: Array<{ url: string; workspaceHeader: string | undefined }>;
     summaryStatus: number;
+    summaryTier?: string;
     billingSummaryRequests: number;
     workspacesStatus: number;
     beforeWorkspaces?: () => Promise<void>;
@@ -90,6 +93,7 @@ async function createWorkspaceFixture(t: TestContext) {
     videoActualCostUsd?: number;
     audioActualCostUsd?: number;
     speechVoices: string[];
+    linkStatus?: number;
     mediaStatus?: number;
     mediaModels?: unknown[];
     textUsageCostUsd?: number;
@@ -248,7 +252,7 @@ async function createWorkspaceFixture(t: TestContext) {
         subscriptionCreditsUsd: personal.subscriptionCreditsUsd ?? '0.0000',
         rechargeCreditsUsd: personal.rechargeCreditsUsd ?? personal.balanceUsd,
         totalAvailableCreditsUsd: personal.balanceUsd,
-        membershipTier: personal.planTier,
+        membershipTier: state.summaryTier ?? personal.planTier,
         billingInterval: personal.billingInterval,
         subscriptionStatus: personal.planStatus,
         subscriptionEntitlementStatus: personal.planStatus,
@@ -312,6 +316,7 @@ async function createWorkspaceFixture(t: TestContext) {
     }
 
     if (url === '/link/v1/models') {
+      if (state.linkStatus) return json({ error: 'link_error' }, state.linkStatus);
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
       const data = [
         {
@@ -769,7 +774,76 @@ test('fails closed without querying personal billing summary when /api/v1/worksp
   state.workspacesStatus = 200;
 });
 
-test('getAgentLinkProfile reconciles persisted revoked workspace on cold cache and fails closed when workspaces fail', async (t) => {
+test('OPEND-7211: concurrent cold runs leave the foreground workspace and scope intact', { timeout: 10000 }, async t => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const both = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  state.beforeWorkspaces = async () => {
+    if (++calls === 2) both.resolve();
+    await release.promise;
+  };
+  const run = () => providers.withWorkflowAccount(undefined, async () => (await providers.getAccountStatus()).workspaceId);
+  const runs = Promise.all([run(), run()]);
+  await both.promise;
+  state.beforeWorkspaces = undefined;
+  const foreground = await providers.setActiveOpenDesignWorkspace('ws_nexu_team');
+  const epoch = getOpenDesignCacheEpoch();
+  release.resolve();
+  assert.deepEqual(await runs, ['ws_personal_amy', 'ws_personal_amy']);
+  const current = await providers.getAccountStatus();
+  assert.equal(current.workspaceId, 'ws_nexu_team');
+  assert.equal(current.accountScope, foreground.accountScope);
+  assert.equal(getOpenDesignCacheEpoch(), epoch);
+
+  await providers.withWorkflowAccount(current.accountScope, async () => {
+    state.workspacesStatus = 503;
+    assert.equal((await providers.getAccountStatus(true)).activeWorkspace, undefined);
+    assert.equal((await providers.getAccountStatus()).activeWorkspace?.workspaceId, 'ws_nexu_team');
+  });
+});
+
+test('OPEND-7211: direct text rechecks membership and rejects a workspace switch before dispatch', async t => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  await providers.setActiveOpenDesignWorkspace('ws_nexu_team');
+  const generate = (beforeDispatch?: () => Promise<void>) => providers.generateText({
+    model: 'opendesign:deepseek-v4.1-flash',
+    messages: [{ role: 'user', content: 'hello' }], beforeDispatch,
+  });
+  const memberships = Object.values(state.workspacesByToken)[0]!;
+  const removed = memberships.shift()!;
+  assert.equal(removed.workspaceId, 'ws_nexu_team');
+  await assert.rejects(generate(), { name: 'WorkspaceUnavailableError' });
+  await assert.rejects(providers.getAgentLinkProfile('dispatch'), { name: 'WorkspaceUnavailableError' });
+  memberships.unshift(removed);
+  await assert.rejects(generate(async () => {
+    await providers.setActiveOpenDesignWorkspace('ws_personal_amy');
+  }), { name: 'WorkspaceUnavailableError' });
+  state.workspacesStatus = 503;
+  await assert.rejects(generate(), { name: 'WorkspaceUnavailableError' });
+  assert.equal(state.recordedHeaders.filter(r => r.url.endsWith('/chat/completions')).length, 0);
+  state.workspacesStatus = 200;
+  assert.match((await generate()).content, /ws_personal_amy/);
+});
+
+test('OPEND-7211: workflow submission and later retrieval use the same account identity', async t => {
+  const { providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('bob');
+  const { accountScope } = await providers.getAccountStatus(true);
+  const submitted = await providers.withWorkflowAccount(accountScope, () =>
+    getOpenDesignBearer(undefined, accountScope, true));
+  const retrieved = await getOpenDesignBearer(undefined, accountScope);
+  assert.ok(submitted && retrieved);
+  assert.equal(submitted.userId, 'bob-user-2');
+  assert.equal(submitted.email, 'bob@example.com');
+  assert.equal(submitted.userId, retrieved.userId);
+  assert.equal(submitted.email, retrieved.email);
+  assert.equal(submitted.workspaceId, retrieved.workspaceId);
+});
+
+test('getAgentLinkProfile requires confirmation before using a fallback for a revoked preference', async (t) => {
   const { providers, state, signInAs } = await createWorkspaceFixture(t);
   await signInAs('amy');
   await writeFile(
@@ -783,14 +857,14 @@ test('getAgentLinkProfile reconciles persisted revoked workspace on cold cache a
   clearOpenDesignCaches();
 
   const reconciled = await providers.getAgentLinkProfile();
-  assert.equal(reconciled?.workspaceId, 'ws_personal_amy');
+  assert.equal(reconciled, null);
+  assert.equal((await providers.getAccountStatus()).workspaceConfirmationRequired, true);
 
   clearOpenDesignCaches();
   state.workspacesStatus = 500;
   const failed = await providers.getAgentLinkProfile();
-  assert.ok(failed);
-  assert.equal(failed?.workspaceId, undefined);
-  assert.ok(failed?.runtimeKey);
+  assert.equal(failed, null);
+  assert.equal((await providers.getAccountStatus()).workspaceConfirmationRequired, undefined);
   state.workspacesStatus = 200;
 });
 
@@ -896,6 +970,20 @@ test('OPEND-7130: speech catalog and schema fallback both use the selected works
   state.mediaStatus = 503;
   await generateOpenDesignAudio(request);
   assert.deepEqual(state.speechVoices, ['ws_nexu_team-voice', 'ws_nexu_team-fallback']);
+});
+
+test('OPEND-7139: personal summary supplies Plus only when the workspace snapshot lacks a tier', async t => {
+  const { state, providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  state.summaryTier = 'plus';
+  assert.equal((await providers.getAccountStatus(true)).plan, 'go');
+
+  const personal = Object.values(state.workspacesByToken).flat().find(w => w.workspaceId === 'ws_personal_amy')!;
+  personal.planTier = ' ';
+  const account = await providers.getAccountStatus(true);
+  assert.equal(account.plan, 'plus');
+  assert.equal(account.billing?.planTier, 'plus');
+  assert.equal(account.billing?.source, 'workspace_snapshot');
 });
 
 test('account status syncs workspaces and balances, switches to team workspace, propagates x-vela-workspace-id, and computes non-zero OpenDesign costs', async (t) => {
@@ -1152,7 +1240,8 @@ test('getAgentLinkProfile isolates accounts without user.id, reconciles revoked 
   const reconciled = await providers.getAccountStatus(true);
   assert.equal(reconciled.workspaceId, 'ws_personal_amy');
   const reconciledLink = await providers.getAgentLinkProfile();
-  assert.equal(reconciledLink?.workspaceId, 'ws_personal_amy');
+  assert.equal(reconciledLink, null);
+  assert.equal(reconciled.workspaceConfirmationRequired, true);
 });
 
 test('OPEND-7175: a delayed status response cannot restore a previous account or its balance', async (t) => {
@@ -1231,7 +1320,6 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
     await signInAs('amy');
     const status = await providers.getAccountStatus(true);
     assert.ok(status.accountScope);
-    clearOpenDesignCaches();
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     state.beforeWorkspaces = async () => {
@@ -1239,14 +1327,16 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
       started.resolve();
       await release.promise;
     };
-    const pending = fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
+    // Run requests no longer start a status refresh. Race a foreground one instead.
+    const refreshing = providers.getAccountStatus(true);
+    await started.promise;
+    await signInAs('bob', false);
+    const response = await fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': status.accountScope! },
     });
-    await started.promise;
-    await signInAs('bob', false);
     release.resolve();
-    const response = await pending;
+    await assert.rejects(refreshing, /account changed/);
     assert.equal(response.status, 409, action);
     assert.deepEqual(await response.json(), {
       code: 'account_changed',
@@ -1502,17 +1592,26 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   });
 });
 
-test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
+async function loginBrowser(t: TestContext) {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (process.platform === 'win32' || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
-    return t.skip('Requires POSIX, build and Chrome');
+    t.skip('Requires POSIX, build and Chrome');
+    return;
   }
-  const { home, runtime, providers, signInAs } = await createWorkspaceFixture(t);
+  const fixture = await createWorkspaceFixture(t);
+  const { home, runtime, providers } = fixture;
   const bin = path.join(home, 'vela');
   await writeFile(bin, `#!/bin/sh
+if [ "$1" = whoami ]; then
+  [ -f "$AMR_HOME/timeout" ] && exec sleep 10
+  [ -f "$AMR_HOME/verified" ] && echo "ID: bob-user-2" && exit 0
+fi
 [ "$1" = login ] || exit 1
 echo 'Open this URL to continue: https://open-design.ai/mock'
-while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
+while [ ! -f "$AMR_HOME/success" ]; do
+  [ -f "$AMR_HOME/cancel" ] && exit 1
+  sleep 0.1
+done
 `, { mode: 0o700 });
   process.env.OPENTV_VELA_BIN = bin;
   const studio = await createStudio({
@@ -1524,6 +1623,72 @@ while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
   const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
+  const finish = (code: 0 | 1) => writeFile(path.join(fixture.amr, code ? 'cancel' : 'success'), '');
+  return { ...fixture, browser, page, url, finish };
+}
+
+test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url } = fixture;
+  let unavailable = true;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (unavailable && new URL(request.url()).pathname === '/api/account/status') {
+      void request.respond({ status: 503, contentType: 'application/json', body: '{}' });
+    } else {
+      void request.continue();
+    }
+  });
+  const headline = '[data-testid="settings-usage-plan-label"]';
+  const tier = '.otv-savings-pass-foot > span';
+  const failed = page.waitForResponse(r => r.url().includes('/api/account/status') && r.status() === 503);
+  await page.goto(`${url}/settings/usage`, { waitUntil: 'domcontentloaded' });
+  await failed;
+  await page.waitForSelector(tier);
+  const pending = await page.$eval(headline, el => el.textContent);
+  assert.match(pending ?? '', /套餐待获取|Plan pending/);
+  assert.equal(await page.$eval(tier, el => el.textContent), pending);
+
+  unavailable = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(sel => /OpenTV 开源社区版|OpenTV Open Source/.test(
+    document.querySelector(sel)?.textContent ?? ''), {}, headline);
+  assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
+});
+
+test('OPEND-7139: signed-in usage shows a pending plan with a billing link, then Plus on reload', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { state, signInAs, page, url } = fixture;
+  const personal = Object.values(state.workspacesByToken).flat().find(w => w.workspaceId === 'ws_personal_bob')!;
+  personal.planTier = '';
+  await signInAs('bob');
+  const label = async () => {
+    const selector = '[data-testid="settings-usage-plan-label"]';
+    await page.waitForFunction((sel, name) => document.querySelector(sel)?.textContent?.includes(name),
+      {}, selector, personal.workspaceName);
+    return page.$eval(selector, el => el.textContent ?? '');
+  };
+  await page.goto(`${url}/settings/usage`, { waitUntil: 'domcontentloaded' });
+  assert.match(await label(), /套餐待获取|Plan pending/);
+  const breakdown = await page.$eval('[data-testid="usage-cloud-billing-card"]', el => el.textContent ?? '');
+  assert.match(breakdown, /套餐待获取|Plan pending/);
+  assert.doesNotMatch(breakdown, /按量计费|Pay-as-you-go/);
+  const link = await page.$eval('[data-testid="settings-subscription-plans-link"]', el => el.getAttribute('href'));
+  assert.equal(new URL(link!).searchParams.get('billing'), 'plan');
+
+  personal.planTier = 'plus';
+  const { account } = await (await fetch(`${url}/api/account/status?refresh=true`)).json();
+  assert.equal(account.plan, 'plus');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.match(await label(), /OpenDesign Plus/);
+});
+
+test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { browser, page, url, signInAs, finish } = fixture;
   await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
   const login = '[data-testid="opendesign-login"]';
   await page.waitForSelector(login);
@@ -1541,10 +1706,112 @@ while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
   assert.equal((await (await returned).json()).account.signedIn, false);
   await new Promise(resolve => setTimeout(resolve, 1750));
   await signInAs('amy');
+  await finish(0);
   await page.waitForSelector('[data-testid="account-workspace-row"]');
   assert.equal(await page.$(login), null);
   const text = await page.evaluate(() => document.body.innerText);
   assert.match(text, /Connected|已连接/);
   assert.match(text, /Sign out|退出登录/);
   assert.match(text, /Amy Shang/);
+});
+
+for (const reload of [false, true]) {
+  test(`OPEND-7266: cancelled browser login stops polling and allows retry (reload=${reload})`, async t => {
+    const fixture = await loginBrowser(t);
+    if (!fixture) return;
+    const { page, url, finish } = fixture;
+    let requests = 0;
+    page.on('request', r => { if (r.url().includes('/api/account/status')) requests++; });
+    await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+    const login = '[data-testid="opendesign-login"]:enabled';
+    await page.waitForSelector(login);
+    await page.click(login);
+    const checking = () => page.waitForFunction(() => /Checking sign-in status|正在同步登录状态/.test(document.body.innerText));
+    await checking();
+    if (reload) {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await checking();
+    }
+    await finish(1);
+    await page.waitForFunction(() => /Sign-in incomplete|登录未完成/.test(document.body.innerText), { timeout: 12_500 });
+    const after = requests;
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.equal(requests, after);
+    await page.waitForSelector(login);
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Checking sign-in status|正在同步登录状态/);
+    await rm(path.join(fixture.amr, 'cancel'));
+    await page.click(login);
+    await checking();
+    await fixture.signInAs('amy', false);
+    await finish(0);
+    await page.waitForSelector('[data-testid="account-workspace-row"]');
+  });
+}
+
+test('OPEND-7138: only confirmed catalog rejection overrides local sign-in and allows reauthorization', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url, providers, signInAs, state, finish } = fixture;
+  await signInAs('amy');
+  const refresh = async () => {
+    await providers.listModelsWithWarnings({ providerId: 'opendesign-account', refresh: true });
+    return providers.getAccountStatus(true);
+  };
+  state.mediaStatus = state.linkStatus = 503;
+  assert.equal((await refresh()).signedIn, true);
+  state.mediaStatus = 401;
+  assert.equal((await refresh()).signedIn, true);
+  const active = await providers.getAccountStatus();
+  state.linkStatus = 401;
+  await providers.listModelsWithWarnings({ providerId: 'opendesign-account', refresh: true });
+  const expired = await providers.withWorkflowAccount(active.accountScope, async () => {
+    const status = await providers.getAccountStatus(true);
+    assert.equal(await providers.getAgentLinkProfile(), null);
+    await assert.rejects(getOpenDesignBearer(undefined, active.accountScope, true), /original workspace/);
+    return status;
+  });
+  assert.equal(expired.signedIn, false);
+  assert.equal(expired.accountScope, undefined);
+  assert.equal(expired.billing, undefined);
+  assert.equal(await providers.getAgentLinkProfile(), null);
+
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => /Authorization expired|授权已失效/.test(document.body.innerText));
+  const started = page.waitForResponse(r => r.url().endsWith('/api/account/login'));
+  await page.click('[data-testid="opendesign-login"]');
+  const { account } = await (await started).json();
+  assert.equal(account.signedIn, false);
+  assert.ok(account.authUrl);
+  assert.equal((await providers.getAccountStatus(true)).loginPending, true);
+  state.mediaStatus = state.linkStatus = undefined;
+  await signInAs('bob', false);
+  await finish(0);
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  assert.match(await page.evaluate(() => document.body.innerText), /Bob/);
+  assert.equal((await providers.getAccountStatus(true)).signedIn, true);
+});
+
+test('OPEND-7138: identity timeout and successful whoami do not expire a session, one refresh handles confirmed expiry', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { amr, providers, state, signInAs, page, url } = fixture;
+  await signInAs('bob');
+  await providers.getAccountStatus(true);
+  state.mediaStatus = state.linkStatus = 401;
+  await providers.listModelsWithWarnings({ providerId: 'opendesign-account', refresh: true });
+  await writeFile(path.join(amr, 'timeout'), '');
+  assert.equal((await providers.getAccountStatus(true)).signedIn, true);
+  await rm(path.join(amr, 'timeout'));
+  await writeFile(path.join(amr, 'verified'), '');
+  assert.equal((await providers.getAccountStatus(true)).signedIn, true);
+  state.mediaStatus = state.linkStatus = undefined;
+
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  await rm(path.join(amr, 'verified'));
+  state.mediaStatus = state.linkStatus = 401;
+  await page.click('[data-testid="account-refresh-btn"]');
+  await page.waitForFunction(() => /Authorization expired|授权已失效/.test(document.body.innerText));
+  await page.waitForSelector('[data-testid="opendesign-login"]:enabled');
+  assert.equal(await page.$('[data-testid="account-workspace-row"]'), null);
 });

@@ -15,6 +15,7 @@ import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -31,6 +32,7 @@ import {
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
 import {
+  createWorkflowProviderAdapter,
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
   ModelUnavailableError,
@@ -176,6 +178,7 @@ async function createCatalogFixture(t: TestContext) {
   };
 
   const audio: Array<{ path: string; key: string; payload: unknown }> = [];
+  let videoTaskId = 0;
   const upstream = createServer(async (req, res) => {
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -188,9 +191,9 @@ async function createCatalogFixture(t: TestContext) {
       return json({ asset_id: assetId, upload_url: `${apiUrl}/storage/${assetId}` });
     }
     if (req.method === 'PUT' && req.url?.startsWith('/storage/')) {
-      let content = '';
-      for await (const chunk of req) content += chunk;
-      state.uploads.set(req.url.slice('/storage/'.length), content);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      state.uploads.set(req.url.slice('/storage/'.length), Buffer.concat(chunks).toString('base64'));
       return json({});
     }
     if (req.url?.endsWith('/commit')) return json({});
@@ -198,10 +201,10 @@ async function createCatalogFixture(t: TestContext) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       state.videoTasks.push(JSON.parse(raw));
-      return json({ task_id: 'video-1' });
+      return json({ task_id: `video-${++videoTaskId}` });
     }
-    if (req.url === '/api/v1/media/videos/tasks/video-1') return json({ status: 'succeeded' });
-    if (req.url === '/api/v1/media/videos/tasks/video-1/content') return res.end('mock-video');
+    if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}`) return json({ status: 'succeeded' });
+    if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) return res.end('mock-video');
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
@@ -906,7 +909,7 @@ test('OPEND-7190: unsupported or unavailable catalogs block extension before upl
   const { state, signIn, providers } = await createCatalogFixture(t);
   state.mediaModels = [{ ...extensionModel, input_schema: undefined }];
   await signIn();
-  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: VALID_MP4_BUFFER };
   await assert.rejects(() => generateOpenDesignVideo(request), /video-extend/);
   for (const model of [request.model, 'alibaba/happywan/video-extend', undefined]) {
     await assert.rejects(() => providers.generateVideo({ ...request, model }), ModelUnavailableError);
@@ -923,7 +926,7 @@ test('OPEND-7190: an expired catalog cannot authorize extension when refresh fai
   const { state, signIn, providers } = await createCatalogFixture(t);
   state.mediaModels = [extensionModel];
   await signIn();
-  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: VALID_MP4_BUFFER };
   const resolve = (mode: string) => providers.resolveModel(request.model, 'video', undefined, undefined, { mode });
   await resolve(request.mode);
   const now = Date.now;
@@ -953,7 +956,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
   runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Video extension' });
   const source = await studio.store.saveAssetBuffer(project.id, {
-    buffer: Buffer.from('source'), filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
+    buffer: VALID_MP4_BUFFER, filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
   });
   const upstream: CanvasNode = {
     id: 'source', type: 'video', position: { x: 0, y: 0 },
@@ -980,7 +983,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
       edges: [{ id: 'clip', source: upstream.id, target: 'video', targetHandle: 'video' }],
     });
     await studio.executor.runNode(project.id, canvas.id, 'video');
-    assert.deepEqual([...state.uploads.values()], ['source']);
+    assert.deepEqual([...state.uploads.values()], [VALID_MP4_BUFFER.toString('base64')]);
     const [assetId] = state.uploads.keys();
     assert.deepEqual(state.videoTasks, [{
       model: 'happywan', prompt: 'train', videos: [{ asset_id: assetId, role: 'reference' }],
@@ -1005,8 +1008,16 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
   runtime.trackStudio(studio);
   const { store, executor } = studio;
   const { project, canvas } = await store.createProject({ name: 'Video image roles' });
-  const saveImage = (name: string) => store.saveAssetBuffer(project.id, {
-    buffer: Buffer.from(name), filename: `${name}.png`, kind: 'image', category: 'image',
+  const sampleImages = {
+    person: makeValidPng(200, 10, 10),
+    bridge: makeValidPng(10, 200, 10),
+    scene: makeValidPng(10, 10, 200),
+    actor: makeValidPng(200, 200, 10),
+    one: makeValidPng(10, 200, 200),
+    two: makeValidPng(200, 10, 200),
+  };
+  const saveImage = (name: 'person' | 'bridge') => store.saveAssetBuffer(project.id, {
+    buffer: sampleImages[name], filename: `${name}.png`, kind: 'image', category: 'image',
   });
   const first = await saveImage('person');
   const second = await saveImage('bridge');
@@ -1034,8 +1045,8 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
   await t.test('direct provider rejects distinct references even without a cached catalog', async () => {
     state.requests.length = 0;
     await assert.rejects(() => generateOpenDesignVideo({
-      model: 'opendesign:happywan', prompt: 'walk', image: Buffer.from('frame'),
-      referenceImages: [Buffer.from('frame'), Buffer.from('bridge')],
+      model: 'opendesign:happywan', prompt: 'walk', image: sampleImages.person,
+      referenceImages: [sampleImages.person, sampleImages.bridge],
     }), /HappyWan.*首帧.*参考图/);
     assert.deepEqual(state.requests, []);
   });
@@ -1049,11 +1060,11 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
         bodies.push(JSON.parse(String(options.body)));
         return new Response('{}', { status: 400 });
       });
-      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('scene')] };
+      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [sampleImages.scene] };
       await assert.rejects(() => providers.generateVideo(request), /400/);
-      assert.match(bodies[0][field], /c2NlbmU=/);
+      assert.ok(bodies[0][field].includes(sampleImages.scene.toString('base64')));
       await assert.rejects(() => providers.generateVideo({
-        ...request, referenceImages: [...request.referenceImages, Buffer.from('actor')],
+        ...request, referenceImages: [...request.referenceImages, sampleImages.actor],
         beforeDispatch: async () => assert.fail('invalid references must not mark the job as submitted'),
       }), /一张参考图/);
       assert.equal(bodies.length, 1);
@@ -1064,7 +1075,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       context.mock.method(providers, 'resolveModel', async () => ({ provider, model: { id: 'local/minimax-h3-ref2va' } }));
       context.mock.method(globalThis, 'fetch', () => assert.fail('must reject before uploading'));
       await assert.rejects(() => providers.generateVideo({
-        mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+        mode: 'reference-to-video', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
       }), /一张参考图/);
       context.mock.restoreAll();
     }
@@ -1083,7 +1094,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
         ? { properties: { start_image_url: {}, end_image_url: {}, reference_images: {} } } : { data: [] });
     });
     await assert.rejects(() => providers.generateVideo({
-      mode: 'reference_to_video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+      mode: 'reference_to_video', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
     }), /400/);
     assert.equal(bodies[0].reference_images.length, 2);
     assert.equal(bodies[0].start_image_url, undefined);
@@ -1109,11 +1120,11 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
     await providers.listModels({ providerId: 'opendesign-account', refresh: true });
     state.requests.length = 0;
     await assert.rejects(() => generateOpenDesignVideo({
-      model: 'opendesign:single', prompt: 'walk', image: Buffer.from('frame'),
-      referenceImages: [Buffer.from('extra')],
+      model: 'opendesign:single', prompt: 'walk', image: sampleImages.person,
+      referenceImages: [sampleImages.actor],
     }), /single.*首帧.*参考图/);
     await assert.rejects(() => generateOpenDesignVideo({
-      model: 'opendesign:single', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+      model: 'opendesign:single', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
     }), /最多支持 1 张/);
     assert.deepEqual(state.requests, []);
   });
@@ -1144,24 +1155,30 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       assert.equal(state.uploads.size, expected.length);
       const images = state.videoTasks[0].images ?? [];
       assert.deepEqual(images.map((image) => image.role), expected);
-      assert.deepEqual(images.map((image) => state.uploads.get(image.asset_id)), ['person', 'bridge'].slice(0, expected.length));
+      assert.deepEqual(
+        images.map((image) => state.uploads.get(image.asset_id)),
+        [sampleImages.person.toString('base64'), sampleImages.bridge.toString('base64')].slice(0, expected.length),
+      );
     });
   }
 });
 
 test('OpenDesign rechecks consent after reference uploads and before each media submission', async t => {
   const { state, providers, signIn } = await createCatalogFixture(t);
-  state.mediaModels.push({ model: 'picture', kind: 'image' }, { ...speechRows[0], model: 'voice' });
+  state.mediaModels.push(
+    { model: 'picture', kind: 'image', capabilities: { edits: true } },
+    { ...speechRows[0], model: 'voice' },
+  );
   await signIn();
   const guard = {
     requiredProviderId: 'opendesign-account', prompt: 'test',
     beforeDispatch: async () => { throw new Error('stale revision'); },
   };
   await assert.rejects(providers.generateImage({
-    ...guard, model: 'opendesign:picture', referenceImages: [Buffer.from('scene')],
+    ...guard, model: 'opendesign:picture', referenceImages: [makeValidPng(10, 10, 200)],
   }), /stale revision/);
   await assert.rejects(providers.generateVideo({
-    ...guard, model: 'opendesign:magi-2', image: Buffer.from('first'),
+    ...guard, model: 'opendesign:magi-2', image: makeValidPng(200, 10, 10),
   }), /stale revision/);
   await assert.rejects(providers.generateAudio({ ...guard, model: 'opendesign:voice' }), /stale revision/);
   assert.equal(state.uploads.size, 2);
@@ -1516,7 +1533,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     return t.skip('Requires npm run build and local Chrome');
   }
 
-  const { home, runtime, providers, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1631,18 +1648,21 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
 
-  // 4b. Stale unavailable saved default shows empty value/placeholder so clicking even the first available option persists.
+  // 4b. A disabled saved default falls back to the available workspace default without replacing the saved preference.
+  state.mediaModels.push(
+    { model: 'workspace-image', kind: 'image', enabled: true },
+    { model: 'workspace-speech', kind: 'audio_speech', enabled: true },
+  );
+  clearOpenDesignCaches();
   await providers.updateUserSettings({
     defaultModels: { text: 'opendesign:claude-opus-4.8', image: 'opendesign:nano-banana-3' },
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="default-model-text"][data-value=""]');
-  await page.click('[data-testid="default-model-text"]');
-  await page.waitForSelector('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]', {
-    visible: true,
-  });
-  await page.click('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]');
   await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
+  await page.waitForSelector('[data-testid="default-model-video"][data-value="opendesign-account:opendesign:magi-2"]');
+  await page.waitForSelector('[data-testid="default-model-image"][data-value="opendesign-account:opendesign:workspace-image"]');
+  await page.waitForSelector('[data-testid="default-model-audio"][data-value="opendesign-account:opendesign:workspace-speech"]');
+  assert.equal((await providers.getUserSettings()).defaultModels?.text, 'opendesign:claude-opus-4.8');
 
   // 5. Missing runtimeKey surfaces visible warning banner in Providers view without breaking media models.
   await signIn({ withRuntimeKey: false });
@@ -1910,4 +1930,49 @@ test('unusable explicit OpenDesign provider rejects instead of falling back to k
       err instanceof MissingProviderCredentialsError &&
       !/AtlasCloud API key is missing/i.test(err.message),
   );
+});
+
+test('TV-60: dynamic text-only images reject references in HTTP, MCP and workflow preflight', async t => {
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'nano-banana-3', kind: 'image', enabled: true, capabilities: { max_input_images: 0 } },
+    { model: 'reference-edit', kind: 'image', enabled: true, capabilities: { edits: true } },
+  ];
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { project, canvas } = await studio.store.createProject({ name: 'Catalog image input' });
+  const source = await studio.store.saveAssetBuffer(project.id, {
+    buffer: makeValidPng(10, 20, 30), filename: 'source.png', kind: 'image', category: 'image', role: 'reference',
+  });
+  const model = 'opendesign:nano-banana-3';
+  const providerId = 'opendesign-account';
+  const target: CanvasNode = {
+    id: 'ref', type: 'image', position: { x: 0, y: 0 },
+    data: { label: 'Ref', nodeType: 'image', status: 'idle', mode: 'text-to-image',
+      model, providerId, prompt: 'red coat', inputAssets: [source] },
+  };
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [target], edges: [] });
+  const reason = 'image_reference_model_conflict';
+  const url = `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ref/run?wait=1`;
+  const blocked = await studio.app.request(url, { method: 'POST' });
+  assert.equal((await blocked.json() as { reason: string }).reason, reason);
+  assert.equal(blocked.status, 400);
+  const mcp = await callOpenTvMcpTool('opentv_run_node', {
+    projectId: project.id, canvasId: canvas.id, nodeId: target.id,
+  }, { projectStore: studio.store, providers: studio.providers, executor: studio.executor, templateStore: studio.templateStore });
+  assert.equal(mcp.structuredContent?.reason, reason);
+  await assert.rejects(studio.executor.runWorkflow(project.id, canvas.id, { all: true }), { code: reason });
+  assert.equal(studio.executor.listJobs(project.id).length, 0);
+  await assert.rejects(providers.generateImage({ model, providerId, prompt: 'red coat', mode: 'text-to-image',
+    referenceImages: [source.relativePath] }), { code: reason });
+  const adapter = createWorkflowProviderAdapter(providers);
+  await adapter.validateMediaBindings([target], undefined, new Map([['ref', { mode: 'text-to-image', hasReferenceImages: false }]]));
+  const edit = { ...target, data: { ...target.data, model: 'opendesign:reference-edit', mode: 'image-to-image' } };
+  await adapter.validateMediaBindings([edit], undefined, new Map([['ref', { mode: 'image-to-image', hasReferenceImages: true }]]));
+  assert.ok(state.requests.some(request => request.startsWith('GET /api/v1/media/models')));
+  assert.deepEqual(state.requests.filter(request => /^(POST|PUT) /.test(request)), []);
 });

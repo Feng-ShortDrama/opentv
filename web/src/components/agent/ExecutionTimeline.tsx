@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { actionBlockMessage, generationLabel, mayUseCredits } from '@shared/agent-action';
 import { getTranslations } from '@/i18n';
 import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
@@ -50,6 +51,7 @@ import type {
   AgentTurnActivity,
 } from '@shared/agent-types';
 import {
+  CANVAS_EDIT_DECLINED,
   describeAgentApproval,
   formatConsumerAgentError,
   hasStreamingChoiceCardFence,
@@ -575,7 +577,10 @@ const ToolStepRow = React.memo<{
   const isRunning = ev.status === 'running' && !ev.waitingApproval;
   const hasDetail = Boolean(ev.command || ev.inputPreview || ev.outputPreview || ev.files?.length);
   const isOpen = hasDetail && expanded;
-  const localizedLabel = localizeAgentToolLabel(ev.label || ev.tool, isZh);
+  const summary = msg.actionBlockReason
+    ? actionBlockMessage(msg.actionBlockReason, isZh)
+    : ev.summary === CANVAS_EDIT_DECLINED ? localizeAgentToolLabel(ev.summary, isZh) : ev.summary;
+  const localizedLabel = generationLabel(ev, msg.actionBlockReason, isZh) ?? localizeAgentToolLabel(ev.label || ev.tool, isZh);
   const fileOp = ev.fileOp ?? ev.files?.[0];
 
   const headerContent = (
@@ -597,9 +602,9 @@ const ToolStepRow = React.memo<{
           {isZh ? '等待确认' : 'Awaiting approval'}
         </span>
       )}
-      {!ev.waitingApproval && ev.summary && ev.summary !== ev.label && ev.summary !== localizedLabel && (
-        <span className="otv-tool-summary" title={ev.summary}>
-          {ev.summary}
+      {ev.status !== 'failed' && !ev.waitingApproval && summary && summary !== ev.label && summary !== localizedLabel && (
+        <span className="otv-tool-summary" title={summary}>
+          {summary}
         </span>
       )}
       <span className="otv-step-trail">
@@ -668,6 +673,9 @@ const ToolStepRow = React.memo<{
         )}
       </div>
 
+      {ev.status === 'failed' && summary && summary !== ev.label && (
+        <div className="otv-tool-failure">{summary}</div>
+      )}
       {isOpen && (
         <div className="otv-tool-body">
           {ev.command && (
@@ -1244,12 +1252,12 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
     Object.hasOwn(titles, approval.target)
       ? titles[approval.target as keyof typeof titles]
       : undefined;
-  const paid =
-    approval.target === 'opentv_run_node' ||
-    approval.target === 'opentv_run_workflow' ||
-    approval.target === 'opentv_extract_entities';
+  const paid = mayUseCredits(approval.target);
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
+  const [openedAt] = useState(Date.now);
+  const elapsed = useLiveElapsedMs(openedAt, Boolean(approval.expiresAt));
+  const seconds = Math.max(0, Math.ceil(((approval.expiresAt ?? 0) - openedAt - elapsed) / 1000));
   const display = useMemo(() => describeAgentApproval(approval, isZh), [approval, isZh]);
 
   const act = async (decision: 'approve' | 'deny' | 'session', alwaysAllow = false) => {
@@ -1293,10 +1301,15 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
               </span>
             )}
           </div>
+          {approval.expiresAt && (
+            <strong role="timer" className="otv-approval-timer">
+              {isZh ? `请在 ${seconds} 秒内确认，超时将不执行` : `Confirm within ${seconds}s or this action will be skipped`}
+            </strong>
+          )}
           {paid && <strong className="otv-approval-charge">{copy.charge}</strong>}
           <p className="otv-approval-summary">
             {display.summary}
-            {approval.detail &&
+            {approval.target !== 'opentv_run_workflow' && approval.detail &&
               approval.detail.length <= 160 &&
               !display.summary.includes(approval.detail) && (
                 <> · <code>{approval.detail}</code></>
@@ -1682,9 +1695,9 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
 
         {turn.assistantItems.map((assistant) => {
           const declinedCopy = getTranslations(isZh ? 'zh-CN' : 'en-US').agentFeedback.declined;
-          const cleanedText = assistant.approvalDeclined
-            ? declinedCopy
-            : stripStreamingChoiceCardFence(assistant.content || '');
+          const cleanedText = assistant.actionBlockReason
+            ? actionBlockMessage(assistant.actionBlockReason, isZh)
+            : assistant.approvalDeclined ? declinedCopy : stripStreamingChoiceCardFence(assistant.content || '');
           return (
             <div key={assistant.id} className="otv-assistant-turn otv-msg-assistant">
               {cleanedText.trim() && (
@@ -1788,6 +1801,47 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
   },
 );
 TimelineTurnBlock.displayName = 'TimelineTurnBlock';
+
+function CodexLoginNotice({ isZh, onCopy }: { isZh: boolean; onCopy: (value: string) => void }) {
+  const inspect = useAppStore(s => s.inspectLocalAgent);
+  const [status, setStatus] = useState<'idle' | 'checking' | 'ready' | 'missing' | 'unknown'>('idle');
+  const check = async () => {
+    setStatus('checking');
+    const info = await inspect('codex');
+    setStatus(info?.auth === 'ready' ? 'ready' : info?.auth === 'missing' ? 'missing' : 'unknown');
+  };
+  const ready = status === 'ready';
+  return (
+    <div className="otv-recovery-card is-auth" role="status">
+      <div className="otv-recovery-icon" aria-hidden="true">{ready ? <Check size={16} /> : <Lock size={16} />}</div>
+      <div className="otv-recovery-copy">
+        <strong className="otv-recovery-title otv-recovery-header">
+          {ready ? (isZh ? 'Codex 已登录' : 'Signed in to Codex')
+            : status === 'unknown' ? (isZh ? '暂时无法检查 Codex' : 'Unable to check Codex')
+              : (isZh ? 'Codex 需要登录' : 'Sign in to Codex')}
+        </strong>
+        <p className="otv-recovery-msg">
+          {ready ? (isZh ? '原消息未重发。请核对后手动继续。' : 'Nothing was resent. Review your message before continuing.')
+            : (isZh ? '请在终端完成登录后重新检查。手动画布仍可使用。' : 'Sign in from a terminal, then check again. You can still edit the canvas.')}
+        </p>
+        {!ready && <>
+          <div className="otv-recovery-command">
+            <code>codex login</code>
+            <IconButton variant="plain" className="otv-icon-action" icon={<Copy size={12} />}
+              aria-label={isZh ? '复制登录命令' : 'Copy command'} onClick={() => onCopy('codex login')} />
+          </div>
+          <div className="otv-recovery-actions">
+            <Button type="button" variant="plain" className="otv-recovery-btn"
+              disabled={status === 'checking'} onClick={() => void check()}>
+              <RefreshCw size={13} />
+              {status === 'checking' ? (isZh ? '正在检查…' : 'Checking…') : (isZh ? '重新检查 Codex' : 'Check Codex again')}
+            </Button>
+          </div>
+        </>}
+      </div>
+    </div>
+  );
+}
 
 export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
   session,
@@ -1970,7 +2024,9 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       )}
 
       {/* Auth recovery card */}
-      {!session.turnError && session.error && session.errorCode === 'AUTH_ERROR' && (
+      {!session.turnError && session.error && session.errorCode === 'AUTH_ERROR' && (session.agentId === 'codex' ? (
+        <CodexLoginNotice onCopy={copyWithFallback} key={session.id + session.updatedAt} isZh={isZh} />
+      ) : (
         <div className="otv-recovery-card is-auth" role="alert">
           <div className="otv-recovery-icon" aria-hidden="true">
             <Lock size={16} />
@@ -2041,7 +2097,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
             </div>
           </div>
         </div>
-      )}
+      ))}
 
       {/* General failure / timeout recovery card */}
       {!session.turnError && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (

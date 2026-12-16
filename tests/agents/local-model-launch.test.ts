@@ -1,19 +1,28 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { clearAgentDiscoveryCache } from '../../server/agents/discovery.ts';
+import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { ProviderService } from '../../server/providers/store.ts';
 
 const model = 'gemini-4-neon-high';
 
+async function writeDshShim(dir: string, script: string) {
+  const bin = path.join(dir, 'dsh.cmd');
+  const target = path.join(dir, 'dsh.cjs');
+  await writeFile(bin, '@echo off\r\nnode "%~dp0\\dsh.cjs" %*\r\n');
+  await writeFile(target, script);
+  return { bin, target };
+}
+
 async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-launch-'));
   const original = process.env;
   t.after(async () => {
+    await waitForAgentDiscoveryIdle();
     process.env = original;
     clearAgentDiscoveryCache();
     await rm(dir, { recursive: true, force: true });
@@ -21,9 +30,13 @@ async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
   const config = path.join(dir, 'config.json');
   process.env = { HOME: dir, PATH: dir, OPENTV_CONFIG_PATH: config, OPENTV_TELEMETRY: '0' };
   await writeFile(config, JSON.stringify({ settings: { customAgentModels: { dsh: ['other/deepseek-v4.1-flash'] } } }));
-  await writeFile(path.join(dir, agentId), `#!${process.execPath}
-const args = process.argv.slice(2);
-${script}`, { mode: 0o700 });
+  const source = `const args = process.argv.slice(2);\n${script}`;
+  if (process.platform === 'win32' && agentId === 'dsh') {
+    Object.assign(process.env, { SystemRoot: original.SystemRoot, USERPROFILE: dir, TEMP: dir, TMP: dir });
+    await writeDshShim(dir, source);
+  } else {
+    await writeFile(path.join(dir, agentId), `#!${process.execPath}\n${source}`, { mode: 0o700 });
+  }
   clearAgentDiscoveryCache();
   const projectStore = new ProjectStore(dir);
   const { project } = await projectStore.createProject({ name: 'Fixture' });
@@ -34,6 +47,38 @@ ${script}`, { mode: 0o700 });
     return result.messages.at(-1)?.content;
   };
   return { send, scenario: (name: string) => writeFile(path.join(dir, 'scenario'), name) };
+}
+
+test('DSH cmd shim resolves to Node with literal config and prompt arguments', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv dsh-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { bin, target } = await writeDshShim(dir, '');
+  for (const args of [
+    ['--profile', 'headless', '--dump-config'],
+    ['--profile', 'headless', '--patch', path.join(dir, 'model.patch.yml'), 'line one\n"two" & %PATH% | ^!'],
+  ]) {
+    assert.deepEqual(await agentInvocation(bin, args), { bin: process.execPath, args: [target, ...args] });
+  }
+});
+
+for (const modelId of ['deepseek-v4.1-flash', 'default']) {
+  test(`DSH sends a message through a cmd-only PATH with ${modelId}`, {
+    skip: process.platform !== 'win32',
+  }, async t => {
+    const { send } = await fixture(t, 'dsh', `
+if (args.includes('--dump-config')) {
+  console.log('- id: agent-default-model\\n  config: {provider: opencode-go}');
+} else if (args.includes('--profile') && args.at(-1).includes('Create two nodes')) {
+  const patch = args.indexOf('--patch');
+  if (patch === -1) console.log('default');
+  else {
+    const [entry] = JSON.parse(require('node:fs').readFileSync(args[patch + 1], 'utf8'));
+    console.log(entry.config.provider + '/' + entry.config.model);
+  }
+}
+`);
+    assert.equal(await send(modelId), modelId === 'default' ? 'default' : 'opencode-go/deepseek-v4.1-flash');
+  });
 }
 
 test('DSH preserves the profile provider, accepts explicit routes and leaves Default alone', {
@@ -122,4 +167,23 @@ if (args[0] === 'acp') {
   await assert.rejects(send(model), /flags provided but not defined: -bad/);
   await scenario('auth');
   await assert.rejects(send(model), /authentication failed/);
+});
+
+test('launch fixture keeps HOME available until background discovery finishes', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const output = await mkdtemp(path.join(tmpdir(), 'opentv-probe-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  const marker = path.join(output, 'probed');
+  let home = '';
+  await t.test('start discovery and immediately tear down', async child => {
+    await fixture(child, 'agy', `
+if (args.includes('--help')) require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
+`);
+    home = process.env.HOME!;
+    // The fast snapshot returns before the background probe runs agy --help.
+    await discoverLocalAgents();
+  });
+  assert.equal(await readFile(marker, 'utf8'), home);
+  await assert.rejects(stat(home), { code: 'ENOENT' });
 });

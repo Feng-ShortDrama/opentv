@@ -1,7 +1,19 @@
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
+import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
+import {
+  collectCanvasMediaRefs,
+  isLocalRelativeMediaPath,
+  mediaBaseName,
+  mediaHealthKey,
+  type ConsumedMediaRef,
+  type MediaHealthMap,
+  type MediaInputDiagnostic,
+  type MediaInputInvalidReason,
+  type MediaInputKind,
+} from './media-refs.ts';
 import type {
   AssetRef,
   AssetRole,
@@ -12,6 +24,17 @@ import type {
   NodeType,
   StoryEntity,
 } from './types.ts';
+
+export {
+  collectCanvasMediaRefs,
+  isLocalRelativeMediaPath,
+  mediaHealthKey,
+  type ConsumedMediaRef,
+  type MediaHealthMap,
+  type MediaInputDiagnostic,
+  type MediaInputInvalidReason,
+  type MediaInputKind,
+};
 
 export type NormalizedImageMode = 'text-to-image' | 'image-to-image' | 'upscale';
 
@@ -37,6 +60,7 @@ export type NodeValidationReasonCode =
   | 'script_missing_input'
   | 'director_missing_input'
   | 'image_t2i_missing_prompt'
+  | 'image_reference_model_conflict'
   | 'image_i2i_missing_source'
   | 'image_upscale_missing_source'
   | 'upscale_invalid_spec'
@@ -58,7 +82,10 @@ export type NodeValidationReasonCode =
   | 'audio_tts_missing_text'
   | 'audio_sfx_missing_prompt'
   | 'audio_bgm_missing_prompt'
-  | 'editor_missing_media';
+  | 'editor_missing_media'
+  | 'media_input_missing'
+  | 'media_input_empty'
+  | 'media_input_corrupt';
 
 export interface NodeValidationIssue {
   code: NodeValidationReasonCode;
@@ -111,6 +138,10 @@ const VALIDATION_MESSAGES: Record<
   image_t2i_missing_prompt: {
     zh: '文生图模式缺少有效提示词，请输入画面描述或连接上游文本节点。',
     en: 'Text-to-image requires a prompt or an upstream text node.',
+  },
+  image_reference_model_conflict: {
+    zh: '当前模型只支持文生图。请改用支持图生图的模型，或移除参考图。',
+    en: 'This model only accepts text. Choose an image editing model or remove the reference image.',
   },
   image_i2i_missing_source: {
     zh: '图生图需要连接上游图片节点或上传原图。',
@@ -200,7 +231,150 @@ const VALIDATION_MESSAGES: Record<
     zh: '剪辑器节点缺少上游视频或图片片段。',
     en: 'Editor node requires at least one upstream video or image clip.',
   },
+  media_input_missing: {
+    zh: '上游输入素材文件不存在或已被移走，请重新上传或替换有效素材后重试。',
+    en: 'An upstream input media file is missing on disk. Re-upload or replace it before running.',
+  },
+  media_input_empty: {
+    zh: '上游输入素材为空文件（0 字节），请替换为有效素材后重试。',
+    en: 'An upstream input media file is empty (0 bytes). Replace it with a valid file before running.',
+  },
+  media_input_corrupt: {
+    zh: '上游输入素材已损坏或无法解码，请替换为有效素材后重试。',
+    en: 'An upstream input media file is corrupted or unreadable. Replace it with a valid file before running.',
+  },
 };
+
+export function formatMediaInputDiagnostics(
+  diagnostics: readonly MediaInputDiagnostic[],
+  locale: NodeValidationLocale = 'zh-CN',
+): {
+  code: 'media_input_missing' | 'media_input_empty' | 'media_input_corrupt';
+  message: string;
+} {
+  const kindLabelZh: Record<MediaInputKind, string> = {
+    image: '图片',
+    video: '视频',
+    audio: '音频',
+  };
+  const kindLabelEn: Record<MediaInputKind, string> = {
+    image: 'image',
+    video: 'video',
+    audio: 'audio',
+  };
+
+  const hasCorrupt = diagnostics.some(
+    (d) => d.reason === 'corrupt' || d.reason === 'wrong_kind' || d.reason === 'unreadable',
+  );
+  const hasEmpty = diagnostics.some((d) => d.reason === 'empty');
+  const code: 'media_input_missing' | 'media_input_empty' | 'media_input_corrupt' =
+    diagnostics.length === 1
+      ? diagnostics[0].reason === 'empty'
+        ? 'media_input_empty'
+        : diagnostics[0].reason === 'missing'
+          ? 'media_input_missing'
+          : 'media_input_corrupt'
+      : hasCorrupt
+        ? 'media_input_corrupt'
+        : hasEmpty
+          ? 'media_input_empty'
+          : 'media_input_missing';
+
+  if (diagnostics.length === 0) {
+    return { code, message: validationMessage(code, locale) };
+  }
+
+  if (diagnostics.length === 1) {
+    const diag = diagnostics[0];
+    const label = diag.name?.trim() || mediaBaseName(diag.relativePath) || diag.relativePath;
+    if (locale === 'en-US') {
+      const kindEn = kindLabelEn[diag.kind];
+      const fileWord = diag.kind === 'audio' ? 'audio file' : kindEn;
+      switch (diag.reason) {
+        case 'empty':
+          return {
+            code,
+            message: `Input ${kindEn} "${label}" is empty (0 bytes). Replace it with a valid ${fileWord} before running.`,
+          };
+        case 'missing':
+          return {
+            code,
+            message: `Input ${kindEn} "${label}" is missing on disk. Re-upload or replace it with a valid ${fileWord} before running.`,
+          };
+        case 'wrong_kind':
+          return {
+            code,
+            message: `Input ${kindEn} "${label}" is not a valid ${fileWord}. Replace it with a valid ${fileWord} before running.`,
+          };
+        case 'corrupt':
+        case 'unreadable':
+          return {
+            code,
+            message: `Input ${kindEn} "${label}" is corrupted or undecodable. Replace it with a valid ${fileWord} before running.`,
+          };
+      }
+    }
+    const kindZh = kindLabelZh[diag.kind];
+    switch (diag.reason) {
+      case 'empty':
+        return {
+          code,
+          message: `输入${kindZh}「${label}」为空文件（0 字节），无法用于当前节点，请替换为有效${kindZh}后重试。`,
+        };
+      case 'missing':
+        return {
+          code,
+          message:
+            diag.kind === 'image'
+              ? `输入图片「${label}」原图文件不存在或已被移走，请重新上传或替换为有效图片后重试。`
+              : `输入${kindZh}「${label}」文件不存在或已被移走，请重新上传或替换为有效${kindZh}后重试。`,
+        };
+      case 'wrong_kind':
+        return {
+          code,
+          message: `输入${kindZh}「${label}」不是有效的${kindZh}文件（无法解码对应媒体流），请替换为有效${kindZh}后重试。`,
+        };
+      case 'corrupt':
+      case 'unreadable':
+        return {
+          code,
+          message: `输入${kindZh}「${label}」已损坏或无法解码，无法用于当前节点，请替换为有效${kindZh}后重试。`,
+        };
+    }
+  }
+
+  const parts = diagnostics.map((diag) => {
+    const label = diag.name?.trim() || mediaBaseName(diag.relativePath) || diag.relativePath;
+    if (locale === 'en-US') {
+      const reasonText =
+        diag.reason === 'empty'
+          ? 'empty 0 bytes'
+          : diag.reason === 'missing'
+            ? 'missing'
+            : diag.reason === 'wrong_kind'
+              ? `not a valid ${kindLabelEn[diag.kind]}`
+              : 'corrupted/undecodable';
+      return `${kindLabelEn[diag.kind]} "${label}" (${reasonText})`;
+    }
+    const reasonText =
+      diag.reason === 'empty'
+        ? '空文件 0 字节'
+        : diag.reason === 'missing'
+          ? '文件不存在'
+          : diag.reason === 'wrong_kind'
+            ? `非有效${kindLabelZh[diag.kind]}`
+            : '已损坏或无法解码';
+    return `${kindLabelZh[diag.kind]}「${label}」（${reasonText}）`;
+  });
+
+  return {
+    code,
+    message:
+      locale === 'en-US'
+        ? `Invalid input media — replace before running: ${parts.join(', ')}.`
+        : `以下输入素材无效，请先替换后再运行：${parts.join('、')}。`,
+  };
+}
 
 function validationMessage(
   code: NodeValidationReasonCode,
@@ -208,6 +382,18 @@ function validationMessage(
 ): string {
   const entry = VALIDATION_MESSAGES[code];
   return locale === 'en-US' ? entry.en : entry.zh;
+}
+
+export function imageReferenceModelError(
+  model: ModelDescriptor,
+  mode?: string,
+  locale: NodeValidationLocale = 'zh-CN',
+): string | undefined {
+  if (model.modality === 'image' && normalizeImageMode(mode, model.id) !== 'upscale' &&
+      model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' &&
+      !model.supportsReferenceImages) {
+    return validationMessage('image_reference_model_conflict', locale);
+  }
 }
 
 export function videoFrameReferenceError(
@@ -576,6 +762,15 @@ export function validateResolvedNodeInputs(
     }
     case 'image': {
       const imageMode = normalizeImageMode(node.data.mode, node.data.model);
+      if (input.directImageCount > 0 && imageMode !== 'upscale' && node.data.model) {
+        const model = input.models?.find(m => m.modality === 'image' && m.id === node.data.model &&
+          (!node.data.providerId || m.providerId === node.data.providerId)) ??
+          findCuratedModel(resolveModelAlias(node.data.model));
+        if (model && (!node.data.providerId || model.providerId === node.data.providerId) &&
+            imageReferenceModelError(model, imageMode, locale)) {
+          return makeIssue('image_reference_model_conflict', imageMode);
+        }
+      }
       if (imageMode === 'text-to-image') {
         if (!trimmedPrompt) {
           return makeIssue('image_t2i_missing_prompt', imageMode);
@@ -713,16 +908,7 @@ export function validateResolvedNodeInputs(
 }
 
 function hasAnyVisualPreset(node: CanvasNode): boolean {
-  const presets = node.data.presets;
-  if (!presets) return false;
-  return Boolean(
-    presets.styleId ||
-      presets.paletteId ||
-      presets.compositionId ||
-      presets.rhythmId ||
-      presets.cameraId ||
-      (presets.characterIds && presets.characterIds.length > 0),
-  );
+  return hasAnySelectedPreset(node.data.presets);
 }
 
 function hasConsistencyPrompt(
@@ -871,6 +1057,272 @@ export function lipsyncInputConflict(
   return null;
 }
 
+export function collectConsumedNodeMediaRefs(
+  canvas: CanvasDocument | undefined,
+  node: CanvasNode,
+  options: {
+    overrides?: Record<string, unknown>;
+    plannedUpstreamNodeIds?: ReadonlySet<string>;
+    entities?: readonly StoryEntity[];
+  } = {},
+): ConsumedMediaRef[] {
+  const effectiveNode = applyNodeOverrides(node, options.overrides);
+  if (
+    effectiveNode.type !== 'image' &&
+    effectiveNode.type !== 'video' &&
+    effectiveNode.type !== 'editor'
+  ) {
+    return [];
+  }
+
+  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
+  const planned = options.plannedUpstreamNodeIds;
+  const imageEntries: Array<{
+    key: string;
+    label: string;
+    role?: AssetRole;
+    targetHandle?: string;
+    planned?: boolean;
+  }> = [];
+  const videoEntries: Array<{ key: string; label: string; planned?: boolean }> = [];
+  const audioEntries: Array<{ key: string; label: string; planned?: boolean }> = [];
+  const seenVideoKeys = new Set<string>();
+  const seenAudioKeys = new Set<string>();
+
+  const refLabel = (ref: AssetRef) => ref.name?.trim() || mediaBaseName(ref.relativePath);
+
+  for (const { edge, source: up } of incomingEntries) {
+    if (!up?.data) continue;
+    const targetHandle = edge.targetHandle?.trim() || undefined;
+    const willRunUpstream = Boolean(planned?.has(up.id));
+    const imageAssets = connectedImageAssets(up, effectiveNode.type, targetHandle);
+    if (imageAssets) {
+      if (willRunUpstream) {
+        imageEntries.push({
+          key: `__planned_image__:${up.id}`,
+          label: up.data.label || up.id,
+          targetHandle,
+          planned: true,
+        });
+      } else {
+        for (const ref of imageAssets) {
+          if (ref.kind !== 'image' || !assetEntryKey(ref)) continue;
+          imageEntries.push({
+            key: assetEntryKey(ref),
+            label: refLabel(ref),
+            role: ref.role,
+            targetHandle,
+          });
+        }
+      }
+    }
+    if (up.type === 'video' || up.type === 'editor') {
+      if (willRunUpstream) {
+        const key = `__planned_video__:${up.id}`;
+        if (!seenVideoKeys.has(key)) {
+          seenVideoKeys.add(key);
+          videoEntries.push({ key, label: up.data.label || up.id, planned: true });
+        }
+      } else {
+        const refs = (
+          up.data.outputAssets?.length
+            ? up.data.outputAssets
+            : up.data.inputAssets ?? []
+        ).filter((r) => r.kind === 'video' && Boolean(assetEntryKey(r)));
+        for (const ref of refs) {
+          const key = `${up.id}:${ref.id}:${ref.relativePath}`;
+          if (!seenVideoKeys.has(key)) {
+            seenVideoKeys.add(key);
+            videoEntries.push({ key: assetEntryKey(ref), label: refLabel(ref) });
+          }
+        }
+      }
+    }
+    if (up.type === 'audio') {
+      if (willRunUpstream) {
+        const key = `__planned_audio__:${up.id}`;
+        if (!seenAudioKeys.has(key)) {
+          seenAudioKeys.add(key);
+          audioEntries.push({ key, label: up.data.label || up.id, planned: true });
+        }
+      } else {
+        const refs = (
+          up.data.outputAssets?.length
+            ? up.data.outputAssets
+            : up.data.inputAssets ?? []
+        ).filter((r) => r.kind === 'audio' && Boolean(assetEntryKey(r)));
+        for (const ref of refs) {
+          const key = `${up.id}:${ref.id}:${ref.relativePath}`;
+          if (!seenAudioKeys.has(key)) {
+            seenAudioKeys.add(key);
+            audioEntries.push({ key: assetEntryKey(ref), label: refLabel(ref) });
+          }
+        }
+      }
+    }
+  }
+
+  for (const ownRef of effectiveNode.data.inputAssets ?? []) {
+    const key = assetEntryKey(ownRef);
+    if (!key) continue;
+    if (ownRef.kind === 'image') {
+      imageEntries.push({ key, label: refLabel(ownRef), role: ownRef.role });
+    } else if (ownRef.kind === 'video') {
+      videoEntries.push({ key, label: refLabel(ownRef) });
+    } else if (ownRef.kind === 'audio') {
+      audioEntries.push({ key, label: refLabel(ownRef) });
+    }
+  }
+
+  const consistencyImageEntries: Array<{ key: string; label: string }> = [];
+  const lock = canvas?.consistencyLock;
+  if (lock?.locked && (effectiveNode.type === 'image' || effectiveNode.type === 'video')) {
+    const entitiesById = new Map((options.entities ?? []).map((e) => [e.id, e]));
+    const nodesById = new Map((canvas?.nodes ?? []).map((n) => [n.id, n]));
+    for (const charId of lock.characterIds ?? []) {
+      const entity = entitiesById.get(charId);
+      if (!entity) continue;
+      if (entity.refAssetPath && isLocalRelativeMediaPath(entity.refAssetPath)) {
+        consistencyImageEntries.push({
+          key: entity.refAssetPath.trim(),
+          label: entity.name?.trim() || mediaBaseName(entity.refAssetPath),
+        });
+      }
+      if (entity.refNodeId && !planned?.has(entity.refNodeId)) {
+        const refNode = nodesById.get(entity.refNodeId);
+        for (const out of refNode?.data?.outputAssets ?? []) {
+          if (out.kind === 'image' && assetEntryKey(out)) {
+            consistencyImageEntries.push({
+              key: assetEntryKey(out),
+              label: refLabel(out),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const consumed: ConsumedMediaRef[] = [];
+  const seen = new Set<string>();
+  const push = (kind: MediaInputKind, relativePath: string | undefined, label: string) => {
+    if (!relativePath || !isLocalRelativeMediaPath(relativePath)) return;
+    const dedupeKey = mediaHealthKey(kind, relativePath);
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    consumed.push({ kind, relativePath: relativePath.trim(), label });
+  };
+
+  if (effectiveNode.type === 'image') {
+    const imageMode = normalizeImageMode(effectiveNode.data.mode, effectiveNode.data.model);
+    for (const img of imageEntries) {
+      if (!img.planned) push('image', img.key, img.label);
+    }
+    if (imageMode !== 'upscale') {
+      for (const img of consistencyImageEntries) {
+        push('image', img.key, img.label);
+      }
+    }
+    return consumed;
+  }
+
+  if (effectiveNode.type === 'video') {
+    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(imageEntries);
+    const videoMode = resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0);
+    if (videoMode === 'text-to-video') return [];
+    const usesVideoInput =
+      videoMode === 'lipsync' ||
+      videoMode === 'upscale' ||
+      videoMode === 'video-extend' ||
+      videoMode === 'video-to-video';
+    if (usesVideoInput) {
+      const firstVideo = videoEntries[0];
+      if (firstVideo && !firstVideo.planned) {
+        push('video', firstVideo.key, firstVideo.label);
+      }
+    }
+    if (videoMode === 'lipsync') {
+      const firstAudio = audioEntries[0];
+      if (firstAudio && !firstAudio.planned) {
+        push('audio', firstAudio.key, firstAudio.label);
+      }
+      return consumed;
+    }
+    if (videoMode === 'upscale' || videoMode === 'video-extend') {
+      return consumed;
+    }
+    if ((videoMode === 'image-to-video' || videoMode === 'first-last-frame') && firstFrame && !firstFrame.planned) {
+      push('image', firstFrame.key, firstFrame.label);
+    }
+    if (videoMode === 'first-last-frame' && lastFrame && !lastFrame.planned) {
+      push('image', lastFrame.key, lastFrame.label);
+    }
+    for (const img of consistencyImageEntries) {
+      push('image', img.key, img.label);
+    }
+    for (const img of imageEntries) {
+      if (!img.planned) push('image', img.key, img.label);
+    }
+    return consumed;
+  }
+
+  // editor node
+  if (videoEntries.length > 0) {
+    for (const vid of videoEntries) {
+      if (!vid.planned) push('video', vid.key, vid.label);
+    }
+  } else {
+    for (const img of imageEntries) {
+      if (!img.planned) push('image', img.key, img.label);
+    }
+  }
+  for (const aud of audioEntries) {
+    if (!aud.planned) push('audio', aud.key, aud.label);
+  }
+  return consumed;
+}
+
+export function validateCanvasNodeMediaHealth(
+  canvas: CanvasDocument | undefined,
+  node: CanvasNode,
+  options: {
+    overrides?: Record<string, unknown>;
+    locale?: NodeValidationLocale;
+    plannedUpstreamNodeIds?: ReadonlySet<string>;
+    entities?: readonly StoryEntity[];
+    mediaHealth?: MediaHealthMap;
+  } = {},
+): NodeValidationIssue | null {
+  const health = options.mediaHealth;
+  if (!health) return null;
+  const effectiveNode = applyNodeOverrides(node, options.overrides);
+  const consumed = collectConsumedNodeMediaRefs(canvas, effectiveNode, {
+    plannedUpstreamNodeIds: options.plannedUpstreamNodeIds,
+    entities: options.entities,
+  });
+  if (consumed.length === 0) return null;
+
+  const invalid: MediaInputDiagnostic[] = [];
+  for (const ref of consumed) {
+    const diag = health[mediaHealthKey(ref.kind, ref.relativePath)];
+    if (diag) {
+      invalid.push({
+        ...diag,
+        name: diag.name?.trim() || ref.label,
+      });
+    }
+  }
+  if (invalid.length === 0) return null;
+
+  const { code, message } = formatMediaInputDiagnostics(invalid, options.locale ?? 'zh-CN');
+  return {
+    code,
+    message,
+    nodeId: effectiveNode.id,
+    nodeType: effectiveNode.type,
+    ...(effectiveNode.data.mode ? { mode: effectiveNode.data.mode } : {}),
+  };
+}
+
 export function validateCanvasNodeInputs(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
@@ -880,6 +1332,7 @@ export function validateCanvasNodeInputs(
     plannedUpstreamNodeIds?: ReadonlySet<string>;
     entities?: readonly StoryEntity[];
     models?: readonly ModelDescriptor[];
+    mediaHealth?: MediaHealthMap;
   } = {},
 ): NodeValidationIssue | null {
   const effectiveNode = applyNodeOverrides(node, options.overrides);
@@ -899,6 +1352,7 @@ export function validateCanvasNodeInputs(
   let directAudioCount = 0;
 
   for (const { edge, source: up } of incomingEntries) {
+    if (!up?.data) continue;
     const targetHandle = edge.targetHandle?.trim() || undefined;
     const willRunUpstream = Boolean(planned?.has(up.id));
     const imageAssets = connectedImageAssets(up, effectiveNode.type, targetHandle);
@@ -981,7 +1435,7 @@ export function validateCanvasNodeInputs(
   const videoMode = effectiveNode.type === 'video'
     ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
 
-  return validateResolvedNodeInputs(
+  const resolvedIssue = validateResolvedNodeInputs(
     {
       node: effectiveNode,
       models: options.models,
@@ -997,6 +1451,14 @@ export function validateCanvasNodeInputs(
     },
     options.locale ?? 'zh-CN',
   );
+  if (resolvedIssue) return resolvedIssue;
+
+  return validateCanvasNodeMediaHealth(canvas, effectiveNode, {
+    locale: options.locale,
+    plannedUpstreamNodeIds: options.plannedUpstreamNodeIds,
+    entities: options.entities,
+    mediaHealth: options.mediaHealth,
+  });
 }
 
 export function formatWorkflowValidationIssue(
@@ -1022,6 +1484,7 @@ export function validateCanvasWorkflowInputs(
   locale: NodeValidationLocale = 'zh-CN',
   entities?: readonly StoryEntity[],
   models?: readonly ModelDescriptor[],
+  mediaHealth?: MediaHealthMap,
 ): NodeValidationIssue | null {
   if (!canvas) return null;
   const targetSet = nodeIds && nodeIds.length > 0 ? new Set(nodeIds) : undefined;
@@ -1076,6 +1539,7 @@ export function validateCanvasWorkflowInputs(
         plannedUpstreamNodeIds: completedInEarlierLevels,
         entities,
         models,
+        mediaHealth,
       });
       if (issue) {
         return formatWorkflowValidationIssue(issue, node, nodes.length, locale);

@@ -8,7 +8,7 @@ import {
 import { applyOpenCodeSession } from '../providers/compatible.ts';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
-import { buildOpenDesignWorkspaceHeaders } from '../providers/opendesign.ts';
+import { buildOpenDesignWorkspaceHeaders, WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { safeRechargeUrl } from '../../shared/link-billing.ts';
 import type { AgentMessage, AgentSession, AgentToolCall } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
@@ -62,9 +62,9 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Recor
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   let declined = false;
-  const deny = () => {
+  const deny = (reason = ctx.blockMessage?.()) => {
     declined = true;
-    return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
+    return { block: true, terminate: true, reason: reason ?? 'Could not verify approval. The action did not run.' };
   };
   const beforeTool = async (raw: unknown) => {
     if (declined) return deny();
@@ -74,14 +74,21 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
+    if (toolName === 'opentv_run_workflow') {
+      const issue = ctx.workflowIssue?.(input);
+      if (typeof issue === 'object') return { block: true, reason: issue.retry };
+      if (issue) return deny(issue);
+    }
     if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) return deny();
     if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
         ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
       toolName, title,
-      detail: (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
-        (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
+      detail: toolName === 'opentv_run_workflow'
+        ? JSON.stringify({ all: input.all, nodeIds: input.nodeIds })
+        : (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
+          (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
     });
     if (!approved) return deny();
   };
@@ -208,9 +215,10 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false,
     refreshOnCreate: false, signal,
   });
+  const workspaceId = await source.workspaceId?.();
   runtime.registerProvider(source.id, {
     baseUrl, api: 'openai-completions', authHeader: Boolean(key),
-    headers: buildOpenDesignWorkspaceHeaders(await source.workspaceId?.()),
+    headers: buildOpenDesignWorkspaceHeaders(workspaceId),
     models: [{
       id: info.id, name: info.name, reasoning: info.reasoning, input: info.input,
       contextWindow: info.contextWindow ?? 32768, maxTokens: info.maxTokens ?? 4096,
@@ -234,6 +242,20 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));
       applyOpenCodeSession(url, headers, deps.conversationKey);
+      await deps.turn?.checkLogin?.();
+      if (source.id === 'opentv-vela') {
+        try {
+          const current = await deps.providers.getAgentLinkProfile('dispatch');
+          if (!current || current.runtimeKey !== key || current.workspaceId !== workspaceId) {
+            throw new WorkspaceUnavailableError();
+          }
+        } catch (error) {
+          if (!(error instanceof WorkspaceUnavailableError)) throw error;
+          failure = new AgentTurnError(error.code, error.message);
+          throw failure;
+        }
+      }
+      signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
       if (!response.ok) {
         failure = await responseError(response, source.id === 'opentv-vela');

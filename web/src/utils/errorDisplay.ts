@@ -4,7 +4,8 @@ export type UserErrorCode =
   | 'insufficient_balance'
   | 'tier_limit_exceeded'
   | 'auth_expired'
-  | 'rate_limited';
+  | 'rate_limited'
+  | 'video_concurrency_limit_exceeded';
 
 export interface FormatUserErrorOptions {
   errorCode?: UserErrorCode;
@@ -42,7 +43,7 @@ function detectByokProvider(raw: string): string | undefined {
   }
   if (/\bopenai\b/i.test(raw)) return 'OpenAI';
   if (/\banthropic\b/i.test(raw)) return 'Anthropic';
-  if (/compatible\s+(text|api|provider|http)/i.test(raw)) return 'API';
+  if (/compatible\s+(chat|image|video|tts|audio|text|api|provider|http)/i.test(raw)) return 'API';
   return undefined;
 }
 
@@ -55,7 +56,7 @@ function looksTechnical(raw: string): boolean {
     /\b(stderr|stdout|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENOENT|ERR_|TypeError:|ReferenceError:|SyntaxError:)\b/.test(
       raw,
     ) ||
-    /\n\s*at\s+\S+\s+\(/.test(raw) ||
+    /^\s*at\s+/m.test(raw) ||
     /\bparameters\.[a-z_]+\b/i.test(raw) ||
     /\btask_id\b/i.test(raw)
   );
@@ -86,6 +87,11 @@ function formatByErrorCode(code: UserErrorCode, raw: string, isZh: boolean): str
     return isZh
       ? 'OpenDesign 登录已过期，当前画布与提示词已保留'
       : 'OpenDesign session expired (canvas and prompt preserved)';
+  }
+  if (code === 'video_concurrency_limit_exceeded') {
+    return isZh
+      ? '同时运行的视频生成任务已达上限，请等待当前任务完成后重试'
+      : 'Video generation concurrency limit reached. Wait for a running video to finish and try again.';
   }
   return isZh
     ? '当前生成请求较多，请稍候几秒再试（未扣费）'
@@ -194,11 +200,16 @@ export function formatUserError(
   }
 
   // 2. Plan / Entitlement (403)
-  if (
-    /tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled|link_forbidden/i.test(raw) ||
-    (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw))
-  ) {
+  if (/tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled/i.test(raw)) {
     return formatByErrorCode('tier_limit_exceeded', raw, isZh);
+  }
+  if (
+    !byokProvider &&
+    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
+  ) {
+    return isZh
+      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
+      : 'Your account does not have permission for this action. Refresh your account status or try again.';
   }
 
   // 3. Auth / Not signed in / Session Expired (401)

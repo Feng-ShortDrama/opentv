@@ -1091,9 +1091,12 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           ? focalLengthToFov(endCamera.focalLengthMm)
           : (endCamera.fov ?? 45);
 
+      // A and B define the motion. Keep the active viewfinder's framing for the whole clip.
+      const aspectRatio = activeCamera?.aspectRatio ?? '16:9';
       const recorded = await viewportRef.current.recordCameraMove(
         { position: startCamera.position, target: startCamera.target, fov: startFov },
         { position: endCamera.position, target: endCamera.target, fov: endFov },
+        aspectRatio,
         2800,
       );
       if (!recorded) {
@@ -1136,7 +1139,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             ? `3D 运镜白模 · ${startCamera.label} → ${endCamera.label}`
             : `3D Blocking Move · ${startCamera.label} → ${endCamera.label}`,
           status: 'completed',
-          aspectRatio: '16:9',
+          aspectRatio,
           durationSec: 3,
           outputAssets: [videoRef],
           prompt: isZh
@@ -1153,7 +1156,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             : `AI V2V Restyle · ${startCamera.label} → ${endCamera.label}`,
           model: 'opendesign:happywan',
           mode: 'video-to-video',
-          aspectRatio: '16:9',
+          aspectRatio,
           resolution: '720p',
           durationSec: 5,
           prompt: isZh
