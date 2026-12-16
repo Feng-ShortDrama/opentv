@@ -228,6 +228,17 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   snapshot({});
   await visible(reply.content);
   emit('agent:delta', { messageId: 'stale', delta: 'Stale frame' });
+  const summary = 'Required provider "atlascloud" has no credentials or conflicts with the requested model. No fallback is authorized.';
+  session.messages.splice(-1, 0, {
+    id: 'tool:wf', role: 'tool', content: summary, createdAt: new Date().toISOString(),
+    toolEvent: { callId: 'wf', tool: 'opentv_run_workflow', label: 'Executed canvas workflow',
+      status: 'failed', summary, startedAt: Date.now() },
+  });
+  snapshot({});
+  await visible('Workflow blocked');
+  assert.equal(await page.$eval('.otv-tool-failure', (el, expected) =>
+    el.textContent === expected && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight, summary), true);
+
   for (const [id, label] of [['one', 'Deny'], ['two', 'Allow charges for this tool this session']]) {
     snapshot({ state: 'waiting', approvals: [{ id, target: 'opentv_run_node', title: 'Generate ' + id, detail: 'Test' }] });
     await visible('Generate ' + id);

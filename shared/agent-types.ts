@@ -144,6 +144,7 @@ export type AgentChoiceCardResponse = {
 };
 
 export type AgentApproval = {
+  expiresAt?: number;
   id: string;
   kind: 'generation' | 'canvas' | 'command' | 'file' | 'tool';
   title: string;

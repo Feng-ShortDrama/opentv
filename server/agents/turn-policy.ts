@@ -3,6 +3,8 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isAgentAssetPath } from '../../shared/agent-import.ts';
+import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import type { TurnGuard } from './turn-guard.ts';
 import type { CanvasNode } from '../../shared/types.ts';
 import type { ProjectStore } from '../projects/store.ts';
 
@@ -68,15 +70,29 @@ export function requiresConfirmation(name: string, args: Record<string, unknown>
   }
 }
 
+function currentCommand(text: string) {
+  return text.trim().replace(/[。！!]$/, '').replace(/^(?:请帮我|请|帮我|please\s+)/i, '').trim();
+}
+
+const selectedRun = /^(?:(?:重新)?(?:运行|执行)(?:选中的?|所选)节点|(?:re)?run (?:the )?selected nodes?)$/i;
+const workflowRun = /^(?:(?:基于(?:新|更新后|修改后)?的?(?:剧本|剧情|分镜|故事|脚本)[，,]\s*)?(?:重新)?(?:运行|执行)(?:整个工作流|工作流|全部节点|所有节点)|(?:re)?run (?:the )?(?:whole workflow|workflow|all nodes))$/i;
+
+// A selection is a reference, never implicit permission to expand the run.
+export function workflowPreflight(guard: TurnGuard, text: string, args: Record<string, unknown>) {
+  const command = currentCommand(text);
+  const issue = guard.workflowIssue(args, selectedRun.test(command));
+  if (issue) return issue;
+  if (workflowRun.test(command) && !guard.binding.executionScope) return 'scope';
+}
+
 // Match a complete imperative, never a substring of a question, negative,
 // example or quoted instruction. Spend each named target at most once.
-export function turnAuthorization(text: string, selected: string[], nodes: CanvasNode[], canvasId?: string) {
+export function turnAuthorization(text: string, selected: string[], nodes: CanvasNode[], canvasId?: string, scope?: 'all' | 'selected') {
   const remaining = new Set<string>();
-  const command = text.trim().replace(/[。！!]$/, '').replace(/^(?:请帮我|请|帮我|please\s+)/i, '').trim();
+  const command = currentCommand(text);
   const action = /^(删除|删掉|移除|生成|运行|执行|delete\b|remove\b|generate\b|run\b)\s*(.+)$/i.exec(command);
   const deletion = Boolean(action && /^(删除|删掉|移除|delete|remove)$/i.test(action[1]));
   const target = action?.[2].trim() ?? '';
-  const workflow = /^(?:运行|执行|run)\s*(?:整个工作流|工作流|(?:the )?(?:whole )?workflow)$/i.test(command);
   const group = /^(?:这|选中的?|所选)?([一二三四五六七八九十]|\d+)?(?:个|段|张)?(视频|图片|图像|节点)$/.exec(target);
   if (group || /^(?:这个节点|选中节点|选中的节点|this node|(?:the )?selected nodes?)$/i.test(target)) {
     const count = group?.[1];
@@ -96,14 +112,27 @@ export function turnAuthorization(text: string, selected: string[], nodes: Canva
       remaining.add(matches[0].id);
     }
   }
-  let whole = workflow;
-  if (workflow) remaining.clear();
+  // Only an explicit scope and matching imperative can grant a workflow rerun.
+  let scopedRun = selectedRun.test(command) ? 'selected' : workflowRun.test(command) && scope;
+  if (workflowRun.test(command)) remaining.clear();
   return (name: string, args: Record<string, unknown>) => {
-    if (!action || (args.canvasId && args.canvasId !== canvasId)) return false;
+    if (args.canvasId && args.canvasId !== canvasId) return false;
+    if (name === 'opentv_run_workflow' && scopedRun) {
+      let targets;
+      try { targets = parseWorkflowScope(args); } catch { return false; }
+      if (scopedRun === 'selected' && ('all' in targets || targets.nodeIds.some(id => !selected.includes(id)))) return false;
+      scopedRun = false;
+      remaining.clear();
+      return true;
+    }
+    if (!action) return false;
     if (deletion) return name === 'opentv_delete_node' && remaining.delete(String(args.nodeId));
-    if (name === 'opentv_run_node') return remaining.delete(String(args.nodeId));
+    if (name === 'opentv_run_node') {
+      const granted = remaining.delete(String(args.nodeId));
+      if (granted) scopedRun = false;
+      return granted;
+    }
     if (name !== 'opentv_run_workflow') return false;
-    if (whole && args.nodeIds === undefined) { whole = false; return true; }
     const ids = args.nodeIds;
     if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length || !ids.every(id => remaining.has(id))) return false;
     for (const id of ids) remaining.delete(id);

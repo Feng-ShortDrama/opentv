@@ -36,6 +36,7 @@ import type {
   MaterialCategory,
   MaterialPreset,
   NodeType,
+  VideoOrder,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
@@ -387,6 +388,16 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.map(({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd }) =>
+      ({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd })),
+  };
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -660,6 +671,7 @@ export class ProjectStore {
         ...patch,
         archivedTakeUsage: project.archivedTakeUsage,
         totalCostUsd: project.totalCostUsd,
+        videoOrders: project.videoOrders,
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: project.id,
         rootDir: project.rootDir,
@@ -671,12 +683,22 @@ export class ProjectStore {
     });
   }
 
-  async addProjectCost(projectId: string, deltaUsd: number): Promise<ProjectMetadata> {
-    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
-      return this.getProject(projectId);
-    }
+  // Keep the receipt and its first settlement in one atomic project write.
+  async addProjectCost(projectId: string, deltaUsd: number, order?: VideoOrder): Promise<ProjectMetadata> {
+    if (!order && (!Number.isFinite(deltaUsd) || deltaUsd <= 0)) return this.getProject(projectId);
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (order) {
+        const orders = (project.videoOrders ??= []);
+        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
+          && o.workspaceId === order.workspaceId);
+        const previous = orders[index];
+        if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
+        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
+        if (previous) orders[index] = order;
+        else orders.push(order);
+      }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
       project.updatedAt = new Date().toISOString();
       this.notifyWrite(project.id);

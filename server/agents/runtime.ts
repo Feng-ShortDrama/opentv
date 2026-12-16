@@ -1,6 +1,7 @@
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
-import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
+import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
+import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { execFile, spawn } from 'node:child_process';
@@ -9,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
@@ -103,6 +105,7 @@ import {
   type ProviderAdapterCallbacks,
 } from './adapters.ts';
 import {
+  agentInvocation,
   discoverLocalAgents,
   getBuiltinAgentDef,
   resolveAgentIdAlias,
@@ -332,6 +335,8 @@ interface NativeToolOutput {
   plan?: AgentPlanEntry[];
 }
 
+const APPROVAL_TIMEOUT_MS = 120_000;
+
 interface ActiveRunEntry {
   sessionId: string;
   projectId: string;
@@ -343,7 +348,6 @@ interface ActiveRunEntry {
   stopped: boolean;
   guard: TurnGuard;
   pendingStageCleanup?: Promise<void>;
-  declined?: boolean;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -965,6 +969,13 @@ export async function readSwitchedAgentModel(
   return model;
 }
 
+async function oneShotInvocation(bin: string, args: string[]) {
+  // One-shot prompts are multiline user input. Resolve known Windows shims
+  // directly and never fall back to passing the prompt through cmd.exe.
+  if (process.platform === 'win32') return agentInvocation(bin, args);
+  return { bin, args };
+}
+
 function missingDshProvider() {
   return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
 }
@@ -989,7 +1000,8 @@ async function writeDshModelPatch(
     if (!rest.length && provider == null) {
       // Cordis replaces the whole config. Ask DSH to compose bundle, profile
       // and home layers without booting the agent or passing the user prompt.
-      const { stdout } = await promisify(execFile)(bin, ['--profile', args[1], '--dump-config'], {
+      const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
+      const { stdout } = await promisify(execFile)(command.bin, command.args, {
         cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
@@ -2032,6 +2044,7 @@ ${choiceHint}
     const now = Date.now();
     const approval: AgentApproval = {
       id: approvalId,
+      expiresAt: now + APPROVAL_TIMEOUT_MS,
       kind,
       title,
       detail,
@@ -2056,8 +2069,8 @@ ${choiceHint}
     const signal = active.abortController.signal;
     signal.addEventListener('abort', deny, { once: true });
     const timeout = setTimeout(() => {
-      void this.approveAction(projectId, sessionId, approvalId, 'deny').catch(deny);
-    }, 120_000).unref();
+      void this.resolveApproval(projectId, sessionId, approvalId, 'expired').catch(deny);
+    }, APPROVAL_TIMEOUT_MS).unref();
     try {
       await this.saveSession(session);
       if (signal.aborted) return false;
@@ -2067,7 +2080,7 @@ ${choiceHint}
         payload: { projectId, sessionId, requestId: approvalId, toolName, title, detail },
       });
       const approved = await answer.promise;
-      if (!approved && !signal.aborted && toolName) active.declined = true;
+      if (!approved && !signal.aborted && toolName) active.guard.blockReason ??= 'unverified';
       return approved;
     } finally {
       clearTimeout(timeout);
@@ -2083,6 +2096,13 @@ ${choiceHint}
     decision: 'approve' | 'deny' | 'session',
     alwaysAllow = false,
   ): Promise<AgentSession | null> {
+    return this.resolveApproval(projectId, sessionId, approvalId, decision, alwaysAllow);
+  }
+
+  private async resolveApproval(
+    projectId: string, sessionId: string, approvalId: string,
+    decision: 'approve' | 'deny' | 'session' | 'expired', alwaysAllow = false,
+  ): Promise<AgentSession | null> {
     const key = runKey(projectId, sessionId);
     const active = this.activeRuns.get(key);
     const resolver = active?.pendingApprovals.get(approvalId);
@@ -2091,6 +2111,10 @@ ${choiceHint}
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
+    if (!approved && tool) {
+      const paid = mayUseCredits(tool);
+      active.guard.blockReason = decision === 'expired' ? 'expired' : paid ? 'chargeDenied' : 'denied';
+    }
     const resolversToRun: Array<{ resolve: (approved: boolean) => void; value: boolean }> = [];
 
     if (approved && alwaysAllow) {
@@ -2117,7 +2141,7 @@ ${choiceHint}
           ? alwaysAllow
             ? '已设为自动执行，继续推进'
             : '已确认，正在执行该步骤'
-          : '已跳过此步骤，继续调整',
+          : decision === 'expired' ? '等待确认超时' : '已拒绝此步骤',
       };
     }
     session.updatedAt = new Date().toISOString();
@@ -3292,7 +3316,7 @@ ${choiceHint}
     callbacks: ProviderAdapterCallbacks,
   ): Promise<void> {
     const { projectDir, canvas } = context;
-    const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id);
+    const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id, context.guard.binding.executionScope);
     const progress = new TurnSummary();
     const maxRounds = 10;
     const { guard, prior, turn, textModelOverride } = context;
@@ -3479,6 +3503,14 @@ ${choiceHint}
             }
 
             const name = 'opentv_' + normName;
+            if (normName === 'run_workflow') {
+              const issue = workflowPreflight(guard, content, parsedArgs);
+              if (typeof issue === 'object') throw new Error(issue.retry);
+              if (issue) {
+                guard.blockReason = issue;
+                throw new Error(actionBlockMessage(issue));
+              }
+            }
             const needsPolicyApproval =
               (requiresConfirmation(name, parsedArgs) ||
                 (session.permissionMode === 'on-request' &&
@@ -3517,7 +3549,7 @@ ${choiceHint}
               );
               await callbacks.onToolUpdated({ ...toolEv, waitingApproval: false });
               if (!allowed) {
-                throw new Error('用户取消了该操作');
+                throw new Error(actionBlockMessage(guard.blockReason ?? 'unverified'));
               }
             }
             abortSignal.throwIfAborted();
@@ -3577,7 +3609,7 @@ ${choiceHint}
             toolResult,
             parsedArgs,
           );
-          if (this.activeRuns.get(runKey(session.projectId, session.id))?.declined) {
+          if (guard.blockReason) {
             await callbacks.onMessageComplete(finalMsgId, '', 'final_answer');
             return;
           }
@@ -3767,6 +3799,7 @@ ${choiceHint}
           const patch = path.join(patchDir, 'model.patch.yml');
           await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal);
         }
+        const command = await oneShotInvocation(bin, args);
         abortSignal.throwIfAborted();
         const msgId = randomUUID();
         let fullText = '';
@@ -3777,7 +3810,7 @@ ${choiceHint}
               : new Error(cliFailureSummary(canonicalAgentId, diagnostic));
           let child;
           try {
-            child = spawn(bin, args, {
+            child = spawn(command.bin, command.args, {
               cwd: projectDir,
               env,
               stdio: ['ignore', 'pipe', 'pipe'],
@@ -4562,7 +4595,7 @@ ${choiceHint}
     const messageId = input.receiptId || 'msg-' + randomUUID();
     const sessionId = session.id;
     const projectId = session.projectId;
-    const declined = () => native && this.activeRuns.get(runKey(projectId, sessionId))?.declined;
+    const blocked = () => native ? context.guard.blockReason : undefined;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
     const rawMessageTexts = new Map<string, string>();
@@ -4665,7 +4698,7 @@ ${choiceHint}
         );
       },
       onMessageDelta: async (id, delta, phase) => {
-        if (declined()) return;
+        if (blocked()) return;
         const existing = session.messages.find((m) => m.id === id);
         const rawText = `${rawMessageTexts.get(id) ?? existing?.content ?? ''}${delta}`;
         rawMessageTexts.set(id, rawText);
@@ -4693,11 +4726,13 @@ ${choiceHint}
         rawMessageTexts.delete(id);
         const finalRaw = text || fallbackRaw || '';
         const existing = session.messages.find((m) => m.id === id);
-        const approvalDeclined = declined();
-        const effectiveRaw = approvalDeclined ? 'The action was not approved and did not run.' : finalRaw;
+        const actionBlockReason = blocked();
+        const approvalDeclined = actionBlockReason === 'denied' || actionBlockReason === 'chargeDenied';
+        const effectiveRaw = actionBlockReason ? actionBlockMessage(actionBlockReason) : finalRaw;
         const extracted = session.textOnly ? null : extractChoiceCardFromText(effectiveRaw);
         const msg: AgentMessage = {
           ...(approvalDeclined ? { approvalDeclined } : {}),
+          ...(actionBlockReason ? { actionBlockReason } : {}),
           id,
           role: 'assistant',
           content: extracted ? extracted.text : effectiveRaw,
@@ -4744,6 +4779,8 @@ ${choiceHint}
         );
       },
       onToolFinished: async (ev, _rawResult, toolArgs) => {
+        const label = generationLabel(ev, blocked());
+        if (label) ev = { ...ev, label };
         const existing = session.messages.find((m) => m.id === `tool:${ev.callId}`);
         if (ev.files?.length) {
           for (const f of ev.files) {
@@ -4765,6 +4802,7 @@ ${choiceHint}
             content: `${ev.tool}: ${ev.summary || ev.label}`,
             createdAt: existing?.createdAt ?? new Date(ev.startedAt).toISOString(),
             toolEvent: ev,
+            ...(ev.status === 'failed' && blocked() ? { actionBlockReason: blocked() } : {}),
           },
           true,
         );
@@ -4806,6 +4844,9 @@ ${choiceHint}
         await callbacks.onMessageComplete(messageId, result.content, 'final_answer');
       } else if (pi) {
         const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true);
+        // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
+        await yieldToEventLoop();
+        abortController.signal.throwIfAborted();
         const { runPiTurn } = await import('./pi-embedded.ts');
         const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
         const approvedScripts = new Map<string, string>();
@@ -4815,7 +4856,7 @@ ${choiceHint}
         const { canvas } = context;
         if (session.canvasId === turn.canvasId) session.canvasId = canvas.id;
         turn.canvasId = canvas.id;
-        const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id);
+        const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id, context.guard.binding.executionScope);
         const signal = abortController.signal;
         const extraTools: OpenTvAgentTool[] = [];
         for (const { function: spec } of NATIVE_AGENT_TOOLS) {
@@ -4873,6 +4914,13 @@ ${choiceHint}
           context: {
             projectId, canvasId: canvas.id, mode: turn.mode, signal,
             askBeforeExecution: turn.permissionMode === 'on-request',
+            workflowIssue: args => {
+              const issue = workflowPreflight(context.guard, input.content, args);
+              if (typeof issue === 'object') return issue;
+              if (issue) context.guard.blockReason = issue;
+              return issue && actionBlockMessage(issue);
+            },
+            blockMessage: () => context.guard.blockReason && actionBlockMessage(context.guard.blockReason),
             authorized: (name, args) => this.grants.get(key)?.has(name) ||
               (turn.permissionMode !== 'on-request' && authorize(name, args)),
             confirm: req => this.requestApproval(sessionId, projectId, 'tool', req.title, req.detail, req.toolName),

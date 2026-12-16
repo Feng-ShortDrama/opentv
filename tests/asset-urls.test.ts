@@ -287,3 +287,46 @@ test('session attachments, camera captures and templates store paths through leg
     assert.equal(refs[1].url, external[1]);
   }
 });
+
+test('OPEND-7232: video recovery stays local and project responses omit private receipt fields', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-video-orders-'));
+  const studio = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(async () => {
+    await studio.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { store, app } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Example' });
+  const order = {
+    id: 'job-example', taskId: 'remote-video', workspaceId: 'ws_original', canvasId: canvas.id,
+    nodeId: 'clip', status: 'pending' as const, accountHash: 'private-account', completionDigest: 'private-operation',
+    take: { id: 'original-take', createdAt: project.createdAt, prompt: 'order prompt' },
+  };
+  await store.addProjectCost(project.id, 0, order);
+  for (const route of ['/api/projects', '/api/projects/' + project.id]) {
+    const response = await app.request(route);
+    assert.equal(response.status, 200);
+    const data = await response.text();
+    assert.doesNotMatch(data, /accountHash|completionDigest|private-account|private-operation|order prompt/);
+    const body = JSON.parse(data);
+    const [visible] = (body.project ?? body.projects[0]).videoOrders;
+    assert.equal(visible.taskId, order.taskId);
+    assert.equal(visible.workspaceId, order.workspaceId);
+  }
+
+  const { buffer } = await exportProjectZip(store, project.id);
+  const zip = await JSZip.loadAsync(buffer);
+  const metadata = JSON.parse(await zip.file('example/project.json')!.async('string'));
+  assert.ok(!('videoOrders' in metadata));
+  // Also exercise an older or external bundle that still has the original receipts.
+  zip.file('example/project.json', JSON.stringify({ ...metadata, videoOrders: [order] }));
+  for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
+    const imported = await importProjectZip(store, archive);
+    assert.ok(!('videoOrders' in imported.project));
+    assert.ok(!('videoOrders' in await store.getProject(imported.project.id)));
+  }
+  assert.deepEqual((await store.getProject(project.id)).videoOrders, [order]);
+});

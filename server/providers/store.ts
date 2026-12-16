@@ -88,6 +88,9 @@ import {
   generateOpenDesignImage,
   generateOpenDesignText,
   generateOpenDesignVideo,
+  recoverOpenDesignVideo,
+  type BeforeVideoDispatch,
+  type VideoReceipt,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
@@ -163,8 +166,9 @@ export interface ImageGenerationRequest {
 }
 
 export interface VideoGenerationRequest {
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: BeforeVideoDispatch;
   requiredProviderId?: string;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model?: string;
   mode?: string;
   nodeMode?: string;
@@ -2656,6 +2660,10 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
   }
 
+  async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
+    return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
+  }
+
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
@@ -2736,6 +2744,12 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
+        onReceipt: async receipt => req.onReceipt?.({
+          ...receipt,
+          estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+            resolution: req.resolution, durationSec: req.duration, count: 1,
+          }),
+        }),
         model: model.id,
         mode: req.nodeMode ?? req.mode,
         prompt: req.prompt,
@@ -3185,9 +3199,11 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       };
     },
 
+    recoverVideo: service.recoverVideo.bind(service),
     async generateVideo(input: {
-      beforeDispatch?: () => Promise<void>;
+      beforeDispatch?: BeforeVideoDispatch;
       requiredProviderId?: string;
+      onReceipt?: VideoGenerationRequest['onReceipt'];
       model?: string;
       providerId?: string;
       prompt: string;
@@ -3210,6 +3226,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const res = await service.generateVideo({
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
+        onReceipt: input.onReceipt,
         model: input.model,
         mode: input.mode,
         nodeMode: input.nodeMode,

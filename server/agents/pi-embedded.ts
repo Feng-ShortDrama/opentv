@@ -64,9 +64,9 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Recor
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   let declined = false;
-  const deny = () => {
+  const deny = (reason = ctx.blockMessage?.()) => {
     declined = true;
-    return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
+    return { block: true, terminate: true, reason: reason ?? 'Could not verify approval. The action did not run.' };
   };
   const beforeTool = async (raw: unknown) => {
     if (declined) return deny();
@@ -76,14 +76,21 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
+    if (toolName === 'opentv_run_workflow') {
+      const issue = ctx.workflowIssue?.(input);
+      if (typeof issue === 'object') return { block: true, reason: issue.retry };
+      if (issue) return deny(issue);
+    }
     if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) return deny();
     if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
         ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
       toolName, title,
-      detail: (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
-        (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
+      detail: toolName === 'opentv_run_workflow'
+        ? JSON.stringify({ all: input.all, nodeIds: input.nodeIds })
+        : (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
+          (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
     });
     if (!approved) return deny();
   };
