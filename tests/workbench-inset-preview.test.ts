@@ -120,7 +120,10 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
 
     const resolvedCross = resolveTimelineClipMediaCandidates('proj-target', clips[0]);
     assert.ok(resolvedCross[0].includes('/projects/proj-source/assets/file?path=assets%2Fclip1.mp4'));
-    assert.ok(resolvedCross[1].includes('/projects/proj-target/assets/file?path=assets%2Fclip1.mp4'));
+    assert.equal(resolvedCross.length, 1);
+    for (const thumbnailUrl of ['assets/clip1.mp4', 'https://cdn.example.com/clip1.mp4']) {
+      assert.deepEqual(resolveTimelineClipMediaCandidates('proj-target', { ...clips[0], thumbnailUrl }), resolvedCross);
+    }
   });
 
   async function editorFixture(t: TestContext) {

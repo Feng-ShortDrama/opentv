@@ -16,7 +16,7 @@ import type {
   ProjectExportOptions,
   ProjectMetadata,
 } from '../../shared/types.ts';
-import { isExternalAssetUrl, isSafeRelativeAssetPath } from '../../shared/asset-urls.ts';
+import { isExternalAssetUrl, isSafeRelativeAssetPath, timelineThumbnailUrl } from '../../shared/asset-urls.ts';
 import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './session-files.ts';
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
@@ -415,13 +415,15 @@ async function projectArchive(
             id: clip.id, kind: clip.kind, name: path.basename(clip.assetPath),
             sourceProjectId: clip.sourceProjectId, relativePath: clip.assetPath, createdAt: normalized.createdAt,
           });
+          const local = { ...clip, assetPath: ref.relativePath };
+          delete local.thumbnailUrl;
           if (ref.sourceProjectId) {
             // A full ZIP may also include an unreferenced file at the old shared path.
             // Keep the unresolved link out of the legacy packaged-file lookup on import.
-            return { ...clip, assetPath: missingPath(ref.sourceProjectId, ref.relativePath) };
+            local.assetPath = missingPath(ref.sourceProjectId, ref.relativePath);
+          } else {
+            delete local.sourceProjectId;
           }
-          const local = { ...clip, assetPath: ref.relativePath };
-          delete local.sourceProjectId;
           return local;
         }));
         data.editorTimeline = { ...data.editorTimeline, clips };
@@ -677,7 +679,15 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
       if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
       if (data.outputAssets) data.outputAssets = data.outputAssets.map(clearRef);
       if (data.editorTimeline?.clips) {
-        data.editorTimeline = { ...data.editorTimeline, clips: data.editorTimeline.clips.map(clearRef) };
+        // Older archives can carry a stale thumbnail with or without an owner.
+        const clips = data.editorTimeline.clips.map(clip => {
+          const local = clearRef(clip);
+          if (!local.thumbnailUrl || timelineThumbnailUrl(clip)) return local;
+          const copy = { ...local };
+          delete copy.thumbnailUrl;
+          return copy;
+        });
+        data.editorTimeline = { ...data.editorTimeline, clips };
       }
       if (data.takeHistory) {
         data.takeHistory = data.takeHistory.map((take) =>

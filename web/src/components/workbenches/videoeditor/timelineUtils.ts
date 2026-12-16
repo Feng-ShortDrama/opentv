@@ -1,4 +1,4 @@
-import { buildAssetUrl, isExternalAssetUrl, localAssetLocation } from '../../../../../shared/asset-urls.ts';
+import { buildAssetUrl, isExternalAssetUrl, localAssetLocation, timelineThumbnailUrl } from '../../../../../shared/asset-urls.ts';
 import type {
   AspectRatio,
   AssetRef,
@@ -807,24 +807,12 @@ export function resolveTimelineClipMediaCandidates(
         ...(clip.sourceProjectId ? { sourceProjectId: clip.sourceProjectId } : {}),
       })
     : '';
-  const localFallbackUrl =
-    clip.assetPath && clip.sourceProjectId && clip.sourceProjectId !== projectId
-      ? resolveUrl(projectId, clip.assetPath)
-      : '';
-  const thumbUrl = clip.thumbnailUrl ? resolveUrl(projectId, clip.thumbnailUrl) : '';
-  const preferThumb = Boolean(
-    thumbUrl &&
-      clip.thumbnailUrl &&
-      (isExternalAssetUrl(clip.thumbnailUrl) ||
-        (!clip.sourceProjectId &&
-          (() => {
-            const loc = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl });
-            return Boolean(loc.sourceProjectId && loc.sourceProjectId !== projectId);
-          })())),
-  );
-  const ordered = preferThumb
-    ? [thumbUrl, assetUrl, localFallbackUrl]
-    : [assetUrl, thumbUrl, localFallbackUrl];
+  const thumbnail = timelineThumbnailUrl(clip);
+  if (!thumbnail) return assetUrl ? [assetUrl] : [];
+  const thumbUrl = resolveUrl(projectId, thumbnail);
+  const thumbOwner = localAssetLocation({ relativePath: '', url: thumbnail }).sourceProjectId;
+  const preferThumb = isExternalAssetUrl(thumbnail) || (thumbOwner && thumbOwner !== projectId);
+  const ordered = preferThumb ? [thumbUrl, assetUrl] : [assetUrl, thumbUrl];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const url of ordered) {
