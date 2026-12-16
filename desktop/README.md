@@ -212,6 +212,8 @@ controlled feed before enabling public distribution.
 
 ## Windows x64 acceptance checklist
 
+Use the [macOS and Windows release checklist](../docs/qa/desktop-parity.md) for signed builds, cross-platform comparisons and known regressions.
+
 After native media preparation run `npm --prefix desktop run pack:win`.
 This builds assisted NSIS with a stable app ID and a distinct setup name.
 The optional portable target has its own filename and only prompts for updates.
