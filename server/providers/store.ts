@@ -3029,15 +3029,6 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
-        // Dynamic account models and aliases are only known after resolution.
-        // Reuse the binding, including planned upstream images, without loading the full catalog.
-        const resolveBinding = async () => {
-          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
-          if (type === 'image' && context.hasReferenceImages) {
-            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
-          }
-          return binding;
-        };
         if (type === 'video' && context.mode === 'lipsync' && context.hasAudioInput) {
           const binding = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           assertLipsyncAudioSupport(binding.model, binding.provider);
@@ -3055,6 +3046,15 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           continue;
         }
+        // Dynamic account models and aliases are only known after resolution.
+        // Reuse the binding, including planned upstream images, without loading the full catalog.
+        const resolveBinding = async () => {
+          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          if (type === 'image' && context.hasReferenceImages) {
+            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
+          }
+          return binding;
+        };
         if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
             (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
               imageProviders.some(provider => provider.id === data.providerId))) {
