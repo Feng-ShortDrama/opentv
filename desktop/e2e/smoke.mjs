@@ -55,18 +55,44 @@ async function smoke(attempt) {
     const testHome = join(home, '.opentv', 'desktop-candidate', 'test');
     await mkdir(testHome, { recursive: true });
     await writeFile(join(testHome, 'config.json'), contents);
+    // Electron resolves the Windows shell folders before starting DevTools.
+    if (process.platform === 'win32') {
+      await mkdir(join(home, 'AppData', 'Roaming'), { recursive: true });
+      await mkdir(join(home, 'AppData', 'Local'), { recursive: true });
+    }
+    const diagnostic = setTimeout(() => {
+      if (process.platform !== 'win32') return;
+      try {
+        execFileSync('powershell.exe', ['-NoProfile', '-Command', `
+          Add-Type -AssemblyName UIAutomationClient
+          Get-Process -Name OpenTV -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "OpenTV PID $($_.Id), responding $($_.Responding), window $($_.MainWindowTitle)"
+            if ($_.MainWindowHandle -ne 0) {
+              $window = [Windows.Automation.AutomationElement]::FromHandle($_.MainWindowHandle)
+              if ($window.Current.ClassName -eq '#32770') {
+                $window.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) |
+                  ForEach-Object { Write-Host $_.Current.Name }
+              }
+            }
+          }
+        `], { timeout: 8000, stdio: 'inherit' });
+      } catch {
+        console.warn('Could not inspect the native startup window');
+      }
+    }, 20000);
     app = await _electron.launch({
       executablePath,
       args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs'],
       env: {
         ...process.env, HOME: home, USERPROFILE: home, AMR_HOME: join(home, 'vela'),
-        // Keep Chromium's DevTools endpoint on the pipe Playwright reads on Windows.
-        ...(process.platform === 'win32' ? { ELECTRON_NO_ATTACH_CONSOLE: '1', ELECTRON_ENABLE_LOGGING: '1' } : {}),
+        ...(process.platform === 'win32' ? {
+          APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'),
+        } : {}),
         OPENTV_CONFIG_PATH: config, OPENTV_PROJECTS_DIR: projects,
         OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off',
       },
-      timeout: 60000,
-    });
+      timeout: 45000,
+    }).finally(() => clearTimeout(diagnostic));
     app.context().on('weberror', e => errors.push(e.error().message));
     await app.evaluate(() => {
       process.on('uncaughtExceptionMonitor', error => console.error('Uncaught exception:', error.message));
