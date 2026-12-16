@@ -12,7 +12,7 @@ import {
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
   OPENTV_PRISM_PAGE_ID,
 } from '../shared/prism-templates.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
