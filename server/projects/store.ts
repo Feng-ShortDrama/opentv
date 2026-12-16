@@ -405,8 +405,8 @@ export function clientProject(project: ProjectMetadata) {
   if (!project.videoOrders) return project;
   return {
     ...project,
-    videoOrders: project.videoOrders.map(({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd }) =>
-      ({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd })),
+    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd }) =>
+      ({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd })),
   };
 }
 

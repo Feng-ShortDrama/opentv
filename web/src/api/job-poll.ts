@@ -86,6 +86,7 @@ export async function pollJob<T>(
         case 'completed':
           if (snapshot.result === undefined) throw new Error('Missing job result');
           return snapshot.result;
+        case 'waiting':
         case 'error': {
           const status = (snapshot.result as { status?: number } | undefined)?.status;
           throw new ApiError(snapshot.job.error || snapshot.job.message || 'Job failed',

@@ -147,7 +147,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
   const canvases = project.canvases ?? [];
   const currentCanvas = canvases.find(c => c.id === activeCanvasId);
-  const jobs = allJobs.filter(job => job.projectId === project.id);
+  // The durable receipt below replaces local timeout entries, which would
+  // otherwise keep saying "waiting" after the video was recovered.
+  const jobs = allJobs.filter(job => job.projectId === project.id && job.status !== 'waiting');
   const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
   const canvasNameCounts = new Map<string, number>();
   for (const c of canvases) {
@@ -200,7 +202,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
   const videoCopy = videoOrders[locale];
   const recoverable = project.videoOrders?.filter(o => o.canvasId === activeCanvasId && (o.status === 'pending' || o.status === 'succeeded')
-    && !activeJobs.some(job => job.id === o.id)) ?? [];
+    && !activeJobs.some(job => job.id === (o.jobId ?? o.id))) ?? [];
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
   const isZh = locale === 'zh-CN';
@@ -624,7 +626,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
                 <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
                 <div>
-                  {order.status === 'pending' ? videoCopy.pending : videoCopy.ready}
+                  {order.status === 'pending' ? order.waitTimedOut ? videoCopy.timedOut : videoCopy.pending : videoCopy.ready}
                   {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
                 </div>
                 <Button

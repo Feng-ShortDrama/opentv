@@ -16,11 +16,16 @@ import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/opendesign.ts';
+import { VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof VideoPendingError) {
+    return { status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut };
+  }
+  if (error instanceof VideoRecoveryAccessError) return { status: error.status, code: 'video_recovery_access' };
   if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
   if (error instanceof AgentSettingsConflict) return { status: 409, code: 'agent_settings_conflict' };
   if (error instanceof StaleAgentSelectionError) return { status: 409, code: 'stale_agent_selection' };
@@ -271,8 +276,8 @@ export class HttpJobs {
       const failure = operationFailure(error);
       if (failure) this.save(queued, failure, true);
       this.executor.finishJob({
-        ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : 'error',
-        message, error: message, finishedAt: new Date().toISOString(),
+        ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
+        message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),
       });
     } finally {
       this.active.delete(controller);

@@ -974,6 +974,39 @@ test('delete waits for an in-flight save or take, then respects a switch to anot
   }
 });
 
+test('OPEND-7403: retry queries a timed out video and requires confirmation for a new order', async t => {
+  const { store, api } = await loadUi(t);
+  const canvas = { ...canvasFixture(), nodes: [
+    { id: 'shot', type: 'video', position: { x: 0, y: 0 }, data: { prompt: 'Rain', status: 'waiting' } },
+  ] };
+  const order = { id: 'job-one', taskId: 'vid-one', nodeId: 'shot', canvasId: 'a', status: 'pending', waitTimedOut: true };
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    projects: [{ id: 'p', videoOrders: [order] }], accountStatus: { signedIn: true }, locale: 'en-US',
+    refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+  });
+  const calls: string[] = [];
+  api.saveCanvas = async (_: string, doc: unknown) => doc;
+  api.recoverVideoOrder = async (_: string, id: string) => { calls.push('check ' + id); return { status: 'pending' }; };
+  api.runNode = async (...args: unknown[]) => { calls.push('submit ' + args.at(-1)); return {}; };
+  const { runNode } = store.getState();
+  await runNode('shot');
+  order.status = 'succeeded';
+  await runNode('shot');
+  assert.deepEqual(calls, ['check job-one', 'check job-one']);
+  const prompts: string[] = [];
+  Object.assign(window, { confirm: (message: string) => { prompts.push(message); return prompts.length === 2; } });
+  order.status = 'saved';
+  await runNode('shot');
+  assert.match(prompts[0], /vid-one.*recovered.*another charge/);
+  assert.equal(calls.length, 2);
+  order.status = 'failed';
+  store.setState({ locale: 'zh-CN' });
+  await runNode('shot');
+  assert.match(prompts[1], /vid-one.*重复扣费/);
+  assert.equal(calls.at(-1), 'submit job-one');
+});
+
 test('OPEND-7232: confirm once for outstanding orders in the resolved workflow scope', async t => {
   const { store, api } = await loadUi(t);
   const nodes = ['pending', 'succeeded', 'saved', 'failed'].map(id => ({

@@ -339,7 +339,7 @@ test('OPEND-7232: video recovery stays local and project responses omit private 
   const { store, app } = studio;
   const { project, canvas } = await store.createProject({ name: 'Example' });
   const order = {
-    id: 'job-example', taskId: 'remote-video', workspaceId: 'ws_original', canvasId: canvas.id,
+    id: 'job-example', taskId: 'remote-video', taskUrl: 'https://example.test/private-task', workspaceId: 'ws_original', canvasId: canvas.id,
     nodeId: 'clip', status: 'pending' as const, accountHash: 'private-account', completionDigest: 'private-operation',
     take: { id: 'original-take', createdAt: project.createdAt, prompt: 'order prompt' },
   };
@@ -348,7 +348,7 @@ test('OPEND-7232: video recovery stays local and project responses omit private 
     const response = await app.request(route);
     assert.equal(response.status, 200);
     const data = await response.text();
-    assert.doesNotMatch(data, /accountHash|completionDigest|private-account|private-operation|order prompt/);
+    assert.doesNotMatch(data, /accountHash|completionDigest|taskUrl|private-task|private-account|private-operation|order prompt/);
     const body = JSON.parse(data);
     const [visible] = (body.project ?? body.projects[0]).videoOrders;
     assert.equal(visible.taskId, order.taskId);

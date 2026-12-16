@@ -13,6 +13,7 @@ import type { CanvasNodeData } from '@shared/types';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
+import { videoOrders } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
@@ -101,6 +102,12 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
+  const order = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
+    o.canvasId === s.activeCanvasId && o.nodeId === id && o.waitTimedOut &&
+    (o.status === 'pending' || o.status === 'succeeded')));
+  const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
+  const [checking, setChecking] = useState(false);
+  const copy = videoOrders[locale];
   const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const { url: videoUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
@@ -237,6 +244,21 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       eyebrowRight={eyebrowRight}
       layoutSignature={`${width}:${cssAspect}`}
     >
+      {order && nodeData.status !== 'running' && (
+        <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+          <div>{order.status === 'pending' ? copy.timedOut : copy.ready}</div>
+          <div className="otv-muted">{order.taskId}</div>
+          <Button type="button" size="sm" variant="secondary" disabled={checking}
+            data-testid="check-video-task"
+            onClick={async e => {
+              e.stopPropagation();
+              setChecking(true);
+              try { await recoverVideoOrder(order.id); } finally { setChecking(false); }
+            }}>
+            {order.status === 'pending' ? copy.query : copy.recover}
+          </Button>
+        </div>
+      )}
       {videoUrl ? (
         <div
           className="otv-media-stage otv-video-stage"
