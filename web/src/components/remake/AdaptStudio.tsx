@@ -11,6 +11,7 @@ import {
 import ArrowLeft from 'open-design-ui/icons/arrow-left-line';
 import ArrowRight from 'open-design-ui/icons/arrow-right-line';
 import Check from 'open-design-ui/icons/check-line';
+import Close from 'open-design-ui/icons/close-line';
 import Copy from 'open-design-ui/icons/file-copy-line';
 import FileText from 'open-design-ui/icons/file-text-line';
 import Film from 'open-design-ui/icons/film-line';
@@ -43,14 +44,18 @@ import type {
   RemakeLibraryItem,
   RemakeSample,
 } from '@shared/remake-types';
-import { formatFileSize, remakeApi, remakeErrorMessage } from '../../api/remake';
+import { productMediaUrl } from '../../api/transport';
+import { formatCopy, formatFileSize, remakeApi, remakeErrorMessage } from '../../api/remake';
 import { LIVE_ACTION_STYLE, liveGenre, preferDirectScene, supportsCastPortrait } from '@shared/adapt-production';
 import {
   episodeLimitWarning, MAX_EPISODE_SEC, planShotTiming, preferredSceneModel, runtimeSec, supportsTimedTakes, timingNote,
 } from '@shared/adapt-timing';
 import type { AdaptProductionSettings } from '@shared/types';
 import { buildAdaptStoryboardPath } from '../../router/paths';
+import { useI18n } from '../../store/useI18n';
+import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
 import { useAppStore } from '../../store/useAppStore';
+import { focusComposerExample } from '../common/composerMotion';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { AdaptProductionStage } from './AdaptProductionStage';
 import { portraitError, runPortraitQueue } from './cast-portraits';
@@ -65,6 +70,17 @@ type WorkspaceStep = 1 | 2 | 3;
 /** Where opening a source lands: its breakdown page, the open adaptation's furthest step, or by run count. */
 type Landing = 'source' | 'latest' | 'auto';
 type OpenOutcome = 'opened' | 'failed' | 'superseded';
+
+// Keep the subject of each widescreen still in frame when cropping to a portrait poster.
+const POSTER_STILLS = [
+  { name: 'xianxia-sword', focus: '9%' },
+  { name: 'twist-revenge', focus: '70%' },
+  { name: 'cyber-changan', focus: '29%' },
+  { name: 'ab-compare', focus: '56%' },
+  { name: 'neon-rain', focus: '64%' },
+  { name: 'midnight-call', focus: '87%' },
+  { name: 'mecha-wasteland', focus: '50%' },
+];
 
 const ACTIVE_SESSION_KEY = 'opentv_adapt_active_id';
 const HASH_MAX_BYTES = 150 * 1024 * 1024;
@@ -92,19 +108,6 @@ const RUN_STAGE_LABEL: Record<AdaptRunSummary['stage'], string> = {
   ready: '已开拍',
 };
 
-const SOURCE_KIND_LABEL: Record<AdaptAnalysis['sourceKind'], string> = {
-  url: '视频链接',
-  upload: '本地视频',
-  sample: '内置样片',
-  story: '短篇故事',
-};
-
-const WORKSPACE_STEPS: Array<{ step: WorkspaceStep; title: string }> = [
-  { step: 1, title: '拆解与改编' },
-  { step: 2, title: '选角与剧本' },
-  { step: 3, title: '开拍成片' },
-];
-
 const DIRECTION_TAGS = [
   '豪门真假千金反转',
   '校园奇幻时间循环',
@@ -112,29 +115,6 @@ const DIRECTION_TAGS = [
   '悬疑刑侦双强破案',
   '轻喜沙雕反套路',
 ];
-
-const DEMO_STORIES: Array<{ label: string; title: string; text: string }> = [
-  {
-    label: '会议室反杀总监',
-    title: '实习生会议室反杀总监',
-    text: '凌晨三点的写字楼，实习生林夏刚把熬了七天的核心方案交上去。第二天全员评审会上，设计总监陈墨竟把方案署名改成自己，还当着集团总裁的面嘲讽林夏“只会端茶倒水”。全场哄笑，林夏却没有争辩，而是冷静走上台点开投影的隐藏版本日志——不仅暴露了陈墨偷稿的时间戳，更现场放出一页故意埋下的“致命数据错漏”测试陷阱，逼得陈墨当场说不出核心公式。总裁拍案叫停，直接任命林夏接手项目，而陈墨走出会议室时，手机突然收到一条神秘短信：“她早就知道你在替谁做事。”',
-  },
-  {
-    label: '雨夜赛博档案反转',
-    title: '霓虹雨夜：失窃芯片',
-    text: '暴雨倾盆的赛博旧城，女侦探沈雾被雇主陆渊约在天台交易一枚加密记忆芯片。陆渊声称芯片里藏着害死她姐姐的真凶名单，条件是她交出警局内部密钥。交接瞬间，埋伏在暗处的狙击红点锁死了沈雾眉心——陆渊冷笑承认当年就是他灭口。沈雾却微笑按下袖口按钮，整栋大楼的全息广告屏瞬间亮起，实时直播着陆渊刚才的供词。原来芯片是假的，真正要引蛇出洞的人是她。可就在陆渊被包围时，他看着大屏角落闪过的代号低语：“你确定，你姐姐真的死了吗？”',
-  },
-];
-
-function extractFirstUrl(raw: string): string | null {
-  const match = raw.match(/https?:\/\/[^\s"'<>，。；！）】]+/i);
-  if (!match) return null;
-  try {
-    return new URL(match[0]).toString();
-  } catch {
-    return null;
-  }
-}
 
 interface BootTarget {
   id: string;
@@ -161,20 +141,16 @@ async function sha256Hex(file: File): Promise<string | null> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function formatRelativeTime(iso: string): string {
+function formatRelativeTime(iso: string, locale: string): string {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return '';
-  const diffMin = Math.floor((Date.now() - ts) / 60000);
-  if (diffMin < 1) return '刚刚';
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return '昨天';
-  if (diffDay < 7) return `${diffDay} 天前`;
-  const date = new Date(ts);
-  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
-  return date.getFullYear() === new Date().getFullYear() ? monthDay : `${date.getFullYear()}年${monthDay}`;
+  const minutes = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  if (!minutes) return relative.format(0, 'second');
+  if (minutes < 60) return relative.format(-minutes, 'minute');
+  if (minutes < 1440) return relative.format(-Math.floor(minutes / 60), 'hour');
+  if (minutes < 10080) return relative.format(-Math.floor(minutes / 1440), 'day');
+  return new Date(ts).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 /** SVG text cannot ellipsize itself, so widths are estimated: CJK glyphs count 1, Latin about half. */
@@ -833,14 +809,16 @@ function SourceCard({
   disabled: boolean;
   onOpen: () => void;
 }) {
+  const t = useI18n().remake.studio;
+  const locale = useAppStore(s => s.locale);
   const [coverFailed, setCoverFailed] = useState(false);
-  const title = item.sourceTitle || '未命名原片';
+  const title = item.sourceTitle || t.untitled;
   const cover = item.coverUrl && !coverFailed ? item.coverUrl : null;
   const latest =
     item.runCount > 0
-      ? `最近：${item.adaptedTitle || '未命名改编版'} · ${RUN_STAGE_LABEL[item.stage === 'ready' ? 'ready' : 'drafted']}`
-      : '已拆解，等待选方向';
-  const meta = [SOURCE_KIND_LABEL[item.sourceKind], formatRelativeTime(item.updatedAt)]
+      ? `${t.recent} · ${item.adaptedTitle || t.untitledRun} · ${item.stage === 'ready' ? t.ready : t.draft}`
+      : t.choose;
+  const meta = [t.kind[item.sourceKind], formatRelativeTime(item.updatedAt, locale)]
     .filter(Boolean)
     .join(' · ');
 
@@ -859,13 +837,13 @@ function SourceCard({
           <img src={cover} alt="" loading="lazy" onError={() => setCoverFailed(true)} />
         ) : (
           <span className="adp-proj-poster">
-            <span className="adp-proj-poster-kicker">{SOURCE_KIND_LABEL[item.sourceKind] ?? '原片'}</span>
+            <span className="adp-proj-poster-kicker">{t.kind[item.sourceKind]}</span>
             <span className="adp-proj-poster-title">{title}</span>
           </span>
         )}
         {item.aspectRatio && <span className="adp-proj-tag">{item.aspectRatio}</span>}
         <span className="adp-proj-status" data-filled={item.runCount > 0}>
-          {item.runCount > 0 ? `${item.runCount} 个改编版` : '未改编'}
+          {item.runCount > 0 ? formatCopy(t.versions, { count: item.runCount }) : t.none}
         </span>
         {loading && (
           <span className="adp-proj-veil">
@@ -892,6 +870,16 @@ function SourceCard({
 
 export function AdaptStudio() {
   const navigate = useNavigate();
+  const t = useI18n().remake.studio;
+  const locale = useAppStore(s => s.locale);
+  const isZh = locale === 'zh-CN';
+  const steps = [t.breakdown, t.cast, t.shoot];
+  const videoUrlRef = useRef<HTMLTextAreaElement>(null);
+  const storyRef = useRef<HTMLTextAreaElement>(null);
+  const sampleTabRef = useRef<HTMLButtonElement>(null);
+  const historyRequest = useRef(0);
+  const sampleRequest = useRef(0);
+  const [sampleState, setSampleState] = useState<'loading' | 'ready' | 'error'>('loading');
   const catalog = useProductionModels();
   const pushToast = useAppStore((s) => s.pushToast);
   const refreshProjects = useAppStore((s) => s.refreshProjects);
@@ -959,7 +947,7 @@ export function AdaptStudio() {
   const [scriptModelId, setScriptModelId] = useState<string>();
 
   const [historySessions, setHistorySessions] = useState<AdaptSessionSummary[]>([]);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
 
   // The debounced draft save is cancelled when the draft is replaced, so leaving the
@@ -1009,12 +997,31 @@ export function AdaptStudio() {
     }
   };
 
-  const refreshHistory = () => {
-    void remakeApi
-      .listAdaptSessions()
-      .then((list) => setHistorySessions(list))
-      .catch(() => {})
-      .finally(() => setHistoryLoaded(true));
+  const refreshHistory = async () => {
+    const request = ++historyRequest.current;
+    setHistoryState('loading');
+    try {
+      const list = await remakeApi.listAdaptSessions();
+      if (request !== historyRequest.current) return;
+      setHistorySessions(list);
+      setHistoryState('ready');
+    } catch {
+      if (request === historyRequest.current) setHistoryState('error');
+    }
+  };
+
+  const refreshSamples = async () => {
+    const request = ++sampleRequest.current;
+    setSampleState('loading');
+    try {
+      const list = await remakeApi.listSamples();
+      if (request !== sampleRequest.current) return;
+      setSamples(list);
+      setSelectedSampleId(list[0]?.id ?? '');
+      setSampleState('ready');
+    } catch {
+      if (request === sampleRequest.current) setSampleState('error');
+    }
   };
 
   const refreshRuns = (analysisId: string) => {
@@ -1073,7 +1080,7 @@ export function AdaptStudio() {
       return 'opened';
     } catch (err) {
       if (request !== sessionRequestRef.current) return 'superseded';
-      if (!opts.silent) pushToast(remakeErrorMessage(err, '打开原片失败'), 'error');
+      if (!opts.silent) pushToast(remakeErrorMessage(err, t.openFailed), 'error');
       return 'failed';
     } finally {
       if (request === sessionRequestRef.current) setLoadingHistoryId(null);
@@ -1128,13 +1135,7 @@ export function AdaptStudio() {
   };
 
   useEffect(() => {
-    void remakeApi
-      .listSamples()
-      .then((list) => {
-        setSamples(list);
-        if (list[0]) setSelectedSampleId(list[0].id);
-      })
-      .catch(() => {});
+    void refreshSamples();
     refreshLibrary();
     refreshHistory();
     if (boot) {
@@ -1176,10 +1177,10 @@ export function AdaptStudio() {
     return () => window.clearTimeout(timer);
   }, [draft]);
 
+  const link = useMemo(() => extractFirstUrl(videoUrl), [videoUrl]);
   const lookupTarget = useMemo(() => {
     if (sourceTab === 'link') {
-      const url = extractFirstUrl(videoUrl);
-      return url ? { key: `link:${url}`, body: { videoUrl: url } } : null;
+      return link ? { key: `link:${link}`, body: { videoUrl: link } } : null;
     }
     if (sourceTab === 'sample') {
       return selectedSampleId ? { key: `sample:${selectedSampleId}`, body: { sampleId: selectedSampleId } } : null;
@@ -1188,7 +1189,7 @@ export function AdaptStudio() {
       return videoHash ? { key: `upload:${videoHash}`, body: { fileHash: videoHash } } : null;
     }
     return null;
-  }, [sourceTab, videoUrl, selectedSampleId, videoHash]);
+  }, [sourceTab, link, selectedSampleId, videoHash]);
   const lookupKey = lookupTarget?.key ?? null;
   const inHub = !analysis;
 
@@ -1279,14 +1280,24 @@ export function AdaptStudio() {
 
   const reuseMatch = !analyzing && lookup && lookup.key === lookupKey ? lookup.match : null;
 
-  const canAnalyze = useMemo(() => {
-    if (analyzing) return false;
-    if (sourceTab === 'link') return Boolean(extractFirstUrl(videoUrl));
-    if (sourceTab === 'story') return storyText.trim().length >= 20;
-    if (sourceTab === 'upload') return Boolean(videoFile);
-    if (sourceTab === 'sample') return Boolean(selectedSampleId);
-    return false;
-  }, [analyzing, sourceTab, videoUrl, storyText, videoFile, selectedSampleId]);
+  const busy = analyzing || loadingHistoryId !== null;
+  const storyLength = storyText.trim().length;
+  const { min, max } = storyLimits;
+  const invalidLink = sourceTab === 'link' && Boolean(videoUrl.trim()) && !link;
+  const storyHint = storyLength === 0 ? formatCopy(t.minLength, { min })
+    : storyLength < min ? formatCopy(t.remaining, { count: storyLength, remaining: min - storyLength })
+    : storyLength > max ? formatCopy(t.over, { count: storyLength - max, max })
+    : formatCopy(t.count, { count: storyLength, max });
+  const canAnalyze = !busy && (
+    sourceTab === 'link' ? Boolean(link) :
+    sourceTab === 'story' ? storyLength >= min && storyLength <= max :
+    sourceTab === 'upload' ? Boolean(videoFile) : Boolean(selectedSampleId)
+  );
+  const changeSource = (tab: SourceTab) => {
+    setSourceTab(tab);
+    setAnalyzeError(null);
+    setDropActive(false);
+  };
 
   const handleAnalyze = async ({ force = false }: { force?: boolean } = {}) => {
     if (!canAnalyze) return;
@@ -1300,12 +1311,11 @@ export function AdaptStudio() {
     try {
       let result: { analysis: AdaptAnalysis; reused: boolean };
       if (sourceTab === 'link') {
-        const parsed = extractFirstUrl(videoUrl);
-        if (!parsed) throw new Error('请输入有效的抖音 / B站 / YouTube 或视频直链。');
-        setAnalyzeStatus('正在通览原片，核对人物、剧情转折与结尾…');
-        result = await remakeApi.analyzeReference({ videoUrl: parsed, force });
+        if (!link) return;
+        setAnalyzeStatus(t.readingVideo);
+        result = await remakeApi.analyzeReference({ videoUrl: link, force });
       } else if (sourceTab === 'story') {
-        setAnalyzeStatus('正在拆解短篇的人物关系、爆点结构与改编方向…');
+        setAnalyzeStatus(t.readingStory);
         result = await remakeApi.analyzeReference({
           storyText: storyText.trim(),
           title: storyTitle.trim() || undefined,
@@ -1313,17 +1323,17 @@ export function AdaptStudio() {
           force,
         });
       } else if (sourceTab === 'upload' && videoFile) {
-        setAnalyzeStatus('正在通览素材，核对人物、剧情转折与结尾…');
+        setAnalyzeStatus(t.readingVideo);
         result = await remakeApi.analyzeReference({ videoFile, fileHash: videoHash ?? undefined, force });
       } else if (sourceTab === 'sample' && selectedSampleId) {
-        setAnalyzeStatus('正在抽取样片关键帧并拆解人物与剧情关系…');
+        setAnalyzeStatus(t.readingSample);
         result = await remakeApi.analyzeReference({ sampleId: selectedSampleId, force });
       } else {
         return;
       }
       const res = result.analysis;
       if (result.reused) {
-        pushToast('已直接复用原片拆解，省去重复等待与费用', 'info');
+        pushToast(t.reusedToast, 'info');
         // A reused source may already have adaptations; the full record brings them along.
         if ((await openSession(res.id, { landing: 'source', silent: true })) !== 'failed') return;
       }
@@ -1341,10 +1351,10 @@ export function AdaptStudio() {
       if (res.aspectRatio === '16:9' || res.aspectRatio === '9:16') setAspectRatio(res.aspectRatio);
       setActiveStep(1);
       if (!result.reused) {
-        pushToast(`拆解完成：识别出 ${res.characters.length} 位角色与 3 套改编建议`, 'success');
+        pushToast(formatCopy(t.success, { people: res.characters.length, ideas: res.suggestions.length }), 'success');
       }
     } catch (err) {
-      setAnalyzeError(remakeErrorMessage(err, '拆解失败，请检查输入或稍后重试。'));
+      setAnalyzeError(remakeErrorMessage(err, t.failed));
     } finally {
       setAnalyzing(false);
       setAnalyzeStatus('');
@@ -1648,27 +1658,26 @@ export function AdaptStudio() {
     }
   };
 
-  const acceptVideoFile = (file: File | null | undefined) => {
-    if (!file) return;
-    if (file.type.startsWith('video/') || /\.(mp4|mov|webm|mkv)$/i.test(file.name)) {
-      setVideoFile(file);
-      setVideoHash(null);
-      setAnalyzeError(null);
-      const request = ++hashRequestRef.current;
-      void sha256Hex(file)
-        .then((hash) => {
-          if (request === hashRequestRef.current) setVideoHash(hash);
-        })
-        .catch(() => {});
-    } else {
-      setAnalyzeError('仅支持 MP4 / MOV / WebM / MKV 视频文件。');
+  const acceptVideoFile = (file: File | null) => {
+    if (busy) return;
+    const error = file && validateVideo(file);
+    if (error) {
+      setAnalyzeError(t[error]);
+      return;
     }
+    setVideoFile(file);
+    setVideoHash(null);
+    setAnalyzeError(null);
+    const request = ++hashRequestRef.current;
+    if (file) void sha256Hex(file).then(hash => {
+      if (request === hashRequestRef.current) setVideoHash(hash);
+    }).catch(() => {});
   };
 
   const handleVideoDrop = (e: ReactDragEvent<HTMLButtonElement>) => {
     e.preventDefault();
     setDropActive(false);
-    acceptVideoFile(e.dataTransfer.files?.[0]);
+    if (e.dataTransfer.files.length) acceptVideoFile(e.dataTransfer.files[0]);
   };
 
   // ---------- Restoring the last open project ----------
@@ -1678,7 +1687,7 @@ export function AdaptStudio() {
       <div ref={rootRef} className="adp-root" data-view="restoring">
         <div className="adp-boot" role="status">
           <Loader2 size={18} className="adp-spin" aria-hidden="true" />
-          <span>正在打开原片…</span>
+          <span>{t.opening}</span>
         </div>
       </div>
     );
@@ -1687,59 +1696,84 @@ export function AdaptStudio() {
   // ---------- View 1 · Hub ----------
 
   if (!analysis) {
+    const showSamples = historyState === 'ready' && !historySessions.length && samples.length > 0 && sourceTab !== 'sample';
+    const sampleTitle = (sample: RemakeSample) => isZh ? sample.title : sample.titleEn;
+    const selectSample = (id: string) => {
+      setSelectedSampleId(id);
+      changeSource('sample');
+      sampleTabRef.current?.focus({ preventScroll: true });
+      rootRef.current?.scrollIntoView({ block: 'start' });
+    };
     return (
       <div ref={rootRef} className="adp-root" data-view="hub" data-testid="adapt-hub">
         <section className="adp-hub-hero" aria-labelledby="adp-hub-title">
+          <div className="adp-poster-strip" aria-hidden="true">
+            {POSTER_STILLS.map(({ name, focus }) => (
+              <img
+                key={name}
+                src={productMediaUrl(`/stills/${name}.webp`)}
+                style={{ objectPosition: focus }}
+                alt=""
+                decoding="async"
+              />
+            ))}
+          </div>
           <div className="adp-hub-intro">
             <h1 id="adp-hub-title" className="adp-hub-title">
-              一键改编短剧
+              {t.title}
             </h1>
-            <p className="adp-hub-sub">
-              放进一条爆款视频或短篇，AI 拆解人物关系与节奏，再由你选角、改编、出片。
-            </p>
+            <p className="adp-hub-sub">{t.subtitle}</p>
           </div>
 
           <div className="adp-composer">
             <Tabs
               variant="pill"
               size="sm"
-              className="adp-tabs"
+              className="adp-tabs otv-od-tabs-scroll"
               value={sourceTab}
-              onValueChange={(v) => setSourceTab(v as SourceTab)}
+              onValueChange={(v) => changeSource(v as SourceTab)}
             >
-              <TabsList aria-label="参考素材来源">
+              <TabsList aria-label={t.sources}>
                 <TabsIndicator />
-                <TabsTrigger value="link" icon={<Link2 size={13} aria-hidden="true" />}>
-                  视频链接
-                </TabsTrigger>
-                <TabsTrigger value="story" icon={<FileText size={13} aria-hidden="true" />}>
-                  短篇故事
-                </TabsTrigger>
-                <TabsTrigger value="sample" icon={<Film size={13} aria-hidden="true" />}>
-                  内置样片
-                </TabsTrigger>
-                <TabsTrigger value="upload" icon={<Upload size={13} aria-hidden="true" />}>
-                  本地视频
-                </TabsTrigger>
+                <TabsTrigger disabled={busy} value="link" icon={<Link2 size={14} />}>{t.kind.url}</TabsTrigger>
+                <TabsTrigger disabled={busy} value="story" icon={<FileText size={14} />}>{t.kind.story}</TabsTrigger>
+                <TabsTrigger disabled={busy} ref={sampleTabRef} value="sample" icon={<Film size={14} />}>{t.kind.sample}</TabsTrigger>
+                <TabsTrigger disabled={busy} value="upload" icon={<Upload size={14} />}>{t.kind.upload}</TabsTrigger>
               </TabsList>
             </Tabs>
 
-            <div className="adp-composer-card">
+            <div className="otv-composer-card adp-composer-card" data-dragging={dropActive || undefined}>
               {sourceTab === 'link' && (
-                <label className="adp-field">
-                  <Link2 size={15} aria-hidden="true" />
-                  <input
-                    type="text"
+                <div className="adp-field">
+                  <Link2 size={16} aria-hidden="true" />
+                  <textarea
+                    ref={videoUrlRef}
+                    rows={1}
+                    inputMode="url"
+                    disabled={busy}
                     value={videoUrl}
-                    onChange={(e) => setVideoUrl(e.target.value)}
+                    onChange={(e) => { setVideoUrl(e.target.value); setAnalyzeError(null); }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleAnalyze();
+                      if (e.key !== 'Enter' || e.nativeEvent.isComposing || busy) return;
+                      e.preventDefault();
+                      if (reuseMatch) void openSession(reuseMatch.analysisId, { landing: 'source' });
+                      else void handleAnalyze();
                     }}
-                    placeholder="粘贴抖音 / B站 / YouTube / 小红书链接，或整段分享文案"
-                    aria-label="视频链接"
+                    placeholder={t.urlHint}
+                    aria-label={t.kind.url}
+                    aria-invalid={invalidLink}
+                    aria-describedby={reuseMatch ? undefined : 'adp-source-status'}
                     data-testid="adapt-link-input"
                   />
-                </label>
+                  {videoUrl && (
+                    <Button type="button" variant="ghost" size="sm" icon={<Close size={15} />}
+                      aria-label={t.clearUrl} disabled={busy} onClick={() => {
+                        setVideoUrl('');
+                        setAnalyzeError(null);
+                        videoUrlRef.current?.focus();
+                      }} />
+                  )}
+                </div>
               )}
 
               {sourceTab === 'story' && (
@@ -1749,45 +1783,58 @@ export function AdaptStudio() {
                       className="adp-story-title"
                       type="text"
                       value={storyTitle}
-                      onChange={(e) => setStoryTitle(e.target.value)}
-                      placeholder="标题（可选）"
-                      aria-label="短篇标题"
+                      disabled={busy}
+                      maxLength={256}
+                      onChange={(e) => { setStoryTitle(e.target.value); setAnalyzeError(null); }}
+                      placeholder={t.optionalTitle}
+                      aria-label={t.storyTitle}
                     />
                     <textarea
+                      ref={storyRef}
                       className="adp-story-text"
                       value={storyText}
-                      onChange={(e) => setStoryText(e.target.value)}
-                      placeholder="粘贴想改编的短篇小说、拉片文字稿或剧情大纲，至少 20 字"
-                      aria-label="短篇正文"
+                      disabled={busy}
+                      onChange={(e) => { setStoryText(e.target.value); setAnalyzeError(null); }}
+                      placeholder={t.storyHint}
+                      aria-label={t.storyBody}
+                      aria-describedby="adp-source-status"
+                      aria-invalid={storyLength > max}
                       data-testid="adapt-story-input"
                     />
                   </div>
-                  <div className="adp-chip-row">
-                    <span className="adp-note">试试示例</span>
-                    {DEMO_STORIES.map((demo) => (
-                      <Button
-                        key={demo.title}
-                        type="button"
-                        variant="plain"
-                        className="adp-chip"
-                        onClick={() => {
-                          setStoryTitle(demo.title);
-                          setStoryText(demo.text);
-                        }}
-                      >
-                        {demo.label}
-                      </Button>
-                    ))}
-                    {storyText.trim().length > 0 && (
-                      <span className="adp-note adp-chip-row-end">{storyText.trim().length} 字</span>
-                    )}
-                  </div>
+                  {!storyText && !storyTitle && (
+                    <div className="adp-chip-row">
+                      <span className="adp-note">{t.example}</span>
+                      {t.demos.map((demo) => (
+                        <Button
+                          key={demo.title}
+                          type="button"
+                          variant="plain"
+                          className="adp-chip"
+                          disabled={busy}
+                          onClick={() => {
+                            setStoryTitle(demo.title);
+                            setStoryText(demo.text);
+                            focusComposerExample(storyRef.current);
+                            setAnalyzeError(null);
+                          }}
+                        >
+                          {demo.label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                 </>
               )}
 
               {sourceTab === 'sample' &&
-                (samples.length === 0 ? (
-                  <p className="adp-note adp-composer-empty">暂时没有可用的内置样片。</p>
+                (sampleState === 'error' ? (
+                  <Alert variant="error" description={t.sampleError}
+                    action={<Button variant="secondary" size="sm" onClick={refreshSamples}>{t.retry}</Button>} />
+                ) : !samples.length ? (
+                  <p role="status" className="adp-note adp-composer-empty">
+                    {sampleState === 'loading' ? t.loadingSamples : t.noSamples}
+                  </p>
                 ) : (
                   <div className="adp-samples">
                     {samples.map((s) => {
@@ -1800,13 +1847,14 @@ export function AdaptStudio() {
                           className="adp-sample"
                           data-selected={selected}
                           aria-pressed={selected}
-                          onClick={() => setSelectedSampleId(s.id)}
+                          disabled={busy}
+                          onClick={() => { setSelectedSampleId(s.id); setAnalyzeError(null); }}
                         >
                           <img className="adp-sample-thumb" src={s.coverUrl} alt="" />
                           <span className="adp-sample-info">
-                            <span className="adp-sample-name">{s.title}</span>
+                            <span className="adp-sample-name">{sampleTitle(s)}</span>
                             <span className="adp-sample-meta">
-                              {s.aspectRatio} · 约 {Math.round(s.durationSec)}s · {s.subtitle}
+                              {s.aspectRatio} · {formatCopy(t.duration, { count: Math.round(s.durationSec) })} · {isZh ? s.subtitle : s.subtitleEn}
                             </span>
                           </span>
                           {selected && (
@@ -1826,38 +1874,44 @@ export function AdaptStudio() {
                     ref={fileInputRef}
                     type="file"
                     hidden
-                    accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv"
+                    accept=".mp4,.mov,.webm,.m4v,.mkv"
                     onChange={(e) => {
-                      acceptVideoFile(e.target.files?.[0]);
+                      if (e.target.files?.length) acceptVideoFile(e.target.files[0]);
                       e.target.value = '';
                     }}
                   />
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="adp-drop"
-                    data-dragging={dropActive}
-                    data-filled={Boolean(videoFile)}
-                    onClick={() => fileInputRef.current?.click()}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDropActive(true);
-                    }}
-                    onDragLeave={() => setDropActive(false)}
-                    onDrop={handleVideoDrop}
-                  >
-                    <span className="adp-drop-icon">
-                      {videoFile ? <Film size={16} aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
-                    </span>
-                    <span className="adp-drop-title">
-                      {videoFile ? videoFile.name : '点击选择，或把视频拖到这里'}
-                    </span>
-                    <span className="adp-note">
-                      {videoFile
-                        ? `${formatFileSize(videoFile.size)} · 点击重新选择`
-                        : 'MP4 / MOV / WebM，不超过 500MB'}
-                    </span>
-                  </Button>
+                  <div className="adp-drop-wrap">
+                    <Button
+                      type="button"
+                      variant="plain"
+                      disabled={busy}
+                      className="adp-drop"
+                      data-dragging={dropActive}
+                      data-filled={Boolean(videoFile)}
+                      onClick={() => fileInputRef.current?.click()}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDropActive(true);
+                      }}
+                      onDragLeave={() => setDropActive(false)}
+                      onDrop={handleVideoDrop}
+                    >
+                      <span className="adp-drop-icon">
+                        {videoFile ? <Film size={16} aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
+                      </span>
+                      <span className="adp-drop-title">
+                        {dropActive ? t.dropHere : videoFile?.name ?? t.drop}
+                      </span>
+                      <span className="adp-note">
+                        {videoFile ? `${formatFileSize(videoFile.size)} · ${t.replace}` : t.fileHint}
+                      </span>
+                    </Button>
+                    {videoFile && (
+                      <Button type="button" variant="ghost" size="sm" className="adp-remove"
+                        aria-label={t.remove} icon={<Close size={16} />} disabled={busy}
+                        onClick={() => acceptVideoFile(null)} />
+                    )}
+                  </div>
                 </>
               )}
 
@@ -1865,19 +1919,19 @@ export function AdaptStudio() {
                 <Alert
                   variant="neutral"
                   data-testid="adapt-reuse-hint"
-                  description={`「${reuseMatch.sourceTitle}」之前拆解过（已有 ${reuseMatch.runCount} 个改编版）`}
+                  description={formatCopy(t.reused, { title: reuseMatch.sourceTitle })}
                   action={
                     <span className="adp-row">
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="primary"
                         size="sm"
                         loading={loadingHistoryId === reuseMatch.analysisId}
                         disabled={loadingHistoryId !== null}
                         onClick={() => void openSession(reuseMatch.analysisId, { landing: 'source' })}
                         data-testid="adapt-reuse-btn"
                       >
-                        直接复用原片
+                        {t.reuse}
                       </Button>
                       <Button
                         type="button"
@@ -1887,7 +1941,7 @@ export function AdaptStudio() {
                         onClick={() => void handleAnalyze({ force: true })}
                         data-testid="adapt-reanalyze-btn"
                       >
-                        重新拆解
+                        {t.again}
                       </Button>
                     </span>
                   }
@@ -1896,24 +1950,28 @@ export function AdaptStudio() {
 
               {analyzeError && <Alert variant="error" description={analyzeError} />}
 
-              <div className="adp-composer-foot">
-                <span className="adp-note">
-                  <span role="status">{analyzing ? analyzeStatus : sourceTab === 'story' ? '先分析故事，再选择改编方向' : `先看完整原片，再提炼剧情 · 改编成片最多 ${MAX_EPISODE_SEC} 秒`}</span>
-                  {analyzing && <ElapsedTime />}
-                </span>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  icon={<Sparkles size={14} aria-hidden="true" />}
-                  disabled={!canAnalyze}
-                  loading={analyzing}
-                  onClick={() => void handleAnalyze()}
-                  data-testid="adapt-analyze-btn"
-                >
-                  {analyzing ? '拆解中…' : '开始拆解'}
-                </Button>
-              </div>
+              {!reuseMatch && (
+                <div className="adp-composer-foot">
+                  <span className="adp-note" id="adp-source-status" role="status"
+                    data-error={invalidLink || (sourceTab === 'story' && storyLength > max)}>
+                    {analyzing ? <>{analyzeStatus} <ElapsedTime /></>
+                      : invalidLink ? t.invalidUrl
+                      : sourceTab === 'story' ? storyHint
+                      : formatCopy(t.limit, { seconds: MAX_EPISODE_SEC })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    disabled={!canAnalyze}
+                    loading={analyzing}
+                    onClick={() => void handleAnalyze()}
+                    data-testid="adapt-analyze-btn"
+                  >
+                    {analyzing ? t.analyzing : t.submit}
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -1922,14 +1980,37 @@ export function AdaptStudio() {
           <div className="adp-gallery-head">
             <div className="adp-heading">
               <h2 id="adp-gallery-title" className="adp-section-title">
-                拆解过的原片
+                {showSamples ? t.pickSample : t.history}
               </h2>
-              {historySessions.length > 0 && <span className="adp-count">{historySessions.length}</span>}
-              <span className="adp-note">每部原片永久保留，可随时反复改出多个版本</span>
+              {historySessions.length > 0 && (
+                <>
+                  <span className="adp-count">{historySessions.length}</span>
+                  <span className="adp-note">{t.historyHint}</span>
+                </>
+              )}
             </div>
           </div>
 
-          {!historyLoaded && historySessions.length === 0 ? (
+          {historyState === 'error' && (
+            <Alert variant="error" description={t.historyError}
+              action={<Button variant="secondary" size="sm" onClick={refreshHistory}>{t.retry}</Button>} />
+          )}
+          {showSamples ? (
+            <div className="adp-starters">
+              {samples.map(sample => (
+                <Button key={sample.id} type="button" variant="plain" className="adp-starter"
+                  disabled={busy} onClick={() => selectSample(sample.id)}
+                  aria-label={`${t.select} · ${sampleTitle(sample)}`}>
+                  <span className="adp-proj-thumb">
+                    <img src={sample.coverUrl} alt="" />
+                    <span className="adp-proj-tag">{sample.aspectRatio}</span>
+                    <span className="adp-proj-status">{sourceClock(sample.durationSec)}</span>
+                  </span>
+                  <span className="adp-starter-title">{sampleTitle(sample)}<ArrowRight size={15} /></span>
+                </Button>
+              ))}
+            </div>
+          ) : historyState === 'loading' && !historySessions.length ? (
             <div className="adp-gallery-grid" aria-busy="true">
               {[0, 1, 2, 3].map((idx) => (
                 <div key={idx} className="adp-proj-skeleton">
@@ -1939,10 +2020,10 @@ export function AdaptStudio() {
                 </div>
               ))}
             </div>
-          ) : historySessions.length === 0 ? (
+          ) : historySessions.length === 0 && historyState === 'error' ? null : !historySessions.length ? (
             <div className="adp-empty">
-              <span className="adp-empty-title">还没有拆解过的原片</span>
-              <span className="adp-note">在上方放入一条视频链接或短篇，拆解过的原片会一直保留在这里。</span>
+              <span className="adp-empty-title">{t.empty}</span>
+              <span className="adp-note">{t.emptyHint}</span>
             </div>
           ) : (
             <div className="adp-gallery-grid">
@@ -1951,7 +2032,7 @@ export function AdaptStudio() {
                   key={item.analysisId}
                   item={item}
                   loading={loadingHistoryId === item.analysisId}
-                  disabled={loadingHistoryId !== null}
+                  disabled={busy}
                   onOpen={() => void openSource(item)}
                 />
               ))}
@@ -2007,7 +2088,7 @@ export function AdaptStudio() {
             onClick={handleBackToHub}
             data-testid="adapt-back-to-hub"
           >
-            全部原片
+            {t.back}
           </Button>
           <span className="adp-bar-rule" aria-hidden="true" />
           <span className="adp-bar-title" title={projectTitle}>
@@ -2018,25 +2099,26 @@ export function AdaptStudio() {
         <Tabs
           variant="pill"
           size="sm"
-          className="adp-tabs"
+          className="adp-tabs otv-od-tabs-scroll"
           value={String(effectiveStep)}
           onValueChange={(v) => setActiveStep(Number(v) as WorkspaceStep)}
         >
-          <TabsList aria-label="改编步骤">
+          <TabsList aria-label={t.steps}>
             <TabsIndicator />
-            {WORKSPACE_STEPS.map((item) => {
-              const done = item.step < maxUnlockedStep && item.step !== effectiveStep;
+            {steps.map((title, index) => {
+              const step = index + 1;
+              const done = step < maxUnlockedStep && step !== effectiveStep;
               return (
                 <TabsTrigger
-                  key={item.step}
-                  value={String(item.step)}
-                  disabled={item.step > maxUnlockedStep}
-                  data-testid={`adapt-step-${item.step}`}
+                  key={step}
+                  value={String(step)}
+                  disabled={step > maxUnlockedStep}
+                  data-testid={`adapt-step-${step}`}
                 >
                   <span className="adp-step-num" data-done={done}>
-                    {done ? <Check size={10} aria-hidden="true" /> : item.step}
+                    {done ? <Check size={10} aria-hidden="true" /> : step}
                   </span>
-                  <span>{item.title}</span>
+                  <span>{title}</span>
                 </TabsTrigger>
               );
             })}
@@ -2051,7 +2133,7 @@ export function AdaptStudio() {
             icon={<Plus size={14} aria-hidden="true" />}
             onClick={handleBackToHub}
           >
-            拆解新原片
+            {t.newSource}
           </Button>
         </div>
       </header>
@@ -2062,7 +2144,7 @@ export function AdaptStudio() {
           <section className="adp-block">
             <div className="adp-lead">
               <span className="adp-kicker">
-                原片拆解 · {SOURCE_KIND_LABEL[analysis.sourceKind] ?? '参考素材'} · {analysis.aspectRatio}
+                原片拆解 · {t.kind[analysis.sourceKind]} · {analysis.aspectRatio}
               </span>
               <h1 className="adp-lead-title">{analysis.sourceTitle}</h1>
               <p className="adp-lead-text">{analysis.logline}</p>
@@ -2190,7 +2272,7 @@ export function AdaptStudio() {
                         </span>
                       </span>
                       <span className="adp-run-meta">
-                        {[run.genreTag, `${run.shotCount} 镜`, formatRelativeTime(run.updatedAt)]
+                        {[run.genreTag, `${run.shotCount} 镜`, formatRelativeTime(run.updatedAt, locale)]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>

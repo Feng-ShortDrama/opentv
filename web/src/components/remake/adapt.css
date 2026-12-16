@@ -116,11 +116,6 @@
   gap: var(--od-space-6);
 }
 
-.adp-chip-row-end {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
-
 .adp-chip {
   display: inline-flex;
   align-items: center;
@@ -216,17 +211,88 @@
 
 /* ---------- Hub · hero and composer ---------- */
 
+/* Move the shell gutters inside this view so only the artwork can bleed to the edges. */
+.otv-home-main:has(.adp-root[data-view='hub']) {
+  padding-block-start: 0;
+  padding-inline: 0;
+}
+
+.otv-home-container:has(.adp-root[data-view='hub']) {
+  max-width: none;
+}
+
+.adp-root[data-view='hub'] {
+  --adp-gutter: var(--od-space-28);
+  padding-inline: var(--adp-gutter);
+}
+
+/* Below 720px the global sidebar becomes a row above the scrollport. */
+@media (max-width: 720px) {
+  .adp-root[data-view='hub'] {
+    --adp-gutter: var(--od-space-14);
+  }
+
+  .otv-row1[data-sidebar-only] + .otv-home-shell .otv-home-main:has(.adp-root) {
+    margin-top: 0;
+  }
+}
+
 .adp-hub-hero {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--od-space-28);
-  padding: var(--od-space-56) var(--od-space-24) var(--od-space-48);
-  border: 1px solid var(--otv-border-subtle);
-  border-radius: var(--od-radius-xl);
-  background-color: var(--otv-surface-1);
-  background-image: radial-gradient(var(--otv-dot-color) 1px, transparent 1px);
-  background-size: 20px 20px;
+  gap: var(--od-space-24);
+  padding-top: clamp(calc(var(--od-space-40) * 2), 12cqi, calc(var(--od-space-56) * 2));
+}
+
+.adp-poster-strip {
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--adp-gutter)) auto;
+  max-height: 320px;
+  display: flex;
+  justify-content: center;
+  gap: calc(var(--od-space-2) * 1.5);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  mask-image: linear-gradient(to bottom, currentColor 12%, transparent 97%);
+}
+
+.adp-poster-strip img {
+  flex: 1 1 0;
+  align-self: flex-start;
+  min-width: 0;
+  aspect-ratio: 9 / 16;
+  object-fit: cover;
+  border-radius: 0;
+  opacity: 0.76;
+  filter: blur(1.4px);
+}
+
+/* Keep whole posters at both edges instead of cropping a sliver of the next one. */
+@container (max-width: 960px) {
+  .adp-poster-strip img:is(:first-child, :last-child) {
+    display: none;
+  }
+}
+
+@container (max-width: 480px) {
+  .adp-poster-strip img:is(:nth-child(2), :nth-last-child(2)) {
+    display: none;
+  }
+}
+
+/* Let the upper edges read as covers, then progressively soften the artwork under the title. */
+.adp-poster-strip::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  backdrop-filter: blur(8px);
+  background: radial-gradient(ellipse at 50% 49%, var(--otv-bg), transparent 78%);
+  mask-image: linear-gradient(to bottom, transparent 10%, currentColor 66%);
 }
 
 .adp-hub-intro {
@@ -247,66 +313,47 @@
 }
 
 .adp-hub-sub {
-  max-width: 520px;
+  max-width: 580px;
   margin: 0;
   font-size: var(--od-text-body);
   line-height: var(--od-leading-body);
-  color: var(--od-muted);
+  color: var(--od-dim);
 }
 
 .adp-composer {
+  max-width: 760px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--od-space-14);
   width: 100%;
-  max-width: 680px;
+  min-width: 0;
 }
 
-.adp-composer-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--od-space-10);
-  width: 100%;
-  padding: var(--od-space-10) var(--od-space-16) var(--od-space-12);
-  border: 1px solid var(--od-border);
-  border-radius: var(--od-radius-xl);
-  background: var(--od-bg);
-  box-shadow: var(--od-shadow-sm);
-  transition:
-    border-color var(--od-duration-normal) var(--od-ease-out),
-    box-shadow var(--od-duration-normal) var(--od-ease-out);
+.adp-composer-card .adp-note {
+  color: var(--od-placeholder);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.adp-composer-card:focus-within {
-  border-color: var(--od-border-strong);
-  box-shadow: var(--od-shadow-md);
+.adp-composer-card .adp-note[data-error='true'] {
+  color: var(--otv-danger);
 }
 
 .adp-field {
   display: flex;
   align-items: center;
-  gap: var(--od-space-10);
-  min-height: 44px;
-  color: var(--od-dim);
-  cursor: text;
+  gap: var(--od-space-4);
+  padding-left: var(--od-space-6);
+  color: var(--od-placeholder);
 }
 
-.adp-field input {
-  flex: 1 1 auto;
+.adp-field textarea {
+  flex: 1;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--od-strong);
-  font: inherit;
-  font-size: var(--od-text-step-15);
-  outline: none;
 }
 
-.adp-field input::placeholder,
-.adp-story-title::placeholder,
-.adp-story-text::placeholder {
+.adp-story-title::placeholder {
   color: var(--od-placeholder);
 }
 
@@ -315,30 +362,27 @@
   flex-direction: column;
 }
 
-.adp-story-title,
-.adp-story-text {
+.adp-story-title {
   width: 100%;
   border: 0;
+  padding: var(--od-space-8) var(--od-space-6);
   background: transparent;
+  color: var(--od-strong);
   font: inherit;
+  font-size: var(--od-text-body);
+  font-weight: var(--od-weight-semibold);
   outline: none;
 }
 
-.adp-story-title {
-  padding: var(--od-space-8) 0 var(--od-space-6);
-  color: var(--od-strong);
-  font-size: var(--od-text-step-15);
-  font-weight: var(--od-weight-semibold);
+.adp-composer-card .adp-story-text {
+  min-height: 112px;
+  max-height: 320px;
+  resize: vertical;
 }
 
-.adp-story-text {
-  min-height: 132px;
-  max-height: 320px;
-  padding: var(--od-space-2) 0 var(--od-space-4);
-  color: var(--od-text);
-  font-size: var(--od-text-body);
-  line-height: var(--od-leading-prose);
-  resize: vertical;
+.adp-story :is(input, textarea):focus-visible {
+  background: var(--od-hover);
+  border-radius: var(--od-radius-md);
 }
 
 .adp-composer-empty {
@@ -416,6 +460,20 @@
   -webkit-line-clamp: 2;
 }
 
+.adp-drop-wrap {
+  position: relative;
+}
+
+.adp-drop-wrap .adp-remove {
+  position: absolute;
+  top: var(--od-space-6);
+  right: var(--od-space-6);
+}
+
+.adp-drop > * {
+  pointer-events: none;
+}
+
 .adp-drop {
   display: flex;
   flex-direction: column;
@@ -471,13 +529,20 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-12);
-  padding-top: var(--od-space-10);
-  border-top: 1px solid var(--otv-border-subtle);
+  padding-left: var(--od-space-6);
+  font-variant-numeric: tabular-nums;
+}
+
+.adp-composer-foot > button {
+  flex-shrink: 0;
 }
 
 /* ---------- Hub · project gallery ---------- */
 
 .adp-gallery {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
   display: flex;
   flex-direction: column;
   gap: var(--od-space-18);
@@ -489,6 +554,52 @@
   justify-content: space-between;
   gap: var(--od-space-12);
   flex-wrap: wrap;
+}
+
+.adp-starters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--od-space-18);
+}
+
+.adp-gallery:has(.adp-starters) {
+  max-width: 760px;
+}
+
+.adp-starter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-10);
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--od-radius-lg);
+  text-align: left;
+}
+
+.adp-starter .adp-proj-thumb {
+  aspect-ratio: 2 / 1;
+  border: none;
+}
+
+.adp-starter .adp-proj-thumb img {
+  object-position: center 35%;
+}
+
+.adp-starter-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  width: 100%;
+  color: var(--od-strong);
+  font-size: var(--od-text-body);
+  font-weight: var(--od-weight-medium);
+  white-space: normal;
+}
+
+.adp-starter-title svg {
+  flex-shrink: 0;
+  color: var(--od-muted);
 }
 
 .adp-gallery-grid {
@@ -535,6 +646,7 @@
     border-color var(--od-duration-normal) var(--od-ease-out);
 }
 
+.adp-starter:enabled:is(:hover, :focus-visible) .adp-proj-thumb,
 .adp-proj:enabled:hover .adp-proj-thumb {
   transform: translateY(-2px);
   border-color: var(--od-border-strong);
@@ -686,9 +798,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--od-space-6);
-  padding: var(--od-space-48) var(--od-space-24);
-  border: 1px solid var(--otv-border-subtle);
-  border-radius: var(--od-radius-xl);
+  padding: var(--od-space-24);
   text-align: center;
 }
 
@@ -2502,10 +2612,6 @@
     border-top: 1px solid var(--od-border);
   }
 
-  .adp-hub-hero {
-    padding: var(--od-space-40) var(--od-space-16) var(--od-space-32);
-  }
-
   .adp-hub-title {
     font-size: var(--od-text-section);
   }
@@ -2540,9 +2646,52 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .adp-heading,
+  .adp-dock-actions,
+  .adp-option {
+    flex-wrap: wrap;
+  }
+
+  .adp-dock-options,
+  .adp-dock-actions {
+    max-width: 100%;
+    gap: var(--od-space-8);
+  }
+
+  .adp-hub-hero {
+    padding-top: var(--od-space-64);
+    gap: var(--od-space-16);
+  }
+}
+
+@container (max-width: 420px) {
+  .adp-composer [data-slot='tabs-trigger'] svg {
+    display: none;
+  }
+
+  .adp-starters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .adp-composer-foot {
     flex-direction: column;
     align-items: stretch;
+    padding-left: 0;
+  }
+
+  .adp-composer-foot > button {
+    width: 100%;
+  }
+}
+
+@media (max-height: 540px) {
+  .adp-dock {
+    position: static;
+    box-shadow: none;
+  }
+
+  .adp-dock::after {
+    display: none;
   }
 }
 

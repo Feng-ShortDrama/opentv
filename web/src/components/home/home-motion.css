@@ -3,7 +3,7 @@
     background-color: color-mix(in srgb, var(--otv-text-2) 8%, transparent);
   }
 
-  .otv-home-view .otv-composer-card::before {
+  .otv-home-shell .otv-composer-card::before {
     content: '';
     position: absolute;
     inset: -1px;
@@ -13,7 +13,7 @@
     pointer-events: none;
   }
 
-  .otv-home-view .otv-composer-card:hover:not(:focus-within, [data-dragging])::before {
+  .otv-home-shell .otv-composer-card:hover:not(:focus-within, [data-dragging])::before {
     opacity: 0.55;
   }
 }
@@ -27,7 +27,7 @@
   transition-duration: 70ms;
 }
 
-.otv-home-view .otv-composer-card:focus-within {
+.otv-home-shell .otv-composer-card:focus-within {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-focus) 12%, transparent), var(--otv-shadow-sm);
 }
 
@@ -70,6 +70,7 @@
   /* Keep the composer above the covers if a menu opens during entry. */
   .otv-home-hero-grid,
   .otv-home-agent-band,
+  .adp-composer,
   .otv-home-templates > .otv-featured-header,
   .otv-home-templates > .otv-featured-toolbar {
     animation: otv-home-enter 250ms var(--home-ease) backwards;
@@ -78,6 +79,10 @@
   .otv-home-agent-band {
     position: relative;
     z-index: 1;
+  }
+
+  .otv-home-agent-band,
+  .adp-composer {
     animation-delay: 30ms;
   }
 
@@ -142,7 +147,7 @@
     scale: 0.96;
   }
 
-  .otv-home-view .otv-composer-card {
+  .otv-home-shell .otv-composer-card {
     transition: border-color 140ms ease, background-color 140ms ease, box-shadow 200ms var(--home-ease);
   }
 
@@ -172,12 +177,12 @@
 }
 
 @media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
-  .otv-home-view .otv-composer-card::before {
+  .otv-home-shell .otv-composer-card::before {
     clip-path: inset(0 50%);
     transition: clip-path 200ms ease-out, opacity 140ms ease;
   }
 
-  .otv-home-view .otv-composer-card:is(:hover, :focus-within, [data-dragging])::before {
+  .otv-home-shell .otv-composer-card:is(:hover, :focus-within, [data-dragging])::before {
     clip-path: inset(0);
     transition: clip-path 380ms var(--home-ease), opacity 160ms ease;
   }
