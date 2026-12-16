@@ -257,9 +257,16 @@ The optional portable target has its own filename and only prompts for updates.
   runtime.json is removed. Repeat while upgrading from the previous
   version using the manually downloaded NSIS installer. Confirm shortcuts,
   the chosen install path and projects survive without duplicate entries.
-- For a staged background update, let the banner expire. Click the retained
-  notification in Notification Center and verify a single restart into the
-  new version. Repeat with the live banner. Use the default project directory
+- Start with the new NSIS build installed as the **running** version and
+  stage a higher version in the background. Verify the per-user
+  `HKCU\Software\Classes\opentv-update\shell\open\command` value is
+  `"<install directory>\OpenTV.exe" -- "%1"`. Let the banner expire, then
+  click the retained card in Notification Center. Expect a brief second
+  OpenTV process with an `opentv-update://restart/` URI, one canvas save
+  and one restart into the new version. A stale URI or a normal second
+  launch must never trigger installation. Repeat with the live banner.
+  If the handler is missing, Electron's foreground/COM behavior applies.
+  Use the default project directory
   for the relaunch check. A process-local `OPENTV_PROJECTS_DIR` override is
   not a saved preference and may be absent from the installer-launched app.
 - Uninstall while open and after a normal exit. Confirm shortcuts and

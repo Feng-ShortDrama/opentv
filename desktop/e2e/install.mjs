@@ -91,6 +91,10 @@ async function smoke(installer) {
       await page.getByTestId('home-view').waitFor();
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
       assert.equal(info.appVersion, version);
+      if (win && !process.argv.includes('--public')) {
+        assert.ok(await app.evaluate(({ app }) =>
+          app.isDefaultProtocolClient('opentv-update', process.execPath, ['--'])), 'Missing installed update URI handler');
+      }
       assert.equal(info.projectsDir, env.OPENTV_PROJECTS_DIR);
       const origin = new URL(page.url()).origin;
       seed ??= await seedProject(origin);

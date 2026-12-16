@@ -638,7 +638,15 @@ describe('desktop update entry points', () => {
           assert.ok(statSync(value).isDirectory(), key);
           paths.set(key, value);
         },
-        setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
+        setName(name) { names.push(name); }, setAppUserModelId(id) { assert.equal(id, 'io.opentv.desktop'); },
+        isDefaultProtocolClient(scheme, exe, args) {
+          assert.equal(platform, 'win32');
+          assert.equal(scheme, 'opentv-update');
+          assert.equal(exe, 'C:\\Open TV\\OpenTV.exe');
+          assert.deepEqual([...args], ['--']);
+          return startup.protocol ?? true;
+        },
+        whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
         static getFocusedWindow() { return null; }
@@ -647,6 +655,9 @@ describe('desktop update entry points', () => {
         setEnabled(enabled) { this.enabled = enabled; }
         show() {}
         isDestroyed() { return this.destroyed === true; }
+        isMinimized() { return false; }
+        isVisible() { return true; }
+        focus() { actions.push('focus'); }
         close() {
           let cancelled = false;
           this.emit('close', { preventDefault() { cancelled = true; } });
@@ -732,7 +743,8 @@ describe('desktop update entry points', () => {
         define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false', __OPENTV_UPDATE_CHANNEL__: JSON.stringify(channel) },
       });
       runInNewContext(code, {
-        module: {}, require: id => mocks[id] ?? require(id), process: { platform, versions: {}, env, argv: [] }, URL,
+        module: {}, require: id => mocks[id] ?? require(id), URL,
+        process: { platform, versions: {}, env, argv: startup.argv ?? [], execPath: 'C:\\Open TV\\OpenTV.exe' },
       });
     }
     await new Promise(resolve => setImmediate(resolve));
@@ -1105,9 +1117,72 @@ describe('desktop update entry points', () => {
     }
   });
 
-  test('Windows routes only the current Action Center click through the banner restart guard', async t => {
+  test('Windows routes a retained toast URI through the singleton and the one-shot restart guard', async t => {
     for (const first of ['history', 'banner']) {
       const fixture = await desktopFixture(t, 'win32', false, 'show');
+      const { app, result, actions } = fixture;
+      const second = (...args) => app.emit('second-instance', {}, ['OpenTV.exe', '--', ...args]);
+      second('opentv-update://restart/current-toast');
+      result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
+      await new Promise(resolve => setImmediate(resolve));
+      const { toast, activate } = fixture;
+      assert.match(toast.toastXml, /activationType="protocol"/);
+      const uri = toast.toastXml.match(/launch="([^"]+)"/)[1];
+      assert.equal(uri, 'opentv-update://restart/' + toast.id);
+      second('opentv-update://restart/stale');
+      second(uri + '?other');
+      second('opentv-update://open/' + toast.id);
+      assert.deepEqual(actions, ['notify']);
+      second('-Embedding');
+      second();
+      assert.deepEqual(actions.splice(1), ['focus', 'focus']);
+      if (first === 'history') {
+        toast.emit('close', { reason: 'timedOut' });
+        second('--extra-switch', uri);
+      } else {
+        toast.emit('click');
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(actions, ['notify', 'save', 'stop', 'restart']);
+      second(uri);
+      activate({ type: 'click', arguments: uri });
+      toast.emit('click');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(actions, ['notify', 'save', 'stop', 'restart']);
+    }
+  });
+
+  test('Windows never queues a cold-start URI or installs a withdrawn update from a retained card', async t => {
+    const argv = ['OpenTV.exe', '--', 'opentv-update://restart/current-toast'];
+    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { argv });
+    f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
+    await f.updates.check('startup');
+    assert.deepEqual(f.actions, ['notify']);
+    f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
+    await f.updates.check('scheduled');
+    assert.equal(f.updates.staged, undefined);
+    f.app.emit('second-instance', {}, argv);
+    f.toast.emit('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify']);
+  });
+
+  test('Windows protocol clicks respect running jobs and consume duplicate clicks', async t => {
+    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { readiness: ['busy'] });
+    f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
+    await f.updates.check('startup');
+    const uri = f.toast.toastXml.match(/launch="([^"]+)"/)[1];
+    f.app.emit('second-instance', {}, ['OpenTV.exe', '--', uri]);
+    f.toast.emit('click');
+    f.app.emit('second-instance', {}, ['OpenTV.exe', uri]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify', 'error']);
+    assert.match(f.errors[0], /Wait for generation/);
+  });
+
+  test('Windows falls back to COM and live clicks without the installed protocol', async t => {
+    for (const first of ['history', 'banner']) {
+      const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { protocol: false });
       const { result, actions, dialogs } = fixture;
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
       await new Promise(resolve => setImmediate(resolve));

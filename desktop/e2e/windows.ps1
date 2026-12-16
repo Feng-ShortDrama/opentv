@@ -22,6 +22,7 @@ function Get-Links([string]$Folder) {
 }
 function Assert-Clean {
   if ((Get-Installs) -or (Test-Path "HKCU:\$key") -or (Test-Path "HKLM:\$key") -or
+      (Test-Path 'HKCU:\Software\Classes\opentv-update') -or
       (Get-Links DesktopDirectory) -or (Get-Links Programs) -or (Test-Path $Root) -or
       (Get-Process OpenTV -ErrorAction SilentlyContinue)) { throw 'Expected a clean disposable Windows user' }
 }

@@ -47,10 +47,25 @@
   FunctionEnd
 !endif
 
+# Notification Center can launch the installed app after the banner expires.
+# Keep the URI after the switch terminator and quote both paths independently.
+!define UPDATE_PROTOCOL_KEY "Software\Classes\opentv-update"
+!macro customInstall
+  WriteRegStr SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}" "" "URL:OpenDesign TV Update"
+  WriteRegStr SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}\shell\open\command" "" '"$appExe" -- "%1"'
+  System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
+!macroend
+
 # electron-builder invokes the old uninstaller during upgrades too.
 !macro customUnInstall
   ${IfNot} ${isUpdated}
     Push $0
+    ReadRegStr $0 SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+      DeleteRegKey SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}"
+    ${EndIf}
+    ClearErrors
     System::Call 'kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")'
     nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "$INSTDIR\resources\app-server\server\mcp\cleanup-cli.mjs"'
     Pop $0

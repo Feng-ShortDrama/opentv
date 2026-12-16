@@ -124,7 +124,16 @@ function buildDesktopTargetUrl(baseUrl: string, target: DesktopOpenTarget): stri
   return `${origin}${viewPaths[target.view ?? 'home'] ?? '/'}`;
 }
 
-let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(process.argv.slice(1));
+const updateProtocol = 'opentv-update';
+
+function updateToastUri(argv: readonly string[]) {
+  if (platform === 'win32') return argv.find(arg => arg.startsWith(updateProtocol + ':'));
+}
+
+// Only a running instance can own the toast. Never queue a cold-start URI
+// for a later download or interpret its arguments as projects or bundles.
+const initialArgs = updateToastUri(process.argv) ? [] : process.argv.slice(1);
+let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArgs);
 
 function navigateToOpenTarget(target: DesktopOpenTarget): void {
   if (!sidecarAppUrl || !mainWindow || mainWindow.isDestroyed()) {
@@ -209,7 +218,7 @@ function findBundleArg(argv: string[]): string | null {
   return null;
 }
 
-const initialBundleArg = findBundleArg(process.argv.slice(1));
+const initialBundleArg = findBundleArg(initialArgs);
 if (initialBundleArg) {
   pendingBundlePaths.push(initialBundleArg);
 }
@@ -728,7 +737,17 @@ function focusMainWindow(win: BrowserWindow): void {
   applyFocus();
 }
 
+// Retain the Electron object too, so GC cannot detach live banner events.
+let windowsUpdateToast: { notification: Notification; uri?: string; restart: () => void } | undefined;
+
 app.on('second-instance', (_event, argv) => {
+  // Windows may add switches or reorder argv. Never treat a generic launch
+  // (including COM -Embedding) or a stale notification as an install request.
+  const uri = updateToastUri(argv);
+  if (uri) {
+    if (windowsUpdateToast?.uri === uri) windowsUpdateToast.restart();
+    return;
+  }
   const openTarget = parseOpenTargetArgs(argv);
   if (mainWindow && !mainWindow.isDestroyed()) {
     focusMainWindow(mainWindow);
@@ -822,6 +841,7 @@ function createUpdates() {
     channel: updateChannel,
     currentVersion: app.getVersion(),
     invalidated() {
+      windowsUpdateToast = undefined;
       if (menuUpdateVersion) {
         menuUpdateVersion = undefined;
         installMenu();
@@ -933,24 +953,31 @@ function createUpdates() {
         silent: true,
         ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: zh ? '立即重启' : 'Restart now' }] } : {}),
       });
+      let activate = restart;
       if (platform === 'win32') {
-        // Electron 43's default toast has no launch arguments. A click in
-        // Action Center can arrive via COM after the live banner times out.
+        // Use Windows protocol activation for both the banner and its retained
+        // card. Electron generates a fresh UUID for each Notification. Only
+        // this running instance can match it to the current staged update.
+        const useProtocol = app.isDefaultProtocolClient(updateProtocol, process.execPath, ['--']);
+        const launch = useProtocol ? `${updateProtocol}://restart/${notification.id}` : `type=click&tag=${notification.id}`;
+        activate = () => {
+          if (windowsUpdateToast?.notification === notification &&
+              !shutdown.active && updates.staged?.target === version) restart();
+        };
+        windowsUpdateToast = { notification, uri: useProtocol ? launch : undefined, restart: activate };
         const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-        notification.toastXml = `<toast launch="type=click&amp;tag=${notification.id}">` +
+        notification.toastXml = `<toast activationType="${useProtocol ? 'protocol' : 'foreground'}" launch="${xml(launch)}">` +
           `<visual><binding template="ToastGeneric"><text>${xml(notification.title)}</text>` +
           `<text>${xml(notification.body)}</text></binding></visual><audio silent="true"/></toast>`;
-        // Keep this notification alive and ignore other or stale activations.
-        // The live click and COM callback share the same one-shot restart.
+        // Keep Electron's COM path for installs without our protocol handler.
         Notification.handleActivation(details => {
-          if (details.type === 'click' && details.arguments === `type=click&tag=${notification.id}` &&
-              !shutdown.active && updates.staged?.target === version) restart();
+          if (details.type === 'click' && details.arguments === launch) activate();
         });
       }
       notification.once('show', shown);
       notification.once('failed', failed);
-      notification.once('click', restart);
-      notification.once('action', restart);
+      notification.once('click', activate);
+      notification.once('action', activate);
       notification.show();
     },
     async confirmRestart(version, shown) {

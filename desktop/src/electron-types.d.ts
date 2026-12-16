@@ -81,6 +81,7 @@ declare module 'electron' {
     getLocale(): string;
     getPath(name: 'home' | 'appData' | 'userData' | 'downloads' | 'logs'): string;
     setPath(name: string, path: string): void;
+    isDefaultProtocolClient(protocol: string, path?: string, args?: string[]): boolean;
     requestSingleInstanceLock(): boolean;
     isReady(): boolean;
     whenReady(): Promise<void>;
