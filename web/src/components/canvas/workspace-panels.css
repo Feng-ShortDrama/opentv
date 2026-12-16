@@ -2107,7 +2107,7 @@
 .otv-agent-composer-box {
   border-radius: var(--otv-radius-md);
   background: var(--otv-composer-bg);
-  border: 1px solid var(--otv-border-subtle);
+  border: 1px solid var(--otv-border);
   padding: var(--od-space-8) var(--od-space-10) var(--od-space-6);
   display: flex;
   flex-direction: column;

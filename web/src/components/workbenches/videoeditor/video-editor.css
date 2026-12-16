@@ -726,8 +726,8 @@
   width: 100%;
   box-sizing: border-box;
   border-radius: var(--otv-radius-sm);
-  border: 1px solid transparent;
-  background: var(--otv-inset);
+  border: 1px solid var(--otv-border);
+  background: var(--otv-composer-bg);
   color: var(--otv-text-1);
   font-size: var(--od-text-sm);
   font-family: inherit;
