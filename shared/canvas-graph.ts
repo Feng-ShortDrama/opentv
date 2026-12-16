@@ -26,13 +26,15 @@ export function getDefaultNodeDimensions(
     return { width: 500, height: 282 };
   }
   const width =
-    nodeType === 'stage3d'
-      ? 424
-      : nodeType === 'director' || nodeType === 'script'
+    nodeType === 'director'
+      ? 480
+      : nodeType === 'script'
         ? 440
-        : nodeType === 'audio'
-          ? 400
-          : 380;
+        : nodeType === 'stage3d'
+          ? 424
+          : nodeType === 'audio'
+            ? 400
+            : 380;
   return { width, height: 248 };
 }
 
@@ -55,6 +57,49 @@ function getNodeDimensions(
         ? node.height
         : fallback.height;
   return { width, height };
+}
+
+export function computeNonOverlappingPosition(
+  nodes: CanvasNode[],
+  preferred: { x: number; y: number },
+  nodeType: NodeType,
+  measured: Record<string, { width?: number; height?: number }> = {},
+  aspectRatio?: AspectRatio,
+  opts: { gapX?: number; gapY?: number } = {},
+): { x: number; y: number } {
+  let candidateX = Math.round(preferred.x);
+  const candidateY = Math.round(preferred.y);
+  if (nodes.length === 0) {
+    return { x: candidateX, y: candidateY };
+  }
+
+  const newDim = getDefaultNodeDimensions(nodeType, aspectRatio);
+  const gapX = opts.gapX ?? 64;
+  const gapY = opts.gapY ?? LAYOUT_ROW_GAP;
+  const maxIterations = nodes.length + 2;
+
+  for (let iter = 0; iter < maxIterations; iter += 1) {
+    let nextX: number | null = null;
+    for (const node of nodes) {
+      const dim = getNodeDimensions(node, measured);
+      const overlapX =
+        candidateX < node.position.x + dim.width + gapX &&
+        node.position.x < candidateX + newDim.width + gapX;
+      if (!overlapX) continue;
+      const overlapY =
+        candidateY < node.position.y + dim.height + gapY &&
+        node.position.y < candidateY + newDim.height + gapY;
+      if (!overlapY) continue;
+      const pushX = Math.round(node.position.x + dim.width + gapX);
+      if (nextX === null || pushX > nextX) {
+        nextX = pushX;
+      }
+    }
+    if (nextX === null) break;
+    candidateX = Math.max(candidateX + 1, nextX);
+  }
+
+  return { x: candidateX, y: candidateY };
 }
 
 export function computeQuickSpawnPosition(

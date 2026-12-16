@@ -24,7 +24,14 @@ import { isPaidMultimodalPlan } from '../../utils/monetization';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { ProjectDownload } from '../ProjectDownload';
 import { SelectDropdown } from '../common/SelectDropdown';
-import { exportPlan, exportSizes, fileStem } from './exportPlan';
+import {
+  EXPORT_ASPECT_RATIOS,
+  exportPlan,
+  exportSizes,
+  fileStem,
+  resolveDefaultExportAspectRatio,
+  type ExportAspectRatio,
+} from './exportPlan';
 import './export-modal.css';
 
 function time(seconds: number) {
@@ -57,6 +64,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const lastSyncedTabRef = useRef<ExportModalTab>(initialTab);
   const [name, setName] = useState(() => fileStem(project?.name ?? '').slice(0, 76));
   const [destination, setDestination] = useState('local');
+  const [manualRatio, setManualRatio] = useState<ExportAspectRatio | null>(null);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -106,7 +114,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const { sources, stills, duration, missing, editors, audioCount } = exportPlan(canvas?.nodes ?? []);
   const current = Math.min(index, Math.max(0, sources.length - 1));
   const preview = result ?? sources[current];
-  const ratio = project.aspectRatio === 'auto' ? '9:16' : project.aspectRatio;
+  const defaultRatio = resolveDefaultExportAspectRatio(canvas?.nodes ?? [], project.aspectRatio);
+  const ratio = manualRatio ?? defaultRatio;
   const aspectLabel = project.aspectRatio === 'auto' ? (zh ? '自适应' : 'Auto') : project.aspectRatio;
   const local = destination === 'local';
   const editor = editors.find(n => n.id === destination);
@@ -294,7 +303,24 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                         </label>
                       ) : <span className="otv-muted">{zh ? '将用新成片更新所选合成节点，原文件仍保留在项目中。' : 'Updates the selected editor node. Previous files remain in the project.'}</span>}
                       <div className="otv-export-row"><span>{zh ? '格式' : 'Format'}</span>MP4</div>
-                      <div className="otv-export-row"><span>{zh ? '分辨率' : 'Resolution'}</span>{exportSizes[ratio]} · {ratio}</div>
+                      <div className="otv-export-row">
+                        <span>{zh ? '分辨率' : 'Resolution'}</span>
+                        <SelectDropdown
+                          value={ratio}
+                          disabled={busy || !sources.length}
+                          onValueChange={(value) => {
+                            if (value in exportSizes) {
+                              setManualRatio(value as ExportAspectRatio);
+                            }
+                          }}
+                          ariaLabel={zh ? '分辨率' : 'Resolution'}
+                          testId="export-resolution"
+                          options={EXPORT_ASPECT_RATIOS.map((ar) => ({
+                            value: ar,
+                            label: `${exportSizes[ar]} · ${ar}`,
+                          }))}
+                        />
+                      </div>
                       <div className="otv-export-row"><span>{zh ? '帧率' : 'Frame rate'}</span>24 fps</div>
                       <div className="otv-export-row"><span>{zh ? '声音' : 'Audio'}</span>
                         {audioCount ? (zh ? `混入 ${audioCount} 条音轨` : `Mix in ${audioCount} audio track${audioCount === 1 ? '' : 's'}`)

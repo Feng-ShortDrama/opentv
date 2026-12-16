@@ -30,6 +30,7 @@ import {
 } from '../utils/agentSelectionMemory';
 import {
   computeAlignedPositions,
+  computeNonOverlappingPosition,
   findDownstreamNodeIds,
   getStaleNodeIds,
   markDownstreamStale,
@@ -2486,15 +2487,22 @@ function createAppStore(
     const project = get().getActiveProject();
     const id = `node-${nodeType}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const count = current.nodes.length;
-    const position = opts?.position ?? {
-      x: 160 + (count % 4) * 320,
-      y: 120 + Math.floor(count / 4) * 260,
-    };
     const defaults = makeDefaultNodeData(
       nodeType,
       project?.aspectRatio ?? defaultAspectRatio,
       get(),
       opts?.data?.mode,
+    );
+    const resolvedAspectRatio = opts?.data?.aspectRatio ?? defaults.aspectRatio;
+    const position = opts?.position ?? computeNonOverlappingPosition(
+      current.nodes,
+      {
+        x: 160 + (count % 4) * 320,
+        y: 120 + Math.floor(count / 4) * 260,
+      },
+      nodeType,
+      {},
+      resolvedAspectRatio,
     );
     const newNode: CanvasNode = {
       id,

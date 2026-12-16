@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -2054,8 +2055,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             addedEdges.push(edge);
           }
 
+          const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges);
           return {
-            patch: { nodes: baseNodes, edges: baseEdges },
+            patch: { nodes: laidOutNodes, edges: baseEdges },
             meta: { addedNodes, addedEdges, aliasToNodeId },
           };
         },

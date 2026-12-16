@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
@@ -3108,8 +3109,9 @@ ${choiceHint}
               createdEdges.push(newEdge.id);
             }
 
+            const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges);
             return {
-              patch: { nodes: baseNodes, edges: baseEdges },
+              patch: { nodes: laidOutNodes, edges: baseEdges },
               meta: { createdIds, refMap, createdEdges },
             };
           },

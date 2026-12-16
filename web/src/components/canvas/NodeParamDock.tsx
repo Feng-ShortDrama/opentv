@@ -1350,6 +1350,32 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const handleRun = () => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || isRunBlocked) return;
+    const requiresPrompt =
+      node.type === 'text' ||
+      node.type === 'script' ||
+      node.type === 'director' ||
+      (node.type === 'image' && normalizeImageMode(node.data.mode) === 'text-to-image') ||
+      (node.type === 'video' && normalizeVideoMode(node.data.mode) === 'text-to-video');
+    if (requiresPrompt) {
+      const ownPrompt = (node.data.prompt ?? '').trim();
+      const hasPresetInput = node.type === 'text' && countSelectedPresets(node.data.presets) > 0;
+      const hasUpstreamText =
+        Boolean(canvas) &&
+        (canvas?.edges ?? []).some((edge) => {
+          if (edge.target !== node.id) return false;
+          const up = canvas?.nodes.find((n) => n.id === edge.source);
+          if (!up || (up.type !== 'text' && up.type !== 'script' && up.type !== 'director')) return false;
+          return Boolean((up.data.outputText || up.data.prompt || '').trim());
+        });
+      if (!ownPrompt && !hasPresetInput && !hasUpstreamText) {
+        pushToast(
+          isZh ? '请先输入提示词后再生成' : 'Please enter a prompt before generating.',
+          'warning',
+        );
+        promptEditorRef.current?.focus();
+        return;
+      }
+    }
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
