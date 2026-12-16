@@ -8,7 +8,6 @@ import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
 import RiKey2Line from 'open-design-ui/icons/key-2-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import {
@@ -358,23 +357,17 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               variant="plain"
               className="otv-badge otv-badge-stale otv-node-stale-pill nodrag"
               disabled={Boolean(runDisabledReason)}
-              title={
-                runDisabledReason
-                  ? runDisabledReason
-                  : data.staleReason
-                    ? `${data.staleReason}（${isZh ? '点击重新生成' : 'Click to refresh'}）`
-                    : isZh
-                      ? '上游已变更，点击刷新此节点'
-                      : 'Upstream changed, click to refresh'
-              }
+              title={runDisabledReason ?? t.workspace.regenerateNodeHint(data.staleReason)}
               onClick={(e) => {
                 e.stopPropagation();
                 if (runDisabledReason) return;
+                trackUiClick('canvas_run', 'run_stale', {
+                  ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                });
                 void runNode(id);
               }}
             >
-              <RiRefreshLine size={10} aria-hidden="true" />
-              <span>{isZh ? '上游已更新' : 'Stale'}</span>
+              <span>{t.workspace.regenerate}</span>
             </Button>
           )}
           {eyebrowRight && <span className="otv-node-eyebrow-meta">{eyebrowRight}</span>}

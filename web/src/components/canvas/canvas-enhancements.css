@@ -445,6 +445,8 @@
 }
 
 .otv-node-stale-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 18px;
   padding: 0 var(--od-space-6);
   font-size: var(--od-text-xs);
@@ -1316,12 +1318,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-
-.otv-ctx-stale-pill {
-  height: 18px;
-  padding: 0 var(--od-space-6);
-  font-size: var(--od-text-xs);
 }
 
 .otv-ctx-divider {

@@ -14,8 +14,6 @@ import RiMacbookLine from 'open-design-ui/icons/macbook-line';
 import RiMap2Line from 'open-design-ui/icons/map-2-line';
 import RiMouseLine from 'open-design-ui/icons/mouse-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import { getStaleNodeIds } from '@shared/canvas-graph';
 import { validateCanvasWorkflowInputs } from '@shared/node-validation';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -65,7 +63,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
-  const runStaleNodes = useAppStore((s) => s.runStaleNodes);
   const evaluateAvailability = useNodeAvailabilityEvaluator(true);
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
@@ -86,8 +83,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
-  const staleIds = canvas ? getStaleNodeIds(canvas.nodes) : [];
-  const staleCount = staleIds.length;
   const hasMediaHealthIssues = Boolean(canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0);
   const workflowDisabledReason = (() => {
     for (const node of canvas?.nodes ?? []) {
@@ -100,20 +95,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     }
     return undefined;
   })();
-  const staleDisabledReason = (() => {
-    for (const id of staleIds) {
-      const node = canvas?.nodes.find((item) => item.id === id);
-      if (!node) continue;
-      const availability = evaluateAvailability(node);
-      if (!availability.ready) return availability.reason;
-    }
-    if (canvas && hasMediaHealthIssues && staleIds.length > 0) {
-      const wfIssue = validateCanvasWorkflowInputs(canvas, staleIds, locale, activeEntities, undefined, canvasMediaHealth);
-      if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
-    }
-    return undefined;
-  })();
-
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
     { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <RiEqualizerLine size={13} /> },
     { id: 'trackpad', label: isZh ? '触控板 (Mac)' : 'Trackpad (Mac)', icon: <RiMacbookLine size={13} /> },
@@ -433,24 +414,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       {nodeCount > 0 && (
         <>
           <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
-          {staleCount > 0 && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              className="otv-badge-stale"
-              icon={<RiRefreshLine size={12} aria-hidden="true" />}
-              disabled={Boolean(staleDisabledReason)}
-              onClick={() => {
-                const pid = useAppStore.getState().activeProjectId;
-                trackUiClick('canvas_run', 'run_stale', { ...(pid ? { work_id: pid } : {}) });
-                void runStaleNodes();
-              }}
-              title={staleDisabledReason ?? (isZh ? '仅重新运行上游已变更的节点' : 'Refresh outdated downstream nodes')}
-            >
-              <span>{isZh ? `更新 (${staleCount})` : `Refresh (${staleCount})`}</span>
-            </Button>
-          )}
           <Button
             type="button"
             variant="secondary"

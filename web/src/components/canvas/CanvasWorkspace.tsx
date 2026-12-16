@@ -573,7 +573,7 @@ const CanvasInner: React.FC = () => {
     };
   }, [invalidNode?.id]);
 
-  const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
+  const staleIds = useMemo(() => getStaleNodeIds(canvasNodes), [canvasNodes]);
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
@@ -599,10 +599,6 @@ const CanvasInner: React.FC = () => {
       return undefined;
     },
     [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities],
-  );
-  const staleRunDisabledReason = useMemo(
-    () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
-    [canvasNodes, workflowDisabledReasonFor],
   );
   const selectedRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(selectedNodeIds),
@@ -2122,7 +2118,7 @@ const CanvasInner: React.FC = () => {
               screenY: e.clientY - rect.top,
               flowX: Math.round(flowPos.x),
               flowY: Math.round(flowPos.y),
-              runStaleDisabledReason: staleRunDisabledReason,
+              runStaleDisabledReason: staleIds.length > 1 ? workflowDisabledReasonFor(staleIds) : undefined,
             });
           }}
           onNodeContextMenu={(e, node) => {
@@ -2494,7 +2490,7 @@ const CanvasInner: React.FC = () => {
             stageHeight={stageHeight}
             isZh={isZh}
             hasClipboard={Boolean(clipboard && clipboard.nodes.length > 0)}
-            staleCount={staleCount}
+            staleCount={staleIds.length}
             onAddNode={(type, flowX, flowY) => {
               trackUiClick('canvas_create', 'add_node', {
                 option_value: type,

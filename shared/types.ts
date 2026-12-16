@@ -155,6 +155,8 @@ export interface NodeTake {
   providerId?: string;
   voiceId?: string;
   inputFingerprint?: string;
+  /** Ordered media content hashes, independent of generated file names and take IDs. */
+  outputDigest?: string;
   /** Submitted settings for this take, independent of the editable node. */
   mode?: string;
   outscale?: number;

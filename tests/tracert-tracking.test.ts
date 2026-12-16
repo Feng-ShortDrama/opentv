@@ -2484,6 +2484,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
       }
     }
+    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.tier, 'core');
+    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.navTarget, 'none');
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
     for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
