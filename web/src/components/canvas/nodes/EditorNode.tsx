@@ -185,7 +185,6 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       nodeId: id,
       clipPaths: visualAssets.map((a) => a.relativePath),
       audioPaths: audioAssets.map((a) => a.relativePath),
-      aspectRatio: nodeData.aspectRatio ?? '9:16',
     });
   };
 

@@ -64,6 +64,7 @@ export const en = {
     academy: 'Academy',
     featured: 'Templates',
     challenge: 'Creator Challenge',
+    skills: 'Skills',
     balance: 'Balance',
     sidebarBalance: 'Balance',
     cloudBalance: 'Available cloud balance',

@@ -1577,6 +1577,8 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
   });
+  // The global account can load before the active project and its local spend.
+  await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
   await page.waitForSelector('[data-testid="canvas-cost-pill"]');
   await page.waitForFunction(() => {
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';

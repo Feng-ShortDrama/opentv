@@ -150,7 +150,45 @@ async function addDirectoryToZip(
   }
 }
 
-async function projectArchive(store: ProjectStore, projectId: string) {
+// These two editable workflow records share a parent directory with legacy chats.
+// Never walk sessions/ for a shared bundle or follow a link into another project.
+async function addWorkflowRecords(
+  zip: JSZip, project: ProjectMetadata, serialize: (value: unknown) => string,
+) {
+  const root = await realpath(project.rootDir);
+  const privateFields = new Set(['messages', 'accountOwner', 'queuedMessages', 'localDraft', 'billing', 'turnError', 'textTarget']);
+  for (const rel of ['sessions/adapt/snapshot.json', 'sessions/remake/remake.json']) {
+    const file = path.join(root, rel);
+    if (await realpath(file).catch(() => null) !== file || !(await stat(file)).isFile()) continue;
+    const raw = await readFile(file, 'utf8');
+    let record;
+    try {
+      record = JSON.parse(raw, (key, value) => {
+        if (privateFields.has(key)) {
+          throw new SyntaxError('Not a portable workflow record');
+        }
+        return key === 'libraryItemId' ? undefined : value;
+      });
+    } catch (error) {
+      if (error instanceof SyntaxError) continue;
+      throw error;
+    }
+    if (!record || !project.canvases?.some(canvas => canvas.id === record.canvasId)) continue;
+    if (rel === 'sessions/adapt/snapshot.json') {
+      const meta = project.adaptationMeta;
+      if (!meta || record.runId !== meta.runId || record.sourceAnalysisId !== meta.sourceAnalysisId ||
+          record.draft?.runId !== meta.runId || !Array.isArray(record.production?.shots)) continue;
+    } else if (record.schemaVersion !== 2 || record.projectId !== project.id ||
+        !Array.isArray(record.shots) || !Array.isArray(record.cast)) {
+      continue;
+    }
+    zip.file(rel, serialize(record));
+  }
+}
+
+type ArchiveMode = 'share' | 'backup-with-sessions';
+
+async function projectArchive(store: ProjectStore, projectId: string, mode: ArchiveMode) {
   const project = await store.getProject(projectId);
   const slug =
     Array.from(
@@ -187,18 +225,23 @@ async function projectArchive(store: ProjectStore, projectId: string) {
     new Set(project.canvases?.map((ref) => ref.file)),
   );
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
-  await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
-  // Overlay current sessions by filename in the existing portable layout.
-  // Never include other agent state or copy session JSON without redaction.
-  const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
-  if (existsSync(runtimeDir)) {
-    for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
-      const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
-      if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
-        rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
+  // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
+  if (mode === 'backup-with-sessions') {
+    await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
+    // Overlay current sessions by filename in the existing portable layout.
+    // Never include other agent state or copy session JSON without redaction.
+    const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
+    if (existsSync(runtimeDir)) {
+      for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
+        if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
+        const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
+        if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
+          rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
+        }
       }
     }
+  } else {
+    await addWorkflowRecords(rootFolder, project, serialize);
   }
 
   return { zip, filename: `${slug}.opentv.zip` };
@@ -206,13 +249,13 @@ async function projectArchive(store: ProjectStore, projectId: string) {
 
 const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
 
-export async function exportProjectZip(store: ProjectStore, projectId: string) {
-  const { zip, filename } = await projectArchive(store, projectId);
+export async function exportProjectZip(store: ProjectStore, projectId: string, mode: ArchiveMode = 'share') {
+  const { zip, filename } = await projectArchive(store, projectId, mode);
   return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
 }
 
 export async function streamProjectZip(store: ProjectStore, projectId: string, progress: (percent: number) => void) {
-  const { zip, filename } = await projectArchive(store, projectId);
+  const { zip, filename } = await projectArchive(store, projectId, 'share');
   let last = 0;
   const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
     const step = Math.min(95, Math.floor(percent / 5) * 5);
