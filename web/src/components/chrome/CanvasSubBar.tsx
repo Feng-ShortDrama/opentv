@@ -18,7 +18,6 @@ import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import { Divider } from 'open-design-ui/divider';
 import {
   Dropdown,
   DropdownContent,
@@ -255,8 +254,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             />
           </div>
         )}
-
-        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
         {currentCanvas && (
           <div className="otv-current-canvas" title={currentCanvas.name}>
@@ -733,6 +730,34 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </PopoverContent>
         </Popover>
 
+        {!hostChrome && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="otv-subbar-share-btn"
+            onClick={() => openModal('export', 'bundle')}
+            title={t.modals.exportTitle}
+            aria-label={t.modals.exportTitle}
+            data-testid="share-bundle-btn"
+          >
+            {t.modals.exportTitle}
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          variant="primary"
+          size={hostChrome ? 'xs' : 'sm'}
+          className="otv-subbar-export-btn"
+          onClick={() => openModal('export', 'video')}
+          title={t.workspace.exportSettings}
+          aria-label={t.workspace.exportSettings}
+          data-testid="export-settings-btn"
+        >
+          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
+        </Button>
+
         <Dropdown
           open={moreMenuOpen}
           onOpenChange={(open) => {
@@ -840,7 +865,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   openModal('export', 'bundle');
                 }}
               >
-                {t.workspace.shareBundle}
+                {t.modals.exportTitle}
               </DropdownItem>
             )}
             <DropdownItem
@@ -855,34 +880,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             </DropdownItem>
           </DropdownContent>
         </Dropdown>
-
-        {!hostChrome && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="otv-subbar-share-btn"
-            onClick={() => openModal('export', 'bundle')}
-            title={t.workspace.shareBundle}
-            aria-label={t.workspace.shareBundle}
-            data-testid="share-bundle-btn"
-          >
-            {t.workspace.shareBundle}
-          </Button>
-        )}
-
-        <Button
-          type="button"
-          variant="primary"
-          size={hostChrome ? 'xs' : 'sm'}
-          className="otv-subbar-export-btn"
-          onClick={() => openModal('export', 'video')}
-          title={t.workspace.exportSettings}
-          aria-label={t.workspace.exportSettings}
-          data-testid="export-settings-btn"
-        >
-          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
-        </Button>
       </div>
       </div>
 

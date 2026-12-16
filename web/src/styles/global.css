@@ -159,6 +159,11 @@ select option {
   padding-left: var(--od-space-12);
 }
 
+.otv-row1:not(.otv-row1-with-sidebar) .otv-row1-start,
+.otv-brand-emblem {
+  margin-inline-end: var(--od-space-10);
+}
+
 .otv-row1-with-sidebar {
   height: var(--otv-row-1-home-h);
   background: var(--otv-bg);
