@@ -68,6 +68,7 @@ import {
   testCompatibleConnection,
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
+import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
@@ -1104,6 +1105,10 @@ export class ProviderService {
     return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
   }
 
+  async estimateMediaCostUsd(body: unknown, scope?: string) {
+    return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
+  }
+
   async listModelsWithWarnings(opts: {
     modality?: ModelModality;
     providerId?: string;
@@ -1117,13 +1122,7 @@ export class ProviderService {
     return this.collectModelsWithWarnings(enabledProviders, opts);
   }
 
-  async listModels(opts: {
-    modality?: ModelModality;
-    providerId?: string;
-    query?: string;
-    refresh?: boolean;
-    signal?: AbortSignal;
-  } = {}): Promise<ModelDescriptor[]> {
+  async listModels(opts: Parameters<ProviderService['listModelsWithWarnings']>[0] = {}): Promise<ModelDescriptor[]> {
     opts.signal?.throwIfAborted();
     const { models } = await this.listModelsWithWarnings(opts);
     opts.signal?.throwIfAborted();

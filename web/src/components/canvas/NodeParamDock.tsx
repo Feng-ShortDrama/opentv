@@ -2,7 +2,6 @@ import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
 import {
-  canQuoteAudioModel,
   evaluateNodeModelAvailability,
   resolveMappedOpenDesignModel,
   shouldShowCatalogErrorNotice,
@@ -40,11 +39,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import {
   atlasUpscalerForNode,
-  computeEstimatedCostUsd,
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
-  isLiteModelId,
-  quoteModelGenerationCostUsd,
   validUpscaleSpec,
 } from '@shared/model-presets';
 import {
@@ -99,6 +95,7 @@ import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { useDockCostLabel } from './useDockCostLabel';
 import {
   computeDockPopoverLayout,
   type DockPopoverAlign,
@@ -1493,22 +1490,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
     [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
-  const estimatedCost = useMemo(() => {
-    if (isRunBlocked || node.type === 'editor') return;
-    if (isAudioNode && (!promptLength || !effectiveModel || !canQuoteAudioModel(node.data, effectiveModel, models))) return;
-    const durationSec = node.data.durationSec;
-    if (effectiveModel) {
-      if (effectiveModel.providerKind === 'opendesign-account' && nodeModelCheck.catalogState !== 'ready') return;
-      if (modelId && isLiteModelId(modelId) && !isLiteModelId(effectiveModel.id)) return;
-      return quoteModelGenerationCostUsd(effectiveModel, { durationSec, resolution: node.data.resolution, charCount: promptLength });
-    }
-    return modelId ? computeEstimatedCostUsd(modelId, { durationSec }) : undefined;
-  }, [isRunBlocked, node, isAudioNode, models, effectiveModel, nodeModelCheck.catalogState, promptLength, modelId]);
-  const showPendingPrice = isAudioNode || ((node.type === 'image' || node.type === 'video') &&
-    (effectiveModel?.providerKind === 'opendesign-account' || isLiteModelId(modelId ?? '')));
-  const costLabel = estimatedCost
-    ? ` ~$${estimatedCost < 0.001 ? Number(estimatedCost.toPrecision(3)) : estimatedCost.toFixed(3)}`
-    : showPendingPrice ? (isZh ? ' · 估价待定' : ' · TBD') : '';
+  const costLabel = useDockCostLabel({
+    node, canvas, models, modelId, model: effectiveModel, promptLength, locale, atlasHasApiKey,
+    blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
+  });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   return (
