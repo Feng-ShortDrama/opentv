@@ -250,9 +250,15 @@ runners. Both macOS 15 hosts share the same R2 keys and artifact names.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 
-Stable releases require `include_mac_x64`, `sign` and `notarize` enabled.
-Prereleases may omit Intel. Both `sign` and `notarize` default to true, including
-for test builds. Windows signing also requires the repository setting below.
+For a single internal download, choose `profile=test` and `test_platform`
+(`windows`, `mac-arm64` or `linux`). Windows skips signing and approval.
+Mac requires signing and skips notarization. Intel is excluded. This choice
+is independent of `api_env`. A newer dispatch replaces the previous candidate
+on the same non-main branch, even when the platforms differ.
+
+The following settings apply to the default `profile=release`. Stable releases
+require `include_mac_x64`, `sign` and `notarize` enabled. Both signing options
+default to true. Windows signing also requires the repository setting below.
 Notarization is macOS only. Run signed builds only on trusted
 revisions. For an unsigned internal build, turn off both options.
 Without notarization, the macOS job summary includes first-launch instructions
