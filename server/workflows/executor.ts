@@ -1775,9 +1775,40 @@ export class WorkflowExecutor {
     );
     const preStartMs = Date.now();
     const attemptKey = `${project.id}:${canvas.id}:${targetNode.id}`;
-    const attemptNo =
-      Math.max(targetNode.data.takeHistory?.length ?? 0, this.nodeAttemptCounts.get(attemptKey) ?? 0) + 1;
-    this.nodeAttemptCounts.set(attemptKey, attemptNo);
+    let committedAttemptNo: number | undefined;
+    const emitGenerationFinished = (input: {
+      nodeType: CanvasNode['type'];
+      model?: string;
+      modelProvider?: string;
+      durationMs: number;
+      estimatedCostUsd?: number;
+      outcome: 'success' | 'failure' | 'cancelled';
+      error?: unknown;
+    }) => {
+      if (!this.tracker) return;
+      if (committedAttemptNo === undefined) {
+        committedAttemptNo =
+          Math.max(targetNode.data.takeHistory?.length ?? 0, this.nodeAttemptCounts.get(attemptKey) ?? 0) + 1;
+        this.nodeAttemptCounts.set(attemptKey, committedAttemptNo);
+      }
+      this.tracker.trackGenerationFinished({
+        workId: project.id,
+        chatId: options.tracking?.chatId,
+        turnId: options.tracking?.turnId,
+        nodeType: input.nodeType,
+        model: input.model,
+        modelProvider: input.modelProvider,
+        billingRoute: resolveTrackingBillingRoute(input.modelProvider),
+        attemptNo: committedAttemptNo,
+        caller: options.tracking?.caller ?? 'ui',
+        runScope: options.tracking?.runScope ?? 'single_node',
+        durationMs: input.durationMs,
+        ...(input.estimatedCostUsd !== undefined ? { estimatedCostUsd: input.estimatedCostUsd } : {}),
+        outcome: input.outcome,
+        ...(input.error !== undefined ? { error: input.error } : {}),
+        ctx: options.tracking?.ctx,
+      });
+    };
     if (requiredProviderId) validationContext.requireProvider = true;
     try {
       await this.providers.validateMediaBindings?.(
@@ -1787,22 +1818,13 @@ export class WorkflowExecutor {
       );
     } catch (error) {
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
-        const failedProviderId = effectiveNode.data.providerId;
-        this.tracker?.trackGenerationFinished({
-          workId: project.id,
-          chatId: options.tracking?.chatId,
-          turnId: options.tracking?.turnId,
+        emitGenerationFinished({
           nodeType: effectiveNode.type,
           model: effectiveNode.data.model,
-          modelProvider: failedProviderId,
-          billingRoute: resolveTrackingBillingRoute(failedProviderId),
-          attemptNo,
-          caller: options.tracking?.caller ?? 'ui',
-          runScope: options.tracking?.runScope ?? 'single_node',
+          modelProvider: effectiveNode.data.providerId,
           durationMs: Date.now() - preStartMs,
           outcome: options.signal?.aborted ? 'cancelled' : 'failure',
           error,
-          ctx: options.tracking?.ctx,
         });
       }
       throw error;
@@ -2492,22 +2514,14 @@ export class WorkflowExecutor {
           : job.status === 'error'
             ? 'failure'
             : 'success';
-      this.tracker?.trackGenerationFinished({
-        workId: project.id,
-        chatId: options.tracking?.chatId,
-        turnId: options.tracking?.turnId,
+      emitGenerationFinished({
         nodeType: finalNode.type,
         model: usedModel ?? finalNode.data.model,
         modelProvider: finalProviderId,
-        billingRoute: resolveTrackingBillingRoute(finalProviderId),
-        attemptNo,
-        caller: options.tracking?.caller ?? 'ui',
-        runScope: options.tracking?.runScope ?? 'single_node',
         durationMs,
         estimatedCostUsd: finalNode.data.lastCostUsd ?? job.totalCostUsd,
         outcome: finalOutcome,
         ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
-        ctx: options.tracking?.ctx,
       });
       videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(finalNode), job });
       return { node: finalNode, canvas, job };
@@ -2560,22 +2574,13 @@ export class WorkflowExecutor {
         finishedAt: new Date().toISOString(),
       });
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
-        const failedProviderId = usedProviderId ?? effectiveNode.data.providerId;
-        this.tracker?.trackGenerationFinished({
-          workId: project.id,
-          chatId: options.tracking?.chatId,
-          turnId: options.tracking?.turnId,
+        emitGenerationFinished({
           nodeType: effectiveNode.type,
           model: usedModel ?? effectiveNode.data.model,
-          modelProvider: failedProviderId,
-          billingRoute: resolveTrackingBillingRoute(failedProviderId),
-          attemptNo,
-          caller: options.tracking?.caller ?? 'ui',
-          runScope: options.tracking?.runScope ?? 'single_node',
+          modelProvider: usedProviderId ?? effectiveNode.data.providerId,
           durationMs: Date.now() - startMs,
           outcome: isCancelled ? 'cancelled' : 'failure',
           error,
-          ctx: options.tracking?.ctx,
         });
       }
       throw error;

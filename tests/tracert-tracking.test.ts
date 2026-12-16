@@ -15,6 +15,7 @@ import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   OpenTvTracker,
   readTrackingIdentitySync,
@@ -2215,6 +2216,72 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.ok(setupDismisses().length >= 1, 'Expected symmetric dismiss click when closing ProviderSetupModal');
       assert.doesNotMatch(JSON.stringify(setupViews()), /private-gate-prompt/);
 
+      // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
+      const customProjectRawId = 'imported-client-drama';
+      const expectedCustomWorkId = toTrackingWorkId(customProjectRawId);
+      assert.ok(expectedCustomWorkId && /^work_[0-9a-f]{16}$/.test(expectedCustomWorkId));
+      collector.reset();
+      const customCreated = await page.evaluate(async (id: string) => {
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, name: 'Custom Join Test', kind: 'video', aspectRatio: '16:9' }),
+        });
+        if (!res.ok) throw new Error(`Failed to create custom project: ${res.status}`);
+        return (await res.json()) as { project: { id: string }; canvas: { id: string } };
+      }, customProjectRawId);
+      await page.goto(`${url}/projects/${customCreated.project.id}/canvas/${customCreated.canvas.id}`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 20_000,
+      });
+      await page.waitForSelector('[data-testid="canvas-cost-pill"]', { timeout: 10_000 });
+      await page.click('[data-testid="canvas-cost-pill"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="rail-settings-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="rail-settings-btn"]');
+      await page.keyboard.press('Escape');
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created') &&
+          collector.events.some(
+            (e) => e.event === 'page_view' && e.properties?.page === 'canvas',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_header' &&
+              e.properties?.element === 'open_billing',
+          ) &&
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'canvas_left_rail' &&
+              e.properties?.element === 'open_settings',
+          ),
+        10_000,
+      );
+      const customServerWork = collector.events.find((e) => e.event === 'work_created');
+      const customPageView = collector.events.find(
+        (e) => e.event === 'page_view' && e.properties?.page === 'canvas',
+      );
+      const customExplicitClick = collector.events.find(
+        (e) =>
+          e.event === 'element_clicked' &&
+          e.properties?.area === 'canvas_header' &&
+          e.properties?.element === 'open_billing',
+      );
+      const customRouteClick = collector.events.find(
+        (e) =>
+          e.event === 'element_clicked' &&
+          e.properties?.area === 'canvas_left_rail' &&
+          e.properties?.element === 'open_settings',
+      );
+      assert.equal(customServerWork?.properties?.work_id, expectedCustomWorkId);
+      assert.equal(customPageView?.properties?.work_id, expectedCustomWorkId);
+      assert.equal(customExplicitClick?.properties?.work_id, expectedCustomWorkId);
+      assert.equal(customRouteClick?.properties?.work_id, expectedCustomWorkId);
+
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="telemetry-toggle"]', { timeout: 10_000 });
@@ -2310,6 +2377,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     const hashedB = toTrackingWorkId('secret-client-folder-2026');
     assert.ok(hashedA && /^work_[0-9a-f]{16}$/.test(hashedA), `Expected hashed work_id, got ${hashedA}`);
     assert.equal(hashedA, hashedB);
+    assert.equal(toTrackingWorkId(hashedA), hashedA, 'toTrackingWorkId must be idempotent for hashed work_id');
+    assert.equal(toTrackingWorkId(hashedA.toUpperCase()), hashedA);
     assert.ok(!hashedA.includes('secret'));
 
     // Page 13-value closed enum resolution (standalone & mounted prefix)
@@ -2331,6 +2400,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(resolveTrackingWorkIdFromPath('/projects'), undefined);
     const hashedPathWork = resolveTrackingWorkIdFromPath('/opentv/projects/my-secret-client/storyboard/c1');
     assert.ok(hashedPathWork && /^work_[0-9a-f]{16}$/.test(hashedPathWork));
+    assert.equal(
+      toTrackingWorkId(resolveTrackingWorkIdFromPath('/projects/imported-client-drama/canvas/c1')),
+      toTrackingWorkId('imported-client-drama'),
+    );
     assert.ok(!hashedPathWork.includes('secret'));
 
     // Agent ID normalizer & compile-time UI registry contract guard
@@ -2714,6 +2787,98 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
             e.properties?.caller === 'external_mcp' &&
             e.properties?.surface === 'external_mcp',
         ),
+      );
+
+      // 9. Video reuse fast-path and NodeValidationError exits must not advance attempt_no before the next real generation
+      collector.reset();
+      const reuseProject = await handle.store.createProject({
+        name: 'Video Reuse Attempt Test',
+        kind: 'video',
+        aspectRatio: '16:9',
+      });
+      const reuseNodeId = 'video-reuse-node-1';
+      await handle.store.updateCanvas(reuseProject.project.id, reuseProject.canvas.id, {
+        nodes: [
+          {
+            id: reuseNodeId,
+            type: 'video',
+            position: { x: 100, y: 100 },
+            data: {
+              label: 'Video Reuse',
+              nodeType: 'video',
+              mode: 'text-to-video',
+              status: 'idle',
+              prompt: 'Initial cat motion',
+              providerId: 'opendesign-account',
+              model: 'seedance-2.0',
+            },
+          },
+        ],
+        edges: [],
+      });
+      let failValidationOnce = false;
+      const videoExecutor = new WorkflowExecutor(
+        handle.store,
+        {
+          validateMediaBindings: async () => {
+            if (failValidationOnce) {
+              failValidationOnce = false;
+              throw new NodeValidationError('Simulated validation guard');
+            }
+          },
+          generateText: async () => ({ text: '', model: 'mock' }),
+          generateImage: async () => ({ outputs: [], model: 'mock' }),
+          generateAudio: async () => ({ outputs: [], model: 'mock' }),
+          generateVideo: async () => ({
+            model: 'seedance-2.0',
+            providerId: 'opendesign-account',
+            outputs: [{ buffer: Buffer.from('mock-mp4'), mimeType: 'video/mp4' }],
+          }),
+        },
+        {},
+        handle.tracker,
+      );
+      const videoRuns = new Map<string, { count: number; fingerprint: string; job: any }>();
+      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+        videoRuns,
+        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+      });
+      // Second run with identical inputs reuses cached video and must not emit generation_finished or advance attempt_no
+      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+        videoRuns,
+        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+      });
+      // Precondition exit (NodeValidationError) also must not consume an attempt number
+      failValidationOnce = true;
+      await assert.rejects(
+        () =>
+          videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+            videoRuns,
+            overrides: { prompt: 'Validation blocked prompt' },
+            tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+          }),
+        NodeValidationError,
+      );
+      // Next real retry must emit attempt_no: 2 (not 3 or 4)
+      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+        videoRuns,
+        overrides: { prompt: 'Updated cat motion' },
+        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+      });
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.filter(
+            (e) => e.event === 'generation_finished' && e.properties?.node_type === 'video',
+          ).length >= 2,
+      );
+      const videoGens = collector.events.filter(
+        (e) => e.event === 'generation_finished' && e.properties?.node_type === 'video',
+      );
+      assert.deepEqual(
+        videoGens.map((e) => e.properties?.attempt_no),
+        [1, 2],
+        'Video reuse and validation exits must not consume attempt_no',
       );
     } finally {
       await handle.close();

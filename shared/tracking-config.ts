@@ -190,6 +190,7 @@ const OPENTV_HOOK_ID_SET = new Set<string>(OPENTV_HOOK_IDS);
 const OPENTV_TRACKING_PAGE_SET = new Set<string>(OPENTV_TRACKING_PAGES);
 const OPENTV_FEEDBACK_REASON_SET = new Set<string>(OPENTV_FEEDBACK_REASONS);
 const STANDARD_WORK_ID_RE = /^(?:proj|linked)-[0-9a-f]{8}$/i;
+const HASHED_WORK_ID_RE = /^work_[0-9a-f]{16}$/i;
 const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9_.:/@-]{0,95}$/i;
 const SAFE_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_.:-]{0,95}$/i;
 const KNOWN_PROVIDER_IDS = new Set([
@@ -527,14 +528,17 @@ function fnv1a32(input: string, seed: number): number {
 
 /**
  * Deterministically normalizes a project ID into a privacy-safe work_id.
- * Standard random IDs (`proj-xxxxxxxx`, `linked-xxxxxxxx`) pass through verbatim;
- * custom/imported/external IDs are one-way hashed into `work_<16hex>` identically on web & server.
+ * Standard random IDs (`proj-xxxxxxxx`, `linked-xxxxxxxx`) and already-hashed
+ * `work_<16hex>` values pass through verbatim so repeated normalization across
+ * route helpers, trackEvent, and beforeSend stays idempotent.
  */
 export function toTrackingWorkId(projectId?: string | null): string | undefined {
   if (typeof projectId !== 'string') return undefined;
   const trimmed = projectId.trim();
   if (!trimmed) return undefined;
-  if (STANDARD_WORK_ID_RE.test(trimmed)) return trimmed.toLowerCase();
+  if (STANDARD_WORK_ID_RE.test(trimmed) || HASHED_WORK_ID_RE.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
   const h1 = fnv1a32(`opentv:work:a:${trimmed}`, 0x811c9dc5).toString(16).padStart(8, '0');
   const h2 = fnv1a32(`opentv:work:b:${trimmed}`, 0x9e3779b9).toString(16).padStart(8, '0');
   return `work_${h1}${h2}`;
