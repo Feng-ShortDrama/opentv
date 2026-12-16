@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { loopbackPort } from '../request-guard.ts';
 import { SwitchError } from './error.ts';
 import type { createAgentService } from './service.ts';
 
@@ -19,14 +20,13 @@ export function agentRoutes(service: ReturnType<typeof createAgentService>) {
     return c.json({ error: { code, message } }, status);
   });
   app.use('*', async (c, next) => {
-    const { validateLoopbackRequest } = await import('../mcp/http.ts');
     const req = c.req.raw;
     const url = new URL(req.url);
     const origin = req.headers.get('origin');
     const host = req.headers.get('host');
     const site = req.headers.get('sec-fetch-site');
     const remote = c.env?.incoming?.socket?.remoteAddress;
-    if (!validateLoopbackRequest(req).ok || (host && host.toLowerCase() !== url.host) ||
+    if (!loopbackPort(url.host) || (host && host.toLowerCase() !== url.host) ||
         (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) ||
         (origin !== null && origin !== url.origin) || (site && site !== 'same-origin') ||
         (req.method === 'POST' && (!origin || !/^application\/json(?:;|$)/i.test(req.headers.get('content-type') ?? '')))) {

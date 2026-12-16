@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import type { AssetRef, CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
 async function fixture(t: TestContext) {
@@ -29,7 +29,7 @@ async function fixture(t: TestContext) {
   }
 
   async function importZip(body: ArrayBuffer): Promise<ProjectMetadata> {
-    const response = await server.app.request('/api/projects/import?wait=1', { method: 'POST', body });
+    const response = await server.app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body });
     assert.equal(response.status, 201);
     const { project, canvas } = await response.json();
     assert.equal(canvas.projectId, project.id);
@@ -151,7 +151,7 @@ test('OPEND-7230: importing an incomplete bundle keeps references recoverable an
   const zip = await JSZip.loadAsync(await exportZip(project.id));
   zip.remove('bundle/' + first.relativePath);
   const res = await app.request('/api/projects/import?wait=1', {
-    method: 'POST', body: await zip.generateAsync({ type: 'arraybuffer' }),
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: await zip.generateAsync({ type: 'arraybuffer' }),
   });
   assert.equal(res.status, 201);
   const imported = await res.json();
@@ -164,7 +164,7 @@ test('OPEND-7230: importing an incomplete bundle keeps references recoverable an
   const video = await app.request('/api/projects/' + id + '/assets/file?path=' + nodes[1].data.outputAssets![0].relativePath);
   assert.equal(await video.text(), 'two.mp4');
   assert.equal(await store.recoverAsset(id, first.relativePath, first.id, new Blob(['one.mp4']).stream()), 'ready');
-  const restored = await app.request('/api/projects/import?wait=1', { method: 'POST', body: await exportZip(id) });
+  const restored = await app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: await exportZip(id) });
   assert.equal(restored.status, 201);
   assert.equal((await restored.json()).missingAssets, undefined);
 });

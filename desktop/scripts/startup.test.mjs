@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createServer } from '../../server/index.ts';
+import { createServer } from '../../tests/fixtures/server.ts';
 import { cacheDirectory, pruneOldCaches } from '../src/compile-cache.ts';
 import { isFuseMount } from '../src/prewarm.ts';
 import { readSidecarRss, waitForSidecar } from '../src/sidecar-ipc.ts';
@@ -190,4 +190,18 @@ test('remake initialization shares in-flight work and retries after failure', as
   assert.equal(load(), initial);
   await assert.rejects(initial, /unavailable 1/);
   await assert.rejects(load(), /unavailable 2/);
+});
+
+test('lazy remake keeps the guarded multipart routes visible before loading', async t => {
+  const home = await temporary(t);
+  const server = await createServer({ projectsDir: join(home, 'projects'), configPath: join(home, 'config.json'), enableWatcher: false });
+  t.after(() => server.close());
+  const send = (route, headers = {}) => {
+    const body = new FormData();
+    body.set('unknownField', 'invalid');
+    return server.app.request('/api/remake/' + route, { method: 'POST', headers, body });
+  };
+  assert.equal((await send('sessions', { origin: 'https://other.example' })).status, 403);
+  assert.equal((await send('cast/generate')).status, 415);
+  assert.equal((await send('sessions')).status, 400);
 });
