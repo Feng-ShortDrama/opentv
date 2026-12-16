@@ -287,7 +287,7 @@ test('c8153df sessions open without writes and migrate on edit without forwardin
   assert.equal(await runtime.getSession(project.id, id), null);
 });
 
-test('mixed projects export one portable copy per session and prefer the edited copy', async (t) => {
+test('explicit backups include one portable copy per session and prefer the edited copy', async (t) => {
   const { store, runtime, project, original } = await legacySessions(t);
   const current = await runtime.createSession(project.id, { reasoning: 'medium', permissionMode: 'auto' });
   current.pinned = true;
@@ -299,7 +299,7 @@ test('mixed projects export one portable copy per session and prefer the edited 
     assert.deepEqual(sessions.map((s) => s.id), [current.id, original.id]);
     assert.equal(sessions[1].title, edited ? 'Edited legacy session' : original.title);
     assert.deepEqual(sessions[1].messages, original.messages);
-    const { buffer } = await exportProjectZip(store, project.id);
+    const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions');
     const zip = await JSZip.loadAsync(buffer);
     assert.deepEqual(Object.keys(zip.files).filter((f) => f.includes('/sessions/') && f.endsWith('.json')).sort(),
       sessions.map((s) => `moonlight/sessions/${s.id}.json`).sort());
