@@ -6,12 +6,13 @@ export function guardCanvasLeave(
   win: BrowserWindow,
   shuttingDown: () => boolean,
   confirmDiscard: () => Promise<boolean>,
+  onCloseApproved?: () => void,
 ) {
   let checking = false;
   let closing = false;
   let reloading = false;
 
-  async function afterCanvasSave(action: 'close' | 'reload' | 'quit', proceed: () => void) {
+  async function afterCanvasSave(action: 'close' | 'reload' | 'quit', proceed: () => void | Promise<void | false>) {
     if (checking || closing || shuttingDown() || win.isDestroyed()) return;
     checking = true;
     try {
@@ -37,7 +38,11 @@ export function guardCanvasLeave(
       // A hung renderer may never dispatch beforeunload. Start shutdown first
       // so window-all-closed cannot race the updater's quitAndInstall.
       try {
-        if (!unresponsive || action !== 'close') proceed();
+        if (action === 'close') onCloseApproved?.();
+        if (!unresponsive || action !== 'close') {
+          // Final update validation can abort an approved restart.
+          if (await proceed() === false) closing = false;
+        }
       } catch (error) {
         closing = reloading = false;
         throw error;

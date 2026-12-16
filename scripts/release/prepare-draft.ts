@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { partial, rollout } from './channel.ts';
 import { assemble } from './assemble.ts';
-import { prunePlan, sums, versionOf } from './manifest.ts';
+import { sums, versionOf } from './manifest.ts';
 
 type Run = {
   id: number; path: string; event: string; status: string; conclusion: string;
@@ -35,6 +36,8 @@ export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dry
 
 if (import.meta.main) {
   const env = process.env;
+  const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
+  if (partial(percentage) && env.PUBLISH_AND_SYNC !== 'true') throw new Error('Staging requires publish_and_sync');
   const repo = env.GITHUB_REPOSITORY!;
   const id = env.CANDIDATE_RUN_ID!;
   const tag = env.RELEASE_TAG!;
@@ -63,10 +66,8 @@ if (import.meta.main) {
   execFileSync('gh', ['run', 'download', id, '--repo', repo, '--dir', source], { stdio: 'inherit' });
   await assemble(source, output, { tag, prerelease: env.PRERELEASE === 'true', dryRun: env.DRY_RUN === 'true' });
   const checksums = readFileSync(join(output, sums), 'utf8');
-  const cleanup = prunePlan(readdirSync(output, { withFileTypes: true }));
   const summary = [`### ${tag} from candidate ${id} at ${sha}`, '', '```', checksums.trim(), '```', '',
-    '### After successful R2 sync with GitHub cleanup enabled', '',
-    ...cleanup.map(file => '- Delete ' + file.name), ''].join('\n');
+    'Keep all GitHub assets for installed clients.', ''].join('\n');
   console.log(summary);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`);

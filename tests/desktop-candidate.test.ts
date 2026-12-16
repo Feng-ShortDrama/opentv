@@ -21,6 +21,31 @@ function matrix(overrides: Record<string, string> = {}) {
   return JSON.parse(output.trim().replace(/^matrix=/, '')).include;
 }
 
+test('automatic updates isolate test APIs and require signed release builds', () => {
+  const { inputs } = workflow.on.workflow_dispatch;
+  const step = validate.steps.find((s: { id?: string }) => s.id === 'channel');
+  assert.equal(inputs.update_channel.default, 'auto');
+  assert.equal(validate.outputs.update_channel, '${{ steps.channel.outputs.channel }}');
+  function channel(api = 'prod', requested = inputs.update_channel.default, profile = 'release', sign = true, certum = true) {
+    const output = execFileSync('bash', ['-eo', 'pipefail', '-c', step.run.replace('>> "$GITHUB_OUTPUT"', '')], {
+      encoding: 'utf8', stdio: 'pipe', env: { API_ENV: api, UPDATE_CHANNEL: requested },
+    });
+    return runInNewContext(pkg.env.OPENTV_UPDATE_CHANNEL.slice(3, -2), {
+      inputs: { profile, sign }, matrix: { certum, runner: 'windows-2025' },
+      startsWith: (s: string, prefix: string) => s.startsWith(prefix),
+      needs: { validate: { outputs: { update_channel: output.trim().replace(/^channel=/, '') } } },
+    });
+  }
+  assert.equal(channel(), 'stable');
+  assert.equal(channel('test'), 'test');
+  assert.equal(channel('prod', 'test'), 'test');
+  assert.equal(channel('test', 'none'), 'none');
+  assert.throws(() => channel('test', 'stable'));
+  assert.equal(channel('test', 'auto', 'test'), 'none');
+  assert.equal(channel('prod', 'auto', 'release', false), 'none');
+  assert.equal(channel('test', 'auto', 'release', true, false), 'none');
+});
+
 test('release keeps both default platforms, optional architectures and signing checks', () => {
   const { inputs } = workflow.on.workflow_dispatch;
   assert.equal(inputs.profile.default, 'release');
@@ -64,9 +89,22 @@ test('test builds exactly the selected platform without Certum, Intel or notariz
   assert.ok(index('Verify candidate files and update metadata') < upload && upload < index('Save Electron cache to R2'));
 });
 
+test('preview jobs pin test mode and the hosted signing runner', () => {
+  const preview = {
+    PREVIEW_ID: 'pr-32', PREVIEW_SHA: 'a'.repeat(40), PREVIEW_ENV: 'test', PROFILE: 'test',
+    TEST_PLATFORM: 'mac-arm64', MAC_ARM64_RUNNER: 'macos-15', NOTARIZE: 'false',
+  };
+  assert.deepEqual(matrix(preview), [{ runner: 'macos-15', host: 'macos-15', arch: 'arm64' }]);
+  assert.deepEqual(matrix({ ...preview, PREVIEW_ID: 'nightly' }), matrix(preview));
+  for (const invalid of [{ PREVIEW_ID: 'pr-0' }, { PREVIEW_ID: '../bad' }, { PREVIEW_ID: '' }, { PREVIEW_SHA: 'main' }, { PREVIEW_ENV: 'prod' },
+    { PROFILE: 'release' }, { MAC_ARM64_RUNNER: 'opentv-macos-arm64' }]) {
+    assert.throws(() => matrix({ ...preview, ...invalid }));
+  }
+});
+
 test('only branch builds outside main supersede each other and pending signers queue', () => {
   const condition = "github.ref_type == 'branch' && github.ref != 'refs/heads/main'";
-  assert.equal(workflow.concurrency.group, 'desktop-candidate-${{ ' + condition + ' && github.ref || github.run_id }}');
+  assert.equal(workflow.concurrency.group, 'desktop-candidate-${{ ' + condition + " && github.ref || inputs.preview_sha && format('{0}-{1}', github.run_id, inputs.test_platform) || github.run_id }}");
   assert.equal(workflow.concurrency['cancel-in-progress'], '${{ ' + condition + ' }}');
   assert.equal(pkg.concurrency.queue, 'max');
 });
@@ -93,4 +131,29 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
     step.with?.name?.startsWith('ui-smoke-screenshots-stage-'));
   assert.equal(stage.with['if-no-files-found'], 'error');
   assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
+});
+
+test('signed Windows smoke uses the same synchronous uninstall as the lifecycle suite', () => {
+  const smoke = pkg.steps.find((step: { id?: string }) => step.id === 'windows_ui');
+  assert.equal(smoke.env.OPENTV_REQUIRE_NSIS_LOG, '1');
+  assert.match(smoke.run, /desktop\/e2e\/windows\.ps1 Uninstall.*-Root.*-Report[\s\S]+node desktop\/e2e\/install\.mjs/);
+  assert.doesNotMatch(smoke.run, /Start-Process/);
+});
+
+test('upgrade requires successful signing checks for the selected architectures before download', () => {
+  const check = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  const select = check.jobs.verify.steps.find((step: { run?: string }) => step.run?.includes('candidateCommit')).run;
+  assert.match(select, /jobs\?per_page=100.*jobs\.json[\s\S]*const verified[\s\S]*gh run download/);
+  const guard = select.slice(select.indexOf('const verified'), select.indexOf('\nJS\n'));
+  const job = (arch: string, name: string, conclusion = 'success') => {
+    assert.ok(pkg.steps.some((step: { name?: string }) => step.name === name));
+    return { name: 'package (runner, ' + arch + ')', conclusion: 'success', steps: [{ name, conclusion }] };
+  };
+  const windows = 'Verify NSIS installer and every installed Windows executable and DLL';
+  const mac = 'Verify signed macOS app';
+  const verify = (...jobs: unknown[]) => runInNewContext(guard, { result: { jobs } });
+  verify(job('x64', windows), job('arm64', mac));
+  assert.throws(() => verify(job('x64', windows, 'skipped'), job('arm64', mac)), /Expected signed/);
+  assert.throws(() => verify(job('x64', windows), job('x64', mac)), /Expected signed/);
+  assert.throws(() => verify(job('x64', windows), job('arm64', mac, 'failure')), /Expected signed/);
 });

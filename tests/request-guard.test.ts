@@ -241,3 +241,14 @@ test('media health and provider probes accept empty POSTs while sync routes stil
   assert.equal(probe.mock.callCount(), 2);
   for (const call of probe.mock.calls) assert.deepEqual(call.arguments, ['test-provider', {}]);
 });
+
+test('local H3 stop accepts an empty POST while retaining origin and body restrictions', async t => {
+  const { url } = await fixture(t);
+  const stop = (init: RequestInit = {}) => fetch(url + '/api/local-h3/stop', { method: 'POST', ...init });
+  const response = await stop();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { stopped: false });
+  assert.equal((await stop({ headers: json })).status, 200);
+  assert.equal((await stop({ headers: { origin: foreign } })).status, 403);
+  assert.equal((await stop({ body: new Uint8Array([1]) })).status, 415);
+});

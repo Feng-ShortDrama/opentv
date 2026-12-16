@@ -820,6 +820,61 @@ for (const timing of ['turn finishing', 'tool writing'] as const) {
   });
 }
 
+test('a queued turn blocks updates during preparation before the agent starts', { timeout: 10_000 }, async t => {
+  const { server, store, providers, projectId, session } = await fixture(t);
+  const runtime = server.agentRuntime;
+  const queued = await runtime.enqueueMessage(projectId, session.id, { content: 'queued' });
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const getCanvas = store.getCanvas.bind(store);
+  t.mock.method(store, 'getCanvas', async (...args: Parameters<typeof getCanvas>) => {
+    preparing.resolve();
+    await release.promise;
+    return getCanvas(...args);
+  });
+  t.mock.method(providers, 'generateText', async () => {
+    await finish.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  const readiness = async () => (await server.app.request('/api/update-readiness')).json();
+  assert.deepEqual(await readiness(), { idle: true });
+  const dispatch = runtime.sendQueuedMessageNow(projectId, session.id, queued.queuedMessages![0].id);
+  try {
+    await preparing.promise;
+    assert.deepEqual(await readiness(), { idle: false });
+    release.resolve();
+    assert.equal((await dispatch).queued, false);
+    assert.deepEqual(await readiness(), { idle: false });
+  } finally {
+    release.resolve();
+    finish.resolve();
+    await dispatch;
+    await runtime.stopSession(projectId, session.id);
+  }
+  assert.deepEqual(await readiness(), { idle: true });
+});
+
+test('an active native agent turn blocks update readiness independently of workflow jobs', async t => {
+  const { server, providers, projectId, session } = await fixture(t);
+  const complete = Promise.withResolvers<void>();
+  t.after(() => complete.resolve());
+  t.mock.method(providers, 'generateText', async () => {
+    await complete.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  const readiness = async () => (await server.app.request('/api/update-readiness')).json();
+  assert.deepEqual(await readiness(), { idle: true });
+  const { completion } = await server.agentRuntime.startMessage(projectId, session.id, { content: 'first' });
+  try {
+    assert.deepEqual(await readiness(), { idle: false });
+  } finally {
+    complete.resolve();
+    await completion;
+  }
+  assert.deepEqual(await readiness(), { idle: true });
+});
+
 test('an enqueue accepted during turn completion is drained after its session edit finishes', async t => {
   const { server, providers, store, projectId, session } = await fixture(t);
   const runtime = server.agentRuntime;

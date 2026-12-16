@@ -8,16 +8,16 @@ on:
       tag:
         type: string
         required: true
-      replace_existing:
-        type: boolean
-        default: false
+      staging_percentage:
+        type: string
+      mac_percentage:
+        type: string
+      windows_percentage:
+        type: string
       require_sync:
         type: boolean
         default: true
       dry_run:
-        type: boolean
-        default: true
-      prune_github:
         type: boolean
         default: true
       notify:
@@ -37,15 +37,23 @@ on:
       tag:
         description: Published GitHub tag, or current R2 tag for feeds_only (leave empty for rollback)
         type: string
-      replace_existing:
-        description: Allow an approved same-version replacement from complete GitHub assets
-        type: boolean
-        default: false
+      from_version:
+        description: Required current latest.json version for rollback
+        type: string
+      min_version:
+        description: Minimum supported version at full promotion (clear to remove)
+        type: string
+      mac_percentage:
+        description: macOS percentage (0-100, supply both OS fields instead of common percentage)
+        type: string
+      windows_percentage:
+        description: Windows percentage (0-100)
+        type: string
       staging_percentage:
         description: Updater rollout percentage (1-100). Leave empty for full availability.
         type: string
       feeds_only:
-        description: Change only the two root feeds for the current R2 tag, without downloading installers
+        description: Adjust active rollout or promote both feeds and all download links at 100%
         default: false
         type: boolean
       rollback_to:
@@ -58,10 +66,6 @@ on:
         default: stable
       dry_run:
         description: Verify downloads and preview channel files and the card without publishing or notifying
-        default: true
-        type: boolean
-      prune_github:
-        description: Publish installer checksums in the notes and remove updater assets after verified R2 sync
         default: true
         type: boolean
       notify:
@@ -86,8 +90,10 @@ jobs:
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
       REQUIRE_SYNC: ${{ inputs.require_sync || github.event_name == 'release' }}
-      REPLACE_EXISTING: ${{ inputs.replace_existing || false }}
-      PRUNE_GITHUB: ${{ vars.DESKTOP_RELEASE_PRUNE != 'false' && (github.event_name == 'release' || inputs.prune_github) }}
+      FROM_VERSION: ${{ inputs.from_version }}
+      MIN_VERSION: ${{ inputs.min_version }}
+      MAC_PERCENTAGE: ${{ inputs.mac_percentage }}
+      WINDOWS_PERCENTAGE: ${{ inputs.windows_percentage }}
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
       STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
@@ -124,6 +130,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
@@ -138,15 +145,15 @@ jobs:
           echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
           exit 1
 
-      - name: Keep only installers on GitHub
-        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
+      - name: Refresh installer checksums without deleting GitHub assets
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.upload.outputs.synced == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SYNCED: ${{ steps.upload.outputs.synced }}
-        run: node scripts/release/sync.ts prune
+        run: node scripts/release/sync.ts notes
 
       - name: Preview unsigned Feishu card
-        if: "!cancelled() && steps.prepare.outcome == 'success'"
+        if: "!cancelled() && (steps.prepare.outcome == 'success' || steps.upload.outputs.synced == 'true')"
         id: card
         env:
           SYNCED: ${{ steps.upload.outputs.synced }}
@@ -162,8 +169,9 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
+          FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
           SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}
