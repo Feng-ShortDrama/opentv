@@ -98,7 +98,7 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 内置真机跑通的成片工程（[`examples/`](examples/)）、8 套一键复刻工作流模板（[`featuredCases.ts`](web/src/data/featuredCases.ts)）、5 套纯 Rust **Sculta** 3D 白模布景（[`examples/sets/`](examples/sets/)）与 16 套导演 Skills（[`skills/`](skills/)）。
 
-### 真机成片案例与 3D 实景工程
+### 真机成片案例
 
 <table width="100%">
 <tr>
@@ -115,38 +115,9 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 <a href="examples/comic-drama-cyber-changan/final.mp4">观看 final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">逐镜账单 →</a>
 </td>
 </tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="末班渡轮 Last Ferry — 3D 白模辅助悬疑短片"><br>
-<strong>《末班渡轮 · Last Ferry》</strong> · <code>16:9 悬疑短片 · 3D 白模 + 项目包</code><br>
-可直接导入的双画布工程，结合故事板三镜关键帧与 Sculta 3D 磁带道具双机位（<code>cassette.glb</code>）。<br>
-<a href="examples/last-ferry/README.md">查看拆解指南</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">下载 .opentv.zip →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D 布景 — 唐风亭台"><br>
-<strong>5 套零 GPU Sculta 3D 布景</strong> · <code>.glb 白模 + 多视角机位</code><br>
-内置唐风亭台、赛博街灯、室内分镜房、科幻气闸门与主角道具台，直接拖入 <code>stage3d</code> 节点控构图。<br>
-<a href="examples/sets/README.md">浏览全部 5 套 3D 布景 →</a>
-</td>
-</tr>
 </table>
 
-### 8 套一键复刻短漫剧模板
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="霓虹雨夜模板"><br><strong>霓虹雨夜</strong><br><code>9:16 · ~$0.21</code> · 都市悬疑短剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="赛博长安模板"><br><strong>赛博长安</strong><br><code>16:9 · ~$0.34</code> · 国风赛博漫剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="青锋破云模板"><br><strong>青锋破云</strong><br><code>9:16 · ~$0.26</code> · 仙侠动态漫剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="黑卡归来模板"><br><strong>黑卡归来</strong><br><code>9:16 · ~$0.24</code> · 都市反转爽剧</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="数字人口型同步模板"><br><strong>数字人口播</strong><br><code>9:16 · ~$0.18</code> · 口型同步与广告</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan 同镜对比模板"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 同镜 A/B 盲测</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="铁穹纪元模板"><br><strong>铁穹纪元</strong><br><code>16:9 · ~$0.20</code> · 废土机甲漫剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="午夜来电模板"><br><strong>午夜来电</strong><br><code>9:16 · ~$0.14</code> · 心理惊悚短剧</td>
-</tr>
-</table>
+> 另附 **[《末班渡轮 · Last Ferry》](examples/last-ferry/README.md)**（可直接导入的 3D 白模悬疑项目包 `.opentv.zip`）与 **[5 套零 GPU Rust Sculta 3D 布景](examples/sets/README.md)**。
 
 ### Studio 核心产品界面
 
