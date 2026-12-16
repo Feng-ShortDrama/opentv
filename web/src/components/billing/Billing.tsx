@@ -231,7 +231,9 @@ export function useBilling() {
 export const WalletBalance = mounted ? () => null : StandaloneWalletBalance;
 
 function StandaloneWalletBalance() {
-  const { wallet, t, signedIn } = useBilling();
+  const billing = useContext(Billing);
+  if (!billing) return null;
+  const { wallet, t, signedIn } = billing;
   const hint = t.balanceHint;
   return <div className="tv-balance">
     <strong tabIndex={0}>

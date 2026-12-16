@@ -25,7 +25,7 @@ test('release keeps both default platforms, optional architectures and signing c
   const { inputs } = workflow.on.workflow_dispatch;
   assert.equal(inputs.profile.default, 'release');
   assert.equal(inputs.api_env.default, 'prod');
-  assert.equal(inputs.enable_pricing.default, false);
+  assert.equal(inputs.enable_pricing, undefined);
   assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
   assert.deepEqual(matrix(), [
     { runner: 'windows-2025', arch: 'x64', certum: true },
