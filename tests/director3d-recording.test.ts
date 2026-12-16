@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { buildOpenDesignVideoPayload, normalizeOpenDesignRow } from '../server/providers/opendesign.ts';
 import { createServer } from '../server/index.ts';
 import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
@@ -57,11 +57,10 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
   });
   t.after(() => server.close());
   const { port } = await server.listen(0);
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath: chrome,
     args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
   });
-  t.after(() => browser.close());
 
   let firstBounds: number[] | undefined;
   for (const [width, height, aspectRatio, mode] of [

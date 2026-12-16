@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from './fixtures/server.ts';
 import type { ProviderTestResult } from '../shared/types.ts';
 
@@ -319,13 +319,19 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
     });
     const { url } = await handle.listen(0, '127.0.0.1');
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox'],
     });
 
-    try {
+    t.after(async () => {
+      for (const timer of activeTimers) clearTimeout(timer);
+      activeTimers.clear();
+      await handle.close();
+      slowServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+    });
     for (const theme of ['dark', 'light'] as const) {
       await seedProviders();
       handle.providers.clearModelCatalogCache();
@@ -607,14 +613,6 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
 
       assert.deepEqual(pageErrors, [], `${theme}: expected zero page/unhandled errors`);
       await page.close();
-    }
-    } finally {
-      for (const timer of activeTimers) clearTimeout(timer);
-      activeTimers.clear();
-      await browser.close();
-      await handle.close();
-      slowServer.closeAllConnections?.();
-      await new Promise<void>((resolve) => slowServer.close(() => resolve()));
     }
   });
 });

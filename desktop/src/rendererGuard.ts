@@ -1,3 +1,4 @@
+import { nativeStrings, type NativeLocale } from './i18n.ts';
 import type { BrowserWindow, dialog } from 'electron';
 import type { guardCanvasLeave } from './canvasLeave.ts';
 
@@ -21,7 +22,7 @@ export class RendererCrashLoopBreaker {
 export function guardRenderer(win: BrowserWindow, options: {
   dialogs: typeof dialog;
   active: () => boolean;
-  chinese: () => boolean;
+  locale: () => NativeLocale;
   afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
   hung: () => void;
   reload: () => void;
@@ -49,12 +50,11 @@ export function guardRenderer(win: BrowserWindow, options: {
       if (prompting) return promptIfHung();
       prompting = true;
       options.hung();
-      const zh = options.chinese();
+      const t = nativeStrings[options.locale()];
       try {
         const { response } = await options.dialogs.showMessageBox(win, {
-          type: 'info', message: zh ? '工作区未响应' : 'Workspace is not responding',
-          detail: zh ? '处理大型画布可能需要一些时间。' : 'Large canvases may need more time to finish processing.',
-          buttons: zh ? ['继续等待', '重新加载'] : ['Keep waiting', 'Reload'], defaultId: 0, cancelId: 0,
+          type: 'info', message: t.unresponsive, detail: t.largeCanvas,
+          buttons: [t.keepWaiting, t.reload], defaultId: 0, cancelId: 0,
         });
         if (attempt !== generation || !options.active()) return;
         if (response !== 1) return promptIfHung();

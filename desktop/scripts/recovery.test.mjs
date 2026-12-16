@@ -210,7 +210,7 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
   const win = Object.assign(new EventEmitter(), { webContents });
   const prompt = Promise.withResolvers();
   guardRenderer(win, {
-    active: () => true, chinese: () => false, hung: () => trace.push('hung'), reload: webContents.reload,
+    active: () => true, locale: () => 'en-US', hung: () => trace.push('hung'), reload: webContents.reload,
     dialogs: { showMessageBox: () => prompt.promise },
     afterCanvasSave: async (action, next) => { trace.push('guard ' + action); next(); },
     crashed: (reason, code, paused) => trace.push({ reason, code, paused }),
@@ -254,7 +254,7 @@ test('early supervised boot shares one child and follows a restart during splash
     async stop() { stops++; },
   };
   const recovery = desktopRecovery({
-    app, manager, dialogs: {}, Window: class {}, chinese: () => false,
+    app, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
     shuttingDown: () => false, publish() {}, ready() {},
   });
   const win = Object.assign(new EventEmitter(), {
@@ -290,7 +290,7 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
     async stop() {}, isRunning: () => true,
   };
   const recovery = desktopRecovery({
-    app, manager, dialogs: {}, Window: class {}, chinese: () => false,
+    app, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
     shuttingDown: () => false, publish() {}, ready() {},
   });
   const webContents = Object.assign(new EventEmitter(), {
@@ -370,7 +370,7 @@ async function recoveryFixture(t) {
   const started = { appUrl, managed: true };
   const manager = { async start() { return started; }, async stop() {}, isRunning: () => true };
   const recovery = desktopRecovery({
-    app, Window, dialogs, manager, chinese: () => false,
+    app, Window, dialogs, manager, locale: () => 'en-US',
     shuttingDown: () => stopping, publish() {}, ready() {},
   });
   t.after(async () => {
@@ -518,7 +518,8 @@ test('the offline page escapes details and exports a readable archive without a 
     done.resolve(defaultPath);
     return { filePath };
   };
-  const page = showRecoveryPage(f.Window, f.dialogs, f.win, diagnostics, entry, false, assert.fail, assert.fail);
+  const page = showRecoveryPage(f.Window, f.dialogs, f.win, diagnostics, entry, 'ja-JP', assert.fail, assert.fail);
+  assert.match(decodeURIComponent(page.url), /lang="ja-JP".*診断情報をエクスポート/s);
   assert.match(decodeURIComponent(page.url), /bad &lt;tag&gt; &amp; example/);
   page.click('other');
   page.click('export');
@@ -540,8 +541,12 @@ test('a fresh hang while the old prompt is open gets another prompt', async t =>
   const answer = Promise.withResolvers();
   let requests = 0;
   guardRenderer(win, {
-    active: () => true, chinese: () => false, hung() {}, reload: assert.fail, crashed: assert.fail,
-    dialogs: { showMessageBox() { requests++; return answer.promise; } }, afterCanvasSave: assert.fail,
+    active: () => true, locale: () => 'ko-KR', hung() {}, reload: assert.fail, crashed: assert.fail,
+    dialogs: { showMessageBox(_win, options) {
+      assert.equal(options.message, '작업 공간이 응답하지 않습니다');
+      requests++;
+      return answer.promise;
+    } }, afterCanvasSave: assert.fail,
   });
   win.emit('unresponsive');
   t.mock.timers.tick(10_000);

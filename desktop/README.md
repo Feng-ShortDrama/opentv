@@ -56,7 +56,8 @@ settings and browser storage separate from release builds. Signed release builds
 `update_channel=auto`, selecting test for the test API and stable for prod.
 You can also select test with prod. The test API cannot select stable.
 The test feed uses its own Electron profile, logs and updater cache.
-Use a separate machine or VM because the installer identity is shared.
+The Windows installers use separate app IDs and shortcuts. Both keep the
+same executable names for signing. Use a disposable VM for installer tests.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
@@ -76,6 +77,51 @@ Set the variable in the shell before starting either command.
 Test has no configured R2 release mirror. Templates that depend on
 production-only downloads may be unavailable. OpenDesign TV does not substitute
 production links when a Test service is unavailable.
+
+## Profiles, storage and activation
+
+Release builds keep the original `OpenTV` Electron profile and the default
+`~/.opentv/runtime.json`. The CLI and release app respect a live owner's PID
+when publishing or removing this file. Use `OPENTV_RUNTIME_PATH` for a
+dedicated CLI discovery file when running both.
+
+A binary built with `OPENTV_API_ENV=test` or `OPENTV_UPDATE_CHANNEL=test`
+uses the `OpenTV Test` profile,
+a separate single-instance lock and an ephemeral loopback port. The sidecar
+and bundled MCP read `~/.opentv/desktop-candidate/<test|prod>/runtime.json`.
+Switching the API environment keeps the candidate identity. Both apps can
+still access the same projects and local weights. Avoid editing the same
+project in both windows. On macOS, keep the candidate in a separate folder or
+rename its app bundle before copying it into Applications. The test installer
+script uses `OpenDesign TV Candidate.app` for the new bundle identifier.
+
+**Settings → General → Storage and cache** scans the configured projects
+folder, default MiniMax H3 directory, template bundles, Vision binaries,
+logs and crash dumps. Refresh to update logical file sizes. Projects are
+read-only. The native confirmation shows the eligible byte count for the
+selected group. Only recognized files can be removed. H3 cleanup requires
+a valid verification receipt or legacy completion marker and idle workers. Stop any independent
+H3 processes first. Externally linked weights are skipped. To use existing
+weights on another disk, follow the [offline installation instructions](../scripts/local-h3/README.md).
+
+On a new download or compilation, the default caches retain recent files
+for up to 30 days within 2 GiB (templates) and 64 MiB (Vision), keeping the
+current artifact. H3 rotates a log of at least 8 MiB on the next launch.
+The sidecar writes to stderr. Each Electron profile records current paths in
+`layout.json` with `formatVersion: 1`. The app never migrates files at startup.
+Unknown versions and malformed manifests disable manual cleanup.
+
+Release installers associate `.odtv` with the existing ZIP import format.
+To use it, rename an exported `.opendesign-tv.zip` archive to end in `.odtv`.
+Some OS handlers match only the final extension of legacy double suffixes.
+Use Open With or the in-app importer in that case. Generic ZIP files keep
+their usual handler. Candidates can import the same files manually.
+
+The release protocol supports `opendesign-tv://open?project=<id>` and
+`opendesign-tv://template?id=<id>`. The latter opens a preview. Replace
+the scheme with `opendesign-tv-candidate` for QA. IDs allow ASCII letters,
+digits, underscores and hyphens, up to 128 characters. Other parameters,
+paths and fragments are rejected.
 
 ## OpenDesign Cloud connector
 
@@ -186,20 +232,22 @@ node --experimental-strip-types desktop/scripts/check-budgets.mjs
 
 The budget script reports JSON in the job log and fails on missing or over-budget
 measurements. The table shows the larger of the production and candidate
-measurements on Linux x64 after integrating desktop recovery and proxy support.
+measurements on Linux x64 with desktop recovery, proxy support and native
+translations. The main build shortens local identifiers and preserves function
+and class names for diagnostics.
 The main startup budget counts the bootstrap, main module, update tracking and
 their static imports. The total also includes the lazy YAML parser used to
 verify the Windows installer publisher before checking for updates.
 
 | Uncompressed JavaScript or CSS | Baseline bytes | Limit |
 | --- | ---: | ---: |
-| Scripts and module preloads in index.html | 1,035,998 | 1,140,000 |
+| Scripts and module preloads in index.html | 1,039,784 | 1,140,000 |
 | Stylesheets in index.html | 230,510 | 255,000 |
-| Main process startup modules | 188,369 | 210,000 |
-| All main process modules | 351,816 | 390,000 |
-| Sidecar entry | 1,071,889 | 1,270,000 |
-| Sidecar entry and transitive static imports | 3,447,854 | 3,680,000 |
-| All shared and lazy sidecar chunks | 14,162,461 | 15,450,000 |
+| Main process startup modules | 192,456 | 210,000 |
+| All main process modules | 312,155 | 390,000 |
+| Sidecar entry | 1,071,863 | 1,270,000 |
+| Sidecar entry and transitive static imports | 3,452,937 | 3,680,000 |
+| All shared and lazy sidecar chunks | 14,167,629 | 15,450,000 |
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside

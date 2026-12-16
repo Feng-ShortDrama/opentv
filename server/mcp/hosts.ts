@@ -1894,7 +1894,7 @@ export function shouldAutoConnectMcpOnStartup(
   }
   if (env.OPENTV_AUTO_CONNECT_MCP === '1') return true;
   if (env.OPENTV_DEV_MODE === '1') return false;
-  const isCandidate = options.isCandidate ?? Boolean(desktopEnvironment?.candidate);
+  const isCandidate = options.isCandidate ?? Boolean(desktopEnvironment?.candidate || desktopEnvironment?.testChannel);
   if (isCandidate) return false;
   return env.OPENTV_DESKTOP_APP === '1';
 }

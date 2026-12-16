@@ -1,3 +1,4 @@
+import { nativeStrings, type NativeLocale } from './i18n.ts';
 import type { OpenTvTracker } from '../../server/tracking.ts';
 
 export type DesktopTracker = Pick<OpenTvTracker, 'capture' | 'isActive'>;
@@ -22,7 +23,7 @@ export function startupTiming(now = () => performance.now()) {
   };
 }
 
-export function splashUrl(light: boolean, zh: boolean) {
+export function splashUrl(light: boolean, locale: NativeLocale) {
   const html = `<!doctype html><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <title>OpenDesign TV</title><style>
@@ -30,7 +31,7 @@ export function splashUrl(light: boolean, zh: boolean) {
         font:14px system-ui;background:${light ? '#f7f7f8;color:#111' : '#080808;color:#eee'};-webkit-app-region:drag}
       strong{font-size:24px;letter-spacing:-.7px}span{margin:12px 0;opacity:.72}
       progress{margin:auto;width:144px;height:4px;accent-color:currentColor}
-    </style><strong>OpenDesign TV</strong><span>${zh ? '正在启动…' : 'Starting…'}</span><progress></progress>`;
+    </style><strong>OpenDesign TV</strong><span>${nativeStrings[locale].starting}</span><progress></progress>`;
   return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
 }
 

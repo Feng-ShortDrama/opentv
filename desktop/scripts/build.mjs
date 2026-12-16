@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { generateLicenses } from './licenses.mjs';
 import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
@@ -6,7 +7,7 @@ import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 await access('../web/dist/index.html');
@@ -28,11 +29,13 @@ if (rootSpki !== null) {
 }
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
-  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
+  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
 const common = { platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
 const desktopDefines = { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) };
 const mainBuild = await build({
   ...common,
+  minifyIdentifiers: true,
+  keepNames: true,
   metafile: true,
   ...environment,
   define: desktopDefines,
@@ -41,8 +44,20 @@ const mainBuild = await build({
   outExtension: { '.js': '.mjs' },
   format: 'esm',
   splitting: true,
+  // The Windows updater's YAML parser requires Node builtins. Give each ESM
+  // chunk a module-local require, including lazy imports, never the preload.
+  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   external: ['electron', 'electron-updater'],
 });
+// Execute the emitted module. Source tests alone miss CommonJS interop errors
+// in split ESM chunks that would break NSIS update checks at runtime.
+const publisher = Object.entries(mainBuild.metafile.outputs)
+  .find(([, output]) => output.entryPoint === 'src/updatePublisher.ts')?.[0];
+if (!publisher) throw new Error('Missing Windows publisher verification module');
+const { verifyUpdatePublisher } = await import(pathToFileURL(publisher).href);
+verifyUpdatePublisher('publisherName: [Example]');
+assert.throws(() => verifyUpdatePublisher('publisherName: []'), /signing publisher/);
+
 await build({
   ...common,
   define: desktopDefines,

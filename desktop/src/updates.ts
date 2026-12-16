@@ -1,5 +1,5 @@
 import type { AppUpdater, Logger } from 'electron-updater';
-import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, validPayload, type UpdateChannel } from './updatePolicy.ts';
+import { feedUrl, manualInstaller, requiresUpdate, trustedUpdateUrl, validPayload, type UpdateChannel } from './updatePolicy.ts';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -224,9 +224,8 @@ export function createDesktopUpdates({
     if (platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE && !env.PORTABLE_EXECUTABLE_DIR) {
       // Never widen the transport boundary on an NSIS installation that
       // would silently skip Authenticode verification.
-      const { parse } = await import('yaml');
-      const config = parse(await readFile(path.join(process.resourcesPath!, 'app-update.yml'), 'utf8'));
-      requirePublisher(config?.publisherName);
+      const { verifyUpdatePublisher } = await import('./updatePublisher.ts');
+      verifyUpdatePublisher(await readFile(path.join(process.resourcesPath!, 'app-update.yml'), 'utf8'));
     }
     autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => {
       done({ cancel: !trustedUpdateUrl(url, channel) });

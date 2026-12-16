@@ -34,8 +34,13 @@ async function checkExport(origin, project, health, home) {
 
 test('installed sidecar, MCP, media, saved project and clean restart', async ({ desktop }) => {
   const first = await desktop.start({ measure: 'create' });
-  const { origin, page, health, ui, runtime, stop } = first;
+  const { app, origin, page, health, ui, runtime, stop } = first;
   await checkLoopbackConnections(page);
+  const profile = await app.evaluate(({ app }) => app.getPath('userData'));
+  const isolated = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test';
+  expect(path.basename(profile)).toBe(isolated ? 'OpenTV Test' : 'OpenTV');
+  const layout = JSON.parse(readFileSync(path.join(profile, 'layout.json'), 'utf8'));
+  expect(layout).toMatchObject({ formatVersion: 1, profile, runtime: desktop.env.OPENTV_RUNTIME_PATH });
   if (process.platform === 'linux') {
     await sampleMemory(first, 'create-home');
     const proc = '/proc/' + runtime.pid;

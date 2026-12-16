@@ -14,26 +14,31 @@ concurrency:
   group: opentv-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# One job on purpose: the org shares a small hosted-runner pool, so every extra
-# job pays its own queue wait. Step order:
-#   1. Secret scan and storage gates on the pristine checkout, before any PR code
-#      (npm install scripts, build, tests) can touch the workspace.
-#   2. Install, then template validation.
-#   3. The core chain (typecheck -> lint -> build -> tests) stays fail-fast.
-#   4. Advisory harness advice, then a final step that fails the job if any gate
-#      failed. Gates use continue-on-error so they never skip the core chain,
-#      matching the old separate jobs/workflows.
+# Separate Chromium from the Node pool on 4-core runners. Keep one required
+# status, including on PRs whose scope intentionally skips the browser jobs.
 jobs:
-  checks:
+  scope:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
-    name: OpenTV checks
+    name: Plan checks
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      run_core: ${{ steps.scope.outputs.run_core }}
+      run_readme: ${{ steps.scope.outputs.run_readme }}
+      run_browser: ${{ steps.scope.outputs.run_browser }}
+      run_heavy_3d: ${{ steps.scope.outputs.run_heavy_3d }}
+      run_desktop: ${{ steps.scope.outputs.run_desktop }}
+      run_product: ${{ steps.scope.outputs.run_product }}
+      run_ui_lint: ${{ steps.scope.outputs.run_ui_lint }}
+      run_templates: ${{ steps.scope.outputs.run_templates }}
+      run_harness: ${{ steps.scope.outputs.run_harness }}
+      base_ref: ${{ steps.scope.outputs.base_ref }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          sparse-checkout: tests
           persist-credentials: false
 
       - name: Detect changed scope
@@ -50,6 +55,10 @@ jobs:
           BASE_SHA=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="$PR_BASE_SHA"
+            # A shallow rerun may only have the current merge commit's parents.
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null && git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+              BASE_SHA=$(git rev-parse --verify HEAD^1)
+            fi
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
             BASE_SHA="$PUSH_BEFORE_SHA"
           fi
@@ -102,7 +111,7 @@ jobs:
                   run_browser=true
                   ;;
                 tests/*)
-                  if [[ -f "$file" ]] && grep -qE "puppeteer|CHROME_PATH|web/dist|WEB_DIST|'web',[[:space:]]*'dist'" "$file"; then
+                  if [[ -f "$file" ]] && grep -qE "launchBrowser|puppeteer|CHROME_PATH|web/dist|WEB_DIST|'web',[[:space:]]*'dist'" "$file"; then
                     run_browser=true
                   fi
                   ;;
@@ -155,9 +164,22 @@ jobs:
           printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
           echo "Scope: run_core=$run_core run_readme=$run_readme run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
+  core:
+    name: Core, desktop and product
+    needs: scope
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       # Always set up Node: the storage gate runs on docs-only diffs too and
       # needs --experimental-strip-types, which the runner's default Node lacks.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -165,11 +187,11 @@ jobs:
       # reuse main's cache without saturating the 10 GiB repository cache quota.
       - name: Restore npm cache
         id: npm_cache
-        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_readme == 'true' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: npm-linux-v1-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json') }}
+          key: &npm-cache-key npm-linux-v1-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json') }}
           restore-keys: |
             npm-linux-v1-
       # ---- Gates on the pristine checkout (before any PR code runs) ----
@@ -235,20 +257,20 @@ jobs:
         run: npm run storage:check
 
       - id: install
-        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_readme == 'true' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
-        continue-on-error: ${{ steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_readme == 'false' && steps.scope.outputs.run_templates == 'false' }}
+        continue-on-error: ${{ needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'false' && needs.scope.outputs.run_templates == 'false' }}
         run: npm ci --include=optional --no-audit --no-fund
 
       - name: Validate OpenTV templates index
         id: templates
         continue-on-error: true
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_templates != 'false' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.run_templates != 'false' }}
         run: npm run templates:check
 
       # ---- Core chain (fail-fast) ----
       - name: Typecheck server and web
-        if: steps.scope.outputs.run_core != 'false'
+        if: needs.scope.outputs.run_core != 'false'
         run: |
           set -euo pipefail
           npm run typecheck:server &
@@ -260,12 +282,12 @@ jobs:
           wait "$pid_web" || rc=$?
           exit "$rc"
       - name: Run icon import lint
-        if: steps.scope.outputs.run_ui_lint != 'false'
+        if: needs.scope.outputs.run_ui_lint != 'false'
         run: npm run lint:icons
       - name: Run OpenDesign UI lint (diff)
-        if: steps.scope.outputs.run_ui_lint != 'false'
+        if: needs.scope.outputs.run_ui_lint != 'false'
         env:
-          BASE_REF: ${{ steps.scope.outputs.base_ref }}
+          BASE_REF: ${{ needs.scope.outputs.base_ref }}
         run: |
           set -euo pipefail
           report_dir="${RUNNER_TEMP}/odui-lint"
@@ -282,14 +304,9 @@ jobs:
           fi
           exit "$lint_exit"
 
-      - name: Build web app
-        if: steps.scope.outputs.run_core != 'false' && steps.scope.outputs.run_browser != 'false'
-        run: |
-          npm run build
-          test -s web/dist/index.html
       - name: Ensure FFmpeg is available
-        if: steps.scope.outputs.run_core != 'false'
-        run: |
+        if: needs.scope.outputs.run_core != 'false'
+        run: &ensure-ffmpeg |
           # Offline media fixture tests require audio encoders (libmp3lame, libopus,
           # vorbis, flac) that the minimal desktop LGPL R2 build intentionally omits.
           has_fixture_encoders() {
@@ -313,25 +330,22 @@ jobs:
           echo "Using $ffmpeg_path and $ffprobe_path for media fixtures"
           echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/setup-test-browser
-        if: steps.scope.outputs.run_core != 'false' && steps.scope.outputs.run_browser != 'false'
       - name: Run README checks
-        if: steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_readme == 'true'
+        if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'true'
         run: |
           node --experimental-strip-types --test tests/readme.test.ts
           node --experimental-strip-types --test --test-name-pattern "enforces canonical GitHub referral UTM params" tests/tracert-tracking.test.ts
 
-      - name: Run offline core tests
-        if: steps.scope.outputs.run_core != 'false'
+      - name: Run offline Node tests
+        if: needs.scope.outputs.run_core != 'false'
         timeout-minutes: 15
         env:
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
-          OPENTV_SKIP_BROWSER_TESTS: ${{ steps.scope.outputs.run_browser == 'false' && '1' || '' }}
-          OPENTV_SKIP_HEAVY_3D_TESTS: ${{ steps.scope.outputs.run_heavy_3d == 'false' && '1' || '' }}
-          OPENTV_TEST_CONCURRENCY: ${{ steps.scope.outputs.run_browser == 'false' && '6' || '4' }}
+          OPENTV_SKIP_BROWSER_TESTS: '1'
+          OPENTV_TEST_CONCURRENCY: '6'
         run: npm run test:offline
       - name: Desktop checks
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_desktop != 'false' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.run_desktop != 'false' }}
         run: |
           npm --prefix desktop ci --no-audit --no-fund
           npm --prefix desktop run typecheck
@@ -342,7 +356,7 @@ jobs:
           (cd desktop && node scripts/build.mjs && node --experimental-strip-types scripts/check-budgets.mjs)
 
       - name: Build and check the OpenDesign product
-        if: steps.scope.outputs.run_product != 'false'
+        if: needs.scope.outputs.run_product != 'false'
         run: |
           npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
           npm --prefix packages/opentv run build
@@ -358,18 +372,18 @@ jobs:
 
       # ---- Advisory (never fails the job) ----
       - name: Harness unavailable
-        if: ${{ !cancelled() && steps.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
         run: |
           echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
           echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
 
       # Advisory only: never fails the job.
       - name: Harness advice (advisory)
-        if: ${{ !cancelled() && steps.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 10
         env:
-          BASE: ${{ steps.scope.outputs.base_ref }}
+          BASE: ${{ needs.scope.outputs.base_ref }}
         run: |
           report="$RUNNER_TEMP/harness-advice.json"
           status=0
@@ -404,7 +418,7 @@ jobs:
           fi
           exit 0
 
-      - name: Upload test log and browser screenshots
+      - name: Upload core test log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -430,3 +444,68 @@ jobs:
             fi
           done
           exit "$failed"
+
+  browser:
+    name: Browser tests (${{ matrix.shard }}/2)
+    needs: scope
+    if: needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_browser != 'false'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup-node
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: *npm-cache-key
+          restore-keys: npm-linux-v1-
+      - run: npm ci --include=optional --no-audit --no-fund
+      - name: Build web app
+        run: |
+          npm run build
+          test -s web/dist/index.html
+      - name: Ensure FFmpeg is available
+        run: *ensure-ffmpeg
+      - uses: ./.github/actions/setup-test-browser
+      - name: Run offline browser tests
+        timeout-minutes: 15
+        env:
+          OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
+          OPENTV_SKIP_HEAVY_3D_TESTS: ${{ needs.scope.outputs.run_heavy_3d == 'false' && '1' || '' }}
+          OPENTV_BROWSER_CONCURRENCY: '2'
+        run: npm run test:offline -- --browser-only --shard=${{ matrix.shard }}/2
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  checks:
+    name: OpenTV checks
+    needs: [scope, core, browser]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 2
+    steps:
+      - name: Verify all in-scope checks
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          CORE: ${{ needs.core.result }}
+          BROWSER: ${{ needs.browser.result }}
+          EXPECT_BROWSER: ${{ needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_browser != 'false' }}
+        run: |
+          [[ "$SCOPE" == success && "$CORE" == success ]]
+          if [[ "$EXPECT_BROWSER" == true ]]; then
+            [[ "$BROWSER" == success ]]
+          else
+            [[ "$BROWSER" == skipped ]]
+          fi

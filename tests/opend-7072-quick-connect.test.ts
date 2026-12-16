@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
 import {
@@ -575,7 +575,7 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox'],
@@ -584,7 +584,8 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
       page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
@@ -1387,9 +1388,6 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

@@ -95,7 +95,7 @@ export function shouldSyncCliShimOnStartup(options: {
 } = {}): boolean {
   const env = options.env ?? process.env;
   if (env.CI || env.NODE_TEST_CONTEXT || env.OPENTV_DEV_MODE === '1') return false;
-  if (desktopEnvironment?.candidate) return false;
+  if (desktopEnvironment?.candidate || desktopEnvironment?.testChannel) return false;
   if (
     isMacAppTranslocated(options) ||
     isEphemeralLinuxAppImage(options) ||
