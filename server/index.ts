@@ -1183,6 +1183,17 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
+  api.on(['GET', 'PUT'], '/projects/:id/assets/recovery', async c => {
+    const projectId = c.req.param('id');
+    const relativePath = c.req.query('path');
+    const assetId = c.req.query('assetId');
+    const candidate = c.req.method === 'PUT' ? c.req.raw.body : undefined;
+    if (!relativePath || !assetId || candidate === null) return c.json({ error: 'Missing asset or file' }, 400);
+    const status = await store.recoverAsset(projectId, relativePath, assetId, candidate);
+    if (candidate && status === 'ready') emitEvent({ type: 'assets:updated', projectId, payload: {} });
+    return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';

@@ -515,7 +515,12 @@ export interface UsageAnalyticsSummary {
   }>;
 }
 
+export type AssetRecoveryStatus =
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed';
+
 export interface AssetItem extends AssetRef {
+  /** Recorded at ingestion. Older project files may not have a digest. */
+  sha256?: string;
   projectId: string;
   projectName?: string;
   canvasId?: string;

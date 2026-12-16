@@ -6,11 +6,10 @@ import { Slider } from 'open-design-ui/slider';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { normalizeVideoMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
-import { api } from '@/api/client';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
 import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
-import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { useMediaPreviewUrl } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
@@ -31,11 +30,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const isZh = locale === 'zh-CN';
 
   const output = nodeData.outputAssets?.[0];
-  const videoUrl = output
-    ? api.getAssetFileUrl(activeProjectId, output)
-    : nodeData.uploadState === 'uploading'
-      ? (getUploadPreviewUrl(id) ?? '')
-      : '';
+  const { url: videoUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fallbackDurationRef = useRef(output?.durationSec ?? nodeData.durationSec ?? 0);
   fallbackDurationRef.current = output?.durationSec ?? nodeData.durationSec ?? 0;
@@ -165,6 +160,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="video"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       onPreview={videoUrl ? preview : undefined}

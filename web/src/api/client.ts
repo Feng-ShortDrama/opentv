@@ -17,6 +17,7 @@ import type {
   AssetItem,
   AssetKind,
   AssetRef,
+  AssetRecoveryStatus,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
@@ -476,6 +477,18 @@ export const api = {
       body: JSON.stringify({ sourceProjectId, relativePath }),
     });
     return unwrap<AssetItem>(data, 'asset');
+  },
+
+  async recoverAsset(projectId: string, asset: AssetRef, file?: File, signal?: AbortSignal): Promise<AssetRecoveryStatus> {
+    const query = new URLSearchParams({ path: asset.relativePath, assetId: asset.id });
+    const data = await request<{ status: AssetRecoveryStatus }>(
+      `/projects/${encodeURIComponent(projectId)}/assets/recovery?${query}`,
+      {
+        method: file ? 'PUT' : 'GET', cache: 'no-store', signal,
+        ...(file ? { body: file, headers: { 'Content-Type': 'application/octet-stream' } } : {}),
+      },
+    );
+    return data.status;
   },
 
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {
