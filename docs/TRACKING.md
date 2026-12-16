@@ -92,18 +92,18 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | `area` | `element` | 额外维度字段 | 触发入口 |
 | --- | --- | --- | --- |
-| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 项目页、工作区顶部栏或嵌入模式首页新建空白项目 |
+| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 首页新建画布 / 导入文件创建画布、项目页或工作区顶部栏新建空白项目 |
 | `project_create` | `create_from_template` | `template_id` | 模板/社区一键创建项目 |
 | `workspace_chrome` | `switch_view_mode` | `view_mode`（`'canvas' \| 'storyboard'`） | 切换无限画布 / 故事板视图 |
-| `overlay` | `open_modal` | `modal_kind`（`'pricing' \| 'export' \| 'shortcuts' \| 'help' \| 'link-folder' \| 'settings' \| 'provider-setup'`）、`trigger`（仅配置引导，`run_node` 或 `run_workflow`，不含节点标题或提示词）、`hook_id`（可选，如 `'home_banner_pricing' \| 'sidebar_pricing' \| 'canvas_header_pricing' \| 'settings_usage_pricing'`） | 打开弹窗或设置中心 |
+| `overlay` | `open_modal` | `modal_kind`（`'pricing' \| 'export' \| 'shortcuts' \| 'help' \| 'link-folder' \| 'settings' \| 'provider-setup' \| 'director-3d' \| 'video-editor'`）、`trigger`（仅配置引导，`run_node` 或 `run_workflow`，不含节点标题或提示词）、`hook_id`（可选，如 `'home_banner_pricing' \| 'sidebar_pricing' \| 'canvas_header_pricing' \| 'settings_usage_pricing'`） | 打开弹窗或设置中心 |
 | `settings_providers` | `save_provider` | `provider_kind`、`enabled`（boolean） | 保存模型供应商配置（不含 API Key） |
 | `settings_providers` | `test_provider` | `provider_id` | 测试模型供应商连通性 |
 | `account` | `signin_click` | `hook_id`、`entry_id`（UUID）、`entry_occurred_at`（ISO UTC） | 点击登录 OpenDesign Go（任意触点，与服务端 `account_sign_in_result` 共用 `entry_id`） |
 | `account` | `signout_click` | — | 点击退出登录 |
 | `pricing_modal` | `open_pricing` / `open_upgrade` / `open_recharge` | `target`、`source_product`（`'opentv'`）、`hook_id`、`entry_id`、`entry_occurred_at`、`od_entry_source`、`outbound_utm_source`、`outbound_utm_medium`、`outbound_utm_campaign` | Pricing 弹窗跳转官网套餐 / 升级订阅 / 积分充值 |
 | `settings_account` | `open_go` / `open_console` | 同上 | 设置中心 → 账号页跳转 OpenDesign Go / 账号账单控制台 |
-| `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
 | `settings_usage` | `manage_subscription` / `open_recharge` | 同上 | 设置中心 → 订阅与用量页跳转官网套餐 / 订阅管理 / 积分充值 |
+| `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
 
 ### 4.3 服务端与 MCP 终态事件私参
 

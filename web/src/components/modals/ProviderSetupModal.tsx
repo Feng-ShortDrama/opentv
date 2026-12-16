@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { NodeType } from '@shared/types';
+import type {
+  AgentExecutionMode,
+  AgentPermissionMode,
+  AspectRatio,
+  MentionItem,
+  NodeType,
+} from '@shared/types';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
@@ -30,8 +36,15 @@ export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string;
   | {
       kind: 'home-launch';
       draft: SetupDraft;
+      files?: File[];
       agentId: string;
-      onAccepted: () => void;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      aspectRatio?: AspectRatio;
+      mentions?: MentionItem[];
+      onAccepted?: () => void;
     }
   | {
       kind: 'agent-message';

@@ -638,11 +638,13 @@ export interface AtlasTextOptions {
   stream?: boolean;
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
+  onReasoningDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
 }
 
 export interface AtlasTextResponse {
   content: string;
+  reasoning?: string;
   toolCalls: ChatToolCall[];
   finishReason?: string;
   usage?: {
@@ -656,7 +658,7 @@ export interface AtlasTextResponse {
 export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTextResponse> {
   const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const model = resolveModelAlias(opts.model);
-  const useStream = Boolean(opts.stream || opts.onDelta);
+  const useStream = Boolean(opts.stream || opts.onDelta || opts.onReasoningDelta);
 
   const body: Record<string, unknown> = {
     model,
@@ -683,14 +685,21 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   if (!useStream) {
     const json = (await response.json()) as {
       choices?: Array<{
-        message?: { content?: string | null; tool_calls?: ChatToolCall[] };
+        message?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+          tool_calls?: ChatToolCall[];
+        };
         finish_reason?: string;
       }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
     const choice = json.choices?.[0];
+    const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? undefined;
     return {
       content: choice?.message?.content ?? '',
+      ...(reasoning ? { reasoning } : {}),
       toolCalls: Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [],
       finishReason: choice?.finish_reason,
       ...(json.usage
@@ -705,7 +714,7 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
     };
   }
 
-  // Parse SSE stream (supports streaming tokens + incremental tool_calls).
+  // Parse SSE stream (supports streaming tokens + reasoning_content + incremental tool_calls).
   const reader = response.body?.getReader();
   if (!reader) {
     throw new Error('AtlasCloud stream response has no body');
@@ -713,14 +722,15 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   const decoder = new TextDecoder();
   let buffer = '';
   let content = '';
+  let reasoning = '';
   let finishReason: string | undefined;
   const toolMap = new Map<number, ChatToolCall>();
   let usage: AtlasTextResponse['usage'];
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
+    if (done && buffer) buffer += '\n';
     let nlIndex: number;
     while ((nlIndex = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nlIndex).trim();
@@ -748,29 +758,53 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
       }
       const delta = choice.delta;
       if (!delta) continue;
+      const reasoningPiece =
+        typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0
+          ? delta.reasoning_content
+          : typeof delta.reasoning === 'string' && delta.reasoning.length > 0
+            ? delta.reasoning
+            : '';
+      if (reasoningPiece) {
+        reasoning += reasoningPiece;
+        await opts.onReasoningDelta?.(reasoningPiece);
+      }
       if (typeof delta.content === 'string' && delta.content.length > 0) {
         content += delta.content;
         await opts.onDelta?.(delta.content);
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
-          const idx = typeof tc.index === 'number' ? tc.index : 0;
+          let idx: number;
+          if (typeof tc.index === 'number') {
+            idx = tc.index;
+          } else if (typeof tc.id === 'string' && tc.id) {
+            const matched = [...toolMap.entries()].find(([, v]) => v.id === tc.id);
+            idx = matched ? matched[0] : toolMap.size;
+          } else {
+            idx = Math.max(0, toolMap.size - 1);
+          }
           const existing = toolMap.get(idx) ?? {
             id: tc.id || `call_${idx}`,
             type: 'function' as const,
             function: { name: '', arguments: '' },
           };
           if (typeof tc.id === 'string' && tc.id) existing.id = tc.id;
-          if (typeof tc.function?.name === 'string') existing.function.name += tc.function.name;
+          if (typeof tc.function?.name === 'string' && tc.function.name) {
+            if (existing.function.name !== tc.function.name) {
+              existing.function.name += tc.function.name;
+            }
+          }
           if (typeof tc.function?.arguments === 'string') existing.function.arguments += tc.function.arguments;
           toolMap.set(idx, existing);
         }
       }
     }
+    if (done) break;
   }
 
   return {
     content,
+    ...(reasoning ? { reasoning } : {}),
     toolCalls: [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v),
     finishReason,
     ...(usage ? { usage } : {}),

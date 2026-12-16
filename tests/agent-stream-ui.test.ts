@@ -119,7 +119,19 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
               const job = { id: selected.id, projectId, kind: 'agent-message', status: 'completed', progress: 100 };
               return json({ job, result: { session: selected } });
             }
+            case sessions + '/' + secondSession.id + '/turn':
             case sessions + '/' + sessionId + '/turn': {
+              if (stageMode) {
+                const selected = url.endsWith('/' + secondSession.id + '/turn') ? secondSession : session;
+                stagePosts.push({
+                  session: selected.id,
+                  canvasId: body.canvasId,
+                  modelId: body.modelId,
+                  selectedNodeIds: body.selectedNodeIds,
+                  expectedRevision: body.expectedRevision,
+                });
+                return json({ session: structuredClone(selected), queued: false });
+              }
               sent.push(body.modelId);
               const messageId = 'reply-' + ++accepts;
               const createdAt = new Date().toISOString();
@@ -195,12 +207,12 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     await page.waitForFunction(() => !document.querySelector('.otv-agent-composer [title="Stop"]'));
   };
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:Second"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:Second"]');
   await page.type('[data-testid="home-composer-input"]', 'Create shots');
   await page.keyboard.press('Enter');
   await until(() => accepts === 1 && !!stream);
   assert.equal(session.modelId, models[1].id);
-  await visible('Stop');
+  await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
   const reply = session.messages.at(-1)!;
   reply.content = 'First fragment';
   snapshot({});
@@ -212,7 +224,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     await visible('This action may use credits.');
     await click(label);
     await until(() => decisions.length === (id === 'one' ? 1 : 2));
-    await visible('Stop');
+    await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
   }
   assert.deepEqual(decisions, [{ approvalId: 'one', decision: 'deny' }, { approvalId: 'two', decision: 'session' }]);
   assert.equal(await page.evaluate(() => document.body.innerText.includes('Stale frame')), false);
@@ -223,7 +235,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await visible('assets/scripts/one.md');
   await click('Deny');
   await until(() => decisions.length === 3);
-  await visible('Stop');
+  await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
   await finish('Saved answer');
   await visible('Saved answer');
   snapshot({ canUndoDeletion: true, turnActivity: undefined });
@@ -351,8 +363,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
       data: { label: 'Stage', status: 'idle' },
     }] });
   }
-  const input = '[data-testid="stage3d-ai-prompt-input"]';
-  const button = '[data-testid="stage3d-ai-build-btn"]';
+  const input = '.otv-agent-composer textarea';
+  const button = '[data-testid="agent-composer-send-btn"]';
   const openStage = async (id: string) => {
     await page.goto(origin + '/projects/' + projectId + '/canvas/' + id, { waitUntil: 'domcontentloaded' });
     const stageNode = '.react-flow__node[data-id="stage-' + id + '"]';
@@ -394,7 +406,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
       session: sessionId, canvasId: canvas.id, modelId: target,
       selectedNodeIds: ['stage-' + canvas.id], expectedRevision: canvas.revision,
     }]);
-    assert.equal(await page.$eval(input, el => (el as HTMLInputElement).value), fail ? 'Build a stage' : '');
+    assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), fail ? 'Build a stage' : '');
   }
   await openStage(second.id);
   await page.type(input, 'Different stage');

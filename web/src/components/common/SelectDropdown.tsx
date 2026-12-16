@@ -18,6 +18,7 @@ export interface SelectDropdownOption {
   shortLabel?: string;
   provider?: string;
   disabled?: boolean;
+  icon?: ReactNode;
 }
 
 export interface SelectDropdownProps {
@@ -62,7 +63,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
   const trigger = (
     <Button
       type="button"
-      icon={icon}
+      icon={selected?.icon ?? icon}
       variant={variant}
       size={size}
       disabled={disabled}
@@ -108,6 +109,11 @@ export function SelectDropdown(props: SelectDropdownProps) {
                 }
               }}
             >
+              {opt.icon && (
+                <span className="otv-select-option-icon" aria-hidden="true">
+                  {opt.icon}
+                </span>
+              )}
               <span className="otv-select-option-label">{opt.label}</span>
               <Check
                 size={13}

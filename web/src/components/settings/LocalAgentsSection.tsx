@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   Check,
-  Cloud,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -14,19 +13,15 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+import { resolveAgentBrandId } from '@shared/brand-icons';
 import { formatReasoningLabel, getAgentModelItems } from '@shared/agent-utils';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import type { AgentModelsStatus } from '@shared/agent-models';
+import { AgentAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { AgentModelsPanel } from './AgentModelsPanel';
-
-function getAgentBadge(agent: LocalAgentInfo): string {
-  const words = agent.label.split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return agent.label.slice(0, 2).toUpperCase();
-}
 
 export function LocalAgentsSection() {
   const locale = useAppStore((s) => s.locale);
@@ -242,7 +237,7 @@ export function LocalAgentsSection() {
                 setSelectedId(null);
               }}
             >
-              <Cloud size={15} aria-hidden="true" />
+              <ProviderAvatar providerId="opendesign" size="sm" />
               <span className="otv-sc-list-item-name">OpenDesign GO</span>
             </Button>
           )}
@@ -301,7 +296,7 @@ export function LocalAgentsSection() {
                   setAddingModel(false);
                 }}
               >
-                <span className="otv-sc-list-badge">{getAgentBadge(agent)}</span>
+                <AgentAvatar agent={agent} size="sm" />
                 <span className="otv-sc-list-item-name">{agent.label}</span>
                 {agent.installed && <span className="otv-sc-dot" title={isZh ? '已安装' : 'Installed'} />}
               </Button>
@@ -405,9 +400,7 @@ export function LocalAgentsSection() {
               {/* Header */}
               <div className="otv-sc-detail-header">
                 <div className="otv-sc-detail-ident">
-                  <span className="otv-sc-list-badge otv-sc-list-badge--lg">
-                    {getAgentBadge(activeAgent)}
-                  </span>
+                  <AgentAvatar agent={activeAgent} size="lg" />
                   <div>
                     <div className="otv-sc-detail-title-row">
                       <h2 className="otv-sc-detail-title">{activeAgent.label}</h2>
@@ -620,6 +613,7 @@ export function LocalAgentsSection() {
                       setSelectedModelByAgent((prev) => ({ ...prev, [activeAgent.id]: '' }))
                     }
                   >
+                    <AgentAvatar agent={activeAgent} size="md" />
                     <div className="otv-sc-model-main">
                       <div className="otv-sc-model-name">
                         {isZh ? '跟随 Agent 默认模型' : 'Follow Agent default'}
@@ -645,6 +639,11 @@ export function LocalAgentsSection() {
                           setSelectedModelByAgent((prev) => ({ ...prev, [activeAgent.id]: modelId }))
                         }
                       >
+                        <ModelAvatar
+                          modelId={modelId}
+                          fallbackBrand={resolveAgentBrandId(activeAgent)}
+                          size="md"
+                        />
                         <div className="otv-sc-model-main">
                           <div className="otv-sc-model-name">{item.label}</div>
                           <div className="otv-sc-model-meta">

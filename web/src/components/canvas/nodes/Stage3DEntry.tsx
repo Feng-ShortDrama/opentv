@@ -14,7 +14,7 @@ function StagePlaceholder({ node, retry }: { node: NodeProps; retry?: () => void
   const zh = useAppStore(s => s.locale === 'zh-CN');
   return (
     <NodeFrame id={node.id} nodeType="stage3d" data={node.data as CanvasNodeData}
-      selected={node.selected} wide widthOverride={424}>
+      selected={node.selected} wide widthOverride={380}>
       <div role="status" className="otv-stage3d-placeholder">
         {retry ? (
           <Button className="nodrag" onClick={retry}>

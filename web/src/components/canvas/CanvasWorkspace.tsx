@@ -24,8 +24,17 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Film, FolderOpen, Image as ImageIcon, Music, Play } from 'lucide-react';
+import { AudioLines, FolderPlus, History, ImagePlus, MousePointer2, Search, SquarePlay, Upload } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import {
+  ASSET_UPLOAD_ACCEPT,
+  buildTextNodeDataFromContent,
+  computeDropPositions,
+  inferAspectRatioFromDimensions,
+  isNodeAssetUploading,
+} from '@shared/asset-drop';
+import { isExternalAssetUrl } from '@shared/asset-urls';
+import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import {
   computeCompactAutoLayout,
   computeQuickSpawnPosition,
@@ -42,9 +51,20 @@ import {
   getQuickSpawnOptions,
   type QuickSpawnOption,
 } from '@shared/canvas-ports';
-import type { CanvasEdge, CanvasNode, CanvasNodeData, NodeType } from '@shared/types';
+import type {
+  AssetItem,
+  CanvasEdge,
+  CanvasNode,
+  CanvasNodeData,
+  MaterialPreset,
+  NodeType,
+} from '@shared/types';
+import { api } from '@/api/client';
 import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
+import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
+import { spawnLocalFilesToCanvas } from '@/utils/importFilesToCanvas';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
+import { requestAssetDrawerTab } from '../drawers/AssetLibraryDrawer';
 import {
   createWheelClassifier,
   detectClientPlatform,
@@ -78,7 +98,8 @@ import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
 import './workspace-panels.css';
-import './canvas-enhancements.css';
+import { LazyStyle } from '../common/LazyStyle';
+import canvasEnhancementsCss from './canvas-enhancements.css?inline';
 
 const NODE_TYPES: NodeTypes = {
   text: TextNode,
@@ -159,6 +180,8 @@ const CanvasInner: React.FC = () => {
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
   const addNode = useAppStore((s) => s.addNode);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
   const deleteNode = useAppStore((s) => s.deleteNode);
   const deleteNodes = useAppStore((s) => s.deleteNodes);
   const deleteEdges = useAppStore((s) => s.deleteEdges);
@@ -181,13 +204,15 @@ const CanvasInner: React.FC = () => {
   const runStaleNodes = useAppStore((s) => s.runStaleNodes);
   const runFromNode = useAppStore((s) => s.runFromNode);
   const pushToast = useAppStore((s) => s.pushToast);
-  const openModal = useAppStore((s) => s.openModal);
 
   const reactFlow = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
   const spawnPickerRef = useRef<HTMLDivElement>(null);
+  const spawnSearchInputRef = useRef<HTMLInputElement>(null);
+  const spawnUploadInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadOriginRef = useRef<{ x: number; y: number } | null>(null);
   const lastPaneClickRef = useRef<number>(0);
   const measuredRef = useRef<Record<string, { width?: number; height?: number }>>({});
   const dragOriginRef = useRef<{
@@ -197,6 +222,8 @@ const CanvasInner: React.FC = () => {
   const clientPlatform = useMemo(() => detectClientPlatform(), []);
   const classifyWheel = useMemo(() => createWheelClassifier(), []);
 
+  const dragDepthRef = useRef(0);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
   const [dimsTick, setDimsTick] = useState(0);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -209,6 +236,7 @@ const CanvasInner: React.FC = () => {
     flowX: number;
     flowY: number;
   } | null>(null);
+  const [spawnQuery, setSpawnQuery] = useState('');
 
   const dismissCanvasMenus = useCallback(() => {
     setQuickConnect(null);
@@ -217,7 +245,14 @@ const CanvasInner: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!spawnPicker) return;
+    if (!spawnPicker) {
+      setSpawnQuery('');
+      return;
+    }
+    setSpawnQuery('');
+    const frame = window.requestAnimationFrame(() => {
+      spawnSearchInputRef.current?.focus();
+    });
     const handleMouseDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
       if (spawnPickerRef.current && target && !spawnPickerRef.current.contains(target)) {
@@ -234,10 +269,61 @@ const CanvasInner: React.FC = () => {
     window.addEventListener('mousedown', handleMouseDown, true);
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
+      window.cancelAnimationFrame(frame);
       window.removeEventListener('mousedown', handleMouseDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [spawnPicker]);
+
+  const filteredSpawnNodes = useMemo(() => {
+    const q = spawnQuery.trim().toLowerCase();
+    if (!q) return LIBTV_NODE_MENU;
+    return LIBTV_NODE_MENU.filter(
+      (item) =>
+        item.labelZh.toLowerCase().includes(q) ||
+        item.labelEn.toLowerCase().includes(q) ||
+        item.descZh.toLowerCase().includes(q) ||
+        item.descEn.toLowerCase().includes(q) ||
+        item.type.toLowerCase().includes(q),
+    );
+  }, [spawnQuery]);
+
+  const handleSpawnUploadChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length === 0 || !activeProjectId || !activeCanvasId) return;
+      const flowOrigin = pendingUploadOriginRef.current ?? { x: 300, y: 210 };
+      pendingUploadOriginRef.current = null;
+      try {
+        const { createdCount } = await spawnLocalFilesToCanvas({
+          projectId: activeProjectId,
+          canvasId: activeCanvasId,
+          files,
+          flowOrigin,
+          isZh: locale === 'zh-CN',
+        });
+        if (createdCount > 0) {
+          pushToast(
+            locale === 'zh-CN'
+              ? `已导入 ${createdCount} 个文件为画布节点`
+              : `Imported ${createdCount} file(s) as canvas nodes`,
+            'success',
+          );
+        }
+      } catch (err) {
+        pushToast(
+          err instanceof Error
+            ? err.message
+            : locale === 'zh-CN'
+              ? '上传文件失败'
+              : 'Failed to upload files',
+          'error',
+        );
+      }
+    },
+    [activeProjectId, activeCanvasId, locale, pushToast],
+  );
 
   const isZh = locale === 'zh-CN';
 
@@ -247,20 +333,88 @@ const CanvasInner: React.FC = () => {
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
+  const schedule = useScopedTimeout();
+
+  const centerOnNode = useCallback(
+    (target: CanvasNode, opts?: { duration?: number }) => {
+      const measured = measuredRef.current[target.id];
+      const fallback = getDefaultNodeDimensions(target.type, target.data.aspectRatio);
+      const nodeW = measured?.width ?? fallback.width;
+      const nodeH = measured?.height ?? fallback.height;
+      const hasDock = target.type !== 'stage3d';
+      const dockH =
+        target.type === 'image' || target.type === 'video'
+          ? 296
+          : target.type === 'editor'
+            ? 84
+            : hasDock
+              ? 224
+              : 0;
+      const dockGap = hasDock ? 18 : 0;
+      const dockTotalH = dockH + dockGap;
+      const topPad = 76;
+      const bottomPad = 60;
+
+      const rect = stageRef.current?.getBoundingClientRect();
+      const stageW = stageSize.w || rect?.width || 1000;
+      const stageH = stageSize.h || rect?.height || 700;
+      const availW = Math.max(240, stageW - 96);
+      const availNodeH = Math.max(140, stageH - topPad - bottomPad - dockTotalH);
+      const fitW = availW / Math.max(nodeW, 640);
+      const fitH = availNodeH / Math.max(nodeH, 160);
+      const targetZoom = Math.max(0.46, Math.min(1.12, fitW, fitH));
+      const dockShiftY = (dockTotalH + bottomPad - topPad) / (2 * targetZoom);
+
+      void reactFlow.setCenter(
+        target.position.x + nodeW / 2,
+        target.position.y + nodeH / 2 + dockShiftY,
+        {
+          zoom: targetZoom,
+          duration: opts?.duration ?? 280,
+        },
+      );
+    },
+    [reactFlow, stageSize.h, stageSize.w],
+  );
+
+  const spawnNodeAtCenter = useCallback(
+    (nodeType: NodeType) => {
+      const ar = previewDefaultNodeAspectRatio(nodeType);
+      const dim = getDefaultNodeDimensions(nodeType, ar);
+      const rect = stageRef.current?.getBoundingClientRect();
+      const hasDock = nodeType !== 'stage3d';
+      const dockShiftY =
+        nodeType === 'image' || nodeType === 'video' ? 148 : hasDock ? 104 : 0;
+
+      let pos = { x: 240, y: 120 };
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const center = reactFlow.screenToFlowPosition({
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        });
+        pos = {
+          x: Math.round(center.x - dim.width / 2),
+          y: Math.round(center.y - dim.height / 2 - dockShiftY),
+        };
+      }
+      const created = addNode(nodeType, { position: pos });
+      if (created) {
+        schedule(() => centerOnNode(created, { duration: 260 }), 40);
+      }
+      return created;
+    },
+    [addNode, centerOnNode, reactFlow, schedule],
+  );
+
   useEffect(() => {
     if (!focusNodeId) return;
     const target = canvasNodes.find((n) => n.id === focusNodeId);
     if (target) {
       selectNode(focusNodeId);
-      void reactFlow.fitView({
-        nodes: [{ id: focusNodeId }],
-        duration: 350,
-        maxZoom: 1.15,
-        padding: 0.35,
-      });
+      centerOnNode(target, { duration: 300 });
     }
     requestFocusNode(null);
-  }, [focusNodeId, canvasNodes, selectNode, reactFlow, requestFocusNode]);
+  }, [focusNodeId, canvasNodes, selectNode, centerOnNode, requestFocusNode]);
 
   const nodesById = useMemo(
     () => new Map(canvasNodes.map((n) => [n.id, n])),
@@ -559,7 +713,6 @@ const CanvasInner: React.FC = () => {
     [connectNodes],
   );
 
-  const schedule = useScopedTimeout();
   const handleConnectStart = useCallback(
     (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
       setQuickConnect(null);
@@ -593,9 +746,32 @@ const CanvasInner: React.FC = () => {
         return;
       }
       const targetEl = event.target as HTMLElement | null;
+      if (!targetEl || !stageRef.current.contains(targetEl)) {
+        return;
+      }
+      const dropNodeEl = targetEl.closest('.react-flow__node') as HTMLElement | null;
+      if (dropNodeEl && !targetEl.closest('.react-flow__handle')) {
+        const dropNodeId = dropNodeEl.getAttribute('data-id');
+        if (dropNodeId && dropNodeId !== connectionState.fromNode.id) {
+          if (connectionState.fromHandle?.type === 'target') {
+            connectNodes(
+              dropNodeId,
+              connectionState.fromNode.id,
+              undefined,
+              connectionState.fromHandle?.id ?? undefined,
+            );
+          } else {
+            connectNodes(
+              connectionState.fromNode.id,
+              dropNodeId,
+              connectionState.fromHandle?.id ?? undefined,
+              undefined,
+            );
+          }
+          return;
+        }
+      }
       if (
-        !targetEl ||
-        !stageRef.current.contains(targetEl) ||
         targetEl.closest('.react-flow__node') ||
         targetEl.closest('.react-flow__handle') ||
         targetEl.closest('.otv-param-dock-wrap') ||
@@ -631,7 +807,7 @@ const CanvasInner: React.FC = () => {
         dropFlowY: flowPos.y,
       });
     },
-    [nodesById, reactFlow],
+    [nodesById, reactFlow, connectNodes],
   );
 
   const handlePortQuickAdd = useCallback(
@@ -639,6 +815,15 @@ const CanvasInner: React.FC = () => {
       if (!stageRef.current) return;
       const anchor = nodesById.get(payload.nodeId);
       if (!anchor) return;
+      if (isNodeAssetUploading(anchor)) {
+        pushToast(
+          isZh
+            ? '请等待素材上传完成后再创建下游节点'
+            : 'Please wait for asset upload to finish first',
+          'warning',
+        );
+        return;
+      }
       const rect = stageRef.current.getBoundingClientRect();
 
       setSpawnPicker(null);
@@ -666,7 +851,7 @@ const CanvasInner: React.FC = () => {
         };
       });
     },
-    [nodesById],
+    [nodesById, canvasEdges, isZh, pushToast],
   );
 
   const handleQuickConnectSelect = useCallback(
@@ -750,29 +935,277 @@ const CanvasInner: React.FC = () => {
     schedule(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
   }, [canvasNodes, canvasEdges, setNodes, reactFlow, schedule]);
 
+  const spawnDroppedFiles = useCallback(
+    async (files: File[], flowOrigin: { x: number; y: number }, targetNodeId?: string | null) => {
+      if (!activeProjectId || !activeCanvasId) {
+        pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
+        return;
+      }
+      await spawnLocalFilesToCanvas({
+        projectId: activeProjectId,
+        canvasId: activeCanvasId,
+        files,
+        flowOrigin,
+        targetNodeId,
+        isZh,
+      });
+    },
+    [activeProjectId, activeCanvasId, pushToast, isZh],
+  );
+
+  const spawnDroppedInternalAsset = useCallback(
+    async (source: AssetItem, flowOrigin: { x: number; y: number }, targetNodeId?: string | null) => {
+      if (!activeProjectId || !activeCanvasId) {
+        pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
+        return;
+      }
+
+      const dropProjectId = activeProjectId;
+      const dropCanvasId = activeCanvasId;
+      let asset = source;
+      if (source.projectId !== dropProjectId && !isExternalAssetUrl(source.url)) {
+        try {
+          asset = await api.copyAsset(dropProjectId, source.projectId, source.relativePath);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : 'Asset copy failed', 'error');
+          return;
+        }
+        void refreshProjectAssets(dropProjectId);
+        const current = useAppStore.getState();
+        if (current.activeProjectId !== dropProjectId || current.activeCanvasId !== dropCanvasId) return;
+      }
+
+      const position = computeDropPositions(flowOrigin, 1)[0];
+
+      if (asset.kind === 'model3d') {
+        const isLiveGlb = /\.(glb|gltf)$/i.test(asset.name) || /\.(glb|gltf)$/i.test(asset.relativePath);
+        const targetStageNode = targetNodeId
+          ? useAppStore.getState().getActiveCanvas()?.nodes.find((n) => n.id === targetNodeId && n.type === 'stage3d')
+          : undefined;
+        if (targetStageNode && isLiveGlb) {
+          updateNode(targetStageNode.id, {
+            status: 'completed',
+            outputAssets: [asset],
+            stage3d: {
+              ...(targetStageNode.data.stage3d ?? { cameras: [], actors: [] }),
+              glbRelativePath: asset.relativePath,
+            },
+          });
+          return;
+        }
+        addNode('stage3d', {
+          position,
+          data: {
+            label: asset.name,
+            status: 'completed',
+            outputAssets: [asset],
+            stage3d: {
+              cameras: [],
+              actors: [],
+              ...(isLiveGlb ? { glbRelativePath: asset.relativePath } : {}),
+            },
+          },
+        });
+        return;
+      }
+
+      if (asset.kind === 'script') {
+        let rawText = asset.prompt ?? '';
+        try {
+          const url = api.getAssetFileUrl(dropProjectId, asset);
+          if (url) {
+            const resp = await fetch(url);
+            if (resp.ok) {
+              rawText = await resp.text();
+            }
+          }
+        } catch {
+          // Fall back to asset prompt metadata
+        }
+        const textData = buildTextNodeDataFromContent(rawText, asset.name);
+        addNode(textData.nodeType, {
+          position,
+          data: {
+            label: textData.label,
+            status: 'completed',
+            prompt: textData.prompt,
+            outputText: textData.outputText,
+            outputAssets: [asset],
+            ...(textData.scriptShots ? { scriptShots: textData.scriptShots } : {}),
+          },
+        });
+        return;
+      }
+
+      const nodeType: NodeType =
+        asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'image';
+      const inferredAr = inferAspectRatioFromDimensions(asset.width, asset.height);
+      addNode(nodeType, {
+        position,
+        data: {
+          label: asset.name,
+          status: 'completed',
+          outputAssets: [asset],
+          ...(inferredAr ? { aspectRatio: inferredAr } : {}),
+          ...(asset.durationSec ? { durationSec: asset.durationSec } : {}),
+          ...(asset.prompt ? { prompt: asset.prompt } : {}),
+          ...(asset.model ? { model: asset.model } : {}),
+        },
+      });
+    },
+    [activeProjectId, activeCanvasId, addNode, updateNode, refreshProjectAssets, pushToast, isZh],
+  );
+
+  const hasSupportedDragPayload = useCallback((dt: DataTransfer | null): boolean => {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    return (
+      types.includes('Files') ||
+      types.includes(OPENTV_ASSET_MIME) ||
+      types.includes(OPENTV_PRESET_MIME) ||
+      types.includes(OPENTV_NODE_TYPE_MIME) ||
+      types.includes('text/plain')
+    );
+  }, []);
+
+  const handleCanvasDragEnter = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasSupportedDragPayload(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDragOver(true);
+    },
+    [hasSupportedDragPayload],
+  );
+
+  const handleCanvasDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasSupportedDragPayload(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!isDragOver) setIsDragOver(true);
+    },
+    [hasSupportedDragPayload, isDragOver],
+  );
+
+  const handleCanvasDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (dragDepthRef.current > 0) {
+      dragDepthRef.current -= 1;
+    }
+    if (dragDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+    }
+  }, []);
+
+  const handleCanvasDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (!hasSupportedDragPayload(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const flowPos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const dropNodeEl = (e.target as HTMLElement | null)?.closest('.react-flow__node') as HTMLElement | null;
+      const targetNodeId = dropNodeEl?.getAttribute('data-id') ?? null;
+
+      const rawAsset = e.dataTransfer.getData(OPENTV_ASSET_MIME);
+      if (rawAsset) {
+        try {
+          const parsed = JSON.parse(rawAsset) as AssetItem;
+          void spawnDroppedInternalAsset(parsed, flowPos, targetNodeId);
+        } catch {
+          // Ignore malformed drag payload
+        }
+        return;
+      }
+
+      const rawPreset = e.dataTransfer.getData(OPENTV_PRESET_MIME);
+      if (rawPreset) {
+        try {
+          const preset = JSON.parse(rawPreset) as MaterialPreset;
+          const targetType: NodeType = preset.category === 'character' ? 'image' : 'text';
+          const position = computeDropPositions(flowPos, 1)[0];
+          addNode(targetType, {
+            position,
+            data: {
+              label:
+                preset.category === 'character'
+                  ? `${isZh ? '角色' : 'Character'}: ${preset.name}`
+                  : isZh
+                    ? preset.name
+                    : preset.nameEn,
+              prompt: preset.promptSnippet,
+              ...(targetType === 'text' ? { outputText: preset.promptSnippet, status: 'completed' } : {}),
+              aspectRatio: preset.aspectHint ?? '9:16',
+              presets: {
+                ...(preset.category === 'character' ? { characterIds: [preset.id] } : {}),
+                ...(preset.category === 'style' ? { styleId: preset.id } : {}),
+                ...(preset.category === 'palette' ? { paletteId: preset.id } : {}),
+                ...(preset.category === 'composition' ? { compositionId: preset.id } : {}),
+                ...(preset.category === 'rhythm' ? { rhythmId: preset.id } : {}),
+                ...(preset.category === 'camera' ? { cameraId: preset.id } : {}),
+              },
+            },
+          });
+        } catch {
+          // Ignore malformed preset payload
+        }
+        return;
+      }
+
+      const rawNodeType = e.dataTransfer.getData(OPENTV_NODE_TYPE_MIME) as NodeType | '';
+      if (rawNodeType) {
+        const position = computeDropPositions(flowPos, 1)[0];
+        addNode(rawNodeType, { position });
+        return;
+      }
+
+      const files = Array.from(e.dataTransfer.files ?? []);
+      if (files.length > 0) {
+        void spawnDroppedFiles(files, flowPos, targetNodeId);
+        return;
+      }
+
+      const plainText = e.dataTransfer.getData('text/plain')?.trim();
+      if (plainText) {
+        const textData = buildTextNodeDataFromContent(plainText);
+        const position = computeDropPositions(flowPos, 1)[0];
+        addNode('text', {
+          position,
+          data: {
+            label: textData.label,
+            status: 'completed',
+            prompt: textData.prompt,
+            outputText: textData.outputText,
+          },
+        });
+      }
+    },
+    [
+      hasSupportedDragPayload,
+      reactFlow,
+      spawnDroppedInternalAsset,
+      addNode,
+      isZh,
+      spawnDroppedFiles,
+    ],
+  );
+
   useEffect(() => {
     const onFocusNode = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeId?: string }>).detail;
       if (!detail?.nodeId) return;
       const target = canvasNodes.find((n) => n.id === detail.nodeId);
       if (!target) return;
-      void reactFlow.setCenter(target.position.x + 140, target.position.y + 100, {
-        zoom: 1,
-        duration: 280,
-      });
+      centerOnNode(target, { duration: 280 });
     };
 
     const onAddCenter = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeType?: NodeType }>).detail;
-      if (!detail?.nodeType || !stageRef.current) return;
-      const rect = stageRef.current.getBoundingClientRect();
-      const center = reactFlow.screenToFlowPosition({
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-      });
-      addNode(detail.nodeType, {
-        position: { x: Math.round(center.x - 140), y: Math.round(center.y - 90) },
-      });
+      if (!detail?.nodeType) return;
+      spawnNodeAtCenter(detail.nodeType);
     };
 
     const onAutoLayoutEv = () => handleAutoLayout();
@@ -868,6 +1301,43 @@ const CanvasInner: React.FC = () => {
       setSpacePanning(false);
     };
 
+    const onWindowDragOver = (ev: DragEvent) => {
+      if (ev.dataTransfer?.types && Array.from(ev.dataTransfer.types).includes('Files')) {
+        ev.preventDefault();
+      }
+    };
+
+    const onWindowDrop = (ev: DragEvent) => {
+      if (ev.dataTransfer?.types && Array.from(ev.dataTransfer.types).includes('Files')) {
+        const target = ev.target as HTMLElement | null;
+        if (!target?.closest('.otv-flow-wrap') && !target?.closest('input[type="file"]')) {
+          ev.preventDefault();
+        }
+      }
+    };
+
+    const onPaste = (ev: ClipboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const files = Array.from(ev.clipboardData?.files ?? []);
+      if (files.length === 0 || !stageRef.current) return;
+      ev.preventDefault();
+      const rect = stageRef.current.getBoundingClientRect();
+      const center = reactFlow.screenToFlowPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+      void spawnDroppedFiles(files, center);
+    };
+
     const { uiEvents } = useAppStore.getState();
     uiEvents.addEventListener('opentv:focus-node', onFocusNode);
     uiEvents.addEventListener('opentv:add-node-center', onAddCenter);
@@ -875,6 +1345,9 @@ const CanvasInner: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('drop', onWindowDrop);
+    window.addEventListener('paste', onPaste);
     return () => {
       uiEvents.removeEventListener('opentv:focus-node', onFocusNode);
       uiEvents.removeEventListener('opentv:add-node-center', onAddCenter);
@@ -882,11 +1355,16 @@ const CanvasInner: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('drop', onWindowDrop);
+      window.removeEventListener('paste', onPaste);
     };
   }, [
     canvasNodes,
     reactFlow,
     addNode,
+    centerOnNode,
+    spawnNodeAtCenter,
     handleAutoLayout,
     copySelectedNodes,
     pasteClipboardNodes,
@@ -894,6 +1372,7 @@ const CanvasInner: React.FC = () => {
     dismissCanvasMenus,
     pushToast,
     isZh,
+    spawnDroppedFiles,
   ]);
 
   // Unified non-passive Mac/Windows wheel, trackpad two-finger pan & pinch zoom engine
@@ -1018,11 +1497,12 @@ const CanvasInner: React.FC = () => {
     if (lastFittedCanvasRef.current === canvasIdentity) return;
     const raf = window.requestAnimationFrame(() => {
       lastFittedCanvasRef.current = canvasIdentity;
-      void reactFlow.fitView({ padding: 0.16, maxZoom: 1, duration: 240 })
+      void reactFlow
+        .fitView({ padding: 0.16, maxZoom: 1, duration: 240 })
         .then(() => setFitRevision((revision) => revision + 1));
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [canvasIdentity, canvasNodes.length, nodesInitialized, reactFlow]);
+  }, [canvasIdentity, canvasNodes, nodesInitialized, reactFlow, centerOnNode]);
 
   // Keep stage dimensions reactive so anchored overlays re-clamp on window/sidebar resize
   useEffect(() => {
@@ -1059,37 +1539,30 @@ const CanvasInner: React.FC = () => {
       return { style: undefined, placement: 'bottom', popoverDirection: 'up' };
     }
     const measured = measuredRef.current[singleSelectedNode.id];
-    const fallbackWidth =
-      singleSelectedNode.type === 'stage3d'
-        ? 424
-        : singleSelectedNode.type === 'director' ||
-            singleSelectedNode.type === 'editor' ||
-            singleSelectedNode.type === 'script'
-          ? 320
-          : singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
-            ? 300
-            : 292;
-    const fallbackHeight = singleSelectedNode.type === 'stage3d' ? 360 : 240;
-    const nodeWidth = measured?.width ?? fallbackWidth;
-    const nodeHeight = measured?.height ?? fallbackHeight;
+    const fallbackDim = getDefaultNodeDimensions(
+      singleSelectedNode.type,
+      singleSelectedNode.data.aspectRatio,
+    );
+    const nodeWidth = measured?.width ?? fallbackDim.width;
+    const nodeHeight = measured?.height ?? fallbackDim.height;
 
     const nodeCenterX =
       singleSelectedNode.position.x * viewport.zoom + viewport.x + (nodeWidth / 2) * viewport.zoom;
     const nodeTopY = singleSelectedNode.position.y * viewport.zoom + viewport.y;
     const nodeBottomY = nodeTopY + nodeHeight * viewport.zoom;
 
-    const dockHalfW = Math.min(276, (stageW - 32) / 2);
+    const dockHalfW = Math.min(320, (stageW - 32) / 2);
     const clampedLeft = Math.min(
       Math.max(nodeCenterX, dockHalfW + 16),
       stageW - dockHalfW - 16,
     );
 
-    const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 186;
+    const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 256;
     const bottomSafeEdge = stageH - 68;
     const gap = 14;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
     // and the 36px NodeActions toolbar so a flipped dock never obscures them.
-    const topClearance = Math.round(28 * viewport.zoom) + 56;
+    const topClearance = Math.round(30 * viewport.zoom) + 56;
     const spaceBelow = bottomSafeEdge - (nodeBottomY + gap);
     const spaceAbove = nodeTopY - topClearance - 12;
 
@@ -1118,6 +1591,7 @@ const CanvasInner: React.FC = () => {
         placement: 'top',
         // On resize/selection prefer a full bottom dock to a clipped top dock.
         panUp: !flipAbove && roomBelow + panUp > spaceAbove ? panUp : 0,
+        fitBottom: !flipAbove && roomBelow + panUp < estimatedDockH ? estimatedDockH + 76 : undefined,
         popoverDirection,
         style: {
           left: `${Math.round(clampedLeft)}px`,
@@ -1170,7 +1644,7 @@ const CanvasInner: React.FC = () => {
       placement: 'bottom',
       panUp,
       // Only refit if neither panning nor a side dock leaves even one usable row.
-      fitBottom: maxHeight + panUp < compactHeight ? estimatedDockH + 76 : undefined,
+      fitBottom: maxHeight + panUp < estimatedDockH ? estimatedDockH + 76 : undefined,
       popoverDirection,
       style: {
         left: `${Math.round(clampedLeft)}px`,
@@ -1229,16 +1703,21 @@ const CanvasInner: React.FC = () => {
         anchorScreenY: spawnPicker.anchorScreenY,
         stageWidth,
         stageHeight,
-        menuWidth: 220,
-        menuHeight: 42 + LIBTV_NODE_MENU.length * 36 + 16,
+        menuWidth: 228,
+        menuHeight: 48 + Math.max(1, filteredSpawnNodes.length) * 34 + 108,
       })
     : null;
 
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
+      <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
         className={`otv-flow-wrap ${spacePanning ? 'otv-space-panning' : ''}`}
+        onDragEnter={handleCanvasDragEnter}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
+        onDrop={handleCanvasDrop}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
           if (
@@ -1357,7 +1836,7 @@ const CanvasInner: React.FC = () => {
           maxZoom={3}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="var(--otv-dot-color)" />
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--otv-dot-color)" />
           {minimapVisible && (
             <MiniMap className="otv-minimap" pannable zoomable />
           )}
@@ -1368,74 +1847,70 @@ const CanvasInner: React.FC = () => {
           <div className="otv-empty-canvas-overlay">
             <div className="otv-empty-canvas-box">
               <div className="otv-empty-hint-pill">
-                <Play size={12} />
-                <span>{isZh ? '双击画布 ▷ 创建节点' : 'Double-click canvas ▷ Create node'}</span>
+                <span>{isZh ? '双击画布' : 'Double-click canvas'}</span>
+                <MousePointer2 size={13} strokeWidth={1.6} className="otv-empty-hint-icon" aria-hidden="true" />
+                <span>{isZh ? '创建节点' : 'Create node'}</span>
               </div>
 
               <div className="otv-empty-cards-4">
-                <Button type="button" variant="plain" className="otv-empty-card" onClick={() => openModal('link-folder')}>
-                  <span className="otv-menu-node-icon">
-                    <FolderOpen size={17} aria-hidden="true" />
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-empty-card"
+                  title={isZh ? '打开侧边栏资产库并上传本地文件' : 'Open Asset Library to upload local files'}
+                  onClick={() => requestAssetDrawerTab('local')}
+                >
+                  <span className="otv-empty-card-icon">
+                    <FolderPlus size={20} strokeWidth={1.5} aria-hidden="true" />
                   </span>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-                    <span style={{ fontSize: 'var(--od-text-md)', fontWeight: 600 }}>
-                      {isZh ? '连接本地文件夹' : 'Link Local Folder'}
-                    </span>
-                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      {isZh ? '同步本地素材与脚本' : 'Sync local media & scripts'}
-                    </span>
-                  </div>
+                  <span className="otv-empty-card-title">
+                    {isZh ? '连接本地资产库' : 'Local Asset Library'}
+                  </span>
                 </Button>
 
                 <Button
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  onClick={() => addNode('image', { position: { x: 240, y: 140 } })}
+                  title={isZh ? '文生图、图生图与角色参考图' : 'Text-to-image, edits & reference frames'}
+                  onClick={() => spawnNodeAtCenter('image')}
                 >
-                  <span className="otv-menu-node-icon">
-                    <ImageIcon size={17} aria-hidden="true" />
+                  <span className="otv-empty-card-icon">
+                    <ImagePlus size={20} strokeWidth={1.5} aria-hidden="true" />
                   </span>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-                    <span style={{ fontSize: 'var(--od-text-md)', fontWeight: 600 }}>{isZh ? '生成图片' : 'Generate Image'}</span>
-                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      Nano Banana 3 · GPT Image
-                    </span>
-                  </div>
+                  <span className="otv-empty-card-title">
+                    {isZh ? '生成图片' : 'Generate Image'}
+                  </span>
                 </Button>
 
                 <Button
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  onClick={() => addNode('video', { position: { x: 240, y: 140 } })}
+                  title={isZh ? '首帧、首尾帧与参考图生成视频' : 'Animate keyframes and references into video'}
+                  onClick={() => spawnNodeAtCenter('video')}
                 >
-                  <span className="otv-menu-node-icon">
-                    <Film size={17} aria-hidden="true" />
+                  <span className="otv-empty-card-icon">
+                    <SquarePlay size={20} strokeWidth={1.5} aria-hidden="true" />
                   </span>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-                    <span style={{ fontSize: 'var(--od-text-md)', fontWeight: 600 }}>{isZh ? '生成视频' : 'Generate Video'}</span>
-                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      MiniMax H3 $0.015/s · HappyWan
-                    </span>
-                  </div>
+                  <span className="otv-empty-card-title">
+                    {isZh ? '生成视频' : 'Generate Video'}
+                  </span>
                 </Button>
 
                 <Button
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  onClick={() => addNode('audio', { position: { x: 240, y: 140 } })}
+                  title={isZh ? '角色配音、环境音效与背景配乐' : 'Voiceover, sound effects & background music'}
+                  onClick={() => spawnNodeAtCenter('audio')}
                 >
-                  <span className="otv-menu-node-icon">
-                    <Music size={17} aria-hidden="true" />
+                  <span className="otv-empty-card-icon">
+                    <AudioLines size={20} strokeWidth={1.5} aria-hidden="true" />
                   </span>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-                    <span style={{ fontSize: 'var(--od-text-md)', fontWeight: 600 }}>{isZh ? '生成音频' : 'Generate Audio'}</span>
-                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      TTS · SFX · BGM
-                    </span>
-                  </div>
+                  <span className="otv-empty-card-title">
+                    {isZh ? '生成音频' : 'Generate Audio'}
+                  </span>
                 </Button>
               </div>
             </div>
@@ -1456,6 +1931,15 @@ const CanvasInner: React.FC = () => {
           />
         )}
 
+        <input
+          ref={spawnUploadInputRef}
+          type="file"
+          multiple
+          accept={ASSET_UPLOAD_ACCEPT}
+          className="hidden"
+          onChange={(e) => void handleSpawnUploadChange(e)}
+        />
+
         {/* Double-Click Quick Node Picker */}
         {spawnPicker && spawnPickerPos && (
           <div
@@ -1469,38 +1953,95 @@ const CanvasInner: React.FC = () => {
               maxHeight: spawnPickerPos.maxHeight,
             }}
           >
-            <div
-              className="otv-subtle"
-              style={{
-                fontSize: 'var(--od-text-xs)',
-                fontWeight: 600,
-                padding: 'var(--od-space-4) var(--od-space-6)',
-              }}
-            >
-              {isZh ? '在此位置创建节点' : 'Add Node Here'}
+            <div className="otv-spawn-picker-search">
+              <input
+                ref={spawnSearchInputRef}
+                type="text"
+                value={spawnQuery}
+                onChange={(e) => setSpawnQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filteredSpawnNodes.length > 0) {
+                    e.preventDefault();
+                    addNode(filteredSpawnNodes[0].type, {
+                      position: { x: spawnPicker.flowX, y: spawnPicker.flowY },
+                    });
+                    setSpawnPicker(null);
+                  }
+                }}
+                placeholder={isZh ? '添加节点' : 'Add node'}
+                aria-label={isZh ? '搜索节点' : 'Search nodes'}
+                data-testid="canvas-spawn-search"
+              />
+              <Search size={14} className="otv-subtle" aria-hidden="true" />
             </div>
-            {LIBTV_NODE_MENU.map((item) => (
+
+            <div className="otv-spawn-picker-list">
+              {filteredSpawnNodes.length > 0 ? (
+                filteredSpawnNodes.map((item) => (
+                  <Button
+                    key={item.type}
+                    type="button"
+                    variant="plain"
+                    className="otv-mention-item"
+                    onClick={() => {
+                      addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
+                      setSpawnPicker(null);
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                      {item.icon}
+                      <span>{isZh ? item.labelZh : item.labelEn}</span>
+                    </span>
+                    {item.isNew && (
+                      <span className="otv-badge otv-badge-accent" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                        NEW
+                      </span>
+                    )}
+                  </Button>
+                ))
+              ) : (
+                <div className="otv-spawn-picker-empty">
+                  {isZh ? '未找到匹配节点' : 'No matching nodes'}
+                </div>
+              )}
+            </div>
+
+            <div className="otv-spawn-picker-footer" data-testid="canvas-spawn-resources">
+              <div className="otv-spawn-picker-section-title">
+                {isZh ? '添加资源' : 'Add Resource'}
+              </div>
               <Button
-                key={item.type}
                 type="button"
                 variant="plain"
                 className="otv-mention-item"
+                data-testid="canvas-spawn-upload"
                 onClick={() => {
-                  addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
+                  pendingUploadOriginRef.current = { x: spawnPicker.flowX, y: spawnPicker.flowY };
                   setSpawnPicker(null);
+                  spawnUploadInputRef.current?.click();
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  {item.icon}
-                  <span>{isZh ? item.labelZh : item.labelEn}</span>
+                  <Upload size={15} aria-hidden="true" />
+                  <span>{isZh ? '上传' : 'Upload'}</span>
                 </span>
-                {item.isNew && (
-                  <span className="otv-badge otv-badge-accent" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
-                    NEW
-                  </span>
-                )}
               </Button>
-            ))}
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-mention-item"
+                data-testid="canvas-spawn-history"
+                onClick={() => {
+                  setSpawnPicker(null);
+                  requestAssetDrawerTab('history');
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                  <History size={15} aria-hidden="true" />
+                  <span>{isZh ? '从生成历史选择' : 'From Generation History'}</span>
+                </span>
+              </Button>
+            </div>
           </div>
         )}
 
@@ -1525,6 +2066,20 @@ const CanvasInner: React.FC = () => {
 
         {/* Full-Resolution Media Lightbox */}
         <MediaLightbox />
+
+        {/* Canvas File / Asset Drop Overlay */}
+        {isDragOver && (
+          <div className="otv-canvas-drop-overlay" data-testid="canvas-drop-overlay" aria-hidden="true">
+            <div className="otv-canvas-drop-pill">
+              <Upload size={16} strokeWidth={1.75} />
+              <span>
+                {isZh
+                  ? '松开即可添加到画布（支持图片、视频、音频、文本、3D 模型）'
+                  : 'Drop to add to canvas (image, video, audio, text, 3D)'}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Right-Click Context Menu */}
         {contextMenu && (
@@ -1558,8 +2113,8 @@ const CanvasInner: React.FC = () => {
 
         {!singleSelectedNode && blockedNodes.length > 0 && (
           <div className="otv-blocked-nodes" data-testid="blocked-nodes">
-            <span>{isZh ? '以下节点缺少可用模型，点击节点选择模型或配置自带 Key' :
-              'No available model for these nodes. Select a node to switch models or configure your own API key.'}</span>
+            <span>{isZh ? '部分节点尚未选择可用模型，点击节点切换模型或配置接口密钥' :
+              'No available model for these nodes. Select a node to switch models or configure an API key.'}</span>
             {blockedNodes.map(n => (
               <Button key={n.id} type="button" size="sm" variant="secondary" onClick={() => {
                 selectNode(n.id);

@@ -143,6 +143,11 @@ export function ModelPicker({
                       data-testid={testId ? `${testId}-option-${item.value}` : undefined}
                       title={item.label}
                     >
+                      {item.icon && (
+                        <span className="otv-select-option-icon" aria-hidden="true">
+                          {item.icon}
+                        </span>
+                      )}
                       <span className="otv-select-option-label">{item.label}</span>
                       {overview && item === defaultModel && <span className="otv-model-default">{t.defaultModel}</span>}
                       {term && groups.size > 1 && (

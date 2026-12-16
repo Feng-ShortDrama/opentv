@@ -663,7 +663,11 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
   await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
-    await page.click('.otv-handle-left.otv-port-ch-audio');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.otv-handle-left.otv-port-ch-audio');
+    await page.$eval('.otv-handle-left.otv-port-ch-audio', (el) => {
+      (el as HTMLElement).click();
+    });
     await Promise.all([
       page.waitForResponse(response => response.request().method() === 'PUT' &&
         response.request().postData()?.includes(`"audioTrackKind":"${role}"`) === true),
@@ -702,7 +706,7 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
-  await choose('.otv-rail-btn', '全部功能');
+  await page.keyboard.press('Escape');
   await page.waitForNetworkIdle();
   await choose('.react-flow__node', '角色对白配音');
   assert.match(await page.locator('[data-testid="dock-params-btn"]').map(button => button.textContent).wait(), /el1/);

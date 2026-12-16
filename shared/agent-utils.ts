@@ -1,4 +1,5 @@
 import type {
+  AgentApproval,
   AgentChoiceCard,
   AgentChoiceGroup,
   AgentChoiceOption,
@@ -8,7 +9,13 @@ import type {
   AgentToolCategory,
   AgentToolEvent,
 } from './agent-types.ts';
-import type { AgentMessage, AgentSession, AgentTaskSummary, LocalAgentInfo } from './types.ts';
+import type { AgentMessage, LocalAgentInfo } from './types.ts';
+export {
+  isSessionSnapshotStale,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+  summarizeAgentSession,
+} from './agent-session-utils.ts';
 
 export const DEFAULT_CHOICE_CARD_ACTION_LABEL = 'Start with defaults';
 export const MAX_CHOICE_CARD_GROUPS = 3;
@@ -881,29 +888,6 @@ export function summarizeChoiceCardSelections(
 
 // ==================== Session Summaries, Error Classification & Agent Selection ====================
 
-export function summarizeAgentSession(session: AgentSession, projectName?: string): AgentTaskSummary {
-  const visibleMessages = session.messages.filter((m) => m.role !== 'tool' && m.role !== 'reasoning');
-  const lastTurnId = visibleMessages.filter((m) => m.role === 'user').at(-1)?.id ?? visibleMessages.at(-1)?.id;
-  return {
-    id: session.id,
-    projectId: session.projectId,
-    ...(projectName ? { projectName } : {}),
-    ...(session.canvasId ? { canvasId: session.canvasId } : {}),
-    title: session.title,
-    ...(session.pinned ? { pinned: true } : {}),
-    agentId: session.agentId,
-    modelId: session.modelId,
-    ...(session.reasoning ? { reasoning: session.reasoning } : {}),
-    state: session.state ?? 'idle',
-    messageCount: visibleMessages.length,
-    ...(session.queuedMessages?.length ? { queuedCount: session.queuedMessages.length } : {}),
-    ...(lastTurnId ? { lastTurnId } : {}),
-    ...(session.turnActivity?.label ? { activeLabel: session.turnActivity.label } : {}),
-    updatedAt: session.updatedAt,
-    createdAt: session.createdAt,
-  };
-}
-
 export function classifyAgentErrorCode(rawError: string): AgentErrorCode {
   const msg = rawError || '';
   if (
@@ -970,6 +954,7 @@ export function formatReasoningLabel(level: string, isZh = false): string {
     xhigh: '极高',
     extra: '极高',
     max: '最高',
+    ultra: '极致',
   };
   const mapEn: Record<string, string> = {
     default: 'Default',
@@ -982,6 +967,7 @@ export function formatReasoningLabel(level: string, isZh = false): string {
     xhigh: 'Extra',
     extra: 'Extra',
     max: 'Max',
+    ultra: 'Ultra',
   };
   return (isZh ? mapZh[norm] : mapEn[norm]) ?? (level.charAt(0).toUpperCase() + level.slice(1));
 }
@@ -1001,8 +987,12 @@ export function matchSupportedReasoning(
   const lower = candidate.toLowerCase();
   const ci = levels.find((item) => item.toLowerCase() === lower);
   if (ci) return ci;
+  if (lower === 'ultra') {
+    const alias = levels.find((item) => ['ultra', 'max', 'xhigh', 'extra'].includes(item.toLowerCase()));
+    if (alias) return alias;
+  }
   if (lower === 'xhigh' || lower === 'extra') {
-    const alias = levels.find((item) => ['xhigh', 'extra', 'max'].includes(item.toLowerCase()));
+    const alias = levels.find((item) => ['xhigh', 'extra', 'max', 'ultra'].includes(item.toLowerCase()));
     if (alias) return alias;
   }
   if (lower === 'none' || lower === 'off') {
@@ -1019,61 +1009,314 @@ export function isReadOnlyAgentTool(event?: AgentToolEvent): boolean {
   return event.category === 'file_read' || event.category === 'search';
 }
 
-/**
- * Legacy sessions created before canvas binding persisted `canvasId: undefined`.
- * Attach them only to `'canvas-1'` while `'canvas-1'` still exists, so newly created
- * canvases (e.g. Canvas 2) never adopt unbound history even if `'canvas-1'` is deleted.
- */
-export function resolveLegacyCanvasId(
-  canvases?: ReadonlyArray<{ id: string }>,
-): string | undefined {
-  return canvases?.some((c) => c.id === 'canvas-1') ? 'canvas-1' : undefined;
+export function resolveReasoningForModel(
+  nextModel: AgentModelOption | undefined,
+  currentReasoning: string | undefined,
+  rememberedReasoning?: string,
+): string {
+  const levels = nextModel?.reasoning;
+  if (!levels?.length) return 'default';
+  const fromCurrent = matchSupportedReasoning(levels, currentReasoning);
+  if (fromCurrent) return fromCurrent;
+  const fromMemory = matchSupportedReasoning(levels, rememberedReasoning);
+  if (fromMemory) return fromMemory;
+  return 'default';
 }
 
-export function sessionBelongsToCanvas(
-  session: Pick<AgentSession, 'canvasId'>,
-  targetCanvasId: string | null | undefined,
-  legacyCanvasId?: string,
-): boolean {
-  const target = targetCanvasId?.trim();
-  if (!target) return false;
-  const bound = session.canvasId?.trim();
-  if (bound) return bound === target;
-  return Boolean(legacyCanvasId && target === legacyCanvasId);
+export function findChoiceCardOriginTurn<T extends { role: string; choiceCard?: { id: string } }>(
+  messages: readonly T[],
+  cardId: string,
+): { cardMessage?: T; originUser?: T; isLatestTurn?: boolean } {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const candidate = messages[i];
+    if (candidate?.role === 'assistant' && candidate.choiceCard?.id === cardId) {
+      const isLatestTurn = !messages.slice(i + 1).some((msg) => msg?.role === 'user');
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (messages[j]?.role === 'user') {
+          return { cardMessage: candidate, originUser: messages[j], isLatestTurn };
+        }
+      }
+      return { cardMessage: candidate, isLatestTurn };
+    }
+  }
+  return {};
+}
+
+export interface AgentApprovalDisplay {
+  heading: string;
+  summary: string;
+  target?: string;
+  technicalDetail?: string;
+}
+
+function tryParseApprovalJson(raw: string): Record<string, unknown> | null {
+  if (!raw || !raw.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function clipApprovalText(text: string, maxLen = 140): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLen) return normalized;
+  return `${normalized.slice(0, maxLen - 1)}…`;
+}
+
+function basenameOfApprovalPath(rawPath: string): string {
+  const clean = rawPath.trim().replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || clean;
 }
 
 /**
- * Guards store updates against out-of-order HTTP/SSE session snapshots without
- * blocking legitimate same-millisecond idle/failed -> running transitions.
+ * Produces a concise, plain-language summary and collapsible technical detail
+ * for any OpenTV Agent approval request (both structured tool calls and raw CLI JSON).
  */
-export function isSessionSnapshotStale(
-  existing: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'> | undefined,
-  incoming: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'>,
-): boolean {
-  if (!existing) return false;
-  const existingTs = new Date(existing.updatedAt).getTime();
-  const incomingTs = new Date(incoming.updatedAt).getTime();
-  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs)) {
-    if (incomingTs < existingTs) return true;
-    if (incomingTs > existingTs) return false;
-  }
-  if (incoming.messages.length < existing.messages.length) return true;
-  if (incoming.messages.length > existing.messages.length) return false;
+export function describeAgentApproval(
+  approval: Pick<AgentApproval, 'kind' | 'title' | 'detail' | 'summary' | 'target' | 'tool'>,
+  isZh = true,
+): AgentApprovalDisplay {
+  const rawDetail = typeof approval.detail === 'string' ? approval.detail.trim() : '';
+  const parsed = tryParseApprovalJson(rawDetail);
+  const normTool = approval.tool ? normalizeOpenTvToolName(approval.tool) : '';
 
-  const existingLast = existing.messages.at(-1);
-  const incomingLast = incoming.messages.at(-1);
-  if (existingLast && incomingLast && existingLast.id === incomingLast.id) {
-    if (existingLast.role === 'assistant' && !existingLast.streaming && Boolean(incomingLast.streaming)) {
-      return true;
-    }
-    if (
-      existing.state !== 'running' &&
-      incoming.state === 'running' &&
-      Boolean(incoming.turnActivity) &&
-      !existing.turnActivity
-    ) {
-      return true;
-    }
+  const nodeTitle = firstString(parsed?.title, parsed?.label, parsed?.name, approval.target);
+  const nodeId = firstString(parsed?.nodeId);
+  const filePath = firstString(parsed?.relativePath, parsed?.path, parsed?.filePath, parsed?.file_path, parsed?.TargetFile);
+  const promptPreview = firstString(parsed?.prompt, parsed?.dialogueText);
+
+  if (normTool === 'batch_build_workflow' || normTool === 'opentv_batch_build_workflow') {
+    const nodes = Array.isArray(parsed?.nodes) ? parsed.nodes.length : 0;
+    const edges = Array.isArray(parsed?.edges) ? parsed.edges.length : 0;
+    return {
+      heading: isZh ? '搭建画布工作流' : 'Build canvas workflow',
+      summary: isZh
+        ? nodes > 0
+          ? `将在当前画布创建 ${nodes} 个节点并建立 ${edges} 条连线。`
+          : '将在当前画布批量创建工作流节点并建立连接。'
+        : nodes > 0
+          ? `Create ${nodes} nodes and ${edges} connections on the active canvas.`
+          : 'Create and connect workflow nodes on the active canvas.',
+      target: nodes > 0 ? (isZh ? `${nodes} 个节点` : `${nodes} nodes`) : approval.target,
+      technicalDetail: rawDetail || undefined,
+    };
   }
-  return false;
+
+  if (normTool === 'create_canvas_node' || normTool === 'add_node' || normTool === 'opentv_add_node') {
+    const type = firstString(parsed?.type) || 'canvas';
+    const typeLabelZh: Record<string, string> = {
+      text: '文本节点',
+      script: '剧本节点',
+      director: '导演节点',
+      image: '生图节点',
+      video: '视频节点',
+      audio: '音频节点',
+      editor: '剪辑节点',
+    };
+    const friendlyType = isZh ? (typeLabelZh[type] ?? `${type} 节点`) : `${type} node`;
+    return {
+      heading: isZh ? `添加${friendlyType}` : `Add ${friendlyType}`,
+      summary: promptPreview
+        ? clipApprovalText(promptPreview, 130)
+        : isZh
+          ? `将在画布上创建「${nodeTitle || friendlyType}」。`
+          : `Create "${nodeTitle || friendlyType}" on the canvas.`,
+      target: nodeTitle || friendlyType,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'delete_node' || normTool === 'opentv_delete_node') {
+    return {
+      heading: isZh ? '移除画布节点' : 'Remove canvas node',
+      summary: isZh
+        ? `将从当前画布移除节点 ${nodeId || ''} 及其相连的连线。`.trim()
+        : `Remove node ${nodeId || ''} and its edges from the canvas.`.trim(),
+      target: nodeId || approval.target,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'run_workflow' || normTool === 'opentv_run_workflow') {
+    const count = Array.isArray(parsed?.nodeIds) ? parsed.nodeIds.length : 0;
+    return {
+      heading: isZh ? '运行画布工作流' : 'Run canvas workflow',
+      summary: isZh
+        ? count > 0
+          ? `将按拓扑顺序依次执行选中的 ${count} 个节点并生成素材。`
+          : '将按拓扑顺序依次运行当前画布中的上游至下游节点。'
+        : count > 0
+          ? `Execute ${count} workflow nodes in topological order.`
+          : 'Execute the workflow pipeline on the active canvas.',
+      target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : approval.target,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'stitch_video' || normTool === 'stitch_video_clips' || normTool === 'opentv_stitch_video') {
+    const clipCount = Array.isArray(parsed?.clipUrlsOrPaths)
+      ? parsed.clipUrlsOrPaths.length
+      : Array.isArray(parsed?.clipPaths)
+        ? parsed.clipPaths.length
+        : 0;
+    return {
+      heading: isZh ? 'FFmpeg 合成成片' : 'Stitch final video',
+      summary: isZh
+        ? clipCount > 0
+          ? `将使用 FFmpeg 拼接 ${clipCount} 段视频与音轨并导出最终成片。`
+          : '将使用 FFmpeg 拼接项目视频片段与音轨并导出成片。'
+        : clipCount > 0
+          ? `Concatenate ${clipCount} clips and audio tracks into a final MP4.`
+          : 'Stitch project video clips and audio into a final MP4.',
+      target: firstString(parsed?.outputTitle, parsed?.outputFilename, approval.target),
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'run_node' || normTool === 'opentv_run_node' || approval.kind === 'generation') {
+    const model = firstString(parsed?.model);
+    return {
+      heading: isZh ? '生成节点素材' : 'Generate node output',
+      summary: promptPreview
+        ? clipApprovalText(promptPreview, 130)
+        : isZh
+          ? `即将运行节点 ${nodeTitle || nodeId || ''} 生成实际媒体内容。`.replace(/\s+/g, ' ').trim()
+          : `Run node ${nodeTitle || nodeId || ''} to generate media output.`.replace(/\s+/g, ' ').trim(),
+      target: model || nodeTitle || nodeId || approval.target,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (approval.kind === 'file' || normTool === 'write_canvas_file') {
+    const base = filePath ? basenameOfApprovalPath(filePath) : approval.target;
+    return {
+      heading: isZh ? '写入项目文件' : 'Edit project file',
+      summary: isZh
+        ? base
+          ? `即将保存更改到「${base}」。`
+          : '即将向当前项目工作区写入文件更改。'
+        : base
+          ? `Apply proposed changes to "${base}".`
+          : 'Apply proposed file changes in the project workspace.',
+      target: base,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (approval.kind === 'command') {
+    const cmdText = firstString(parsed?.command, parsed?.CommandLine, parsed?.cmd) || rawDetail;
+    const singleLine = cmdText.replace(/\s+/g, ' ').trim();
+    const firstToken = singleLine ? basenameOfApprovalPath(singleLine.split(' ')[0] || '') : undefined;
+    return {
+      heading: isZh ? '执行本地命令' : 'Run command',
+      summary: singleLine
+        ? clipApprovalText(singleLine, 110)
+        : isZh
+          ? '将在当前项目目录运行终端命令。'
+          : 'Run a command in the project workspace.',
+      target: approval.target || firstToken,
+      technicalDetail: cmdText || undefined,
+    };
+  }
+
+  const fallbackSummary =
+    (approval.summary && !approval.summary.trim().startsWith('{') ? approval.summary : undefined) ||
+    (isZh ? '确认后将执行这一步操作，完成后继续下一步。' : 'Approve this step to proceed.');
+  return {
+    heading: approval.title?.trim() || (isZh ? '确认执行操作' : 'Confirm action'),
+    summary: clipApprovalText(fallbackSummary, 140),
+    target: approval.target || nodeTitle || (filePath ? basenameOfApprovalPath(filePath) : undefined),
+    technicalDetail: rawDetail || undefined,
+  };
+}
+
+export function formatConsumerAgentError(
+  rawError: string,
+  isZh = true,
+): { summary: string; detail?: string } {
+  const trimmed = (rawError || '').trim();
+  if (/thread\s+[0-9a-f-]+\s+already has an active writer/i.test(trimmed)) {
+    return {
+      summary: isZh
+        ? '上一步仍在后台收尾，请稍等片刻后点击「继续执行」。'
+        : 'The previous step is still wrapping up in the background. Click Continue in a moment to resume.',
+      detail: trimmed,
+    };
+  }
+  if (/ECONNREFUSED|Failed to fetch|NetworkError/i.test(trimmed)) {
+    return {
+      summary: isZh
+        ? '与本地 Agent 服务的连接已中断，请检查服务状态后点击「继续执行」。'
+        : 'Connection to the local Agent service was interrupted. Check Agent status and click Continue.',
+      detail: trimmed,
+    };
+  }
+  if (/MissingProviderCredentialsError|API key is missing|No enabled provider/i.test(trimmed)) {
+    return {
+      summary: isZh
+        ? '当前模型提供商尚未配置凭证，请先在设置中登录 OpenDesign 或填写 API Key。'
+        : 'No model provider credentials configured. Sign in to OpenDesign or add an API key in Settings.',
+      detail: trimmed,
+    };
+  }
+  return { summary: trimmed };
+}
+
+const TOOL_LABELS_ZH: Record<string, string> = {
+  'Inspected canvas workflow': '检查画布工作流',
+  'Updated execution plan': '更新执行计划',
+  'Checked available AI models': '查看可用 AI 模型',
+  'Listed project assets': '列出项目素材',
+  'Listed studio projects': '查看项目列表',
+  'Listed project canvases': '查看画布列表',
+  'Browsed workflow templates': '浏览工作流模板',
+  'Created project': '创建项目',
+  'Inspected project details': '读取项目信息',
+  'Exported project archive': '导出项目包',
+  'Created canvas': '新建画布',
+  'Updated canvas node': '更新画布节点',
+  'Removed canvas node': '移除画布节点',
+  'Connected workflow nodes': '连接画布节点',
+  'Disconnected workflow nodes': '断开节点连线',
+  'Built canvas workflow': '搭建画布工作流',
+  'Generated node output': '生成节点素材',
+  'Executed canvas workflow': '执行画布工作流',
+  'Stitched final video with FFmpeg': 'FFmpeg 合成最终视频',
+  'Extracted characters & story entities': '提取角色与场景设定',
+  'Applied workflow template': '应用工作流模板',
+  'Cancelled background job': '取消后台任务',
+  'Executed command': '执行本地命令',
+  'Created file': '新建文件',
+  'Updated project files': '修改项目文件',
+  'Deleted file': '删除文件',
+  'Listed directory': '列出目录文件',
+  'Read file': '读取文件',
+  'Searched workspace': '搜索工作区',
+  'Web tool': '联网查询',
+};
+
+export function localizeAgentToolLabel(label: string, isZh: boolean): string {
+  if (!isZh || !label) return label;
+  const exact = TOOL_LABELS_ZH[label];
+  if (exact) return exact;
+  if (label.startsWith('Added node: ')) return `添加节点：${label.slice('Added node: '.length)}`;
+  if (label.startsWith('Updated node: ')) return `更新节点：${label.slice('Updated node: '.length)}`;
+  if (label.startsWith('Created project: ')) return `创建项目：${label.slice('Created project: '.length)}`;
+  if (label.startsWith('Created canvas: ')) return `新建画布：${label.slice('Created canvas: '.length)}`;
+  const builtMatch = /^Built workflow \((\d+) nodes\)$/.exec(label);
+  if (builtMatch) return `搭建工作流（${builtMatch[1]} 个节点）`;
+  if (label.startsWith('Created ')) return `新建 ${label.slice('Created '.length)}`;
+  if (label.startsWith('Edited ')) return `编辑 ${label.slice('Edited '.length)}`;
+  if (label.startsWith('Deleted ')) return `删除 ${label.slice('Deleted '.length)}`;
+  if (label.startsWith('Read ')) return `读取 ${label.slice('Read '.length)}`;
+  if (label.startsWith('Listed ')) return `列出 ${label.slice('Listed '.length)}`;
+  if (label.startsWith('Searched web: ')) return `联网搜索：${label.slice('Searched web: '.length)}`;
+  if (label.startsWith('Searched ')) return `搜索 ${label.slice('Searched '.length)}`;
+  if (label.startsWith('Fetched ')) return `抓取 ${label.slice('Fetched '.length)}`;
+  return label;
 }

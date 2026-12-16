@@ -180,9 +180,34 @@ export interface Stage3DCameraPin {
   position: [number, number, number];
   target: [number, number, number];
   fov?: number;
+  aspectRatio?: '16:9' | '9:16' | '1:1' | '2.39:1';
+  focalLengthMm?: number;
+  shotPreset?: string;
   linkedNodeId?: string;
   lastCaptureUrl?: string;
   lastCapturePath?: string;
+}
+
+export type Stage3DPosePreset =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sit'
+  | 'dialogue'
+  | 'action'
+  | 'crouch'
+  | 'point';
+
+export interface Stage3DPoseJoints {
+  headYaw?: number;
+  headPitch?: number;
+  torsoLean?: number;
+  leftArmRaise?: number;
+  rightArmRaise?: number;
+  leftElbow?: number;
+  rightElbow?: number;
+  leftLegSwing?: number;
+  rightLegSwing?: number;
 }
 
 export interface Stage3DActor {
@@ -192,6 +217,45 @@ export interface Stage3DActor {
   position: [number, number, number];
   rotationY?: number;
   height?: number;
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+  uniformScale?: number;
+  visible?: boolean;
+  posePreset?: Stage3DPosePreset;
+  poseJoints?: Stage3DPoseJoints;
+}
+
+export type Stage3DPropKind =
+  | 'box'
+  | 'cylinder'
+  | 'sphere'
+  | 'wall'
+  | 'floor'
+  | 'desk'
+  | 'chair'
+  | 'pillar'
+  | 'stairs'
+  | 'arch'
+  | 'glb';
+
+export interface Stage3DProp {
+  id: string;
+  label: string;
+  kind: Stage3DPropKind;
+  glbRelativePath?: string;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  color: string;
+  visible?: boolean;
+}
+
+export interface Stage3DSnapshot {
+  id: string;
+  cameraId: string;
+  label: string;
+  assetPath: string;
+  createdAt: string;
 }
 
 export interface Stage3DState {
@@ -204,12 +268,79 @@ export interface Stage3DState {
   endCameraId?: string;
   cameras: Stage3DCameraPin[];
   actors: Stage3DActor[];
+  props?: Stage3DProp[];
+  backdropImagePath?: string;
+  scenePrompt?: string;
+  keyLightAngle?: number;
+  ambientIntensity?: number;
+  snapshots?: Stage3DSnapshot[];
+}
+
+export type EditorTransitionType =
+  | 'none'
+  | 'fade'
+  | 'dissolve'
+  | 'wipeleft'
+  | 'wiperight'
+  | 'slideleft';
+
+export type EditorFilterPreset =
+  | 'none'
+  | 'cinema'
+  | 'noir'
+  | 'warm'
+  | 'cool'
+  | 'vivid';
+
+export type EditorTrackKind = 'video' | 'audio-vo' | 'audio-bgm' | 'audio-sfx';
+
+export interface EditorTimelineClip {
+  id: string;
+  label: string;
+  track: EditorTrackKind;
+  assetPath: string;
+  kind: 'video' | 'image' | 'audio';
+  startSec: number;
+  durationSec: number;
+  sourceDurationSec?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  speed?: number;
+  volume?: number;
+  muted?: boolean;
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  filterPreset?: EditorFilterPreset;
+  transitionIn?: EditorTransitionType;
+  transitionDurationSec?: number;
+  sourceNodeId?: string;
+  thumbnailUrl?: string;
+}
+
+export interface EditorSubtitleItem {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface EditorTimelineState {
+  aspectRatio: '16:9' | '9:16' | '1:1' | '4:3';
+  fps: number;
+  resolution: '720p' | '1080p';
+  clips: EditorTimelineClip[];
+  subtitles: EditorSubtitleItem[];
+  burnSubtitles?: boolean;
+  keepClipAudio?: boolean;
+  lastRenderedAssetPath?: string;
 }
 
 export interface CanvasNodeData extends Record<string, unknown> {
   label: string;
   nodeType: NodeType;
   status: NodeStatus;
+  uploadState?: 'uploading' | 'error';
   prompt?: string;
   negativePrompt?: string;
   dialogueText?: string;
@@ -245,6 +376,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   speakerVoice?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
+  editorTimeline?: EditorTimelineState;
 }
 
 export interface CanvasNode {

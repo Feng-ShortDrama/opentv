@@ -61,6 +61,7 @@ import {
 } from './atlascloud.ts';
 import {
   arkImageInput,
+  clearCompatibleModelsCache,
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
@@ -89,6 +90,7 @@ import {
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
+  getOpenDesignCacheEpoch,
   listOpenDesignModelsWithWarnings,
   listOpenDesignTextModels,
   logoutOpenDesign,
@@ -129,6 +131,7 @@ export interface TextGenerationRequest {
   stream?: boolean;
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
+  onReasoningDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -656,6 +659,8 @@ function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
   return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
 }
 
+const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
+
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
 function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
@@ -688,10 +693,28 @@ export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
+  private readonly modelCatalogCache = new Map<
+    string,
+    { fetchedAt: number; result: { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] } }
+  >();
+  private readonly modelCatalogInFlight = new Map<
+    string,
+    Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }>
+  >();
+  private modelCatalogEpoch = 0;
+  private lastAccountCacheKey: string | null = null;
+  private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
   constructor(configPath?: string) {
     loadLocalEnvOnce();
     this.configPath = configPath || getOpenTvConfigPath();
+  }
+
+  clearModelCatalogCache(): void {
+    this.modelCatalogEpoch += 1;
+    this.modelCatalogCache.clear();
+    this.modelCatalogInFlight.clear();
+    clearCompatibleModelsCache();
   }
 
   private async readConfigFileState(): Promise<{ config: OpenTvConfigFile; unreadable: boolean }> {
@@ -726,6 +749,7 @@ export class ProviderService {
       try {
         await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
         await renameWithRetry(tmp, this.configPath);
+        this.clearModelCatalogCache();
       } catch (error) {
         await rm(tmp, { force: true }).catch(() => undefined);
         throw error;
@@ -862,7 +886,7 @@ export class ProviderService {
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
       telemetryEnabled,
-      defaultAspectRatio: s.defaultAspectRatio ?? '9:16',
+      defaultAspectRatio: s.defaultAspectRatio ?? '16:9',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
     };
@@ -906,7 +930,7 @@ export class ProviderService {
             : (prev.autoGenerateMultimodal ?? true),
         telemetryEnabled:
           patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : fallbackTelemetryEnabled,
-        defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '9:16',
+        defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '16:9',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:
           patch.customAgentModels !== undefined
@@ -993,9 +1017,15 @@ export class ProviderService {
     const status = await getOpenDesignAccountStatus(refresh, scope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
+    const mode = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    const nextKey = `${status.signedIn ? 1 : 0}|${status.userId ?? ''}|${status.workspaceId ?? ''}|${mode}`;
+    if (refresh || (this.lastAccountCacheKey !== null && this.lastAccountCacheKey !== nextKey)) {
+      this.clearModelCatalogCache();
+    }
+    this.lastAccountCacheKey = nextKey;
     return {
       ...status,
-      mode: status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok',
+      mode,
     };
   }
 
@@ -1048,6 +1078,7 @@ export class ProviderService {
   }
 
   async startAccountLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+    this.clearModelCatalogCache();
     const scope = await this.getOpenDesignScopeOptions();
     const status = await startOpenDesignLogin({ ...options, accountScope: scope });
     const providers = await this.loadInternalProviders();
@@ -1059,6 +1090,7 @@ export class ProviderService {
   }
 
   async logoutAccount(): Promise<AccountStatus> {
+    this.clearModelCatalogCache();
     return logoutOpenDesign();
   }
 
@@ -1140,10 +1172,45 @@ export class ProviderService {
     refresh?: boolean;
     signal?: AbortSignal;
   } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
-    const providers = await this.loadInternalProviders();
-    const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
+    const odEpoch = getOpenDesignCacheEpoch();
+    if (this.lastOpenDesignCacheEpoch !== odEpoch) {
+      this.clearModelCatalogCache();
+      this.lastOpenDesignCacheEpoch = odEpoch;
+    }
+    const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
+    const now = Date.now();
+    if (!opts.refresh && !opts.signal) {
+      const cached = this.modelCatalogCache.get(cacheKey);
+      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
+        return { models: cached.result.models, warnings: cached.result.warnings };
+      }
+      const inFlight = this.modelCatalogInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
 
-    return this.collectModelsWithWarnings(enabledProviders, opts);
+    const epoch = this.modelCatalogEpoch;
+    const promise = (async () => {
+      const providers = await this.loadInternalProviders();
+      const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
+      const result = await this.collectModelsWithWarnings(enabledProviders, opts);
+      if (this.modelCatalogEpoch === epoch) {
+        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
+      }
+      return result;
+    })();
+
+    if (!opts.refresh) {
+      this.modelCatalogInFlight.set(cacheKey, promise);
+    }
+    try {
+      return await promise;
+    } finally {
+      if (this.modelCatalogInFlight.get(cacheKey) === promise) {
+        this.modelCatalogInFlight.delete(cacheKey);
+      }
+    }
   }
 
   async listModels(opts: Parameters<ProviderService['listModelsWithWarnings']>[0] = {}): Promise<ModelDescriptor[]> {
@@ -1151,6 +1218,40 @@ export class ProviderService {
     const { models } = await this.listModelsWithWarnings(opts);
     opts.signal?.throwIfAborted();
     return models;
+  }
+
+  /**
+   * Non-blocking catalog lookup for latency-sensitive paths (e.g. system prompt construction).
+   * Returns cached catalog immediately (refreshing in background if stale) and caps cold
+   * remote fetches so slow/unreachable providers never stall Agent turn startup.
+   */
+  async listModelsFast(timeoutMs = 250): Promise<ModelDescriptor[]> {
+    const odEpoch = getOpenDesignCacheEpoch();
+    if (this.lastOpenDesignCacheEpoch !== odEpoch) {
+      this.clearModelCatalogCache();
+      this.lastOpenDesignCacheEpoch = odEpoch;
+    }
+    const cacheKey = '||';
+    const cached = this.modelCatalogCache.get(cacheKey);
+    if (cached) {
+      if (Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+        void this.listModelsWithWarnings({}).catch(() => {});
+      }
+      return cached.result.models;
+    }
+    const fetchPromise = this.listModels({}).catch(() => CURATED_MODELS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        fetchPromise,
+        new Promise<ModelDescriptor[]>((resolve) => {
+          timer = setTimeout(() => resolve(CURATED_MODELS), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async collectModelsWithWarnings(
@@ -1186,6 +1287,7 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             customModels: p.customModels,
+            forceRefresh: opts.refresh,
             signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
           });
           return annotateProviderModels(p, models);
@@ -2240,6 +2342,7 @@ export class ProviderService {
         stream: req.stream,
         responseFormat: req.responseFormat,
         onDelta: req.onDelta,
+        onReasoningDelta: req.onReasoningDelta,
         signal: req.signal,
       });
       return {
@@ -2264,6 +2367,7 @@ export class ProviderService {
         stream: req.stream,
         responseFormat: req.responseFormat,
         onDelta: req.onDelta,
+        onReasoningDelta: req.onReasoningDelta,
         signal: req.signal,
       });
       return {

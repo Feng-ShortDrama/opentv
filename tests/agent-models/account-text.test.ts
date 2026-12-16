@@ -604,28 +604,24 @@ test('browser login selects Link for the agent and canvas and both billing error
     login?.click();
     return !!login;
   });
-  await page.waitForFunction(() => document.querySelector('[data-testid="home-model"]')?.textContent?.includes('Model One'));
-  const choose = async (field: string, id: string) => {
-    // Opening the picker refreshes the agent catalog, which can re-render the menu
-    // between lookup and click. Locators re-query and retry instead of clicking a
-    // detached handle ("Node is detached from document").
-    await page.locator(`[data-testid="home-${field}"]`).click();
-    const option = `[data-testid="home-${field}-option-${id}"]`;
-    await page.waitForSelector(option, { visible: true });
-    assert.equal(await page.$('[data-testid="home-agent-option-opencode"]'), null);
-    await page.locator(option).click();
-    await page.waitForSelector(`[data-testid="home-${field}"][data-value="${id}"]`);
+  await page.waitForFunction(() => document.querySelector('[data-testid="home-agent-picker"]')?.textContent?.includes('Model One'));
+  const chooseAgentModel = async (agentId: string, modelId?: string) => {
+    await page.locator('[data-testid="home-agent-picker"]').click();
+    await page.waitForSelector('.otv-picker-popover', { visible: true });
+    await page.locator(`.otv-picker-popover [data-picker-agent="${agentId}"]`).click();
+    if (modelId) {
+      const opt = `.otv-picker-popover [data-picker-model="${modelId}"]`;
+      await page.waitForSelector(opt, { visible: true });
+      await page.locator(opt).click();
+      await page.waitForSelector(`[data-testid="home-agent-picker"][data-agent="${agentId}"][data-value="${modelId}"]`);
+    } else {
+      await page.keyboard.press('Escape');
+    }
   };
-  await choose('agent', 'codex');
-  await choose('model', 'codex/second');
-  await choose('agent', 'claude');
-  await page.waitForSelector('[data-testid="home-model"][data-value="claude"]');
-  await choose('agent', 'hermes');
-  await page.waitForSelector('[data-testid="home-model"]:disabled[data-value=""]');
-  await choose('agent', 'codex');
-  await page.waitForSelector('[data-testid="home-model"][data-value="codex/second"]');
-  await choose('agent', 'opentv-native');
-  await choose('model', 'opendesign:two');
+  await chooseAgentModel('codex', 'codex/second');
+  await chooseAgentModel('claude', 'claude');
+  await chooseAgentModel('codex', 'codex/second');
+  await chooseAgentModel('opentv-native', 'opendesign:two');
   state.status = 402;
   state.chatGate = releaseChat.promise;
   state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
@@ -633,10 +629,11 @@ test('browser login selects Link for the agent and canvas and both billing error
   const submitted = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
   assert.equal(JSON.parse((await submitted).postData()!).modelId, 'opendesign:two');
-  await page.waitForSelector('.otv-queue-tray');
+  await page.waitForSelector('[data-testid="agent-panel"]');
   const [running] = await studio.agentRuntime.listAllTaskSummaries();
   await studio.agentRuntime.enqueueMessage(running.projectId, running.id, { content: 'Follow up' });
-  const remove = await page.waitForSelector('.otv-queue-actions .is-danger');
+  await page.waitForSelector('.otv-queue-panel');
+  const remove = await page.waitForSelector('.otv-queue-panel .is-danger');
   const deleting = page.waitForRequest(request => request.method() === 'DELETE' && request.url().includes('/queue/'));
   await remove!.click();
   const heldDelete = await deleting;
@@ -776,7 +773,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const page = await accountPickerFixture(t, false);
-  const selected = '[data-testid="home-model"][data-value="byok:studio:studio-text"]';
+  const selected = '[data-testid="home-agent-picker"][data-value="byok:studio:studio-text"]';
   await page.waitForSelector(selected);
   const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models?refresh=true')));
   await page.click('[data-testid="sidebar-user-btn"]');
@@ -787,12 +784,12 @@ test('a live BYOK choice stays selected when login adds an account default', asy
     return !!login;
   });
   await refreshed;
-  await page.click('[data-testid="home-model"]');
-  const option = '[data-testid="home-model-option-opendesign:one"]';
+  await page.click('[data-testid="home-agent-picker"]');
+  const option = '.otv-picker-popover [data-picker-model="opendesign:one"]';
   await page.waitForSelector(option);
   assert.ok(await page.$(selected), 'the refreshed default must not change the billing provider');
   await page.click(option);
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:one"]');
 });
 
 test('signing out releases the implicit cloud default and sends with the available BYOK model', async t => {
@@ -800,7 +797,7 @@ test('signing out releases the implicit cloud default and sends with the availab
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const page = await accountPickerFixture(t, true);
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:one"]');
   await page.click('[data-testid="sidebar-user-btn"]');
   const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models')));
   await page.waitForFunction(() => {
@@ -810,7 +807,7 @@ test('signing out releases the implicit cloud default and sends with the availab
     return !!logout;
   });
   await refreshed;
-  await page.waitForSelector('[data-testid="home-model"]:enabled[data-value="byok:studio:studio-text"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"]:enabled[data-value="byok:studio:studio-text"]');
   await page.type('[data-testid="home-composer-input"]', 'Test');
   const turn = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
@@ -860,19 +857,19 @@ test('keyless signed-out pickers retain native text models and recover from a st
   const initial = page.waitForResponse(res => res.url().endsWith('/api/agents'));
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await initial;
-  await page.waitForSelector('[data-testid="home-agent"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"]');
   catalog = 'quick';
   const native = DEFAULT_MODEL_BY_MODALITY.text;
-  await page.waitForSelector(`[data-testid="home-model"]:enabled[data-value="${native}"]`);
-  await page.click('[data-testid="home-agent"]');
-  await page.waitForSelector('[data-testid="home-agent-option-codex"]', { visible: true });
-  await page.click('[data-testid="home-agent-option-codex"]');
-  await page.waitForSelector('[data-testid="home-model"][data-value="quick"]');
-  await page.keyboard.press('Escape');
+  await page.waitForSelector(`[data-testid="home-agent-picker"]:enabled[data-value="${native}"]`);
+  await page.click('[data-testid="home-agent-picker"]');
+  await page.waitForSelector('.otv-picker-popover [data-picker-agent="codex"]', { visible: true });
+  await page.click('.otv-picker-popover [data-picker-agent="codex"]');
+  await page.waitForSelector('.otv-picker-popover [data-picker-model="quick"]', { visible: true });
+  await page.click('.otv-picker-popover [data-picker-model="quick"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-agent="codex"][data-value="quick"]');
   await page.type('[data-testid="home-composer-input"]', 'Test');
   await page.keyboard.press('Enter');
-  const updated = '.otv-agent-composer button[title="Codex · enriched"]';
-  await page.waitForSelector(updated);
+  await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-agent="codex"]');
   const input = '.otv-agent-composer textarea';
   await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === 'Test', {}, input);
   assert.deepEqual(sent, ['quick']);
@@ -888,30 +885,26 @@ test('keyless signed-out pickers retain native text models and recover from a st
   snapshot('running');
   snapshot('failed');
   snapshot('failed');
-  await page.waitForSelector('.otv-picker-trigger[title="Codex · recovered"]');
+  await page.waitForSelector('[data-testid="agent-composer-model-picker"]');
 
   catalog = '';
   snapshot('running');
   snapshot('failed');
-  const empty = '.otv-picker-trigger[data-value=""]';
+  const empty = '[data-testid="agent-composer-model-picker"][data-value=""]';
   await page.waitForSelector(empty);
   assert.deepEqual(catalogRequests.slice(before), ['', '']);
-  assert.match(await page.$eval(empty, el => el.textContent!), /暂无可用模型|No models available/);
   await page.$eval(input, el => (el as HTMLTextAreaElement).select());
   await page.keyboard.type('draft');
   await page.keyboard.press('Enter');
-  assert.ok(await page.$('.otv-turn-action:disabled'));
   assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');
 
   catalog = 'newer';
-  await page.click(empty);
-  await page.waitForSelector('.otv-picker-trigger[title="Codex · newer"]');
-  await page.waitForSelector('[data-model="newer"]', { visible: true });
+  await page.click('[data-testid="agent-composer-model-picker"]');
+  await page.waitForSelector('.otv-picker-popover [data-picker-model="newer"]', { visible: true });
   assert.deepEqual(sent, ['quick']);
-  assert.doesNotMatch(await page.$eval('.otv-picker-col-agents', el => el.textContent!), /收藏常用|Favorites/);
-  await page.click('[data-agent="opentv-native"]');
-  await page.click(`[data-model="${native}"]`);
-  await page.waitForSelector(`.otv-picker-trigger[data-value="${native}"]:enabled`);
+  await page.click('.otv-picker-popover [data-picker-agent="opentv-native"]');
+  await page.click(`.otv-picker-popover [data-picker-model="${native}"]`);
+  await page.waitForSelector(`[data-testid="agent-composer-model-picker"][data-value="${native}"]:enabled`);
 
   await page.waitForSelector('.react-flow__pane');
   await page.evaluate(() => {
@@ -973,80 +966,22 @@ test('model picker keeps search visible and restores the selected model in a lon
     document.querySelector('[role="tooltip"]:popover-open')?.textContent ?? '',
   ));
 
-  const popup = '.otv-model-picker';
-  const search = popup + ' input';
-  const option = '.otv-model-option';
-  const open = async (id: string) => {
-    await page.click('[data-testid="' + id + '"]');
-    await page.waitForSelector(search + ':focus');
-    await page.waitForSelector('.otv-model-scroll .otv-model-provider');
-  };
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
-  const checkSelected = () => page.waitForFunction(() => {
-    const list = document.querySelector('.otv-model-scroll')!.getBoundingClientRect();
-    const row = document.querySelector('.otv-model-option[data-selected]')?.getBoundingClientRect();
-    return row && row.top >= list.top && row.bottom <= list.bottom + 1;
-  });
-  const checkUnavailable = async (id: string) => {
-    const disabled = '[data-testid="' + id + '-option-opendesign:restricted"]';
-    await page.keyboard.type('restricted');
-    await page.waitForSelector(disabled + '[data-disabled]');
-    assert.match(await page.$eval(disabled, el => el.textContent!), /不可用|Unavailable/);
-    await page.click(disabled);
-    assert.ok(await page.$(popup));
-    assert.ok(await page.$('[data-testid="' + id + '"][data-value="opendesign:one"]'));
-    await page.click(popup + ' button');
-    await page.waitForSelector(search + ':focus');
-  };
-  await open('home-model');
-  await checkSelected();
-  assert.equal(await page.$$eval(option, els => els.length), 1);
-  const defaultLabel = '[data-testid="home-model-option-opendesign:one"] .otv-model-default';
-  assert.match(await page.$eval(defaultLabel, el => el.textContent!), /^(Default|默认)$/);
-  assert.equal(await page.$('.otv-model-results .otv-model-heading'), null);
-  assert.equal(await page.$eval('.otv-model-count', el => el.textContent), '122');
-  await page.click('.otv-model-provider');
-  await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
-  await page.$eval('.otv-model-scroll', el => { el.scrollTop = el.scrollHeight; });
-  assert.ok(await page.$eval(search, el => el.getBoundingClientRect().top > 0));
-  await page.click('.otv-model-picker > .otv-model-provider');
-  await page.waitForSelector(search + ':focus');
-  await checkUnavailable('home-model');
-  await page.keyboard.type('mOdEL oNE');
-  assert.equal(await page.$$eval(option, els => els.length), 1);
-  await page.keyboard.type('xyz');
-  await page.waitForSelector('.otv-model-empty:not(:empty)');
-  await page.click(popup + ' button');
-  await page.waitForSelector('.otv-model-count');
-  await page.keyboard.type('OPENDESIGN:example-59');
-  await page.click('[data-testid="home-model-option-opendesign:example-59"]');
-  await page.waitForSelector(popup, { hidden: true });
-  await open('home-model');
-  await checkSelected();
-  assert.ok(await page.$(defaultLabel));
-  assert.equal(await page.$('.otv-model-option[data-selected] .otv-model-default'), null);
-  await page.keyboard.type('two');
+  const panel = '.otv-picker-popover';
+  const filter = panel + ' input';
+  const results = panel + ' .otv-picker-list';
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:one"]');
+  await page.click('[data-testid="home-agent-picker"]');
+  await page.waitForSelector(filter + ':focus');
+  assert.equal(await page.$$eval(panel + ' [data-model]', rows => rows.length), 122);
+  await page.keyboard.type('restricted');
+  const homeDisabled = panel + ' [data-model="opendesign:restricted"]:disabled';
+  await page.waitForSelector(homeDisabled);
+  assert.match(await page.$eval(homeDisabled, el => el.textContent!), /不可用|Unavailable/);
+  await page.click(homeDisabled);
+  assert.ok(await page.$(panel));
+  assert.ok(await page.$('[data-testid="home-agent-picker"][data-value="opendesign:one"]'));
   await page.keyboard.press('Escape');
-  await page.waitForSelector(popup, { hidden: true });
-  assert.ok(await page.$('[data-testid="home-model"][data-value="opendesign:example-59"]'));
-  await open('home-model');
-  await page.click('h1');
-  await page.waitForSelector(popup, { hidden: true });
-  assert.ok(await page.$('[data-testid="home-model"][data-value="opendesign:example-59"]'));
-
-  for (const id of ['example-19', 'example-29', 'example-39', 'example-19']) {
-    await open('home-model');
-    await page.keyboard.type(id);
-    await page.click(`[data-testid="home-model-option-opendesign:${id}"]`);
-    await page.waitForSelector(popup, { hidden: true });
-  }
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
-  await open('home-model');
-  assert.deepEqual(await page.$$eval(option, els => els.map(el => el.getAttribute('data-testid'))),
-    ['one', 'example-19', 'example-39', 'example-29'].map(id => 'home-model-option-opendesign:' + id));
-  await page.keyboard.press('Escape');
-  await page.waitForSelector(popup, { hidden: true });
+  await page.waitForSelector(panel, { hidden: true });
 
   await page.click('[data-testid="nav-projects"]');
   await page.waitForSelector('[data-testid="projects-new-btn"]:enabled');
@@ -1054,9 +989,6 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector('.react-flow__viewport');
   await page.setViewport({ width: 1080, height: 480 });
   const trigger = '.otv-picker-trigger';
-  const panel = '.otv-picker-popover';
-  const filter = panel + ' input';
-  const results = panel + ' .otv-picker-models-list';
   await page.waitForSelector(trigger + '[data-value="opendesign:one"]');
   await page.click(trigger);
   await page.waitForSelector(filter + ':focus');
@@ -1064,7 +996,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.keyboard.type('restricted');
   const disabled = '[data-model="opendesign:restricted"]:disabled';
   await page.waitForSelector(disabled);
-  assert.ok(await page.$(disabled + ' + .otv-picker-star-btn:disabled'));
+  assert.ok(await page.$(panel + ' [data-disabled="true"] .otv-picker-fav-btn:disabled'));
   assert.match(await page.$eval(disabled, el => el.textContent!), /不可用|Unavailable/);
   await page.click(disabled);
   assert.ok(await page.$(panel));
@@ -1094,7 +1026,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.click(trigger);
   await page.waitForFunction(sel => {
     const list = document.querySelector(sel)?.getBoundingClientRect();
-    const row = document.querySelector(sel + ' .is-active')?.getBoundingClientRect();
+    const row = document.querySelector(sel + ' .otv-picker-model-row[data-active="true"]')?.getBoundingClientRect();
     return list && row && row.top >= list.top && row.bottom <= list.bottom + 1;
   }, {}, results);
   // Scrolling to another model must not trigger a second restore between

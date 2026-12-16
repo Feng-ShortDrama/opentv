@@ -142,9 +142,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           ? '[data-testid="rail-sculta-3d-btn"]'
           : `.otv-empty-card:nth-child(${type === 'image' ? 2 : 3})`;
         await page.locator(add).click();
-        const target = type === 'stage3d'
-          ? '[data-testid="stage3d-record-move-footer-btn"]'
-          : '.otv-node-actions button:nth-last-child(2)'; // Duplicate
+        const target = '.otv-node-actions button:nth-last-child(2)'; // Duplicate
         await page.waitForSelector(target);
         await page.waitForSelector('.otv-param-dock');
         // Wait for the first fit animation before sampling the actual pointer target.
@@ -173,14 +171,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
         await page.locator(target).click();
-        if (type === 'stage3d') {
-          await page.waitForSelector(`${target} .otv-spin`, { timeout: 5000 });
-          assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.otv-param-dock')), false);
-        } else {
-          await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
-            timeout: 5000,
-          });
-        }
+        await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
+          timeout: 5000,
+        });
         await page.close();
       }
     }
@@ -192,7 +185,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     const { project, canvas } = await handle.store.createProject({ name: 'Manual pan' });
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
     await page.locator('[data-testid="rail-sculta-3d-btn"]').click();
-    await page.waitForSelector('[data-testid="stage3d-record-move-footer-btn"]');
+    await page.waitForSelector('[data-testid="open-director-3d-btn"]');
     await page.waitForFunction(() => {
       const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
       const stage = document.querySelector('.react-flow')!.getBoundingClientRect();
@@ -416,6 +409,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       const clickTrigger = async (testId: string, expectedKind?: string) => {
         const sel = `[data-testid="${testId}"]`;
         await page.waitForSelector(sel);
+        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
         const box = await page.$eval(sel, (el) => {
           const r = el.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };

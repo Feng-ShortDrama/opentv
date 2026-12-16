@@ -20,28 +20,11 @@ import type { ModelCatalogWarning, ModelModality, ProviderConfig, ProviderKind }
 import { modelKey } from '../../platform/models';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
+import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 
 type ModalityFilter = 'all' | ModelModality;
-
-const PROVIDER_MONOGRAM: Record<string, string> = {
-  'opendesign-account': 'OD',
-  atlascloud: 'AC',
-  fal: 'FL',
-  wavespeed: 'WS',
-  openrouter: 'OR',
-  'new-api': 'NA',
-  openai: 'OA',
-  gemini: 'GM',
-  deepseek: 'DS',
-  comfyui: 'CF',
-  'local-minimax-h3': 'H3',
-};
-
-function getProviderMonogram(provider: ProviderConfig): string {
-  return PROVIDER_MONOGRAM[provider.id] ?? provider.name.slice(0, 2).toUpperCase();
-}
 
 export function ModelProvidersSection() {
   const locale = useAppStore((s) => s.locale);
@@ -339,7 +322,7 @@ export function ModelProvidersSection() {
                   setModelQuery('');
                 }}
               >
-                <span className="otv-sc-list-badge">{getProviderMonogram(p)}</span>
+                <ProviderAvatar provider={p} size="sm" />
                 <span className="otv-sc-list-item-name">{p.name}</span>
                 {p.kind === 'opendesign-account' && (
                   <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
@@ -398,11 +381,11 @@ export function ModelProvidersSection() {
                         ariaLabel={isZh ? '协议类型' : 'Protocol'}
                         onValueChange={(val) => setNewKind(val as ProviderKind)}
                         options={[
-                          { value: 'openai-compatible', label: 'OpenAI-Compatible' },
-                          { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)' },
-                          { value: 'atlascloud', label: 'AtlasCloud' },
-                          { value: 'fal', label: 'fal.ai' },
-                          { value: 'wavespeed', label: 'WaveSpeedAI' },
+                          { value: 'openai-compatible', label: 'OpenAI-Compatible', icon: <ProviderAvatar providerId="openai" size="xs" /> },
+                          { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)', icon: <ProviderAvatar providerId="minimax" size="xs" /> },
+                          { value: 'atlascloud', label: 'AtlasCloud', icon: <ProviderAvatar providerId="atlascloud" size="xs" /> },
+                          { value: 'fal', label: 'fal.ai', icon: <ProviderAvatar providerId="fal" size="xs" /> },
+                          { value: 'wavespeed', label: 'WaveSpeedAI', icon: <ProviderAvatar providerId="wavespeed" size="xs" /> },
                         ]}
                       />
                     </div>
@@ -447,9 +430,7 @@ export function ModelProvidersSection() {
               {/* Provider Header */}
               <div className="otv-sc-detail-header">
                 <div className="otv-sc-detail-ident">
-                  <span className="otv-sc-list-badge otv-sc-list-badge--lg">
-                    {getProviderMonogram(activeProvider)}
-                  </span>
+                  <ProviderAvatar provider={activeProvider} size="lg" />
                   <div style={{ minWidth: 0 }}>
                     <div className="otv-sc-detail-title-row">
                       <h2 className="otv-sc-detail-title">{activeProvider.name}</h2>
@@ -755,6 +736,7 @@ export function ModelProvidersSection() {
                         data-model-id={m.id}
                         data-available={available ? 'true' : 'false'}
                       >
+                        <ModelAvatar modelId={m.id} providerId={activeProvider.id} size="md" />
                         <div className="otv-sc-model-main">
                           <div className="otv-sc-model-name">{m.name}</div>
                           <div className="otv-sc-model-meta">

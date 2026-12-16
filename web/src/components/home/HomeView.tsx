@@ -1,98 +1,427 @@
-import { use, useMemo, useRef, useState } from 'react';
-import { isHostChromeMode } from '../../utils/hostChrome';
+import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
-  Box,
+  Clapperboard,
+  Compass,
+  Cpu,
   FileArchive,
+  FileUp,
+  Film,
+  Folder,
   FolderOpen,
+  FolderUp,
+  Layers,
   Plus,
-  SquarePen,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Upload,
+  Wand2,
+  Workflow,
+  X,
+  Zap,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
+import type { AgentPermissionMode } from '@shared/agent-types';
+import { getAgentModelItems } from '@shared/agent-utils';
+import {
+  HOME_IMPORT_ACCEPT,
+  deriveImportProjectName,
+  partitionHomeImportFiles,
+} from '@shared/asset-drop';
 import { isModelAvailable } from '@shared/model-capabilities';
+import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
-import { modelKey } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
+import { AgentModelPicker } from '../agent/AgentModelPicker';
 import { useProjectActions } from '../chrome/ProjectActions';
-import { SelectDropdown } from '../common/SelectDropdown';
+import { ModelAvatar } from '../common/BrandIcons';
+import {
+  ComposerAttachmentTray,
+  type ComposerAttachmentItem,
+} from '../common/ComposerAttachmentTray';
+import {
+  MAX_COMPOSER_FILES,
+  MAX_UPLOAD_FILE_BYTES,
+  collectDroppedFiles,
+  extractClipboardFiles,
+  getFileVisualKind,
+} from '../../utils/composerFiles';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
+import { PillRail } from './PillRail';
+
+interface StagedLocalFile extends ComposerAttachmentItem {
+  file: File;
+}
+
+function canonicalAgentId(raw?: string): string {
+  if (!raw || raw === 'builtin' || raw === 'native') return 'opentv-native';
+  return raw;
+}
 
 export function HomeView() {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
+  const defaultAspectRatio = useAppStore((s) => s.defaultAspectRatio);
   const { busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
+  const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
+  const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
+  const defaultAgentSetting = useAppStore((s) => s.userSettings.defaultAgent);
+  const lastAgentSelection = useAppStore((s) => s.lastAgentSelection);
+  const rememberAgentSelection = useAppStore((s) => s.rememberAgentSelection);
   const createProject = useAppStore((s) => s.createProject);
   const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const drafts = useAppStore(s => s.standalone ? undefined : s.preferences);
+  const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+
+  const drafts = useAppStore((s) => (s.standalone ? undefined : s.preferences));
   const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
-  const setPrompt = (value: string) => {
-    updatePrompt(value);
-    drafts?.set('homeDraft', value);
-  };
-  const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
-  const [agentChoice, setSelectedAgentId] = useState<string>();
-  const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
-  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
-  const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
-  const { textModels, selectedModelId, selectedKey, defaultId: defaultKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId], 'session');
-  const modelOptions = useMemo(() => {
-    const providerNames = new Map(providers.map(p => [p.id, p.name]));
-    const agentName = localAgents.find(a => a.id === selectedAgentId)?.label;
-    const ids = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const model of textModels) {
-      if (ids.has(model.id)) duplicates.add(model.id);
-      ids.add(model.id);
+  const setPrompt = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      updatePrompt((prev) => {
+        const value = typeof next === 'function' ? next(prev) : next;
+        drafts?.set('homeDraft', value);
+        return value;
+      });
+    },
+    [drafts],
+  );
+  const [stagedFiles, setStagedFiles] = useState<StagedLocalFile[]>([]);
+  const [composerDragging, setComposerDragging] = useState(false);
+  const [isImportDragOver, setIsImportDragOver] = useState(false);
+  const [executionMode, setExecutionMode] = useState<AgentExecutionMode>('auto');
+  const [localPermissionMode, setLocalPermissionMode] = useState<AgentPermissionMode | null>(null);
+  const userPermissionMode = useAppStore((s) => s.userSettings.permissionMode);
+  const permissionMode: AgentPermissionMode = localPermissionMode ?? userPermissionMode ?? 'auto';
+  const setPermissionMode = setLocalPermissionMode;
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>(() => defaultAspectRatio);
+  const [mentions, setMentions] = useState<MentionItem[]>([]);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionTab, setMentionTab] = useState<'model' | 'file'>('model');
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const persistedAgent = lastAgentSelection ?? defaultAgentSetting;
+  const requestedAgentId = canonicalAgentId(persistedAgent?.agentId);
+  const selectedAgentInfo =
+    requestedAgentId === 'opentv-native'
+      ? undefined
+      : discoveredAgents.find((a) => a.id === requestedAgentId && a.installed);
+  const selectedAgentId =
+    requestedAgentId === 'opentv-native'
+      ? 'opentv-native'
+      : discoveredAgents.length === 0
+        ? requestedAgentId
+        : selectedAgentInfo
+          ? selectedAgentInfo.id
+          : 'opentv-native';
+
+  const persistedModelId =
+    canonicalAgentId(persistedAgent?.agentId) === selectedAgentId
+      ? persistedAgent?.modelId
+      : undefined;
+
+  const { selectedModelId: nativeOrCliFallbackModelId, canUseModel } = useAgentTextModels(
+    selectedAgentId,
+    persistedModelId,
+    undefined,
+    'session',
+  );
+  const selectedModelId = useMemo(() => {
+    if (selectedAgentId === 'opentv-native') {
+      return bootstrapped && nativeOrCliFallbackModelId
+        ? nativeOrCliFallbackModelId
+        : persistedModelId || nativeOrCliFallbackModelId;
     }
-    return textModels.map(m => {
-      const key = m.providerId ? modelKey({ id: m.id, providerId: m.providerId }) : m.id;
-      const available = isModelAvailable(m);
-      // The Cloud catalog supplies a provider label in place of a price.
-      const price = m.priceLabel === 'OpenDesign Cloud' ? undefined : m.priceLabel;
-      const label = price ? `${m.displayName} (${price})` : m.displayName;
-      return {
-        // Keep existing search history and picker IDs for unambiguous models.
-        key,
-        value: duplicates.has(m.id) ? key : m.id,
-        shortLabel: m.displayName,
-        provider: m.providerId ? providerNames.get(m.providerId) ?? m.providerId : agentName,
-        disabled: !available,
-        label: available ? label : `${label}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
-      };
-    });
-  }, [textModels, providers, localAgents, selectedAgentId, locale]);
-  const defaultId = modelOptions.find(option => option.key === defaultKey)?.value ?? '';
-  const accountKey = accountStatus?.signedIn ? accountStatus.userId || 'cloud' : 'local';
-  const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
+    return (
+      persistedModelId ||
+      (selectedAgentInfo ? getAgentModelItems(selectedAgentInfo)[0]?.id : undefined) ||
+      nativeOrCliFallbackModelId ||
+      'default'
+    );
+  }, [
+    selectedAgentId,
+    bootstrapped,
+    nativeOrCliFallbackModelId,
+    persistedModelId,
+    selectedAgentInfo,
+  ]);
+
+  const selectedReasoning = useMemo(() => {
+    if (canonicalAgentId(persistedAgent?.agentId) !== selectedAgentId) {
+      return undefined;
+    }
+    if (
+      selectedAgentId === 'opentv-native' &&
+      persistedModelId &&
+      selectedModelId &&
+      selectedModelId !== persistedModelId
+    ) {
+      return undefined;
+    }
+    return persistedAgent?.reasoning;
+  }, [persistedAgent, selectedAgentId, persistedModelId, selectedModelId]);
+
+  const handlePickerSelect = useCallback(
+    (next: { agentId: string; modelId: string; reasoning?: string }) => {
+      const targetId = canonicalAgentId(next.agentId);
+      void rememberAgentSelection({
+        agentId: targetId,
+        modelId: next.modelId,
+        reasoning: next.reasoning,
+      });
+    },
+    [rememberAgentSelection],
+  );
+
+  const noModels = isZh
+    ? '暂无可用模型，请在设置中检查模型配置。'
+    : 'No models available. Check model settings.';
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const attachFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const attachFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const composerCardRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const importDragDepthRef = useRef(0);
+  const composerDragDepthRef = useRef(0);
+  const stagedFilesRef = useRef<StagedLocalFile[]>([]);
+  stagedFilesRef.current = stagedFiles;
+
+  // Dismiss Home composer popovers on outside click or Escape (parity with internal AgentPanel)
+  useEffect(() => {
+    if (!mentionOpen && !slashOpen && !settingsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (composerCardRef.current && !composerCardRef.current.contains(e.target as Node)) {
+        setMentionOpen(false);
+        setSlashOpen(false);
+        setSettingsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMentionOpen(false);
+        setSlashOpen(false);
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [mentionOpen, slashOpen, settingsOpen]);
+
+  const mentionModelItems = useMemo<MentionItem[]>(() => {
+    const signedIn = Boolean(accountStatus?.signedIn);
+    return models
+      .filter(
+        (m) =>
+          isModelAvailable(m) && (signedIn || m.providerKind !== 'opendesign-account'),
+      )
+      .slice(0, 24)
+      .map((m) => ({
+        kind: 'model',
+        id: m.id,
+        label: m.displayName || m.name,
+        sublabel: `${m.modality} · ${m.priceLabel || m.costTier}`,
+        value: `@model:${m.id}`,
+        modality: m.modality,
+      }));
+  }, [models, accountStatus?.signedIn]);
+
+  const slashCommands = useMemo(
+    () => [
+      {
+        cmd: '/plan',
+        icon: <Compass size={13} aria-hidden="true" />,
+        label: isZh ? '切换方案规划模式' : 'Switch to Plan mode',
+        action: 'mode:plan' as const,
+      },
+      {
+        cmd: '/ask',
+        icon: <ShieldCheck size={13} aria-hidden="true" />,
+        label: isZh ? '开启逐步确认操作模式' : 'Enable step-by-step approvals',
+        action: 'perm:on-request' as const,
+      },
+      {
+        cmd: '/story',
+        icon: <Film size={13} aria-hidden="true" />,
+        label: isZh ? '创建古风短剧分镜工作流' : 'Create short-drama workflow',
+        text: isZh
+          ? '为我策划一部 4 个镜头的古风短剧分镜，先和我分步确认风格、节奏和配音方案，再搭建完整画布。'
+          : 'Plan a 4-shot drama storyboard, walk me through style, pacing, and voiceover choices step by step, then build the workflow.',
+      },
+      {
+        cmd: '/storyboard',
+        icon: <Wand2 size={13} aria-hidden="true" />,
+        label: isZh ? '策划多镜分镜并搭建链路' : 'Plan storyboard & wire pipeline',
+        text: isZh
+          ? '围绕我的创意拆解分镜与人物视觉设定，列出清晰步骤并逐步补全画面、视频与配音剪辑链路。'
+          : 'Break down my idea into shots and character visual sheets, outline clear steps, and wire image, video, and audio nodes.',
+      },
+    ],
+    [isZh],
+  );
+
+  const addMention = (item: MentionItem) => {
+    if (!mentions.some((m) => m.kind === item.kind && m.id === item.id)) {
+      setMentions((prev) => [...prev, item]);
+    }
+    const token = `${item.value} `;
+    setPrompt((prev) =>
+      prev.endsWith('@') ? `${prev.slice(0, -1)}${token}` : `${prev}${prev ? ' ' : ''}${token}`,
+    );
+    setMentionOpen(false);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
+  const applySlashCommand = (cmd: (typeof slashCommands)[number]) => {
+    setSlashOpen(false);
+    if ('action' in cmd && cmd.action === 'mode:plan') {
+      setExecutionMode('plan');
+      setPrompt((prev) => (prev.trim() === '/' ? '' : prev));
+      return;
+    }
+    if ('action' in cmd && cmd.action === 'perm:on-request') {
+      setPermissionMode('on-request');
+      setPrompt((prev) => (prev.trim() === '/' ? '' : prev));
+      return;
+    }
+    if ('text' in cmd && cmd.text) {
+      setPrompt(cmd.text);
+      requestAnimationFrame(() => composerInputRef.current?.focus());
+    }
+  };
+
+  const hasNonDefaultSettings =
+    executionMode !== 'auto' ||
+    permissionMode === 'on-request' ||
+    aspectRatio !== defaultAspectRatio;
+
+  useEffect(() => {
+    if (attachFolderInputRef.current) {
+      attachFolderInputRef.current.setAttribute('webkitdirectory', '');
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const item of stagedFilesRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
+
+  const stageComposerFiles = (fileList: FileList | File[] | null) => {
+    const incoming = fileList ? Array.from(fileList) : [];
+    if (!incoming.length) return;
+    const isZh = locale === 'zh-CN';
+    const next = [...stagedFilesRef.current];
+    let skippedEmpty = 0;
+    let skippedTooLarge = 0;
+    let skippedCap = 0;
+
+    for (const file of incoming) {
+      if (next.length >= MAX_COMPOSER_FILES) {
+        skippedCap += 1;
+        continue;
+      }
+      if (!file.size) {
+        skippedEmpty += 1;
+        continue;
+      }
+      if (file.size > MAX_UPLOAD_FILE_BYTES) {
+        skippedTooLarge += 1;
+        continue;
+      }
+      const dupKey = `${file.name}:${file.size}:${file.lastModified}`;
+      if (next.some((item) => item.id === dupKey)) continue;
+      const isImage = getFileVisualKind(file.name, file.type) === 'image';
+      next.push({
+        id: dupKey,
+        file,
+        name: file.name,
+        mimeType: file.type || undefined,
+        sizeBytes: file.size,
+        previewUrl: isImage ? URL.createObjectURL(file) : undefined,
+      });
+    }
+
+    setStagedFiles(next);
+    if (skippedTooLarge > 0) {
+      pushToast(isZh ? '部分文件超过 50 MB 限制，已跳过' : 'Skipped files exceeding 50 MB limit', 'warning');
+    } else if (skippedEmpty > 0) {
+      pushToast(isZh ? '空文件无法上传，已跳过' : 'Skipped empty file(s)', 'warning');
+    } else if (skippedCap > 0) {
+      pushToast(
+        isZh ? `最多可同时附加 ${MAX_COMPOSER_FILES} 个文件` : `Up to ${MAX_COMPOSER_FILES} files can be attached`,
+        'warning',
+      );
+    }
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
+  const removeStagedFile = (id: string) => {
+    setStagedFiles((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const clearStagedFiles = () => {
+    setStagedFiles((prev) => {
+      for (const item of prev) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      return [];
+    });
+  };
 
   const handleComposerLaunch = async () => {
-    const finalPrompt = prompt.trim();
-    if (busy || !finalPrompt) return;
-    const explicitSettings = agentChoice || modelChoices[selectedAgentId] ? {
-      agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
-      modelId: modelChoices[selectedAgentId] === selectedKey ? selectedModelId : undefined,
-    } : undefined;
+    const trimmedPrompt = prompt.trim();
+    const filesToUpload = stagedFiles.map((s) => s.file);
+    if (busy || (!trimmedPrompt && filesToUpload.length === 0)) return;
+    const effectivePrompt =
+      trimmedPrompt ||
+      (isZh
+        ? `请查看并处理我上传的文件（${filesToUpload.map((f) => f.name).join('、')}）。`
+        : `Please inspect and work with my attached file(s): ${filesToUpload.map((f) => f.name).join(', ')}.`);
+    const activeMentions = mentions.length > 0 ? mentions : undefined;
+    const explicitSettings =
+      lastAgentSelection && lastAgentSelection.agentId === selectedAgentId
+        ? {
+            agentId: selectedAgentId,
+            modelId:
+              lastAgentSelection.modelId === selectedModelId ? selectedModelId : undefined,
+          }
+        : undefined;
     const { userSettings } = useAppStore.getState();
+    const effectivePermissionMode =
+      localPermissionMode ?? userSettings.permissionMode ?? 'auto';
+    const effectiveReasoning = selectedReasoning ?? userSettings.defaultAgent?.reasoning;
     const options = {
-      permissionMode: userSettings.permissionMode ?? 'auto',
-      reasoning: userSettings.defaultAgent?.reasoning,
+      permissionMode: effectivePermissionMode,
+      reasoning: effectiveReasoning,
     };
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
@@ -100,8 +429,22 @@ export function HomeView() {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
-            draft: { content: finalPrompt, mode: 'auto', ...options, explicitSettings },
+            draft: {
+              content: effectivePrompt,
+              mode: executionMode,
+              permissionMode: effectivePermissionMode,
+              reasoning: effectiveReasoning,
+              mentions: activeMentions,
+              explicitSettings,
+            },
+            files: filesToUpload.length ? filesToUpload : undefined,
             agentId: selectedAgentId,
+            modelId: selectedModelId || undefined,
+            reasoning: effectiveReasoning,
+            mode: executionMode,
+            permissionMode: effectivePermissionMode,
+            aspectRatio,
+            mentions: activeMentions,
             onAccepted: () => setPrompt(''),
           },
         },
@@ -109,24 +452,37 @@ export function HomeView() {
       return;
     }
     if (!canUseModel()) return;
-    if (!selectedModelId) return pushToast(noModels, 'warning');
+    if (selectedAgentId === 'opentv-native' && !selectedModelId) {
+      return pushToast(noModels, 'warning');
+    }
+    setMentionOpen(false);
+    setSlashOpen(false);
+    setSettingsOpen(false);
     setCreating(true);
     try {
-      const shortTitle = finalPrompt.replace(/\s+/g, ' ').slice(0, 18);
+      const firstStem = filesToUpload[0]?.name.replace(/\.[^.]+$/, '') || '';
+      const shortTitle = (trimmedPrompt || firstStem).replace(/\s+/g, ' ').slice(0, 18);
       const created = await createProject({
-        name: shortTitle || (locale === 'zh-CN' ? 'AI 创作项目' : 'AI Studio Project'),
+        name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
         kind: 'short-drama',
-        aspectRatio: '9:16',
-        description: finalPrompt,
-        initialPrompt: finalPrompt,
+        aspectRatio,
+        description: effectivePrompt,
+        initialPrompt: effectivePrompt,
+        initialFiles: filesToUpload.length ? filesToUpload : undefined,
         launchAgent: true,
-        ...options,
         agentId: selectedAgentId,
-        modelId: selectedModelId,
+        modelId: selectedModelId || 'default',
         explicitSettings,
+        reasoning: effectiveReasoning,
+        mode: executionMode,
+        permissionMode: effectivePermissionMode,
+        mentions: activeMentions,
       });
       setPrompt('');
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      setMentions([]);
+      clearStagedFiles();
+      const cid =
+        useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to launch project', 'error');
@@ -141,7 +497,10 @@ export function HomeView() {
     try {
       const imported = await importProjectZip(file);
       pushToast(locale === 'zh-CN' ? '项目包导入成功' : 'Project imported', 'success');
-      const cid = useAppStore.getState().activeCanvasId ?? imported.activeCanvasId ?? imported.canvases?.[0]?.id;
+      const cid =
+        useAppStore.getState().activeCanvasId ??
+        imported.activeCanvasId ??
+        imported.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
@@ -150,110 +509,729 @@ export function HomeView() {
     }
   };
 
+  const handleImportFiles = async (fileList: FileList | File[] | null) => {
+    const files = fileList ? Array.from(fileList) : [];
+    if (busy || files.length === 0) return;
+
+    const { zipFile, validEntries, unsupportedNames } = partitionHomeImportFiles(files);
+    if (zipFile) {
+      await handleZipChange(zipFile);
+      return;
+    }
+
+    if (validEntries.length === 0) {
+      const preview = unsupportedNames.slice(0, 3).join(locale === 'zh-CN' ? '、' : ', ');
+      pushToast(
+        locale === 'zh-CN'
+          ? `不支持的文件格式：${preview}${unsupportedNames.length > 3 ? ' 等' : ''}（支持图片、视频、音频、文本、3D 模型）`
+          : `Unsupported format: ${preview} (supports image, video, audio, text, 3D)`,
+        'warning',
+      );
+      return;
+    }
+
+    setCreating(true);
+    try {
+      const projectName = deriveImportProjectName(validEntries, locale);
+      const created = await createProject({
+        name: projectName,
+        kind: 'short-drama',
+        aspectRatio: defaultAspectRatio,
+      });
+      const cid =
+        useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      if (!cid) {
+        throw new Error(locale === 'zh-CN' ? '无法创建画布' : 'Failed to initialize canvas');
+      }
+
+      let resolveGate!: () => void;
+      const createdGate = new Promise<void>((resolve) => {
+        resolveGate = resolve;
+      });
+      const importPromise = spawnLocalFilesToCanvas({
+        projectId: created.id,
+        canvasId: cid,
+        files: validEntries.map((entry) => entry.file),
+        flowOrigin: { x: 300, y: 210 },
+        isZh: locale === 'zh-CN',
+        onNodesCreated: (ids) => {
+          void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+          if (ids.length > 0) {
+            pushToast(
+              locale === 'zh-CN'
+                ? `已导入 ${ids.length} 个文件为画布节点`
+                : `Imported ${ids.length} file(s) as canvas nodes`,
+              'success',
+            );
+          }
+          resolveGate();
+        },
+      })
+        .catch((err) => {
+          pushToast(
+            err instanceof Error
+              ? err.message
+              : locale === 'zh-CN'
+                ? '导入文件失败'
+                : 'Failed to import files',
+            'error',
+          );
+        })
+        .finally(() => {
+          resolveGate();
+        });
+      void importPromise;
+      await createdGate;
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : locale === 'zh-CN'
+            ? '导入文件失败'
+            : 'Failed to import files',
+        'error',
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const quickStarters = [
+    { id: 'short-drama', icon: Clapperboard, ...t.home.quickPills.shortDrama },
+    { id: 'comic-drama', icon: Sparkles, ...t.home.quickPills.comicDrama },
+    { id: 'product-promo', icon: Film, ...t.home.quickPills.productPromo },
+    { id: 'xianxia-opening', icon: Wand2, ...t.home.quickPills.xianxiaOpening },
+    { id: 'low-cost-video', icon: Layers, ...t.home.quickPills.lowCostVideo },
+  ];
+
   return (
     <div className="otv-home-view" data-testid="home-view">
-      <h1 className="otv-composer-title" id="home-composer-title">{t.home.composerTitle}</h1>
-      <section className="otv-composer-card" aria-labelledby="home-composer-title">
-        <textarea
-          rows={2}
-          aria-label={t.home.composerPlaceholder}
-          placeholder={t.home.composerPlaceholder}
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void handleComposerLaunch();
-            }
+      <section className="otv-home-hero-grid" aria-label={t.app.home}>
+        <Button
+          type="button"
+          variant="plain"
+          className="otv-hero-card otv-hero-card--canvas"
+          disabled={busy}
+          onClick={() => void handleQuickNew()}
+          data-testid="new-canvas-card"
+        >
+          <span className="otv-hero-plus-tile" aria-hidden="true">
+            <Plus size={22} strokeWidth={2.2} />
+          </span>
+          <span className="otv-hero-title">{t.home.newCanvasTitle}</span>
+        </Button>
+
+        <div
+          className="otv-hero-drop-wrap"
+          data-drag-over={isImportDragOver || undefined}
+          onDragEnter={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+            e.preventDefault();
+            importDragDepthRef.current += 1;
+            setIsImportDragOver(true);
           }}
-          data-testid="home-composer-input"
-        />
-        <div className="otv-composer-controls">
-          <div className="otv-composer-settings" role="group" aria-label={t.home.creationSettings}>
-            <Dropdown>
-              <DropdownTrigger render={
-                <IconButton
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="rounded-full"
-                  disabled={busy}
-                  title={t.home.importLocalTitle}
-                  aria-label={t.home.importLocalTitle}
-                  data-testid="home-import-menu"
-                  icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
-                />
-              } />
-              <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
-                <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
-                  <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
-                </DropdownItem>
-                <DropdownItem data-testid="home-import-zip" disabled={!!importing} onClick={() => zipInputRef.current?.click()}>
-                  <FileArchive size={15} aria-hidden="true" />{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}
-                </DropdownItem>
-              </DropdownContent>
-            </Dropdown>
-            <input ref={zipInputRef} type="file" accept=".zip,.opentv.zip" hidden
-              onChange={(e) => {
-                void handleZipChange(e.currentTarget.files?.[0]);
-                e.currentTarget.value = '';
-              }}
+          onDragOver={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            if (!isImportDragOver) setIsImportDragOver(true);
+          }}
+          onDragLeave={() => {
+            importDragDepthRef.current = Math.max(0, importDragDepthRef.current - 1);
+            if (importDragDepthRef.current === 0) setIsImportDragOver(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            importDragDepthRef.current = 0;
+            setIsImportDragOver(false);
+            void handleImportFiles(e.dataTransfer?.files ?? null);
+          }}
+        >
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-hero-card otv-hero-card--import"
+            disabled={busy}
+            onClick={() => filesInputRef.current?.click()}
+            data-testid="import-files-card"
+          >
+            <Folder
+              size={36}
+              fill="currentColor"
+              strokeWidth={1.4}
+              className="otv-hero-folder-icon"
+              aria-hidden="true"
             />
-            <SelectDropdown
-              size="sm"
-              variant="ghost"
-              value={selectedAgentId}
-              onValueChange={setSelectedAgentId}
-              ariaLabel="Agent"
-              testId="home-agent"
-              onOpen={() => void useAppStore.getState().refreshAgents()}
-              options={[
-                {
-                  value: 'opentv-native',
-                  label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent',
-                  shortLabel: 'OpenTV Agent',
-                },
-                ...localAgents.filter(a => a.installed).map(a => ({
-                  value: a.id, label: `${a.label} (${a.version ?? 'CLI'})`, shortLabel: a.label,
-                })),
-              ]}
-            />
-            <SelectDropdown
-              size="sm"
-              variant="ghost"
-              icon={<Box size={15} aria-hidden="true" />}
-              searchableModel={{ defaultId, historyKey: `opentv.home.models.v1:${accountKey}:${selectedAgentId}` }}
-              value={modelOptions.find(option => option.key === selectedKey)?.value ?? ''}
-              onValueChange={value => {
-                const option = modelOptions.find(item => item.value === value);
-                if (option) setSelectedModelId(option.key);
-              }}
-              ariaLabel={t.home.model}
-              placeholder={noModels}
-              disabled={!textModels.some(isModelAvailable)}
-              testId="home-model"
-              options={modelOptions}
-            />
-          </div>
-          <IconButton type="button" variant="primary" size="sm" className="rounded-full"
-            disabled={busy || !prompt.trim()} onClick={() => void handleComposerLaunch()}
-            title={t.home.composerLaunch} aria-label={t.home.composerLaunch}
-            icon={<ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />}
-            data-testid="home-composer-launch"
+            <span className="otv-hero-title">{t.home.importFilesTitle}</span>
+            <span className="otv-hero-hint">
+              {isImportDragOver ? t.home.importFilesDropHint : t.home.importFilesHint}
+            </span>
+          </Button>
+          <input
+            ref={filesInputRef}
+            type="file"
+            multiple
+            accept={HOME_IMPORT_ACCEPT}
+            hidden
+            data-testid="home-import-files-input"
+            onChange={(e) => {
+              void handleImportFiles(e.currentTarget.files);
+              e.currentTarget.value = '';
+            }}
           />
         </div>
       </section>
 
-      {!use(PortalContainer) && isHostChromeMode() && (
-        <div className="otv-home-actions">
-          <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
-            disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
-            {t.app.newProject}
-          </Button>
-        </div>
-      )}
+      <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
+        <div className="otv-home-agent-inner">
+          <div
+            ref={composerCardRef}
+            className="otv-composer-card"
+            data-dragging={composerDragging || undefined}
+            onDragEnter={(e) => {
+              if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+              e.preventDefault();
+              composerDragDepthRef.current += 1;
+              setComposerDragging(true);
+            }}
+            onDragOver={(e) => {
+              if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              if (!composerDragging) setComposerDragging(true);
+            }}
+            onDragLeave={() => {
+              composerDragDepthRef.current = Math.max(0, composerDragDepthRef.current - 1);
+              if (composerDragDepthRef.current === 0) setComposerDragging(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              composerDragDepthRef.current = 0;
+              setComposerDragging(false);
+              void collectDroppedFiles(e.dataTransfer).then((files) => stageComposerFiles(files));
+            }}
+          >
+            {composerDragging && (
+              <div className="otv-composer-drop-overlay" aria-hidden="true">
+                <Upload size={20} />
+                <span>{t.home.composerDropHint}</span>
+              </div>
+            )}
+            <ComposerAttachmentTray
+              items={stagedFiles}
+              isZh={isZh}
+              onRemove={removeStagedFile}
+              onClear={clearStagedFiles}
+            />
+            {(mentions.length > 0 || hasNonDefaultSettings) && (
+              <div className="otv-agent-chips-row otv-home-chips-row">
+                {permissionMode === 'on-request' && (
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className="otv-mode-status-chip is-confirm"
+                    onClick={() => {
+                      setSettingsOpen((v) => !v);
+                      setMentionOpen(false);
+                      setSlashOpen(false);
+                    }}
+                    title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
+                  >
+                    <ShieldCheck size={11} />
+                    <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
+                  </Button>
+                )}
+                {executionMode !== 'auto' && (
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className="otv-mode-status-chip"
+                    onClick={() => {
+                      setSettingsOpen((v) => !v);
+                      setMentionOpen(false);
+                      setSlashOpen(false);
+                    }}
+                    title={isZh ? '点击切换工作模式' : 'Click to change mode'}
+                  >
+                    <span>
+                      {executionMode === 'plan'
+                        ? isZh
+                          ? '规划模式'
+                          : 'Plan mode'
+                        : isZh
+                          ? '仅搭画布'
+                          : 'Canvas only'}
+                    </span>
+                  </Button>
+                )}
+                {aspectRatio !== defaultAspectRatio && (
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className="otv-mode-status-chip"
+                    onClick={() => {
+                      setSettingsOpen((v) => !v);
+                      setMentionOpen(false);
+                      setSlashOpen(false);
+                    }}
+                    title={isZh ? '点击切换画面比例' : 'Click to change aspect ratio'}
+                  >
+                    <span>{aspectRatio}</span>
+                  </Button>
+                )}
+                {mentions.map((m) => (
+                  <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
+                    <Cpu size={10} aria-hidden="true" />
+                    <span>{m.label}</span>
+                    <Button
+                      variant="plain"
+                      type="button"
+                      className="otv-chip-remove-btn"
+                      aria-label={isZh ? '移除引用' : 'Remove mention'}
+                      onClick={() =>
+                        setMentions((prev) =>
+                          prev.filter((x) => !(x.kind === m.kind && x.id === m.id)),
+                        )
+                      }
+                    >
+                      <X size={10} />
+                    </Button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <textarea
+              ref={composerInputRef}
+              rows={1}
+              aria-label={t.home.composerPlaceholder}
+              placeholder={t.home.composerPlaceholder}
+              value={prompt}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPrompt(val);
+                if (val.endsWith('@')) {
+                  setMentionOpen(true);
+                  setSlashOpen(false);
+                  setSettingsOpen(false);
+                } else if (val === '/') {
+                  setSlashOpen(true);
+                  setMentionOpen(false);
+                  setSettingsOpen(false);
+                }
+              }}
+              onPaste={(e) => {
+                const pasted = extractClipboardFiles(e.clipboardData);
+                if (pasted.length > 0) {
+                  e.preventDefault();
+                  stageComposerFiles(pasted);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleComposerLaunch();
+                }
+              }}
+              data-testid="home-composer-input"
+            />
+            <div className="otv-composer-controls">
+              <div
+                className="otv-composer-settings"
+                role="group"
+                aria-label={t.home.creationSettings}
+              >
+                <Dropdown>
+                  <DropdownTrigger
+                    render={
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="rounded-full"
+                        disabled={busy}
+                        title={t.home.importLocalTitle}
+                        aria-label={t.home.importLocalTitle}
+                        data-testid="home-import-menu"
+                        icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
+                      />
+                    }
+                  />
+                  <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
+                    <DropdownItem
+                      data-testid="home-attach-files"
+                      onClick={() => attachFilesInputRef.current?.click()}
+                    >
+                      <FileUp size={15} aria-hidden="true" />
+                      {t.home.attachFilesMenuItem}
+                    </DropdownItem>
+                    <DropdownItem
+                      data-testid="home-attach-folder"
+                      onClick={() => attachFolderInputRef.current?.click()}
+                    >
+                      <FolderUp size={15} aria-hidden="true" />
+                      {t.home.attachFolderMenuItem}
+                    </DropdownItem>
+                    <DropdownItem
+                      data-testid="home-import-files"
+                      onClick={() => filesInputRef.current?.click()}
+                    >
+                      <Layers size={15} aria-hidden="true" />
+                      {t.home.importFilesMenuItem}
+                    </DropdownItem>
+                    <DropdownItem
+                      data-testid="link-folder-btn"
+                      onClick={() => openModal('link-folder')}
+                    >
+                      <FolderOpen size={15} aria-hidden="true" />
+                      {t.home.linkFolder}
+                    </DropdownItem>
+                    <DropdownItem
+                      data-testid="home-import-zip"
+                      onClick={() => zipInputRef.current?.click()}
+                    >
+                      <FileArchive size={15} aria-hidden="true" />
+                      {t.home.importZip}
+                    </DropdownItem>
+                  </DropdownContent>
+                </Dropdown>
+                <input
+                  ref={attachFilesInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  data-testid="home-attach-files-input"
+                  onChange={(e) => {
+                    stageComposerFiles(e.currentTarget.files);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <input
+                  ref={attachFolderInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  data-testid="home-attach-folder-input"
+                  onChange={(e) => {
+                    stageComposerFiles(e.currentTarget.files);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <input
+                  ref={zipInputRef}
+                  type="file"
+                  accept=".zip,.opentv.zip"
+                  hidden
+                  onChange={(e) => {
+                    void handleZipChange(e.currentTarget.files?.[0]);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <IconButton
+                  variant="plain"
+                  className="otv-icon-action"
+                  disabled={busy}
+                  onClick={() => {
+                    setMentionOpen((v) => !v);
+                    setSlashOpen(false);
+                    setSettingsOpen(false);
+                  }}
+                  title={isZh ? '引用模型或附加本地文件' : 'Reference model or attach file'}
+                  aria-label={isZh ? '引用模型或附加本地文件' : 'Reference model or attach file'}
+                  data-testid="home-mention-btn"
+                  icon={<Workflow size={14} strokeWidth={1.75} />}
+                />
+                <IconButton
+                  variant="plain"
+                  className="otv-icon-action"
+                  disabled={busy}
+                  onClick={() => {
+                    setSlashOpen((v) => !v);
+                    setMentionOpen(false);
+                    setSettingsOpen(false);
+                  }}
+                  title={isZh ? '快捷指令' : 'Quick commands'}
+                  aria-label={isZh ? '快捷指令' : 'Quick commands'}
+                  data-testid="home-slash-btn"
+                  icon={<Zap size={14} strokeWidth={1.75} />}
+                />
+                <AgentModelPicker
+                  agentId={selectedAgentId}
+                  modelId={selectedModelId || 'default'}
+                  reasoning={selectedReasoning}
+                  side="bottom"
+                  align="start"
+                  disabled={busy}
+                  isZh={isZh}
+                  testId="home-agent-picker"
+                  onOpen={() => void useAppStore.getState().refreshAgents()}
+                  onSelect={handlePickerSelect}
+                />
+              </div>
 
-      <FeaturedTemplateWall busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />
+              <div className="otv-composer-right">
+                <Button
+                  variant="plain"
+                  type="button"
+                  className={`otv-composer-settings-btn ${settingsOpen ? 'is-open' : ''}`}
+                  data-has-badge={hasNonDefaultSettings || undefined}
+                  data-testid="home-composer-settings-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setSettingsOpen((v) => !v);
+                    setMentionOpen(false);
+                    setSlashOpen(false);
+                  }}
+                  title={isZh ? '确认策略、工作模式与画面比例' : 'Confirmation, workflow mode & ratio'}
+                  aria-label={isZh ? '确认策略、工作模式与画面比例' : 'Confirmation, workflow mode & ratio'}
+                  aria-expanded={settingsOpen}
+                >
+                  <SlidersHorizontal size={14} strokeWidth={1.7} />
+                </Button>
+                <IconButton
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  className="rounded-full"
+                  disabled={busy || (!prompt.trim() && stagedFiles.length === 0)}
+                  onClick={() => void handleComposerLaunch()}
+                  title={t.home.composerLaunch}
+                  aria-label={t.home.composerLaunch}
+                  icon={<ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />}
+                  data-testid="home-composer-launch"
+                />
+              </div>
+            </div>
+
+            {/* @ Mention popover (downward on Home) */}
+            {mentionOpen && (
+              <div className="otv-mention-popover otv-home-popover" data-testid="home-mention-popover">
+                <div className="otv-mention-tabs">
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className={`otv-mention-tab ${mentionTab === 'model' ? 'is-active' : ''}`}
+                    onClick={() => setMentionTab('model')}
+                  >
+                    <Cpu size={12} aria-hidden="true" />
+                    <span>{isZh ? '模型' : 'Models'}</span>
+                  </Button>
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className={`otv-mention-tab ${mentionTab === 'file' ? 'is-active' : ''}`}
+                    onClick={() => setMentionTab('file')}
+                  >
+                    <FolderOpen size={12} aria-hidden="true" />
+                    <span>{isZh ? '本地文件' : 'Local files'}</span>
+                  </Button>
+                </div>
+                <div className="otv-mention-list">
+                  {mentionTab === 'file' ? (
+                    <>
+                      <Button
+                        variant="plain"
+                        type="button"
+                        className="otv-picker-row"
+                        onClick={() => {
+                          setMentionOpen(false);
+                          attachFilesInputRef.current?.click();
+                        }}
+                      >
+                        <span className="otv-home-mention-lead">
+                          <FileUp size={13} aria-hidden="true" />
+                          <span className="otv-truncate">{t.home.attachFilesMenuItem}</span>
+                        </span>
+                      </Button>
+                      <Button
+                        variant="plain"
+                        type="button"
+                        className="otv-picker-row"
+                        onClick={() => {
+                          setMentionOpen(false);
+                          attachFolderInputRef.current?.click();
+                        }}
+                      >
+                        <span className="otv-home-mention-lead">
+                          <FolderUp size={13} aria-hidden="true" />
+                          <span className="otv-truncate">{t.home.attachFolderMenuItem}</span>
+                        </span>
+                      </Button>
+                    </>
+                  ) : mentionModelItems.length === 0 ? (
+                    <div className="otv-mention-empty">{isZh ? '暂无可引用模型' : 'No models'}</div>
+                  ) : (
+                    mentionModelItems.map((item) => (
+                      <Button
+                        variant="plain"
+                        key={`${item.kind}:${item.id}`}
+                        type="button"
+                        className="otv-picker-row"
+                        onClick={() => addMention(item)}
+                      >
+                        <span className="otv-home-mention-lead">
+                          <ModelAvatar modelId={item.id} size="xs" preferMark />
+                          <span className="otv-truncate">{item.label}</span>
+                        </span>
+                        {item.sublabel && (
+                          <span className="otv-mention-sublabel">{item.sublabel}</span>
+                        )}
+                      </Button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Slash command popover (downward on Home) */}
+            {slashOpen && (
+              <div
+                className="otv-mention-popover otv-slash-popover otv-home-popover"
+                data-testid="home-slash-popover"
+              >
+                {slashCommands.map((cmd) => (
+                  <Button
+                    variant="plain"
+                    key={cmd.cmd}
+                    type="button"
+                    className="otv-picker-row"
+                    onClick={() => applySlashCommand(cmd)}
+                  >
+                    <span className="otv-home-mention-lead">
+                      {cmd.icon}
+                      <span className="otv-truncate">{cmd.label}</span>
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            )}
+
+            {/* Confirmation & workflow settings popover (downward on Home, parity with internal AgentPanel) */}
+            {settingsOpen && (
+              <div
+                className="otv-composer-settings-popover otv-home-popover otv-home-popover--end"
+                role="dialog"
+                aria-label={isZh ? '执行与确认设置' : 'Execution & confirmation settings'}
+                data-testid="home-composer-settings-popover"
+              >
+                <div className="otv-composer-settings-group">
+                  <div className="otv-composer-settings-label">
+                    {isZh ? '操作确认方式' : 'Confirmation mode'}
+                  </div>
+                  <div className="otv-composer-seg">
+                    <Button
+                      variant="plain"
+                      type="button"
+                      className="otv-composer-seg-btn"
+                      data-active={permissionMode === 'on-request' || undefined}
+                      onClick={() => setPermissionMode('on-request')}
+                    >
+                      {isZh ? '逐步确认' : 'Step-by-step'}
+                    </Button>
+                    <Button
+                      variant="plain"
+                      type="button"
+                      className="otv-composer-seg-btn"
+                      data-active={permissionMode === 'auto' || undefined}
+                      onClick={() => setPermissionMode('auto')}
+                    >
+                      {isZh ? '自动放行' : 'Auto-approve'}
+                    </Button>
+                  </div>
+                  <p className="otv-composer-settings-hint">
+                    {permissionMode === 'on-request'
+                      ? isZh
+                        ? '搭建节点、修改画布或生成素材前逐一展示详情并等待确认。'
+                        : 'Pause and show a plain-language summary before each canvas or media action.'
+                      : isZh
+                        ? '按计划连续自动执行所有工具步骤，无需中途弹窗确认。'
+                        : 'Run all canvas and media actions continuously without pausing.'}
+                  </p>
+                </div>
+
+                <div className="otv-composer-settings-group">
+                  <div className="otv-composer-settings-label">
+                    {isZh ? '工作模式' : 'Workflow mode'}
+                  </div>
+                  <div className="otv-composer-seg">
+                    {(
+                      [
+                        { id: 'auto', label: isZh ? '完整执行' : 'Full' },
+                        { id: 'plan', label: isZh ? '仅做规划' : 'Plan only' },
+                        { id: 'canvas-only', label: isZh ? '仅搭画布' : 'Canvas only' },
+                      ] as const
+                    ).map((item) => (
+                      <Button
+                        key={item.id}
+                        variant="plain"
+                        type="button"
+                        className="otv-composer-seg-btn"
+                        data-active={executionMode === item.id || undefined}
+                        onClick={() => setExecutionMode(item.id)}
+                      >
+                        {item.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="otv-composer-settings-group">
+                  <div className="otv-composer-settings-label">
+                    {isZh ? '画面比例' : 'Aspect ratio'}
+                  </div>
+                  <div className="otv-composer-seg">
+                    {(['9:16', '16:9', '1:1'] as const).map((ratio) => (
+                      <Button
+                        key={ratio}
+                        variant="plain"
+                        type="button"
+                        className="otv-composer-seg-btn"
+                        data-active={aspectRatio === ratio || undefined}
+                        onClick={() => setAspectRatio(ratio)}
+                      >
+                        {ratio}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <PillRail variant="examples">
+            {quickStarters.map((item) => {
+              const Icon = item.icon;
+              const isSelected = prompt.trim() === item.prompt.trim();
+              return (
+                <Button
+                  key={item.id}
+                  type="button"
+                  variant="plain"
+                  className={`otv-composer-query-pill${isSelected ? ' active' : ''}`}
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setPrompt(item.prompt);
+                    composerInputRef.current?.focus();
+                  }}
+                >
+                  <Icon
+                    size={13}
+                    strokeWidth={1.8}
+                    className="otv-composer-query-pill-icon"
+                    aria-hidden="true"
+                  />
+                  <span>{item.label}</span>
+                </Button>
+              );
+            })}
+          </PillRail>
+        </div>
+      </section>
+
+      <FeaturedTemplateWall
+        busy={busy}
+        openingCaseId={openingCaseId}
+        onOpeningChange={setOpeningCaseId}
+      />
     </div>
   );
 }

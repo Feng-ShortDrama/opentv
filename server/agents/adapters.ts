@@ -63,7 +63,12 @@ export type ProviderAdapterCallbacks = {
   onToolFinished: (ev: AgentToolEvent, rawResult?: unknown, toolArgs?: Record<string, unknown>) => Promise<void> | void;
   onPlanUpdate: (entries: AgentPlanEntry[]) => Promise<void> | void;
   onUsageUpdate: (usage: AgentUsage) => Promise<void> | void;
-  onApprovalRequest: (kind: AgentApproval['kind'], title: string, detail: string) => Promise<boolean>;
+  onApprovalRequest: (
+    kind: AgentApproval['kind'],
+    title: string,
+    detail: string,
+    meta?: { target?: string; summary?: string; tool?: string; stepIndex?: number; stepTotal?: number },
+  ) => Promise<boolean>;
 };
 
 export interface AcpMcpServerEntry {
@@ -252,6 +257,7 @@ export async function runCodexTurnAdapter(opts: {
   mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
+  localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
@@ -282,6 +288,7 @@ async function runCodexAppServerTurn(
     mode?: AgentExecutionMode;
     permissionMode: AgentPermissionMode;
     mcpUrl?: string;
+    localImagePaths?: string[];
     signal: AbortSignal;
     callbacks: ProviderAdapterCallbacks;
   },
@@ -317,6 +324,15 @@ async function runCodexAppServerTurn(
     const messagePhases = new Map<string, AgentMessagePhase>();
     const toolMeta = new Map<string, { startedAt: number; event: AgentToolEvent; args: Record<string, unknown> }>();
     const toolOutputs = new Map<string, string>();
+    let lastPhase: AgentTurnActivity['phase'] | null = null;
+    const emitPhase = async (
+      phase: AgentTurnActivity['phase'],
+      label?: string,
+      activeToolName?: string,
+    ): Promise<void> => {
+      lastPhase = phase;
+      await opts.callbacks.onStatus(phase, label, activeToolName);
+    };
 
     const cleanup = () => {
       opts.signal.removeEventListener('abort', onAbort);
@@ -412,7 +428,7 @@ async function runCodexAppServerTurn(
 
       if (method === 'turn/started') {
         activeTurnId = typeof p.turn?.id === 'string' ? p.turn.id : activeTurnId;
-        await opts.callbacks.onStatus('thinking');
+        await emitPhase('thinking');
         return;
       }
 
@@ -426,7 +442,7 @@ async function runCodexAppServerTurn(
         const itemId = String(p.itemId || p.id || 'reasoning');
         const msgId = `reasoning:${itemId}`;
         if (!reasoningStartedAt.has(msgId)) reasoningStartedAt.set(msgId, Date.now());
-        await opts.callbacks.onStatus('thinking');
+        if (lastPhase !== 'thinking') await emitPhase('thinking');
         await opts.callbacks.onReasoningDelta(msgId, String(p.delta ?? ''));
         return;
       }
@@ -440,7 +456,7 @@ async function runCodexAppServerTurn(
         } else if (item.type === 'reasoning') {
           const msgId = `reasoning:${itemId}`;
           if (!reasoningStartedAt.has(msgId)) reasoningStartedAt.set(msgId, Date.now());
-          await opts.callbacks.onStatus('thinking');
+          await emitPhase('thinking');
         } else if (
           item.type === 'commandExecution' ||
           item.type === 'fileChange' ||
@@ -463,7 +479,7 @@ async function runCodexAppServerTurn(
           const startedAt = Date.now();
           const ev = buildToolEventFromClassified(itemId, toolName, normArgs, classified, startedAt);
           toolMeta.set(itemId, { startedAt, event: ev, args: normArgs });
-          await opts.callbacks.onStatus('tool', ev.label, ev.tool);
+          await emitPhase('tool', ev.label, ev.tool);
           await opts.callbacks.onToolStarted(ev);
         }
         return;
@@ -482,7 +498,7 @@ async function runCodexAppServerTurn(
         const itemId = String(p.itemId || 'msg-1');
         const delta = typeof p.delta === 'string' ? p.delta : '';
         if (delta) {
-          await opts.callbacks.onStatus('streaming');
+          if (lastPhase !== 'streaming') await emitPhase('streaming');
           await opts.callbacks.onMessageDelta(itemId, delta, messagePhases.get(itemId));
         }
         return;
@@ -598,7 +614,7 @@ async function runCodexAppServerTurn(
           };
           await opts.callbacks.onToolFinished(ev, rawResult, prev?.args);
         }
-        await opts.callbacks.onStatus('thinking');
+        await emitPhase('thinking');
         return;
       }
 
@@ -661,11 +677,13 @@ async function runCodexAppServerTurn(
     });
 
     void (async () => {
+      await emitPhase('connecting', '正在启动 Codex 服务…');
       await request('initialize', {
         clientInfo: { name: 'opentv_studio', title: 'OpenTV Studio', version: '1.0.0' },
         capabilities: { experimentalApi: true },
       });
 
+      await emitPhase('connecting', opts.threadId ? '正在恢复历史会话上下文…' : '正在建立会话与画布工具连接…');
       let threadResult: any;
       let resumedOk = false;
       if (opts.threadId) {
@@ -716,10 +734,18 @@ async function runCodexAppServerTurn(
         },
       });
 
+      await emitPhase('connecting', '正在向模型发送请求…');
       onTurnStarted();
+      const turnInput: Array<{ type: 'text'; text: string } | { type: 'localImage'; path: string }> = [
+        { type: 'text', text: opts.prompt },
+        ...(opts.localImagePaths ?? []).map((imagePath) => ({
+          type: 'localImage' as const,
+          path: imagePath,
+        })),
+      ];
       const startParams: Record<string, unknown> = {
         threadId: activeThreadId,
-        input: [{ type: 'text', text: opts.prompt }],
+        input: turnInput,
       };
       if (opts.model && opts.model !== 'default') startParams.model = opts.model;
       if (opts.reasoning && opts.reasoning !== 'default') startParams.effort = opts.reasoning;
@@ -742,6 +768,7 @@ async function runCodexExecJsonTurn(opts: {
   mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
+  localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
@@ -784,6 +811,7 @@ async function runCodexExecJsonTurn(opts: {
         ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
         ...effortArgs,
         ...mcpArgs,
+        ...(opts.localImagePaths ?? []).flatMap((p) => ['--image', p]),
         '-',
       ];
 
@@ -944,6 +972,7 @@ export async function runClaudeStreamAdapter(opts: {
   mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
+  localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {

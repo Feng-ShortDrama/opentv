@@ -81,6 +81,7 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
   const [draggingAxis, setDraggingAxis] = useState<'x' | 'y' | null>(null);
 
   const hideTimerRef = useRef<number | null>(null);
+  const hasMountedRef = useRef(false);
   const trackXRef = useRef<HTMLDivElement>(null);
   const trackYRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
@@ -113,7 +114,11 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
   }, [stageRef]);
 
   useEffect(() => {
-    if (mode !== 'auto') return;
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    if (mode !== 'auto' || nodes.length === 0) return;
     setActivityVisible(true);
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
@@ -122,7 +127,7 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
       setActivityVisible(false);
       hideTimerRef.current = null;
     }, 1100);
-  }, [viewport.x, viewport.y, viewport.zoom, mode]);
+  }, [viewport.x, viewport.y, viewport.zoom, mode, nodes.length]);
 
   useEffect(() => {
     return () => {
@@ -157,7 +162,7 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
     };
   }, [nodes, measuredRef]);
 
-  if (mode === 'hidden') return null;
+  if (mode === 'hidden' || nodes.length === 0) return null;
 
   const trackW = Math.max(80, stageSize.width - 34);
   const trackH = Math.max(80, stageSize.height - 30);

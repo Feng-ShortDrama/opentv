@@ -1,52 +1,43 @@
-import { getTranslations } from '@/i18n';
-import { animateSpinner } from '@/utils/animateSpinner';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import {
-  Camera,
-  Eye,
-  EyeOff,
-  Film,
-  Grid3x3,
+  Box,
+  Code2,
+  FileText,
   Layers,
   Loader2,
-  Play,
-  Plus,
-  RefreshCw,
-  Trash2,
-  UserPlus,
-  Users,
-  Video,
+  Maximize2,
+  Sparkles,
+  Sun,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
-import { Slider } from 'open-design-ui/slider';
+import { cn } from 'open-design-ui/cn';
 import type {
-  AssetItem,
   AssetRef,
+  CanvasNode,
   CanvasNodeData,
   Stage3DActor,
   Stage3DCameraPin,
   Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
-import {
-  GlbViewport,
-  type GlbCameraController,
-} from '@/components/canvas/GlbViewport';
-import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
-import { NodeFrame } from './NodeFrame';
 import './Stage3DNode.css';
+import { NodeFrame } from './NodeFrame';
 
-const ACTOR_COLORS = [
-  '#22d3ee',
-  '#fb7185',
-  '#f5b942',
-  '#a78bfa',
-  '#34d399',
-  '#fb923c',
-];
+const PRESET_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
+  'cyber-street-lamp': { zh: '赛博路灯', en: 'Cyber Lamp' },
+  'tang-pavilion-base': { zh: '古风亭台', en: 'Tang Pavilion' },
+  'scifi-airlock-door': { zh: '科幻舱门', en: 'Sci-Fi Airlock' },
+  'interior-stage-room': { zh: '室内分镜房', en: 'Interior Room' },
+  'hero-prop-pedestal': { zh: '悬疑道具台', en: 'Prop Pedestal' },
+};
+
+const LIGHTING_LABELS: Record<'studio' | 'cyber' | 'golden', { zh: string; en: string }> = {
+  studio: { zh: '棚拍', en: 'Studio' },
+  cyber: { zh: '赛博', en: 'Cyber' },
+  golden: { zh: '落日', en: 'Golden' },
+};
 
 function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   return [
@@ -59,7 +50,7 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
     },
     {
       id: 'cam-2',
-      label: isZh ? 'Cam 2 特写' : 'Cam 2 Close-up',
+      label: isZh ? 'Cam 2 过肩' : 'Cam 2 OTS',
       position: [-1.8, 1.65, 2.2],
       target: [0.6, 1.25, -0.3],
       fov: 40,
@@ -84,406 +75,171 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
 function resolveStageState(raw: Stage3DState | undefined, isZh: boolean): Stage3DState {
   const cameras =
     raw?.cameras && raw.cameras.length > 0 ? raw.cameras : makeDefaultCameras(isZh);
-  const actors = Array.isArray(raw?.actors) ? raw.actors : [];
-  const activeCameraId =
-    raw?.activeCameraId && cameras.some((c) => c.id === raw.activeCameraId)
-      ? raw.activeCameraId
-      : cameras[0]?.id;
-  const startCameraId =
-    raw?.startCameraId && cameras.some((c) => c.id === raw.startCameraId)
-      ? raw.startCameraId
-      : cameras[0]?.id;
-  const endCameraId =
-    raw?.endCameraId && cameras.some((c) => c.id === raw.endCameraId)
-      ? raw.endCameraId
-      : (cameras[1]?.id ?? cameras[0]?.id);
+  const actors: Stage3DActor[] =
+    raw?.actors && raw.actors.length > 0
+      ? raw.actors
+      : [
+          {
+            id: 'actor-a',
+            label: isZh ? '角色 A' : 'Actor A',
+            color: '#22d3ee',
+            position: [-0.8, 0, 0.3],
+            rotationY: 0.4,
+            height: 1.72,
+          },
+          {
+            id: 'actor-b',
+            label: isZh ? '角色 B' : 'Actor B',
+            color: '#fb7185',
+            position: [0.8, 0, -0.3],
+            rotationY: -2.6,
+            height: 1.7,
+          },
+        ];
 
   return {
-    glbRelativePath: raw?.glbRelativePath,
+    ...raw,
     presetId: raw?.presetId ?? 'interior-stage-room',
     lightingPreset: raw?.lightingPreset ?? 'studio',
     showGrid: raw?.showGrid ?? true,
-    activeCameraId,
-    startCameraId,
-    endCameraId,
     cameras,
     actors,
+    props: raw?.props ?? [],
   };
-}
-
-function toAssetRef(item: AssetItem): AssetRef {
-  return {
-    id: item.id,
-    relativePath: item.relativePath,
-    url: item.url,
-    kind: item.kind,
-    category: item.category,
-    role: item.role,
-    mimeType: item.mimeType,
-    name: item.name,
-    width: item.width,
-    height: item.height,
-    durationSec: item.durationSec,
-    sizeBytes: item.sizeBytes,
-    createdAt: item.createdAt,
-  };
-}
-
-function nextAnimationFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  });
-}
-
-function radToDeg(rad: number): number {
-  let deg = Math.round((rad * 180) / Math.PI);
-  while (deg > 180) deg -= 360;
-  while (deg < -180) deg += 360;
-  return deg;
-}
-
-function degToRad(deg: number): number {
-  return Math.round(((deg * Math.PI) / 180) * 1000) / 1000;
-}
-
-type FormationId = 'dialogue' | 'chase' | 'standoff';
-
-function applyFormation(actors: Stage3DActor[], formation: FormationId): Stage3DActor[] {
-  const templates: Record<
-    FormationId,
-    Array<{ position: [number, number, number]; rotationY: number }>
-  > = {
-    dialogue: [
-      { position: [-0.8, 0, 0.3], rotationY: 0.4 },
-      { position: [0.8, 0, -0.3], rotationY: -2.6 },
-    ],
-    chase: [
-      { position: [-1.2, 0, 0.55], rotationY: 0.35 },
-      { position: [0.95, 0, -0.35], rotationY: 0.35 },
-    ],
-    standoff: [
-      { position: [-1.5, 0, 0], rotationY: 0 },
-      { position: [1.5, 0, 0], rotationY: Math.PI },
-    ],
-  };
-
-  const slots = templates[formation];
-  return actors.map((actor, idx) => {
-    if (idx < slots.length) {
-      return {
-        ...actor,
-        position: [...slots[idx].position] as [number, number, number],
-        rotationY: slots[idx].rotationY,
-      };
-    }
-    const extraOffset = idx - slots.length + 1;
-    return {
-      ...actor,
-      position: [0, 0, -1.2 - extraOffset * 0.7] as [number, number, number],
-      rotationY: -Math.PI / 2,
-    };
-  });
 }
 
 export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const project = useAppStore((s) => s.getActiveProject());
-  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
-  const projectAssets = useAppStore((s) => s.projectAssets);
   const updateNode = useAppStore((s) => s.updateNode);
   const addNode = useAppStore((s) => s.addNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
-  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
+  const openModal = useAppStore((s) => s.openModal);
+  const openDirector3D = useAppStore((s) => s.openDirector3D);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
+  const [syncing, setSyncing] = useState(false);
 
   const stage = useMemo(
     () => resolveStageState(nodeData.stage3d, isZh),
     [nodeData.stage3d, isZh],
   );
 
-  const [selectedActorId, setSelectedActorId] = useState<string>(
-    stage.actors[0]?.id ?? '',
-  );
-  const [actorsVisible, setActorsVisible] = useState(true);
-  const [activeDrawer, setActiveDrawer] = useState<'cameras' | 'actors' | 'move' | null>(null);
-  const [syncingCams, setSyncingCams] = useState(false);
-  const [playingMove, setPlayingMove] = useState(false);
-  const [recordingMove, setRecordingMove] = useState(false);
-  const [buildingVideo, setBuildingVideo] = useState(false);
-  const [meshStats, setMeshStats] = useState<{ meshes: number; triangles: number }>({
-    meshes: 0,
-    triangles: 0,
-  });
+  const activeCanvas = useAppStore((s) => s.getActiveCanvas());
 
-  const captureRef = useRef<(() => Promise<Blob | null>) | null>(null);
-  const cameraControlRef = useRef<GlbCameraController | null>(null);
-  const mountedCameraRef = useRef(false);
-  const busyCameraRef = useRef(false);
-
-  // Keep selectedActorId valid and auto-close actors drawer if last actor is removed
-  useEffect(() => {
-    if (stage.actors.length === 0) {
-      if (activeDrawer === 'actors') setActiveDrawer(null);
-      return;
+  const { upstreamPrompt, upstreamRefImages } = useMemo(() => {
+    if (!activeCanvas) {
+      return {
+        upstreamPrompt: '',
+        upstreamRefImages: [] as Array<{ nodeId: string; label: string; url: string }>,
+      };
     }
-    if (!stage.actors.some((a) => a.id === selectedActorId)) {
-      setSelectedActorId(stage.actors[0].id);
+    const byId = new Map<string, CanvasNode>(activeCanvas.nodes.map((n) => [n.id, n]));
+    const incoming = activeCanvas.edges
+      .filter((e) => e.target === id)
+      .map((e) => byId.get(e.source))
+      .filter((n): n is CanvasNode => Boolean(n));
+
+    const textParts: string[] = [];
+    const seenText = new Set<string>();
+    const refImages: Array<{ nodeId: string; label: string; url: string }> = [];
+    const seenImgs = new Set<string>();
+
+    for (const up of incoming) {
+      if ((up.type === 'text' || up.type === 'script' || up.type === 'director') && !seenText.has(up.id)) {
+        seenText.add(up.id);
+        const txt = (up.data.outputText || up.data.prompt || '').trim();
+        if (txt) textParts.push(txt);
+      }
+      if (up.type === 'image' && !seenImgs.has(up.id)) {
+        const asset =
+          up.data.outputAssets?.find((a) => a.kind === 'image') ??
+          up.data.inputAssets?.find((a) => a.kind === 'image');
+        if (asset) {
+          seenImgs.add(up.id);
+          refImages.push({
+            nodeId: up.id,
+            label: up.data.label || asset.name,
+            url: api.getAssetFileUrl(project?.id ?? '', asset),
+          });
+        }
+      }
     }
-  }, [stage.actors, selectedActorId, activeDrawer]);
 
-  const activeGlbUrl = useMemo(() => {
-    if (!project || !stage.glbRelativePath) return null;
-    const assets = projectAssets[project.id] ?? [];
-    const matched = assets.find((a) => a.relativePath === stage.glbRelativePath);
-    return api.getAssetFileUrl(project.id, matched ?? stage.glbRelativePath);
-  }, [project, stage.glbRelativePath, projectAssets]);
+    return { upstreamPrompt: textParts.join(' '), upstreamRefImages: refImages };
+  }, [activeCanvas, id, project?.id]);
 
-  const activeCamera = useMemo(
-    () =>
-      stage.cameras.find((c) => c.id === stage.activeCameraId) ?? stage.cameras[0],
-    [stage.cameras, stage.activeCameraId],
-  );
+  // Latest captured thumbnail URL if any
+  const latestThumbUrl = useMemo(() => {
+    if (!project) return null;
+    const snapPath =
+      stage.snapshots?.[0]?.assetPath ??
+      stage.cameras.find((c) => c.lastCapturePath)?.lastCapturePath ??
+      nodeData.outputAssets?.find((a) => a.kind === 'image')?.relativePath;
+    if (!snapPath) return null;
+    return api.getAssetFileUrl(project.id, snapPath);
+  }, [project, stage.snapshots, stage.cameras, nodeData.outputAssets]);
 
-  const startCamera = useMemo(
-    () =>
-      stage.cameras.find((c) => c.id === stage.startCameraId) ?? stage.cameras[0],
-    [stage.cameras, stage.startCameraId],
-  );
+  const presetLabel = useMemo(() => {
+    const pid = stage.presetId ?? 'interior-stage-room';
+    const match = PRESET_SHORT_LABELS[pid];
+    if (match) return isZh ? match.zh : match.en;
+    return pid;
+  }, [stage.presetId, isZh]);
 
-  const endCamera = useMemo(
-    () =>
-      stage.cameras.find((c) => c.id === stage.endCameraId) ??
-      stage.cameras[1] ??
-      stage.cameras[0],
-    [stage.cameras, stage.endCameraId],
-  );
+  const lightingLabel = useMemo(() => {
+    const key = stage.lightingPreset ?? 'studio';
+    return isZh ? LIGHTING_LABELS[key].zh : LIGHTING_LABELS[key].en;
+  }, [stage.lightingPreset, isZh]);
 
-  const selectedActor = useMemo(
-    () => stage.actors.find((a) => a.id === selectedActorId) ?? stage.actors[0],
-    [stage.actors, selectedActorId],
-  );
-
-  const activeCamSignature = activeCamera
-    ? `${activeCamera.id}|${activeCamera.position.join(',')}|${activeCamera.target.join(',')}|${activeCamera.fov ?? 45}`
-    : '';
-
-  // Glide live 3D camera whenever activeCameraId or its pose updates (including external MCP SSE updates!)
-  useEffect(() => {
-    if (!activeCamera || !cameraControlRef.current || busyCameraRef.current) return;
-    const animate = mountedCameraRef.current;
-    mountedCameraRef.current = true;
-    cameraControlRef.current.setPose(
-      {
-        position: activeCamera.position,
-        target: activeCamera.target,
-        fov: activeCamera.fov,
-      },
-      animate,
-    );
-  }, [activeCamSignature]);
-
-  const patchStage = (
-    patch: Partial<Stage3DState>,
-    extraData?: Partial<CanvasNodeData>,
-  ) => {
-    const next: Stage3DState = {
-      ...stage,
-      ...patch,
-    };
-    updateNode(id, { ...(extraData ?? {}), stage3d: next });
-  };
-
-  const handleSelectCamera = (pin: Stage3DCameraPin) => {
-    patchStage({ activeCameraId: pin.id });
-    cameraControlRef.current?.setPose(
-      {
-        position: pin.position,
-        target: pin.target,
-        fov: pin.fov,
-      },
-      true,
-    );
-  };
-
-  const handleSaveCurrentCamera = () => {
-    const pose = cameraControlRef.current?.getPose();
-    if (!pose) return;
-    const nextIndex = stage.cameras.length + 1;
-    const newPin: Stage3DCameraPin = {
-      id: `cam-${Date.now().toString(36)}`,
-      label: isZh ? `Cam ${nextIndex} 机位` : `Cam ${nextIndex}`,
-      position: pose.position,
-      target: pose.target,
-      fov: pose.fov,
-    };
-    patchStage({
-      cameras: [...stage.cameras, newPin],
-      activeCameraId: newPin.id,
-    });
-    pushToast(
-      isZh ? `已保存新机位：${newPin.label}` : `Saved camera pin: ${newPin.label}`,
-      'success',
-    );
-  };
-
-  const handleUpdateActiveCamera = () => {
-    if (!activeCamera) return;
-    const pose = cameraControlRef.current?.getPose();
-    if (!pose) return;
-    const nextCameras = stage.cameras.map((c) =>
-      c.id === activeCamera.id
-        ? {
-            ...c,
-            position: pose.position,
-            target: pose.target,
-            fov: pose.fov,
-          }
-        : c,
-    );
-    patchStage({ cameras: nextCameras });
-    pushToast(
-      isZh
-        ? `已更新「${activeCamera.label}」机位视角`
-        : `Updated ${activeCamera.label} pose`,
-      'info',
-    );
-  };
-
-  const handleDeleteActiveCamera = () => {
-    if (!activeCamera || stage.cameras.length <= 2) return;
-    const remaining = stage.cameras.filter((c) => c.id !== activeCamera.id);
-    patchStage({
-      cameras: remaining,
-      activeCameraId: remaining[0].id,
-      startCameraId:
-        stage.startCameraId === activeCamera.id ? remaining[0].id : stage.startCameraId,
-      endCameraId:
-        stage.endCameraId === activeCamera.id
-          ? (remaining[1]?.id ?? remaining[0].id)
-          : stage.endCameraId,
-    });
-  };
-
-  const handleUpdateSelectedActor = (patch: Partial<Stage3DActor>) => {
-    if (!selectedActor) return;
-    const nextActors = stage.actors.map((a) =>
-      a.id === selectedActor.id ? { ...a, ...patch } : a,
-    );
-    patchStage({ actors: nextActors });
-  };
-
-  const handleAddActor = () => {
-    if (stage.actors.length >= 6) {
-      pushToast(isZh ? '最多支持 6 名站位角色' : 'Maximum 6 blocking actors', 'info');
-      return;
-    }
-    const idx = stage.actors.length;
-    const letter = String.fromCharCode(65 + idx);
-    const newActor: Stage3DActor = {
-      id: `actor-${Date.now().toString(36)}`,
-      label: isZh ? `角色 ${letter}` : `Actor ${letter}`,
-      color: ACTOR_COLORS[idx % ACTOR_COLORS.length],
-      position: [((idx % 3) - 1) * 1.1, 0, -0.9 - Math.floor(idx / 3) * 0.8],
-      rotationY: -Math.PI / 2,
-      height: 1.7,
-    };
-    patchStage({ actors: [...stage.actors, newActor] });
-    setSelectedActorId(newActor.id);
-    setActorsVisible(true);
-  };
-
-  const handleDeleteSelectedActor = () => {
-    if (!selectedActor) return;
-    const remaining = stage.actors.filter((a) => a.id !== selectedActor.id);
-    patchStage({ actors: remaining });
-    setSelectedActorId(remaining[0]?.id ?? '');
-  };
-
-  const handleApplyFormation = (formation: FormationId) => {
-    setActorsVisible(true);
-    patchStage({ actors: applyFormation(stage.actors, formation) });
-  };
-
-  const capturePinPng = async (
-    pin: Stage3DCameraPin,
-    role: AssetRef['role'],
-  ): Promise<AssetItem> => {
-    if (!project) {
-      throw new Error(isZh ? '请先打开一个项目' : 'Open a project first');
-    }
-    if (!cameraControlRef.current || !captureRef.current) {
-      throw new Error(isZh ? '3D 视口尚未就绪' : '3D viewport is not ready');
-    }
-    cameraControlRef.current.setPose(
-      {
-        position: pin.position,
-        target: pin.target,
-        fov: pin.fov,
-      },
-      false,
-    );
-    await nextAnimationFrame();
-    const blob = await captureRef.current();
-    if (!blob) {
-      throw new Error(isZh ? '无法截取 3D 视口画面' : 'Failed to capture 3D viewport');
-    }
-    const stem = (stage.presetId || 'stage3d').replace(/[^a-zA-Z0-9_-]/g, '-');
-    const pinSlug = pin.id.replace(/[^a-zA-Z0-9_-]/g, '-');
-    const file = new File(
-      [blob],
-      `${stem}-${pinSlug}-${stage.lightingPreset ?? 'studio'}.png`,
-      { type: 'image/png' },
-    );
-    return api.uploadAsset(project.id, file, {
-      category: 'scene',
-      role,
-    });
-  };
-
-  const getStageNodePosition = () => {
-    const canvas = useAppStore.getState().getActiveCanvas();
-    const self = canvas?.nodes.find((n) => n.id === id);
-    return self?.position ?? { x: 140, y: 120 };
-  };
-
-  // Action 1: Sync ALL saved cameras -> connected ImageNodes (create or update in-place!)
-  const handleSyncAllCameras = async () => {
+  const handleQuickSyncCameras = () => {
     if (!project) {
       pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
       return;
     }
-    if (syncingCams || buildingVideo || playingMove) return;
-    if (!cameraControlRef.current || !captureRef.current) return;
 
-    const savedLivePose = cameraControlRef.current.getPose();
-    setSyncingCams(true);
-    busyCameraRef.current = true;
+    const capturedPins = stage.cameras.filter((c) => Boolean(c.lastCapturePath));
+    if (capturedPins.length === 0) {
+      openDirector3D(id);
+      pushToast(
+        isZh
+          ? '已打开 3D 导演台，请确认机位后点击「批量同步全部机位」'
+          : 'Opened 3D Director Desk — click Sync All Cams to capture pins',
+        'info',
+      );
+      return;
+    }
 
+    setSyncing(true);
     try {
-      const originPos = getStageNodePosition();
-      const updatedCameras: Stage3DCameraPin[] = [];
+      const latestCanvas = useAppStore.getState().getActiveCanvas();
+      const selfNode = latestCanvas?.nodes.find((n) => n.id === id);
+      const originPos = selfNode?.position ?? { x: 140, y: 120 };
+      const actorSummary = stage.actors.map((a) => a.label).join('、');
+
       let createdCount = 0;
       let updatedCount = 0;
-      const actorSummary = actorsVisible
-        ? stage.actors.map((a) => a.label).join('、')
-        : '';
 
-      for (let i = 0; i < stage.cameras.length; i += 1) {
-        const pin = stage.cameras[i];
-        const uploaded = await capturePinPng(pin, 'reference');
-        const assetRef = toAssetRef(uploaded);
-
-        const promptText = isZh
+      const nextCameras = stage.cameras.map((pin, idx) => {
+        if (!pin.lastCapturePath) return pin;
+        const assetRef: AssetRef = {
+          id: `cam-ref-${pin.id}`,
+          relativePath: pin.lastCapturePath,
+          kind: 'image',
+          category: 'scene',
+          role: 'reference',
+          name: `${pin.label}.png`,
+          createdAt: new Date().toISOString(),
+        };
+        const basePrompt = isZh
           ? `严格保持 3D 片场「${pin.label}」机位构图、空间透视与人物站位${actorSummary ? `（${actorSummary}）` : ''}，精绘为电影级质感分镜画面`
-          : `Preserve exact 3D stage "${pin.label}" camera framing, spatial geometry and actor blocking${actorSummary ? ` (${actorSummary})` : ''}, render as cinematic film keyframe`;
+          : `Preserve exact 3D stage "${pin.label}" camera framing and actor blocking${actorSummary ? ` (${actorSummary})` : ''}, render as cinematic film keyframe`;
+        const promptText = upstreamPrompt ? `${basePrompt}\n${upstreamPrompt}` : basePrompt;
 
-        const activeCanvas = useAppStore.getState().getActiveCanvas();
         const existingLinked =
-          pin.linkedNodeId &&
-          activeCanvas?.nodes.some((n) => n.id === pin.linkedNodeId)
+          pin.linkedNodeId && latestCanvas?.nodes.some((n) => n.id === pin.linkedNodeId)
             ? pin.linkedNodeId
             : undefined;
 
@@ -500,10 +256,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         } else {
           const created = addNode('image', {
             connectFromId: id,
-            position: {
-              x: originPos.x + 480,
-              y: originPos.y + i * 255,
-            },
+            position: { x: originPos.x + 420, y: originPos.y + idx * 240 },
             data: {
               label: `${pin.label} · 3D`,
               status: 'completed',
@@ -514,873 +267,181 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             },
           });
           linkedNodeId = created?.id;
+          if (created) {
+            for (const ref of upstreamRefImages) {
+              connectNodes(ref.nodeId, created.id, 'out_image', 'ref_image');
+            }
+          }
           createdCount += 1;
         }
+        return { ...pin, linkedNodeId };
+      });
 
-        updatedCameras.push({
-          ...pin,
-          linkedNodeId,
-          lastCaptureUrl: undefined,
-          lastCapturePath: uploaded.relativePath,
-        });
-      }
-
-      patchStage({ cameras: updatedCameras }, { status: 'completed' });
-      await refreshProjectAssets(project.id);
-
+      updateNode(id, {
+        status: 'completed',
+        stage3d: { ...stage, cameras: nextCameras },
+      });
       pushToast(
         isZh
-          ? `已同步 ${updatedCameras.length} 个机位到画布（新建 ${createdCount} / 刷新 ${updatedCount}）`
-          : `Synced ${updatedCameras.length} cameras to canvas (${createdCount} new, ${updatedCount} updated)`,
+          ? `已同步 ${capturedPins.length} 个机位到画布（新建 ${createdCount} / 刷新 ${updatedCount}）`
+          : `Synced ${capturedPins.length} cameras (${createdCount} new, ${updatedCount} updated)`,
         'success',
       );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
-      cameraControlRef.current?.setPose(savedLivePose, false);
-      busyCameraRef.current = false;
-      setSyncingCams(false);
+      setSyncing(false);
     }
   };
 
-  // Action 2: Live A -> B camera animatic preview directly inside the node
-  const handlePreviewMove = async () => {
-    if (!cameraControlRef.current || !startCamera || !endCamera) return;
-    if (playingMove || syncingCams || buildingVideo) return;
-
-    setPlayingMove(true);
-    busyCameraRef.current = true;
-    try {
-      await cameraControlRef.current.playTransition(
-        {
-          position: startCamera.position,
-          target: startCamera.target,
-          fov: startCamera.fov,
-        },
-        {
-          position: endCamera.position,
-          target: endCamera.target,
-          fov: endCamera.fov,
-        },
-        1800,
-      );
-      patchStage({ activeCameraId: endCamera.id });
-    } finally {
-      busyCameraRef.current = false;
-      setPlayingMove(false);
-    }
-  };
-
-  // Action 2b: Record live A -> B 3D camera blocking video (WebM -> MP4) and attach connected VideoNode
-  const handleRecordMove = async () => {
-    if (!project) {
-      pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
-      return;
-    }
-    if (!cameraControlRef.current || !startCamera || !endCamera) return;
-    if (recordingMove || playingMove || syncingCams || buildingVideo) return;
-
-    const savedLivePose = cameraControlRef.current.getPose();
-    const messages = getTranslations(locale).workspace;
-    setRecordingMove(true);
-    busyCameraRef.current = true;
-    try {
-      const recorded = await cameraControlRef.current.recordTransition(
-        {
-          position: startCamera.position,
-          target: startCamera.target,
-          fov: startCamera.fov,
-        },
-        {
-          position: endCamera.position,
-          target: endCamera.target,
-          fov: endCamera.fov,
-        },
-        2800,
-      );
-      if (!recorded) {
-        pushToast(
-          isZh ? '当前浏览器不支持 Canvas 视频录制' : 'Canvas video recording is unavailable in this browser',
-          'error',
-        );
-        return;
-      }
-      const isMp4 = recorded.mimeType.includes('mp4');
-      const ext = isMp4 ? 'mp4' : 'webm';
-      const file = new File(
-        [recorded.blob],
-        `stage3d-move-${Date.now()}.${ext}`,
-        { type: recorded.mimeType || `video/${ext}` },
-      );
-      const asset = await api.uploadAsset(project.id, file, {
-        category: 'video',
-        role: 'reference',
-        // Always normalize through FFmpeg to >=1280px 24fps CFR yuv420p H.264 so V2V models accept it directly.
-        transcodeToMp4: true,
-      });
-
-      const videoRef: AssetRef = {
-        id: asset.id,
-        kind: 'video',
-        category: 'video',
-        role: 'reference',
-        relativePath: asset.relativePath,
-        url: asset.url,
-        name: asset.name,
-        mimeType: asset.mimeType,
-        createdAt: asset.createdAt || new Date().toISOString(),
-      };
-
-      const originPos = getStageNodePosition();
-      const blockingNode = addNode('video', {
-        connectFromId: id,
-        position: { x: originPos.x + 480, y: originPos.y + 40 },
-        data: {
-          label: isZh
-            ? `3D 运镜白模 · ${startCamera.label} → ${endCamera.label}`
-            : `3D Blocking Move · ${startCamera.label} → ${endCamera.label}`,
-          status: 'completed',
-          aspectRatio: '16:9',
-          durationSec: 3,
-          outputAssets: [videoRef],
-          prompt: isZh
-            ? `3D 白模实拍运镜参考：${startCamera.label} → ${endCamera.label}`
-            : `3D blocking camera move reference: ${startCamera.label} -> ${endCamera.label}`,
-        },
-      });
-      addNode('video', {
-        connectFromId: blockingNode?.id ?? id,
-        position: { x: originPos.x + 920, y: originPos.y + 40 },
-        data: {
-          label: isZh
-            ? `AI 白模视频重绘 · ${startCamera.label} → ${endCamera.label}`
-            : `AI V2V Restyle · ${startCamera.label} → ${endCamera.label}`,
-          model: 'opendesign:happywan',
-          mode: 'video-to-video',
-          aspectRatio: '16:9',
-          resolution: '720p',
-          durationSec: 5,
-          prompt: isZh
-            ? `严格跟随上游 3D 白模参考视频的镜头推轨与空间构图，将其重绘为电影级写实质感画面，保留场景建筑结构与人物相对站位，光影自然流动，24fps 电影胶片感`
-            : `Follow the exact camera trajectory and spatial framing of the upstream 3D whitebox reference video. Restyle into photorealistic cinema lighting and rich textures while preserving exact geometry and blocking, 24fps film look.`,
-        },
-      });
-      await refreshProjectAssets(project.id);
-      if (asset.transcodeFailed) {
-        pushToast(messages.cameraTranscodeFailed, 'warning');
-      } else {
-        pushToast(messages.cameraRecorded, 'success');
-      }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : messages.cameraRecordingFailed, 'error');
-    } finally {
-      cameraControlRef.current?.setPose(savedLivePose, false);
-      busyCameraRef.current = false;
-      setRecordingMove(false);
-    }
-  };
-
-  // Action 3: Capture Start A + End B -> wire Start ImageNode + End ImageNode -> First-Last-Frame VideoNode
-  const handleFirstLastToVideo = async () => {
-    if (!project) {
-      pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
-      return;
-    }
-    if (!startCamera || !endCamera || !cameraControlRef.current || !captureRef.current) {
-      return;
-    }
-    if (buildingVideo || syncingCams || playingMove) return;
-
-    const savedLivePose = cameraControlRef.current.getPose();
-    setBuildingVideo(true);
-    busyCameraRef.current = true;
-
-    try {
-      const originPos = getStageNodePosition();
-      const startAsset = await capturePinPng(startCamera, 'first_frame');
-      const endAsset = await capturePinPng(endCamera, 'end_frame');
-      const startRef = toAssetRef(startAsset);
-      const endRef = toAssetRef(endAsset);
-
-      const startNode = addNode('image', {
-        connectFromId: id,
-        position: { x: originPos.x + 480, y: originPos.y },
-        data: {
-          label: isZh
-            ? `首帧 A · ${startCamera.label}`
-            : `Start A · ${startCamera.label}`,
-          status: 'completed',
-          mode: 'image-to-image',
-          inputAssets: [startRef],
-          outputAssets: [startRef],
-          prompt: isZh
-            ? `3D 片场起幅关键帧（${startCamera.label}），锁定空间透视与人物站位，电影质感渲染`
-            : `3D stage start keyframe (${startCamera.label}), locked spatial perspective and blocking`,
-        },
-      });
-
-      const endNode = addNode('image', {
-        connectFromId: id,
-        position: { x: originPos.x + 480, y: originPos.y + 265 },
-        data: {
-          label: isZh
-            ? `尾帧 B · ${endCamera.label}`
-            : `End B · ${endCamera.label}`,
-          status: 'completed',
-          mode: 'image-to-image',
-          inputAssets: [endRef],
-          outputAssets: [endRef],
-          prompt: isZh
-            ? `3D 片场落幅关键帧（${endCamera.label}），与首帧同一 3D 空间连续机位`
-            : `3D stage end keyframe (${endCamera.label}), spatially consistent with start frame`,
-        },
-      });
-
-      const videoNode = addNode('video', {
-        connectFromId: startNode?.id,
-        position: { x: originPos.x + 830, y: originPos.y + 120 },
-        data: {
-          label: isZh
-            ? `3D 运镜视频 · ${startCamera.label} → ${endCamera.label}`
-            : `3D Move Video · ${startCamera.label} → ${endCamera.label}`,
-          mode: 'first-last-frame',
-          model: 'black-forest-labs/flux-3/first-last-frame-to-video',
-          durationSec: 5,
-          inputAssets: [startRef, endRef],
-          prompt: isZh
-            ? `电影感一镜到底运镜：从「${startCamera.label}」平滑过渡到「${endCamera.label}」，严格保持 3D 场景建筑结构、空间景深与人物相对站位一致，光影自然流动`
-            : `Smooth cinematic single-take camera move from "${startCamera.label}" to "${endCamera.label}", strictly preserving 3D spatial geometry, depth, and actor blocking`,
-        },
-      });
-
-      if (endNode && videoNode) {
-        connectNodes(endNode.id, videoNode.id);
-      }
-
-      const nextCameras = stage.cameras.map((c) => {
-        if (c.id === startCamera.id) {
-          return {
-            ...c,
-            lastCaptureUrl: undefined,
-            lastCapturePath: startAsset.relativePath,
-          };
-        }
-        if (c.id === endCamera.id) {
-          return {
-            ...c,
-            lastCaptureUrl: undefined,
-            lastCapturePath: endAsset.relativePath,
-          };
-        }
-        return c;
-      });
-      patchStage({ cameras: nextCameras }, { status: 'completed' });
-      await refreshProjectAssets(project.id);
-
-      pushToast(
-        isZh
-          ? '已生成「首帧 A + 尾帧 B → 首尾帧视频节点」连线（可直接运行 FLUX-3 / H3 / HappyWan）'
-          : 'Wired Start A + End B ImageNodes -> First-Last-Frame VideoNode',
-        'success',
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      cameraControlRef.current?.setPose(savedLivePose, false);
-      busyCameraRef.current = false;
-      setBuildingVideo(false);
-    }
-  };
-
-  const activeCanvasNodes = useAppStore((s) => s.getActiveCanvas()?.nodes);
-  const existingNodeIds = useMemo(
-    () => new Set((activeCanvasNodes ?? []).map((n) => n.id)),
-    [activeCanvasNodes],
-  );
-
-  const currentLighting = stage.lightingPreset ?? 'studio';
-  const busyAny = syncingCams || playingMove || recordingMove || buildingVideo;
+  const propsCount = stage.props?.length ?? 0;
 
   return (
     <div className="otv-stage3d-wrap">
-      <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide>
-        {/* Live 3D Stage Viewport */}
+      <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide widthOverride={380}>
+        {/* Connected Upstream Briefs & Ref Images */}
+        {(upstreamPrompt || upstreamRefImages.length > 0) && (
+          <div className="otv-node-inputs-strip nodrag nopan nowheel">
+            {upstreamPrompt && (
+              <span className="otv-node-input-chip" title={upstreamPrompt}>
+                <FileText size={11} aria-hidden="true" />
+                <span>{isZh ? '已接入场景指令' : 'Scene Brief'}</span>
+              </span>
+            )}
+            {upstreamRefImages.map((img) => (
+              <span key={img.nodeId} className="otv-node-input-chip" title={img.label}>
+                {img.url && (
+                  <img src={img.url} alt={img.label} className="otv-node-input-thumb" />
+                )}
+                <span>{img.label}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Stylized Stage Preview / Latest Snapshot */}
         <div
-          className="nodrag nopan nowheel"
-          onPointerDown={(e) => e.stopPropagation()}
-          onWheel={(e) => e.stopPropagation()}
-          style={{ position: 'relative' }}
+          className="otv-stage3d-card-stage"
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            openDirector3D(id);
+          }}
+          title={isZh ? '双击打开 3D 导演台' : 'Double-click to open 3D Director Desk'}
         >
-          <GlbViewport
-            url={activeGlbUrl}
-            lightingPreset={currentLighting}
-            showGrid={stage.showGrid !== false}
-            actors={actorsVisible ? stage.actors : []}
-            height={220}
-            compact
-            autoFrameOnLoad={false}
-            onCaptureRef={captureRef}
-            cameraControlRef={cameraControlRef}
-            onLoadStats={setMeshStats}
-          />
-
-          {/* Top-left Active Camera / Playback HUD */}
-          <div className="otv-stage3d-hud" style={{ top: 8, left: 8 }}>
-            <span
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: 'var(--r5)',
-                background: playingMove ? 'var(--otv-cyan)' : 'var(--otv-success)',
-              }}
+          {latestThumbUrl ? (
+            <img
+              src={latestThumbUrl}
+              alt={nodeData.label || '3D Stage'}
+              className="otv-stage3d-card-thumb"
             />
-            <span>
-              {playingMove
-                ? isZh
-                  ? `运镜预演 ${startCamera?.label ?? 'A'} → ${endCamera?.label ?? 'B'}`
-                  : `Move ${startCamera?.label ?? 'A'} → ${endCamera?.label ?? 'B'}`
-                : activeCamera?.label ?? 'Cam 1'}
-            </span>
-          </div>
-
-          {/* Top-right Scene Status & Grid Toggle */}
-          <div
-            style={{
-              position: 'absolute',
-              top: 8,
-              right: 8,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 'var(--od-space-4)',
-              zIndex: 3,
-            }}
-          >
-            <span
-              className="otv-stage3d-hud"
-              style={{ position: 'static', color: 'var(--otv-accent-text)' }}
-            >
-              {stage.glbRelativePath && meshStats.meshes > 0
-                ? `${meshStats.meshes}m · ${meshStats.triangles.toLocaleString()}Δ`
-                : isZh
-                  ? '3D 舞台'
-                  : '3D Stage'}
-            </span>
-            <IconButton
-              type="button"
-              variant="plain"
-              size="sm"
-              onClick={() => patchStage({ showGrid: stage.showGrid === false })}
-              title={isZh ? '显示/隐藏地格' : 'Toggle ground grid'}
-              aria-label={isZh ? '显示/隐藏地格' : 'Toggle ground grid'}
-              style={{
-                width: 22,
-                height: 22,
-                borderRadius: 'var(--r5)',
-                background: 'var(--od-panel)',
-                border: '1px solid var(--otv-border-subtle)',
-                color: stage.showGrid !== false ? 'var(--otv-cyan)' : 'var(--otv-text-3)',
-              }}
-              icon={<Grid3x3 size={11} aria-hidden="true" />}
-            />
-          </div>
-
-          {/* Bottom-left Micro Hint */}
-          <div
-            className="otv-stage3d-hud"
-            style={{
-              bottom: 7,
-              left: 8,
-              fontSize: 'var(--od-text-xs)',
-              color: 'var(--otv-text-2)',
-              padding: 'var(--od-space-2) var(--od-space-6)',
-            }}
-          >
-            {isZh ? '左键旋转 · 右键平移 · 滚轮缩放' : 'Drag orbit · Right pan · Scroll zoom'}
-          </div>
-        </div>
-
-        {/* Compact Single-Row Camera Pins Strip */}
-        <div className="otv-stage3d-cam-bar nodrag nopan nowheel">
-          <div className="otv-stage3d-cam-scroll">
-            {stage.cameras.map((pin) => {
-              const isActive = pin.id === activeCamera?.id;
-              const isLinked = Boolean(
-                pin.linkedNodeId && existingNodeIds.has(pin.linkedNodeId),
-              );
-              const isStart = pin.id === startCamera?.id;
-              const isEnd = pin.id === endCamera?.id;
-
-              return (
-                <Button
-                  key={pin.id}
-                  type="button"
-                  variant="plain"
-                  className={`otv-stage3d-chip ${isActive ? 'active' : ''}`}
-                  onClick={() => handleSelectCamera(pin)}
-                  title={
-                    isLinked
-                      ? isZh
-                        ? `${pin.label}（已联动分镜节点，点同步可原地刷新）`
-                        : `${pin.label} (linked to canvas ImageNode)`
-                      : pin.label
-                  }
-                >
-                  {isLinked && (
-                    <span
-                      style={{
-                        width: 5,
-                        height: 5,
-                        borderRadius: 'var(--r5)',
-                        background: 'var(--otv-success)',
-                        flexShrink: 0,
-                      }}
-                    />
-                  )}
-                  <span>{pin.label}</span>
-                  {(isStart || isEnd) && (
-                    <span
-                      style={{
-                        fontSize: 'var(--od-text-xs)',
-                        fontWeight: 700,
-                        padding: '0 var(--od-space-4)',
-                        borderRadius: 'var(--od-radius-sm)',
-                        background: isStart
-                          ? 'var(--otv-cyan-soft)'
-                          : 'var(--otv-gold-soft)',
-                        color: isStart ? 'var(--otv-cyan)' : 'var(--otv-gold)',
-                      }}
-                    >
-                      {isStart && isEnd ? 'A/B' : isStart ? 'A' : 'B'}
-                    </span>
-                  )}
-                </Button>
-              );
-            })}
-          </div>
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-stage3d-mini-btn"
-            style={{ padding: '0 var(--od-space-6)' }}
-            onClick={handleSaveCurrentCamera}
-            title={isZh ? '将当前 3D 镜头视角存为新机位' : 'Save current 3D view as a new pin'}
-            aria-label={isZh ? '存当前机位' : 'Pin current camera'}
-          >
-            <Plus size={11} aria-hidden="true" />
-          </Button>
-        </div>
-
-        {/* Progressive-Disclosure Inspector Tabs (Collapsed by default to keep canvas clean) */}
-        <div className="otv-stage3d-tabs nodrag nopan nowheel">
-          <Button
-            type="button"
-            variant="plain"
-            className={`otv-stage3d-tab ${activeDrawer === 'cameras' ? 'active' : ''}`}
-            onClick={() => setActiveDrawer((prev) => (prev === 'cameras' ? null : 'cameras'))}
-            data-testid="stage3d-tab-cameras"
-          >
-            <Camera size={11} aria-hidden="true" />
-            <span>{isZh ? `机位 (${stage.cameras.length})` : `Cams (${stage.cameras.length})`}</span>
-          </Button>
-          {stage.actors.length > 0 && (
-            <Button
-              type="button"
-              variant="plain"
-              className={`otv-stage3d-tab ${activeDrawer === 'actors' ? 'active' : ''}`}
-              onClick={() => setActiveDrawer((prev) => (prev === 'actors' ? null : 'actors'))}
-              data-testid="stage3d-tab-actors"
-            >
-              <Users size={11} aria-hidden="true" />
-              <span>{isZh ? `参考人偶 (${stage.actors.length})` : `Figures (${stage.actors.length})`}</span>
-            </Button>
+          ) : (
+            <div className="otv-stage3d-iso-placeholder">
+              <svg
+                viewBox="0 0 120 84"
+                className="otv-stage3d-iso-svg"
+                aria-hidden="true"
+              >
+                <polygon
+                  points="60,12 104,32 60,52 16,32"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                />
+                <polygon
+                  points="16,32 60,52 60,74 16,54"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  opacity="0.6"
+                  strokeLinejoin="round"
+                />
+                <polygon
+                  points="104,32 60,52 60,74 104,54"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  opacity="0.4"
+                  strokeLinejoin="round"
+                />
+                <circle cx="48" cy="30" r="4.5" fill="currentColor" />
+                <circle cx="72" cy="33" r="4.5" fill="currentColor" opacity="0.7" />
+                <path
+                  d="M84,22 L96,17 L96,27 Z"
+                  fill="currentColor"
+                  opacity="0.85"
+                />
+              </svg>
+              <span className="otv-stage3d-iso-caption">
+                {isZh ? '交互式 3D 虚拟片场' : 'Interactive 3D Stage'}
+              </span>
+            </div>
           )}
+
+          <div className="otv-stage3d-hud-badge">
+            <Box size={11} aria-hidden="true" />
+            <span>{presetLabel}</span>
+          </div>
+
+          <div className="otv-stage3d-preset-badge">
+            <Sun size={11} aria-hidden="true" />
+            <span>{lightingLabel}</span>
+          </div>
+        </div>
+
+        {/* Active Scene Stats */}
+        <div className="otv-stage3d-stats-row nodrag nopan nowheel">
+          <span>
+            {isZh
+              ? `${stage.actors.length} 角色 · ${stage.cameras.length} 机位 · ${propsCount} 道具`
+              : `${stage.actors.length} Actors · ${stage.cameras.length} Cams · ${propsCount} Props`}
+          </span>
+          <span className={cn('otv-badge', stage.glbRelativePath && 'otv-badge-accent')}>
+            <Sparkles size={10} aria-hidden="true" />
+            <span>{stage.glbRelativePath ? (isZh ? '已载白模' : 'GLB Ready') : presetLabel}</span>
+          </span>
+        </div>
+
+        {/* Primary Trigger: Open 3D Director Desk */}
+        <div className="otv-stage3d-primary-row nodrag nopan nowheel">
           <Button
             type="button"
-            variant="plain"
-            className={`otv-stage3d-tab ${activeDrawer === 'move' ? 'active' : ''}`}
-            onClick={() => setActiveDrawer((prev) => (prev === 'move' ? null : 'move'))}
-            data-testid="stage3d-tab-move"
+            variant="primary"
+            size="sm"
+            className="otv-stage3d-open-btn"
+            onClick={() => openDirector3D(id)}
+            data-testid="open-director-3d-btn"
+            icon={<Maximize2 size={13} aria-hidden="true" />}
           >
-            <Film size={11} aria-hidden="true" />
-            <span>{isZh ? '运镜 A→B' : 'Move A→B'}</span>
+            <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director Desk'}</span>
           </Button>
         </div>
 
-        {/* Expandable Drawer: Camera Pin Management */}
-        {activeDrawer === 'cameras' && (
-          <div className="otv-stage3d-section nodrag nopan nowheel">
-            <div className="otv-stage3d-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-              <div className="otv-stage3d-row">
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  onClick={handleSaveCurrentCamera}
-                  title={isZh ? '将当前 3D 镜头视角存为新机位' : 'Save current 3D view as a new pin'}
-                >
-                  <Plus size={11} aria-hidden="true" />
-                  <span>{isZh ? '存当前机位' : 'Pin Cam'}</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  onClick={handleUpdateActiveCamera}
-                  disabled={!activeCamera}
-                  title={isZh ? '用当前 3D 视角覆盖选中机位' : 'Overwrite selected pin with current view'}
-                >
-                  <RefreshCw size={10} aria-hidden="true" />
-                  <span>{isZh ? '重拍此机位' : 'Update'}</span>
-                </Button>
-              </div>
-              {stage.cameras.length > 2 && (
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  onClick={handleDeleteActiveCamera}
-                  title={isZh ? '删除当前机位' : 'Remove selected pin'}
-                  aria-label={isZh ? '删除当前机位' : 'Remove selected pin'}
-                  style={{ padding: '0 var(--od-space-6)' }}
-                >
-                  <Trash2 size={10} aria-hidden="true" />
-                  <span>{isZh ? '删除' : 'Delete'}</span>
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Expandable Drawer: Actor Blocking & Sliders */}
-        {activeDrawer === 'actors' && (
-          <div className="otv-stage3d-section nodrag nopan nowheel">
-            <div className="otv-stage3d-row" style={{ justifyContent: 'space-between' }}>
-              <div className="otv-stage3d-row">
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  onClick={() => handleApplyFormation('dialogue')}
-                  title={isZh ? '正反打对话站位' : 'Over-the-shoulder dialogue blocking'}
-                >
-                  {isZh ? '正反打' : 'OTS'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  onClick={() => handleApplyFormation('chase')}
-                  title={isZh ? '前后追逐站位' : 'Chase blocking'}
-                >
-                  {isZh ? '追逐' : 'Chase'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  onClick={() => handleApplyFormation('standoff')}
-                  title={isZh ? '双人对峙站位' : 'Face-off standoff blocking'}
-                >
-                  {isZh ? '对峙' : 'Standoff'}
-                </Button>
-              </div>
-
-              <div className="otv-stage3d-row">
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  style={{ padding: '0 var(--od-space-5)' }}
-                  onClick={() => setActorsVisible((v) => !v)}
-                  title={isZh ? '显示/隐藏人物白模' : 'Toggle actor pawns'}
-                  aria-label={isZh ? '显示/隐藏人物白模' : 'Toggle actor pawns'}
-                >
-                  {actorsVisible ? <Eye size={11} aria-hidden="true" /> : <EyeOff size={11} aria-hidden="true" />}
-                </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-stage3d-mini-btn"
-                  style={{ padding: '0 var(--od-space-5)' }}
-                  onClick={handleAddActor}
-                  title={isZh ? '新增站位人物' : 'Add blocking actor'}
-                  aria-label={isZh ? '新增站位人物' : 'Add blocking actor'}
-                >
-                  <UserPlus size={11} aria-hidden="true" />
-                </Button>
-                {selectedActor && (
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-stage3d-mini-btn"
-                    style={{ padding: '0 var(--od-space-5)' }}
-                    onClick={handleDeleteSelectedActor}
-                    title={isZh ? '移除选中参考人偶' : 'Remove selected figure'}
-                    aria-label={isZh ? '移除选中参考人偶' : 'Remove selected figure'}
-                  >
-                    <Trash2 size={10} aria-hidden="true" />
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="otv-stage3d-row" style={{ flexWrap: 'wrap' }}>
-              {stage.actors.map((actor) => {
-                const isSel = actor.id === selectedActor?.id;
-                return (
-                  <Button
-                    key={actor.id}
-                    type="button"
-                    variant="plain"
-                    className={`otv-stage3d-chip ${isSel ? 'active' : ''}`}
-                    onClick={() => setSelectedActorId(actor.id)}
-                  >
-                    <span
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 'var(--r5)',
-                        background: actor.color,
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span>{actor.label}</span>
-                  </Button>
-                );
-              })}
-            </div>
-
-            {actorsVisible && selectedActor && (
-              <div className="otv-stage3d-slider-grid">
-                <div className="otv-stage3d-slider-item">
-                  <div
-                    className="otv-stage3d-row"
-                    style={{
-                      justifyContent: 'space-between',
-                      fontSize: 'var(--od-text-xs)',
-                      color: 'var(--otv-text-3)',
-                    }}
-                  >
-                    <span>X</span>
-                    <span style={{ fontFamily: 'var(--otv-font-mono)' }}>
-                      {selectedActor.position[0].toFixed(1)}m
-                    </span>
-                  </div>
-                  <Slider
-                    label="Actor X position"
-                    min={-3.5}
-                    max={3.5}
-                    step={0.1}
-                    value={selectedActor.position[0]}
-                    onPreview={(nextX) =>
-                      handleUpdateSelectedActor({
-                        position: [nextX, selectedActor.position[1], selectedActor.position[2]],
-                      })
-                    }
-                    onCommit={(nextX) =>
-                      handleUpdateSelectedActor({
-                        position: [nextX, selectedActor.position[1], selectedActor.position[2]],
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="otv-stage3d-slider-item">
-                  <div
-                    className="otv-stage3d-row"
-                    style={{
-                      justifyContent: 'space-between',
-                      fontSize: 'var(--od-text-xs)',
-                      color: 'var(--otv-text-3)',
-                    }}
-                  >
-                    <span>Z</span>
-                    <span style={{ fontFamily: 'var(--otv-font-mono)' }}>
-                      {selectedActor.position[2].toFixed(1)}m
-                    </span>
-                  </div>
-                  <Slider
-                    label="Actor Z position"
-                    min={-3.5}
-                    max={3.5}
-                    step={0.1}
-                    value={selectedActor.position[2]}
-                    onPreview={(nextZ) =>
-                      handleUpdateSelectedActor({
-                        position: [selectedActor.position[0], selectedActor.position[1], nextZ],
-                      })
-                    }
-                    onCommit={(nextZ) =>
-                      handleUpdateSelectedActor({
-                        position: [selectedActor.position[0], selectedActor.position[1], nextZ],
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="otv-stage3d-slider-item">
-                  <div
-                    className="otv-stage3d-row"
-                    style={{
-                      justifyContent: 'space-between',
-                      fontSize: 'var(--od-text-xs)',
-                      color: 'var(--otv-text-3)',
-                    }}
-                  >
-                    <span>{isZh ? '朝向' : 'Yaw'}</span>
-                    <span style={{ fontFamily: 'var(--otv-font-mono)' }}>
-                      {radToDeg(selectedActor.rotationY ?? 0)}°
-                    </span>
-                  </div>
-                  <Slider
-                    label="Actor facing yaw"
-                    min={-180}
-                    max={180}
-                    step={5}
-                    value={radToDeg(selectedActor.rotationY ?? 0)}
-                    onPreview={(deg) =>
-                      handleUpdateSelectedActor({
-                        rotationY: degToRad(deg),
-                      })
-                    }
-                    onCommit={(deg) =>
-                      handleUpdateSelectedActor({
-                        rotationY: degToRad(deg),
-                      })
-                    }
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Expandable Drawer: A -> B Camera Move Pair */}
-        {activeDrawer === 'move' && (
-          <div className="otv-stage3d-section nodrag nopan nowheel">
-            <div className="otv-stage3d-row" style={{ justifyContent: 'space-between', gap: 'var(--od-space-6)' }}>
-              <SelectDropdown
-                size="xs"
-                style={{ flex: 1, minWidth: 0 }}
-                value={startCamera?.id ?? ''}
-                ariaLabel={isZh ? '选择运镜起点机位 A' : 'Start camera A'}
-                onValueChange={(val) => patchStage({ startCameraId: val })}
-                options={stage.cameras.map((pin) => ({ value: pin.id, label: pin.label }))}
-              />
-              <span style={{ color: 'var(--otv-text-3)', fontSize: 'var(--od-text-xs)' }}>→</span>
-              <SelectDropdown
-                size="xs"
-                style={{ flex: 1, minWidth: 0 }}
-                value={endCamera?.id ?? ''}
-                ariaLabel={isZh ? '选择运镜终点机位 B' : 'End camera B'}
-                onValueChange={(val) => patchStage({ endCameraId: val })}
-                options={stage.cameras.map((pin) => ({ value: pin.id, label: pin.label }))}
-              />
-            </div>
-            <div className="otv-stage3d-row" style={{ justifyContent: 'space-between' }}>
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-stage3d-mini-btn"
-                disabled={busyAny || stage.cameras.length < 2}
-                onClick={() => void handlePreviewMove()}
-              >
-                {playingMove ? (
-                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
-                ) : (
-                  <Play size={11} aria-hidden="true" />
-                )}
-                <span>{isZh ? 'A→B 预演' : 'Preview'}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-stage3d-mini-btn"
-                disabled={busyAny || !project || stage.cameras.length < 2}
-                onClick={() => void handleRecordMove()}
-                data-testid="stage3d-record-move-btn"
-              >
-                {recordingMove ? (
-                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
-                ) : (
-                  <Film size={11} aria-hidden="true" />
-                )}
-                <span>{recordingMove ? (isZh ? '录制中...' : 'Recording...') : isZh ? '录运镜白模 MP4' : 'Record MP4'}</span>
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Clean Action Footer */}
-        <div className="otv-stage3d-actions nodrag nopan nowheel">
+        {/* Quick Secondary Actions */}
+        <div className="otv-stage3d-secondary-row nodrag nopan nowheel">
           <Button
             type="button"
-            variant="plain"
-            className="otv-stage3d-action-btn"
-            style={{
-              background: 'var(--otv-surface-2)',
-              color: 'var(--otv-text-2)',
-              padding: '0 var(--od-space-8)',
-            }}
-            disabled={busyAny || !project}
-            onClick={() => void handleSyncAllCameras()}
-            title={
-              isZh
-                ? '批量截取所有机位并创建或原地刷新下游分镜图片节点'
-                : 'Capture all camera pins and create/update linked canvas ImageNodes'
+            variant="secondary"
+            size="xs"
+            disabled={syncing || !project}
+            onClick={handleQuickSyncCameras}
+            icon={
+              syncing ? (
+                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              ) : (
+                <Layers size={12} aria-hidden="true" />
+              )
             }
-            aria-label={isZh ? '同步全机位' : 'Sync All Cams'}
           >
-            {syncingCams ? (
-              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
-            ) : (
-              <Layers size={12} aria-hidden="true" />
-            )}
+            <span>{isZh ? '同步全部机位' : 'Sync All Cams'}</span>
           </Button>
 
           <Button
             type="button"
-            variant="plain"
-            className="otv-stage3d-action-btn"
-            style={{
-              background: 'var(--otv-surface-2)',
-              color: 'var(--otv-text-1)',
-            }}
-            disabled={busyAny || !project || stage.cameras.length < 2}
-            onClick={() => void handleRecordMove()}
-            title={
-              isZh
-                ? '录制 A → B 3D 相机移动白模视频 MP4 并连线到画布'
-                : 'Record A -> B 3D camera-move blocking MP4 video onto canvas'
-            }
-            data-testid="stage3d-record-move-footer-btn"
+            variant="secondary"
+            size="xs"
+            onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+            icon={<Code2 size={12} aria-hidden="true" />}
           >
-            {recordingMove ? (
-              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
-            ) : (
-              <Film size={12} aria-hidden="true" />
-            )}
-            <span>{recordingMove ? (isZh ? '录制白模...' : 'Recording...') : isZh ? '录运镜白模' : 'Record Move'}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-stage3d-action-btn otv-btn-primary"
-            disabled={busyAny || !project || stage.cameras.length < 2}
-            onClick={() => void handleFirstLastToVideo()}
-            title={
-              isZh
-                ? '一键截取首尾帧 A/B 并连线创建首尾帧视频节点'
-                : 'Capture Start A + End B frames and wire a First-Last-Frame VideoNode'
-            }
-          >
-            {buildingVideo ? (
-              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
-            ) : (
-              <Video size={12} aria-hidden="true" />
-            )}
-            <span>{isZh ? '首尾帧→视频' : 'A→B Video'}</span>
+            <span>{isZh ? 'Sculta 代码' : 'Sculta Code'}</span>
           </Button>
         </div>
       </NodeFrame>

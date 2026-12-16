@@ -24,7 +24,8 @@ import {
   shouldShowWorkflowNodes,
   type ResolvedTemplateMode,
 } from './templateHelpers';
-import './template-detail-modal.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import templateDetailModalCss from './template-detail-modal.css?inline';
 
 export { formatModelLabel, resolveTemplateMode, type ResolvedTemplateMode };
 
@@ -527,6 +528,7 @@ export function TemplateDetailModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
+      <LazyStyle id="otv-template-detail-modal" css={templateDetailModalCss} />
       {item && (
         <>
           <header className="otv-tpl-dialog-header">

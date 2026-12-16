@@ -1,0 +1,233 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Film, Focus, X } from 'lucide-react';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
+import type { NodeStatus, NodeType } from '@shared/types';
+import { useAppStore } from '@/store/useAppStore';
+import '@/styles/loading.css';
+
+export interface OpenTvBrandLoaderProps {
+  label?: string;
+  size?: 'sm' | 'md' | 'lg';
+  compact?: boolean;
+  minimal?: boolean;
+  className?: string;
+}
+
+export const OpenTvBrandLoader: React.FC<OpenTvBrandLoaderProps> = ({
+  label,
+  size = 'md',
+  compact = false,
+  minimal = false,
+  className,
+}) => (
+  <div
+    className={cn(
+      'otv-brand-loader',
+      `otv-brand-loader--${size}`,
+      compact && 'otv-brand-loader--compact',
+      minimal && 'otv-brand-loader--minimal',
+      className,
+    )}
+  >
+    <div className="otv-brand-loader-emblem" aria-hidden="true">
+      {!minimal && <span className="otv-brand-loader-ring" />}
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="-16 -16 323 323"
+        className="otv-brand-loader-svg"
+      >
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M145.5 0C225.857 0 291 65.1426 291 145.5C291 225.857 225.857 291 145.5 291H19.3581C8.64385 291 0.000681982 282.358 0.000616442 271.644C0.000417939 239.193 1.50624e-09 174.523 0 145.5C0 65.1426 65.1426 5.2069e-06 145.5 0ZM145.501 29.1004C81.2147 29.1004 29.1004 81.2147 29.1004 145.501C29.1005 209.786 81.2147 261.9 145.501 261.9C209.786 261.9 261.9 209.786 261.9 145.501C261.9 81.2147 209.786 29.1004 145.501 29.1004Z"
+          fill="currentColor"
+        />
+        <path
+          d="M116.4 92L199.6 139.5Q210 145.5 199.6 151.5L116.4 199Q106 205 106 193V98Q106 86 116.4 92Z"
+          fill="currentColor"
+        />
+      </svg>
+    </div>
+    {!minimal && (
+      <div className="otv-brand-loader-bar" aria-hidden="true">
+        <div className="otv-brand-loader-shimmer" />
+      </div>
+    )}
+    {!minimal && label && <span className="otv-brand-loader-label">{label}</span>}
+  </div>
+);
+
+function formatElapsed(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function renderModalityKinetic(nodeType: NodeType): React.ReactNode {
+  switch (nodeType) {
+    case 'video':
+      return (
+        <div className="otv-gen-video-frame" aria-hidden="true">
+          <Film size={20} strokeWidth={1.6} />
+          <span className="otv-gen-video-scan" />
+        </div>
+      );
+    case 'image':
+      return (
+        <div className="otv-gen-image-canvas" aria-hidden="true">
+          <Focus size={22} strokeWidth={1.6} />
+        </div>
+      );
+    case 'audio':
+      return (
+        <div className="otv-gen-eq" aria-hidden="true">
+          {Array.from({ length: 7 }).map((_, idx) => (
+            <span key={idx} className="otv-eq-bar" />
+          ))}
+        </div>
+      );
+    case 'editor':
+      return (
+        <div className="otv-gen-editor-tracks" aria-hidden="true">
+          <span className="otv-gen-editor-lane" />
+          <span className="otv-gen-editor-lane" />
+          <span className="otv-gen-editor-lane" />
+          <span className="otv-gen-editor-sweep" />
+        </div>
+      );
+    case 'stage3d':
+      return (
+        <div className="otv-gen-stage3d-cube" aria-hidden="true">
+          <Box size={28} strokeWidth={1.5} />
+        </div>
+      );
+    case 'script':
+    case 'director':
+    case 'text':
+    default:
+      return (
+        <div className="otv-gen-draft-lines" aria-hidden="true">
+          <span className="otv-skeleton-line" style={{ width: '88%' }} />
+          <span className="otv-skeleton-line" style={{ width: '70%' }} />
+          <span className="otv-skeleton-line" style={{ width: '50%' }} />
+        </div>
+      );
+  }
+}
+
+export interface NodeGenerationOverlayProps {
+  nodeId: string;
+  nodeType: NodeType;
+  status: NodeStatus;
+  isZh: boolean;
+}
+
+export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
+  nodeId,
+  nodeType,
+  status,
+  isZh,
+}) => {
+  const jobs = useAppStore((s) => s.jobs);
+  const cancelJob = useAppStore((s) => s.cancelJob);
+
+  const job = useMemo(
+    () =>
+      jobs.find(
+        (j) => j.nodeId === nodeId && (j.status === 'running' || j.status === 'queued'),
+      ),
+    [jobs, nodeId],
+  );
+
+  const fallbackStartRef = useRef<number>(Date.now());
+  const startMs = useMemo(() => {
+    if (job?.startedAt) {
+      const parsed = Date.parse(job.startedAt);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return fallbackStartRef.current;
+  }, [job?.startedAt]);
+
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    Math.max(0, Math.floor((Date.now() - startMs) / 1000)),
+  );
+
+  useEffect(() => {
+    setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [startMs]);
+
+  const effectiveStatus = job?.status ?? status;
+  const isQueued = effectiveStatus === 'queued';
+  const stageMessage =
+    job?.message ||
+    (isQueued
+      ? isZh
+        ? '排队等待执行…'
+        : 'Queued…'
+      : isZh
+        ? '正在生成…'
+        : 'Generating…');
+
+  const hasDeterminateProgress =
+    typeof job?.progress === 'number' && Number.isFinite(job.progress) && job.progress > 0;
+  const pct = hasDeterminateProgress ? Math.min(100, Math.max(2, Math.round(job!.progress))) : 0;
+
+  return (
+    <div
+      className="otv-node-gen-overlay nodrag"
+      role="status"
+      aria-live="polite"
+      data-testid={`node-gen-overlay-${nodeId}`}
+    >
+      <div className="otv-gen-sheen" aria-hidden="true" />
+      <span className="otv-gen-reticle otv-gen-reticle-tl" aria-hidden="true" />
+      <span className="otv-gen-reticle otv-gen-reticle-tr" aria-hidden="true" />
+      <span className="otv-gen-reticle otv-gen-reticle-bl" aria-hidden="true" />
+      <span className="otv-gen-reticle otv-gen-reticle-br" aria-hidden="true" />
+
+      <div className="otv-gen-header">
+        <span className="otv-gen-elapsed">{formatElapsed(elapsedSec)}</span>
+        {job && (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="nodrag"
+            aria-label={isZh ? '取消生成' : 'Cancel generation'}
+            title={isZh ? '取消' : 'Cancel'}
+            icon={<X size={12} aria-hidden="true" />}
+            data-testid={`node-cancel-job-${job.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void cancelJob(job.id);
+            }}
+          />
+        )}
+      </div>
+
+      <div className="otv-gen-kinetic">{renderModalityKinetic(nodeType)}</div>
+
+      <div className="otv-gen-footer">
+        <div className="otv-gen-status-row">
+          <span className="otv-gen-stage-msg" title={stageMessage}>
+            {stageMessage}
+          </span>
+          {hasDeterminateProgress && <span className="otv-gen-pct">{pct}%</span>}
+        </div>
+        <div className="otv-gen-progress-track" aria-hidden="true">
+          {hasDeterminateProgress ? (
+            <div className="otv-gen-progress-fill" style={{ width: `${pct}%` }} />
+          ) : (
+            <div className="otv-gen-progress-indeterminate" />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
