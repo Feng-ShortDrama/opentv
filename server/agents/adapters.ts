@@ -17,8 +17,11 @@ import type {
   AgentUsage,
 } from '../../shared/agent-types.ts';
 import {
+  classifyAgentErrorCode,
   buildUnifiedDiffPreview,
+  CANVAS_EDIT_DECLINED,
   classifyAgentTool,
+  describeAgentApproval,
   countUnifiedDiffStats,
   matchSupportedReasoning,
   normalizeOpenTvToolName,
@@ -237,6 +240,13 @@ function buildToolEventFromClassified(
 // 1. CODEX ADAPTER (App-Server JSON-RPC + Exec JSON fallback)
 // ---------------------------------------------------------------------------
 
+// Only canvas edits in the bound project. Execution and project management stay outside this flow.
+const codexCanvasEdits = new Set([
+  'opentv_create_canvas', 'opentv_instantiate_template',
+  'opentv_batch_build_workflow', 'opentv_add_node', 'opentv_update_node', 'opentv_delete_node',
+  'opentv_connect_nodes', 'opentv_disconnect_nodes', 'opentv_import_asset', 'opentv_stage_update',
+]);
+
 // Avoid merging an HTTP turn URL into a user's persistent stdio configuration.
 function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
   if (!url || isPlan) return [];
@@ -245,6 +255,15 @@ function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
     '-c', `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
   ];
 }
+
+function codexNeedsLogin(message: unknown): boolean {
+  return typeof message === 'string' && (
+    classifyAgentErrorCode(message) === 'AUTH_ERROR' ||
+    /\b(?:not signed in|run [`'"]?codex login|token (?:has )?expired)\b/i.test(message)
+  );
+}
+
+const CODEX_LOGIN_REQUIRED = 'Codex is not logged in. Run codex login in your terminal.';
 
 export async function runCodexTurnAdapter(opts: {
   bin: string;
@@ -271,6 +290,7 @@ export async function runCodexTurnAdapter(opts: {
     if (opts.signal.aborted || appServerStartedTurn) {
       throw error;
     }
+    if (error instanceof Error && codexNeedsLogin(error.message)) throw new Error(CODEX_LOGIN_REQUIRED);
     // Fallback cleanly to `codex exec --json` if app-server fails before turn begins
     await runCodexExecJsonTurn(opts);
   }
@@ -399,6 +419,24 @@ async function runCodexAppServerTurn(
 
     const handleNotification = async (msg: any) => {
       const { method, params: p = {}, id } = msg;
+
+      // Codex asks for MCP consent via an empty form, separate from command/file approvals.
+      const meta = p?._meta;
+      if (
+        id !== undefined && method === 'mcpServer/elicitation/request' &&
+        opts.mcpUrl && !isPlan && opts.permissionMode === 'on-request' &&
+        p?.serverName === 'opentv_session' && p.mode === 'form' &&
+        p.requestedSchema?.type === 'object' && !Object.keys(p.requestedSchema.properties ?? {}).length &&
+        meta?.codex_approval_kind === 'mcp_tool_call' &&
+        codexCanvasEdits.has(meta.tool_name)
+      ) {
+        const tool = meta.tool_name;
+        const detail = previewText(meta.tool_params) ?? tool;
+        const { heading } = describeAgentApproval({ kind: 'tool', tool, title: tool, detail }, false);
+        const accepted = await opts.callbacks.onApprovalRequest('tool', heading, detail, { tool });
+        sendRaw({ jsonrpc: '2.0', id, result: accepted ? { action: 'accept', content: {} } : { action: 'decline' } });
+        return;
+      }
 
       if (id !== undefined && (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval')) {
         const kind: AgentApproval['kind'] = method.includes('commandExecution') ? 'command' : 'file';
@@ -607,7 +645,10 @@ async function runCodexAppServerTurn(
           const ev: AgentToolEvent = {
             ...baseEv,
             status: ok ? 'completed' : 'failed',
-            summary: summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
+            summary: item.server === 'opentv_session' && codexCanvasEdits.has(item.tool) &&
+              item.error?.message === 'user rejected MCP tool call'
+              ? CANVAS_EDIT_DECLINED
+              : summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
             outputPreview: previewText(rawResult, 2400),
             finishedAt,
             durationMs: typeof item.durationMs === 'number' ? item.durationMs : Math.max(0, finishedAt - startedAt),
@@ -635,7 +676,7 @@ async function runCodexAppServerTurn(
       if (method === 'turn/completed') {
         const turnErr = p.turn?.error?.message || (typeof p.error === 'string' ? p.error : undefined);
         if (turnErr || p.turn?.status === 'failed') {
-          fail(new Error(turnErr || 'Codex turn failed'));
+          fail(new Error(codexNeedsLogin(turnErr) ? CODEX_LOGIN_REQUIRED : turnErr || 'Codex turn failed'));
           return;
         }
         finish();
@@ -831,6 +872,8 @@ async function runCodexExecJsonTurn(opts: {
     );
     let settled = false;
     let stderr = '';
+    let turnFailed = false;
+    let loginRequired = false;
     const msgId = randomUUID();
     let finalText = '';
     const toolStartedAt = new Map<string, number>();
@@ -866,7 +909,12 @@ async function runCodexExecJsonTurn(opts: {
         return;
       }
       queue = queue.then(async () => {
-        if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
+        // Only protocol failures describe the session. Tool output and replies
+        // may quote login errors from unrelated programs.
+        if (ev.type === 'turn.failed' || ev.type === 'error') {
+          turnFailed ||= ev.type === 'turn.failed';
+          loginRequired ||= codexNeedsLogin(ev.error?.message ?? ev.error ?? ev.message);
+        } else if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
           await opts.callbacks.onThreadId(ev.thread_id);
         } else if (ev.type === 'item.started' && ev.item) {
           const item = ev.item;
@@ -943,9 +991,13 @@ async function runCodexExecJsonTurn(opts: {
       void queue.then(() => {
         if (settled) return;
         settled = true;
-        if (code && code !== 0 && !finalText.trim()) {
+        if (turnFailed || (code && !finalText.trim())) {
+          if (loginRequired || codexNeedsLogin(stderr)) {
+            reject(agentExitError(CODEX_LOGIN_REQUIRED, code));
+            return;
+          }
           const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          reject(agentExitError(msg || `Codex exited (${code})`, code));
+          reject(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${code})`), code));
         } else {
           resolve();
         }

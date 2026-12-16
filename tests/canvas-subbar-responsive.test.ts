@@ -97,6 +97,16 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
       );
 
+      for (const [id, minWidth] of [['save-template-btn', 1221], ['share-bundle-btn', 581], ['export-settings-btn', 0]] as const) {
+        if (width < minWidth) continue;
+        const action = await page.$eval(`[data-testid="${id}"]`, el => ({
+          visibleText: (el as HTMLElement).innerText.trim(),
+          hasIcon: Boolean(el.querySelector('svg')),
+        }));
+        assert.ok(action.visibleText, `${id} must show text at ${width}px`);
+        assert.equal(action.hasIcon, false);
+      }
+
       const snapshot = await page.evaluate(() => {
         const subbar = document.querySelector<HTMLElement>('[data-testid="canvas-sub-bar"]');
         const left = document.querySelector<HTMLElement>('.otv-row2-left');
@@ -121,7 +131,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
           .map((el) => {
             const r = el.getBoundingClientRect();
             const labelSpan = el.querySelector<HTMLElement>(
-              '.otv-subbar-label-chrome, .otv-subbar-label-actions, .otv-subbar-label-primary, .otv-hide-label-md',
+              '.otv-subbar-label-actions, .otv-hide-label-md',
             );
             const labelHidden = labelSpan ? getComputedStyle(labelSpan).display === 'none' : false;
             return {

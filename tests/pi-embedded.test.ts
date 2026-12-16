@@ -34,6 +34,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   const workspaceRequests: Array<[string, string | undefined]> = [];
   let emptyCatalog = false;
   let hostId = '';
+  let workflowMistake: object | undefined;
   let authorized = true;
   let recharge = 'https://go.open-design.ai/recharge';
   const link = httpServer(async (req, res) => {
@@ -86,7 +87,20 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       setTimeout(() => res.destroy(), 100);
       return;
     }
-    if (input === 'script' || input === 'two scripts') {
+    if (workflowMistake && input === '运行选中节点') {
+      send({ tool_calls: [{ id: 'mistake', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify(workflowMistake),
+      } }] }, 'tool_calls');
+    } else if (last.role === 'tool' && last.tool_call_id === 'mistake' && /nodeIds.*scene/.test(last.content)) {
+      send({ tool_calls: [{ id: 'corrected', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify({ nodeIds: ['scene'] }),
+      } }] }, 'tool_calls');
+    } else if (['基于新的剧情，重新运行工作流', '运行全部节点', '运行选中节点', 'missing scope'].includes(input)) {
+      const args = input === '运行选中节点' ? { nodeIds: ['scene'] } : input === 'missing scope' ? {} : { all: true };
+      send({ tool_calls: [{ id: 'workflow', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify(args),
+      } }] }, 'tool_calls');
+    } else if (input === 'script' || input === 'two scripts') {
       const names = input === 'script' ? ['one'] : ['one', 'two'];
       send({ tool_calls: names.map((id, index) => ({
         id, index, type: 'function', function: {
@@ -160,11 +174,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   const session = await handle.agentRuntime.createSession(project.id);
   const { url: origin } = await handle.listen(0, '127.0.0.1');
   const base = origin + '/api/projects/' + project.id + '/agent/sessions/' + session.id + '/';
-  const post = (route: string, body: object = {}, signal?: AbortSignal) => fetch(base + route, {
+  const post = (route: string, body: object = {}, signal?: AbortSignal, sid = session.id) =>
+    fetch(base.replace(session.id, sid) + route, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
-  const selectModel = async (modelId: string) => {
-    const response = await fetch(base.slice(0, -1), {
+  const selectModel = async (modelId: string, sid = session.id) => {
+    const response = await fetch(base.replace(session.id, sid).slice(0, -1), {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }),
     });
     assert.equal(response.status, 200);
@@ -261,10 +276,28 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.ok(profile);
     t.mock.method(handle.providers, 'getAgentLinkProfile', async () => ({ ...profile, workspaceId: 'workspace-test' }));
     const before = workspaceRequests.length;
-    assert.equal((await post('messages?wait=1', { content: 'hello' })).status, 200);
+    assert.equal((await post('messages?wait=1', { content: 'blocked' })).status, 409);
+    const fresh = await handle.agentRuntime.createSession(project.id);
+    assert.equal((await post('messages?wait=1', { content: 'hello' }, undefined, fresh.id)).status, 200);
     assert.deepEqual(workspaceRequests.slice(before), [
       ['/v1/models', 'workspace-test'], ['/v1/chat/completions', 'workspace-test'],
     ]);
+  });
+
+  await t.test('OPEND-7211: pi stops if the workspace changes between discovery and generation', async t => {
+    const profile = await handle.providers.getAgentLinkProfile();
+    assert.ok(profile);
+    t.mock.method(handle.providers, 'getAgentLinkProfile', async (usage?: string) => ({
+      ...profile, workspaceId: usage === 'dispatch' ? 'other' : 'original',
+    }));
+    // A pre-bound chat would reject the new workspace before discovery. Use a
+    // fresh chat so the dispatch check actually observes the mid-turn switch.
+    const fresh = await handle.agentRuntime.createSession(project.id);
+    const before = workspaceRequests.length;
+    const error = next('agent:error');
+    await post('messages?wait=1', { content: 'hello' }, undefined, fresh.id);
+    assert.deepEqual(workspaceRequests.slice(before), [['/v1/models', 'original']]);
+    assert.equal((await error).payload?.code, 'workspace_unavailable');
   });
 
   await t.test('a preferred account model overrides the Link default and keeps its prefix locally', async () => {
@@ -303,6 +336,98 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     await rm(path.join(home, '.pi'), { recursive: true });
   });
 
+  await t.test('workflow scope precedes approval and only a valid request reaches the executor', async t => {
+    const rt = handle.agentRuntime;
+    const current = await handle.store.getCanvas(project.id, canvas.id);
+    const run = t.mock.method(handle.executor, 'runWorkflow', async () => ({
+      canvas: current, job: { id: 'mock-workflow', status: 'completed' },
+    }));
+    const original = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 120_000) expire = callback;
+      return original(callback, ms, ...args);
+    });
+    const rerun = '基于新的剧情，重新运行工作流';
+    const selected = '运行选中节点';
+    for (const permissionMode of ['auto', 'on-request'] as const) {
+      for (const selectedNodeIds of [[], ['scene']]) {
+        for (const content of [rerun, '运行全部节点', selected, 'missing scope']) {
+          const allowed = content === selected && selectedNodeIds.length > 0;
+          const extra = await rt.createSession(project.id, { permissionMode });
+          const before = run.mock.callCount();
+          let cards = 0;
+          const off = eventBus.subscribe(e => {
+            if (e.type !== 'agent:confirm' || e.sessionId !== extra.id) return;
+            cards++;
+            void rt.approveAction(project.id, extra.id, String(e.payload?.requestId), 'approve');
+          });
+          const result = await rt.sendMessage(project.id, extra.id, { content, selectedNodeIds });
+          off();
+          assert.equal(cards, Number(allowed && permissionMode === 'on-request'));
+          assert.equal(run.mock.callCount() - before, Number(allowed));
+          const last = result.messages.at(-1)!;
+          if (content === 'missing scope') {
+            assert.match(last.toolCalls?.[0].error ?? '', /nodeIds/);
+            assert.equal(last.content, 'finished');
+          }
+          assert.equal(last.actionBlockReason, allowed || content === 'missing scope' ? undefined : content === selected ? 'selection' : 'scope');
+          assert.ok(!last.approvalDeclined);
+        }
+      }
+      for (const mistake of [{}, { all: true }, { all: true, nodeIds: ['scene'] }]) {
+        const extra = await rt.createSession(project.id, { permissionMode });
+        const before = run.mock.callCount();
+        const cards: unknown[] = [];
+        const off = eventBus.subscribe(e => {
+          if (e.type !== 'agent:confirm' || e.sessionId !== extra.id) return;
+          cards.push(e.payload?.detail);
+          void rt.approveAction(project.id, extra.id, String(e.payload?.requestId), 'approve');
+        });
+        workflowMistake = mistake;
+        try {
+          const result = await rt.sendMessage(project.id, extra.id, {
+            content: selected, selectedNodeIds: ['scene'], explicitSettings: { executionScope: 'selected' },
+          });
+          const last = result.messages.at(-1)!;
+          assert.deepEqual(last.toolCalls?.map(call => call.status), ['error', 'completed']);
+          assert.match(last.toolCalls?.[0].error ?? '', /nodeIds.*scene/);
+          assert.equal(last.content, 'finished');
+          assert.equal(last.actionBlockReason, undefined);
+          assert.deepEqual(cards, permissionMode === 'auto' ? [] : ['{"nodeIds":["scene"]}']);
+          assert.equal(run.mock.callCount() - before, 1);
+          assert.deepEqual(run.mock.calls[before].arguments[2]?.nodeIds, ['scene']);
+        } finally {
+          off();
+          workflowMistake = undefined;
+        }
+      }
+      for (const decision of permissionMode === 'auto' ? ['approve'] as const : ['approve', 'deny', 'expired'] as const) {
+        const extra = await rt.createSession(project.id, { permissionMode });
+        const before = run.mock.callCount();
+        const offset = events.length;
+        const confirmation = permissionMode === 'on-request' && next('agent:confirm');
+        const pendingTurn = rt.sendMessage(project.id, extra.id, {
+          content: rerun, explicitSettings: { executionScope: 'all' }, selectedNodeIds: ['scene'],
+        });
+        if (confirmation) {
+          const id = String((await confirmation).payload?.requestId);
+          assert.equal(run.mock.callCount(), before);
+          assert.ok((await rt.getSession(project.id, extra.id))?.approvals?.[0].expiresAt);
+          if (decision === 'expired') expire!();
+          else await rt.approveAction(project.id, extra.id, id, decision);
+          assert.equal(await rt.approveAction(project.id, extra.id, id, 'approve'), null);
+        }
+        const last = (await pendingTurn).messages.at(-1)!;
+        assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, Number(!!confirmation));
+        assert.equal(run.mock.callCount() - before, Number(decision === 'approve'));
+        assert.equal(last.actionBlockReason, decision === 'deny' ? 'chargeDenied' : decision === 'expired' ? 'expired' : undefined);
+        assert.equal(Boolean(last.approvalDeclined), decision === 'deny');
+        if (decision === 'expired') assert.match(last.toolCalls?.[0].error ?? '', /timed out after 2 minutes/);
+      }
+    }
+  });
+
   await t.test('declined confirmation is single use', async () => {
     const confirmation = next('agent:confirm');
     const done = next('agent:done');
@@ -329,7 +454,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
   });
 
-  await t.test('timeout denies and an explicit approval executes once with a bare model id', async (t) => {
+  await t.test('timeout denies and an explicit approval executes once with an account model', async (t) => {
     const original = globalThis.setTimeout;
     let expire: (() => void) | undefined;
     const timer = t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
@@ -338,8 +463,8 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const confirmation = next('agent:confirm');
     const done = next('agent:done');
-    await selectModel('gpt-4o');
-    await post('messages?wait=0', { content: 'delete', modelId: 'gpt-4o' });
+    await selectModel('opendesign:gpt-4o');
+    await post('messages?wait=0', { content: 'delete', modelId: 'opendesign:gpt-4o' });
     const requestId = (await confirmation).payload?.requestId;
     assert.equal(requests.at(-1)?.model, 'gpt-4o');
     assert.ok(expire);
@@ -627,10 +752,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
 
   await t.test('missing runtime credential', async () => {
     await login(false);
+    assert.equal((await post('messages?wait=0', { content: 'blocked' })).status, 409);
+    const fresh = await handle.agentRuntime.createSession(project.id);
     const error = next('agent:error');
-    await post('messages?wait=0', { content: 'offline' });
+    await post('messages?wait=0', { content: 'offline' }, undefined, fresh.id);
     assert.equal((await error).payload?.code, 'not_signed_in');
-    assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.errorCode, 'AUTH_ERROR');
+    assert.equal((await handle.agentRuntime.getSession(project.id, fresh.id))?.errorCode, 'AUTH_ERROR');
   });
 
   await t.test('AtlasCloud and compatible BYOK keep keys and model IDs bound to their own endpoints', async (t) => {
@@ -670,10 +797,11 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     }
 
     const send = async (modelId: string, expected: string) => {
-      await selectModel(modelId || 'default');
-      const response = await post('messages?wait=1', { content: 'hello', modelId });
+      const fresh = await handle.agentRuntime.createSession(project.id, { modelId: modelId || 'default' });
+      const response = await post('messages?wait=1', { content: 'hello', modelId }, undefined, fresh.id);
       assert.equal(response.status, 200);
       assert.equal((await response.json()).session.messages.at(-1).content, expected);
+      return fresh.id;
     };
     const atlas = await provider('atlascloud', ['atlas-text']);
     await send('', 'atlascloud');
@@ -689,12 +817,50 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal(compat.routes.filter((route) => route === '/v1/models').length, 4);
     assert.deepEqual(atlas.models, ['atlas-text', 'atlas-text']);
     assert.ok(authorized && compat.authorized() && atlas.authorized());
+    await t.test('OPEND-7132: reselecting a disabled text provider starts a separate conversation', async t => {
+      const custom = await provider('openai-compatible', ['private-text'], 'studio');
+      const runtime = handle.agentRuntime;
+      const modelId = 'private-text';
+      const chat = await runtime.createSession(project.id, { modelId });
+      const turn = (content: string) => runtime.sendMessage(project.id, chat.id, { content, modelId });
+      process.env.OPENTV_PI_AGENT = '0';
+      t.after(() => { delete process.env.OPENTV_PI_AGENT; });
+      const first = await turn('first private turn');
+      assert.deepEqual(custom.models, [modelId]);
+      await handle.providers.upsertProvider({ id: 'studio', enabled: false });
+      const beforeAtlas = atlas.models.length;
+      const beforeLink = requests.length;
+      // Sessions saved by older versions contain only the bare model ID.
+      await runtime.updateSession(project.id, chat.id, { modelId });
+      for (const engine of ['0', '1']) {
+        process.env.OPENTV_PI_AGENT = engine;
+        await assert.rejects(turn('second private turn'), /Select the new model/);
+        assert.equal(atlas.models.length, beforeAtlas);
+        assert.equal(requests.length, beforeLink);
+      }
+      await runtime.compactSession(project.id, chat.id);
+      assert.equal(first.modelId, agentProviderModelId('studio', modelId));
+      await runtime.updateSession(project.id, chat.id, { modelId: first.modelId });
+      process.env.OPENTV_PI_AGENT = '0';
+      await assert.rejects(runtime.sendMessage(project.id, chat.id, { content: 'retry' }), /Select the new model/);
+      assert.equal(atlas.models.length, beforeAtlas);
+      assert.equal(requests.length, beforeLink);
+      const replacement = agentProviderModelId('atlascloud', 'atlas-text');
+      await assert.rejects(runtime.updateSession(project.id, chat.id, { modelId: replacement }), /Select the new model/);
+      const target = await (await fetch(origin + '/api/providers/atlascloud/text-target')).json();
+      const blank = await runtime.createSession(project.id, { modelId: replacement, textOnlyTarget: target.target.id });
+      const resumed = await runtime.sendMessage(project.id, blank.id, { content: 'continue' });
+      assert.equal(resumed.messages.at(-1)?.content, 'atlascloud');
+      assert.ok(!resumed.messages.some(m => m.content === 'first private turn'));
+      assert.equal(atlas.models.length, beforeAtlas + 1);
+      assert.equal(atlas.models.at(-1), 'atlas-text');
+    });
     const local = await provider('openai-compatible', ['gpt-4o', 'no-credit'], 'local:one', true);
     const other = await provider('openai-compatible', ['gpt-4o'], 'other');
     const localModel = agentProviderModelId('local:one', 'gpt-4o');
-    await send(localModel, 'openai-compatible');
-    assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.modelId, localModel);
-    await post('messages?wait=1', { content: 'continue' });
+    const localId = await send(localModel, 'openai-compatible');
+    assert.equal((await handle.agentRuntime.getSession(project.id, localId))?.modelId, localModel);
+    await post('messages?wait=1', { content: 'continue' }, undefined, localId);
     await t.test('a provider PATCH in progress rejects stale messages before queuing them', async t => {
       const runtime = handle.agentRuntime;
       const save = runtime.saveSession.bind(runtime);
@@ -705,17 +871,17 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
         await release.promise;
         return save(value);
       });
-      const patch = selectModel(agentProviderModelId('other', 'gpt-4o'));
+      const patch = selectModel(agentProviderModelId('local:one', 'no-credit'), localId);
       try {
         await entered.promise;
         for (const route of ['messages', 'turn']) {
-          assert.equal((await post(route, { content: 'stale', modelId: localModel })).status, 409);
+          assert.equal((await post(route, { content: 'stale', modelId: localModel }, undefined, localId)).status, 409);
         }
       } finally {
         release.resolve();
         await patch;
       }
-      await selectModel(localModel);
+      await selectModel(localModel, localId);
     });
     await t.test('messages require a selection before handing history to another provider', async () => {
       const modelId = agentProviderModelId('other', 'gpt-4o');
@@ -725,24 +891,25 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
           { content: 'do not send @model:' + modelId },
           { content: 'do not send', mentions: [{ kind: 'model', value: modelId, modality: 'text' }] },
         ]) {
-          const response = await post(route, body);
+          const response = await post(route, body, undefined, localId);
           assert.equal(response.status, 409);
           assert.equal((await response.json()).code, 'session_provider_mismatch');
         }
       }
-      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'blocked', modelId }),
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, localId, { content: 'blocked', modelId }),
         /Select the new model/);
-      await assert.rejects(handle.agentRuntime.startMessage(project.id, session.id, { content: '@model:' + modelId }),
+      await assert.rejects(handle.agentRuntime.startMessage(project.id, localId, { content: '@model:' + modelId }),
         /Select the new model/);
       assert.deepEqual(other.models, []);
-      assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.modelId, localModel);
+      assert.equal((await handle.agentRuntime.getSession(project.id, localId))?.modelId, localModel);
+      await assert.rejects(handle.agentRuntime.updateSession(project.id, localId, { modelId }), /Select the new model/);
       await send(modelId, 'openai-compatible');
     });
     await send('opendesign:gpt-4o', 'finished');
     for (const modelId of ['gpt-4o', agentProviderModelId('missing', 'gpt-4o'), agentProviderModelId('local:one', 'no-credit')]) {
-      await selectModel(modelId);
+      const fresh = await handle.agentRuntime.createSession(project.id, { modelId });
       const error = next('agent:error');
-      await post('messages?wait=0', { content: 'hello', modelId });
+      await post('messages?wait=0', { content: 'hello', modelId }, undefined, fresh.id);
       const payload = (await error).payload;
       assert.equal(payload?.code, 'model_unavailable');
       assert.doesNotMatch(JSON.stringify(payload), /recharge|private response|insufficient_balance/);
@@ -750,17 +917,44 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.deepEqual(local.models, ['gpt-4o', 'gpt-4o', 'no-credit']);
     assert.deepEqual(other.models, ['gpt-4o']);
     assert.ok(local.authorized() && other.authorized());
+    await t.test('native turns reject a bare ID offered by two enabled providers', async t => {
+      process.env.OPENTV_PI_AGENT = '0';
+      t.after(() => { delete process.env.OPENTV_PI_AGENT; });
+      await selectModel('gpt-4o');
+      const before = [local.models.length, other.models.length, requests.length];
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'private history' }),
+        { code: 'model_unavailable' });
+      assert.deepEqual([local.models.length, other.models.length, requests.length], before);
+    });
+    await t.test('native BYOK pins keep opendesign-prefixed local IDs on the selected provider', async t => {
+      process.env.OPENTV_PI_AGENT = '0';
+      t.after(() => { delete process.env.OPENTV_PI_AGENT; });
+      const before = requests.length;
+      const chat = await send(agentProviderModelId('openai-compatible', 'opendesign:private'), 'openai-compatible');
+      assert.equal(compat.models.at(-1), 'opendesign:private');
+      await selectModel(agentProviderModelId('openai-compatible', 'opendesign:gpt-4o'), chat);
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, chat, { content: 'private history' }),
+        { code: 'model_unavailable' });
+      assert.equal(requests.length, before);
+    });
     await handle.providers.upsertProvider({ id: 'local:one', enabled: false });
     await t.test('compaction stays local when only another provider offers the pinned model', async () => {
-      await selectModel(localModel);
+      await selectModel(localModel, localId);
       const before = other.models.length;
-      const compacted = await handle.agentRuntime.compactSession(project.id, session.id);
+      const compacted = await handle.agentRuntime.compactSession(project.id, localId);
       assert.equal(compacted?.modelId, localModel);
       assert.match(compacted?.compactedSummary ?? '', /hello/);
       assert.equal(other.models.length, before);
     });
-    await selectModel('opendesign:director');
     await handle.providers.upsertProvider({ id: 'other', enabled: false });
+    await t.test('Pi rejects a stale bare ID even when the account offers the same name', async () => {
+      await selectModel('gpt-4o');
+      const before = workspaceRequests.length;
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'private history' }),
+        { code: 'model_unavailable' });
+      assert.equal(workspaceRequests.length, before);
+    });
+    await selectModel('opendesign:director');
     const { selectAgentModel } = await import('../server/agents/pi-models.ts');
     const original = handle.providers.listModels.bind(handle.providers);
     const offline = t.mock.method(handle.providers, 'listModels', async (opts: { providerId?: string }) => {
@@ -769,7 +963,8 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const select = (model: string) => selectAgentModel(handle.providers, model, new AbortController().signal);
     assert.equal((await select('byok')).source.providerId, 'openai-compatible');
-    assert.equal((await select('director')).source.id, 'opentv-vela');
+    await assert.rejects(select('director'), { code: 'model_unavailable' });
+    assert.equal((await select('opendesign:director')).source.id, 'opentv-vela');
     await assert.rejects(select(agentProviderModelId('atlascloud', 'atlas-text')), { code: 'model_unavailable' });
     offline.mock.restore();
     const controller = new AbortController();
@@ -779,14 +974,14 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     await assert.rejects(selectAgentModel(handle.providers, 'director', controller.signal), { name: 'AbortError' });
     const beforeChange = (await handle.providers.listProviders()).find((p) => p.id === 'atlascloud')!;
-    await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url });
+    await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url, apiKey: 'fixture-atlascloud' });
     assert.ok(!(await handle.providers.getAgentProviderApiKey(beforeChange)));
     await handle.providers.upsertProvider({ id: 'atlascloud', enabled: false });
     await handle.providers.upsertProvider({ id: 'openai-compatible', enabled: false });
   });
 
   await t.test('history starts with a user and preserves tool-only replies', async () => {
-    const extra = await handle.agentRuntime.createSession(project.id);
+    const extra = await handle.agentRuntime.createSession(project.id, { modelId: 'opendesign:director' });
     await writeFile(path.join(project.rootDir, 'agent', 'sessions', extra.id + '.json'), JSON.stringify({
       ...extra, messages: [
         { role: 'assistant', content: 'discard this' },

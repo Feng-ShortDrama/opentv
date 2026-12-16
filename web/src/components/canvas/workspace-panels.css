@@ -843,21 +843,6 @@
   box-sizing: border-box;
 }
 
-.otv-media-empty-prompt[data-has-prompt="true"] {
-  color: var(--otv-text-2);
-}
-
-.otv-media-empty-prompt {
-  font-size: var(--od-text-sm);
-  line-height: 1.5;
-  color: var(--otv-description);
-  max-width: 92%;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
 /* Clean Content Nodes (Text / Script / Director / Audio) */
 .otv-node-clean-textarea {
   width: 100%;
@@ -1376,6 +1361,14 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  margin-inline-start: auto;
+  gap: var(--od-space-10);
+}
+
+.otv-dock-cost {
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  white-space: nowrap;
 }
 
 .otv-dock-run-wrap.is-running,
@@ -1458,11 +1451,6 @@
   gap: var(--od-space-2);
   max-height: 220px;
   overflow-y: auto;
-}
-
-.otv-popover.otv-dock-popover.otv-dock-popover-presets:not([data-odui-component]) {
-  width: 320px;
-  padding: var(--od-space-10);
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-at-ref:not([data-odui-component]) {
@@ -1698,6 +1686,148 @@
   }
   .otv-dock-inline-label {
     max-width: 84px;
+  }
+}
+
+.otv-dock-body {
+  display: contents;
+}
+
+.otv-dock-prompt-area {
+  position: relative;
+}
+
+/* Reserve both action rows. The canvas anchor can cap the height during a manual pan. */
+.otv-visual-dock {
+  container: visual-dock / inline-size;
+  height: 264px;
+  display: grid;
+  grid-template-rows: 28px minmax(0, 1fr) 36px;
+  padding-block: var(--od-space-12);
+  gap: var(--od-space-8);
+}
+
+.otv-visual-dock .otv-dock-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.otv-visual-dock .otv-dock-composer-box {
+  flex: 1 0 94px;
+  min-height: 0;
+  gap: var(--od-space-4);
+  padding-block: var(--od-space-8);
+}
+
+.otv-visual-dock .otv-dock-composer-box:has(> input) {
+  flex-basis: 126px;
+}
+
+.otv-visual-dock .otv-dock-ref-slots {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.otv-visual-dock .otv-dock-prompt-area {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 40px;
+}
+
+.otv-visual-dock .otv-dock-prompt-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+.otv-visual-dock .otv-dock-prompt-input {
+  flex: 1 1 0%;
+  min-height: 0;
+  max-height: none;
+  padding-block: 0;
+  align-content: safe center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.otv-visual-dock .otv-dock-char-count {
+  position: static;
+  align-self: flex-end;
+}
+
+.otv-visual-dock .otv-dock-status-banner {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--od-space-4);
+}
+
+.otv-visual-dock .otv-dock-status-banner-actions {
+  flex-shrink: 0;
+  max-width: 55%;
+}
+
+.otv-visual-dock .otv-dock-footer-bar,
+.otv-visual-dock .otv-dock-footer-controls {
+  flex-wrap: nowrap;
+  min-width: 0;
+  padding-top: 0;
+}
+
+.otv-visual-dock .otv-dock-footer-controls .otv-popover-anchor,
+.otv-visual-dock .otv-dock-inline-btn {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.otv-visual-dock .otv-dock-inline-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container visual-dock (max-width: 480px) {
+  .otv-dock-sep,
+  .otv-dock-inline-btn > .otv-subtle {
+    display: none;
+  }
+
+  .otv-dock-top-strip {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .otv-dock-ref-slots {
+    min-width: 36px;
+  }
+
+  .otv-dock-mini-tools button > span:not(.otv-dock-count-dot),
+  .otv-dock-add-ref-btn > span:not(.otv-dock-count-dot) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* A side dock beside a zoomed card can be narrower than the combined labels. */
+@container visual-dock (max-width: 300px) {
+  .otv-dock-footer-controls,
+  .otv-dock-visual-strip {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .otv-dock-footer-controls .otv-popover-anchor,
+  .otv-dock-visual-card {
+    flex-shrink: 0;
   }
 }
 
@@ -2196,29 +2326,6 @@
     padding: var(--od-space-5) var(--od-space-8);
     font-size: var(--od-text-xs);
   }
-}
-
-.otv-blocked-nodes {
-  position: absolute;
-  top: var(--od-space-12);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: var(--od-space-6);
-  width: max-content;
-  max-width: 90%;
-  max-height: 25%;
-  overflow: auto;
-  padding: var(--od-space-8) var(--od-space-12);
-  border: 1px solid var(--otv-border);
-  border-radius: var(--od-radius-md);
-  background: var(--otv-surface-1);
-  color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
 }
 
 .otv-stage3d-placeholder {

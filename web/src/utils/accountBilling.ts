@@ -16,6 +16,8 @@ export function formatPlanTierLabel(plan: string | undefined, isZh: boolean): st
   const normalized = plan?.trim().toLowerCase();
   if (!normalized) return null;
   switch (normalized) {
+    case 'plus':
+      return 'Plus';
     case 'pro':
       return 'Pro';
     case 'go':
@@ -29,6 +31,10 @@ export function formatPlanTierLabel(plan: string | undefined, isZh: boolean): st
     default:
       return plan!.trim().toUpperCase();
   }
+}
+
+export function pendingPlanLabel(isZh: boolean): string {
+  return isZh ? '套餐待获取' : 'Plan pending';
 }
 
 export function formatWorkspaceScope(

@@ -1,8 +1,8 @@
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
+import { useNodeRunAvailability } from './useMissingAccountModel';
 import {
-  evaluateNodeModelAvailability,
   resolveMappedOpenDesignModel,
   shouldShowCatalogErrorNotice,
 } from './nodeModelAvailability';
@@ -57,9 +57,20 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
+import { OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
 import { findImageScenario, type ImageScenarioPreset } from '@shared/image-scenarios';
 import { getModelPresentation } from '@shared/model-presentation';
+import {
+  appendPresetPromptSnippet,
+  clearNodeStylePresets,
+  countSelectedPresets,
+  getAllSelectedPresetIds,
+  getCategoryPresetCounts,
+  getCategoryPresetIds,
+  isPresetSelectedInNode,
+  removePresetPromptSnippet,
+  toggleNodeStylePreset,
+} from '@shared/node-presets';
 import {
   atlasUpscalerForNode,
   getCostSavingsBadge,
@@ -74,17 +85,17 @@ import {
   normalizeImageMode,
   normalizeVideoMode,
   resolveCanvasVideoMode,
+  validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
 import {
   canonicalizeVideoMode,
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
-  getSpeechVoices,
   isModelAvailable,
   modelMatchesMediaMode,
   reconcileNodeParamsForModel,
-  resolveSpeechVoice,
+  speechVoiceState,
   speechVoiceLabel,
 } from '@shared/model-capabilities';
 import {
@@ -103,7 +114,6 @@ import type {
   MaterialPreset,
   ModelDescriptor,
   ModelModality,
-  NodeStylePresets,
   Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
@@ -119,8 +129,10 @@ import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
+import { activeVisualTake, measuredSpecs, outputDuration, requestSpecs } from '@/utils/takeSpecs';
 import { ModelAvatar } from '../common/BrandIcons';
-import { getMaterialCategoryIcon, MaterialVisualPreview } from '../common/MaterialVisualPreview';
+import { MaterialVisualPreview } from '../common/MaterialVisualPreview';
+import { DockPresetsPopoverContent } from './DockPresetsPopover';
 import './dock-semantics.css';
 import { DockImageScenarioPopover } from './DockImageScenarioPopover';
 import { DockModelPickerContent } from './DockModelPickerContent';
@@ -327,6 +339,93 @@ interface NodeParamDockProps {
   embedded?: boolean;
 }
 
+function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
+  state: ReturnType<typeof speechVoiceState>;
+  data: CanvasNode['data'];
+  isZh: boolean;
+  apply: (patch: Partial<CanvasNode['data']>) => void;
+  cancel: () => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const [refreshing, setRefreshing] = useState(false);
+  const { voice, voices, requested, blocked, source } = state;
+  const selected = draft ?? voice;
+  const previous = data.previousVoice;
+  const projectId = useAppStore(s => s.activeProjectId);
+  const sample = selected && data.takeHistory?.findLast(take =>
+    take.voiceId === selected && take.modelId === data.model && take.providerId === data.providerId,
+  )?.outputAssets?.find(asset => asset.kind === 'audio' && asset.role === 'voiceover');
+  return (
+    <div className="otv-form-stack" style={{ gap: 'var(--od-space-8)', overflowWrap: 'anywhere' }}>
+      <strong>{isZh ? '本镜音色' : 'Voice for this shot'}</strong>
+      <span className="otv-subtle" role="status">
+        {blocked && requested
+          ? isZh ? `原音色 ${requested} 暂不可用，台词和旧配音已保留。` : `${requested} is unavailable. Your dialogue and audio are saved.`
+          : state.pendingVerification && !voice ? (isZh ? '生成前将核验模型是否提供默认音色。' : 'The model’s default voice will be checked before generation.')
+          : state.pendingVerification ? (isZh ? `生成前核验音色 · ${voice}` : `Verify before generation · ${voice}`)
+          : voice ? (source === 'default' ? (isZh ? '模型默认 · ' : 'Model default · ') : (isZh ? '已选 · ' : 'Selected · ')) + voice
+          : blocked ? (isZh ? '请先确认音色，再生成配音。' : 'Confirm a voice before generating speech.')
+          : (isZh ? '此模型使用内置音色。' : 'This model uses its built-in voice.')}
+      </span>
+      {voices.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-4)', maxHeight: '25vh', overflowY: 'auto' }}>
+          {voices.map(id => (
+            <Button key={id} type="button" variant="plain" title={id} aria-pressed={selected === id}
+              className={cn('otv-chip', selected === id && 'active')} onClick={() => setDraft(id)}>
+              {speechVoiceLabel(id, isZh)}
+            </Button>
+          ))}
+        </div>
+      )}
+      {blocked && state.canUseBuiltIn && (
+        <Button type="button" size="xs" variant="primary"
+          onClick={() => apply({ voiceId: '', speakerVoice: '', voiceSource: 'built-in' })}>
+          {isZh ? '本镜使用内置音色' : 'Use built-in voice for this shot'}
+        </Button>
+      )}
+      {state.acceptsVoiceId && (
+        <label className="otv-form-stack">
+          {isZh ? '音色 ID' : 'Voice ID'}
+          <input type="text" value={draft ?? ''} placeholder={isZh ? '输入模型支持的音色 ID' : 'Enter a supported voice ID'}
+            onChange={event => setDraft(event.target.value)} />
+        </label>
+      )}
+      {(state.pendingVerification || (blocked && !voices.length && !state.canUseBuiltIn && !state.acceptsVoiceId)) && (
+        <Button type="button" variant="secondary" size="xs" loading={refreshing}
+          onClick={async () => {
+            setRefreshing(true);
+            try { await useAppStore.getState().refreshModels({ refresh: true }); }
+            finally { setRefreshing(false); }
+          }}>
+          {isZh ? '重新加载音色' : 'Reload voices'}
+        </Button>
+      )}
+      {sample && (
+        <audio controls preload="none" style={{ width: '100%' }} src={api.getAssetFileUrl(projectId, sample)}
+          aria-label={isZh ? '试听已有配音' : 'Play existing take'} />
+      )}
+      {blocked && previous && (
+        <Button type="button" size="xs" variant="secondary" title={previous.model}
+          onClick={() => apply({ model: previous.model, providerId: previous.providerId, mode: 'text-to-speech', audioTrackKind: 'voiceover' })}>
+          {isZh ? '恢复原模型' : 'Restore model'} · {speechVoiceLabel(previous.voiceId, isZh)}
+        </Button>
+      )}
+      {(voices.length > 0 || state.acceptsVoiceId) && (
+        <>
+          <span className="otv-subtle">{isZh ? '只改本镜，确认后不会自动生成。' : 'Only this shot changes. Generating is a separate step.'}</span>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-4)' }}>
+            <Button type="button" size="xs" variant="plain" onClick={cancel}>{isZh ? '取消' : 'Cancel'}</Button>
+            <Button type="button" size="xs" variant="primary" disabled={!draft?.trim() || (!state.acceptsVoiceId && !voices.includes(draft))}
+              onClick={() => apply({ voiceId: draft, speakerVoice: draft })}>
+              {isZh ? '确认音色' : 'Confirm voice'}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function getModalityForNode(type: CanvasNode['type']): ModelModality {
   if (type === 'image') return 'image';
   if (type === 'video') return 'video';
@@ -382,9 +481,14 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   const portalContainer = use(PortalContainer);
   const consumeStagePrompt = useAppStore((s) => s.consumeStagePrompt);
   const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
+  // A queued acceptance can precede the canvas write. Hide only its original
+  // seed, including after a reload, without masking a newer local draft.
+  const queuedSeed = useAppStore(s => !!node.data.prompt && !!activeProjectId &&
+    s.sessions[activeProjectId]?.some(session => session.queuedMessages?.some(item =>
+      item.canvasId === activeCanvasId && item.selectedNodeIds?.[0] === node.id && item.stagePrompt === node.data.prompt)));
   const promptText = useSyncExternalStore(
     subscribeStage3dDrafts,
-    () => stage3dPromptDrafts.get(draftKey) ?? node.data.prompt ?? '',
+    () => stage3dPromptDrafts.get(draftKey) ?? (queuedSeed ? '' : node.data.prompt ?? ''),
     () => node.data.prompt ?? '',
   );
   const glbInputRef = useRef<HTMLInputElement>(null);
@@ -489,8 +593,10 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
       : `Please build a 3D model/scene for Stage3D node (projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
 
     const submittedPrompt = promptText;
+    let cleared = false;
     const clearDraft = () => {
-      if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
+      if (cleared) return;
+      cleared = true;
       if (stage3dPromptDrafts.get(draftKey) === submittedPrompt) {
         setStage3dDraft(draftKey, undefined);
       }
@@ -510,6 +616,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           },
           '*',
         );
+        if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
         clearDraft();
         pushToast(
           isZh ? '已发送给左侧 Agent 开始生成 3D 模型…' : 'Sent 3D brief to host Agent…',
@@ -522,7 +629,11 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
       const sessionId = activeSessionId[canvasKey(activeProjectId, activeCanvasId)];
       if (await sendAgentMessage(activeProjectId, sessionId, {
         content: fullPrompt, canvasId: activeCanvasId, selectedNodeIds: [node.id],
+        stagePrompt: node.data.prompt || undefined,
       }, clearDraft)) {
+        // The sidecar normally consumes the seed before its 202. Keep the
+        // completion fallback for older servers and concurrent canvas edits.
+        if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
         clearDraft();
         pushToast(
           isZh ? '已交给右侧 Agent 生成 3D 模型…' : 'Sent 3D brief to Agent…',
@@ -733,12 +844,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
-  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
-  const modelWarnings = useAppStore((s) => s.modelWarnings);
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
-  const standalone = useAppStore((s) => s.standalone);
   const providers = useAppStore((s) => s.providers);
   const plan = useAppStore(planLabel);
   const pricing = useAppStore(showPricing);
@@ -748,9 +856,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const openSettings = useAppStore((s) => s.openSettings);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const activeProjectEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const canvasMediaHealth = useAppStore((s) =>
+    activeProjectId && activeCanvasId
+      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+      : undefined,
+  );
+  const refreshCanvasMediaHealth = useAppStore((s) => s.refreshCanvasMediaHealth);
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
   const takes = node.data.takeHistory ?? [];
   const currentTake = node.data.activeTakeIndex ?? takes.length - 1;
+  const visualTake = node.type === 'video' || node.type === 'image' ? activeVisualTake(node.data) : undefined;
+  const output = visualTake?.outputAssets?.[0];
   const cost = takes[currentTake]?.costUsd ?? node.data.lastCostUsd;
   const updateNode = useAppStore((s) => s.updateNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
@@ -772,6 +890,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const [modelTab, setModelTab] = useState<ModelModality>(() => getModalityForNode(node.type));
   const [modelSearch, setModelSearch] = useState('');
   const [atQuery, setAtQuery] = useState('');
+  const [recheckingMedia, setRecheckingMedia] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
@@ -953,10 +1072,25 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [effectiveModel],
   );
 
+  function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
+    const patch = reconcileNodeParamsForModel(node.type, data, model);
+    // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
+    if (node.type === 'video' && model?.providerKind === 'opendesign-account' && model.id === effectiveModel?.id) {
+      if (data.durationSec !== undefined) delete patch.durationSec;
+      if (data.resolution !== undefined) delete patch.resolution;
+    }
+    return patch;
+  }
+
   useEffect(() => {
     if (node.type !== 'image' && node.type !== 'video') return;
     if (!effectiveModel && (node.type === 'image' || modelId)) return;
-    const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
+    const patch = reconcileDockParams(node.data, effectiveModel);
+    // Selecting a Director recording or its restyle node must preserve the cinema
+    // frame. Explicit model/ratio changes still use the model's supported ratios.
+    if (node.type === 'video' && node.data.aspectRatio === '2.39:1') {
+      delete patch.aspectRatio;
+    }
     if (Object.keys(patch).length > 0) {
       updateNode(node.id, patch);
     }
@@ -972,48 +1106,42 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode,
   ]);
 
-  const nodeModelCheck = useMemo(
-    () =>
-      evaluateNodeModelAvailability({
-        node,
-        nodeModality,
-        modelId,
-        currentModel,
-        mappedOpenDesignModel,
-        models,
-        textModels: textModels as ModelDescriptor[],
-        selectedTextModelId: selectedModelId,
-        providers,
-        accountStatus,
-        standalone,
-        modelsLoaded,
-        modelsStatus,
-        modelWarnings,
-        isZh,
-      }),
-    [
-      node,
-      nodeModality,
-      modelId,
-      currentModel,
-      mappedOpenDesignModel,
-      models,
-      textModels,
-      selectedModelId,
-      providers,
-      accountStatus,
-      standalone,
-      modelsLoaded,
-      modelsStatus,
-      modelWarnings,
-      isZh,
-    ],
-  );
+  const nodeModelCheck = useNodeRunAvailability(node);
+  const catalogPending = !nodeModelCheck.ready && nodeModelCheck.kind === 'catalog_pending';
+  const catalogLabel = nodeModelCheck.catalogState === 'loading'
+    ? (isZh ? '正在检查模型' : 'Checking model')
+    : (isZh ? '目录加载失败' : 'Catalog error');
   const conflict = lipsyncInputConflict(canvas, node, locale);
   const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
     ? (isZh ? '请选择模型' : 'Choose model')
     : (isZh ? '请选择输入' : 'Choose inputs');
-  const isRunBlocked = !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale);
+  const mediaIssue = useMemo(
+    () =>
+      validateCanvasNodeMediaHealth(canvas, node, {
+        locale,
+        entities: activeProjectEntities,
+        mediaHealth: canvasMediaHealth,
+      }),
+    [canvas, node, locale, activeProjectEntities, canvasMediaHealth],
+  );
+  const isAudioNode = node.type === 'audio';
+  const audioMode =
+    node.data.mode === 'text-to-sfx' || node.data.mode === 'text-to-music'
+      ? node.data.mode
+      : 'text-to-speech';
+  const supportsTtsVoice =
+    isAudioNode &&
+    audioMode === 'text-to-speech' &&
+    (!effectiveModel?.supportedModes?.length ||
+      effectiveModel.supportedModes.includes('text-to-speech'));
+  const voiceState = speechVoiceState(effectiveModel, node.data);
+  const voiceBlocked = supportsTtsVoice && nodeModelCheck.catalogState === 'ready' && voiceState.blocked;
+  const displayedVoice = voiceState.voice ?? (!voiceBlocked ? voiceState.requested : undefined);
+  const voiceLabel = displayedVoice ? speechVoiceLabel(displayedVoice, isZh)
+    : voiceState.canUseBuiltIn && node.data.voiceSource === 'built-in' ? (isZh ? '内置音色' : 'Built-in voice')
+    : voiceState.pendingVerification ? (isZh ? '音色待核验' : 'Voice pending')
+    : voiceBlocked ? (isZh ? '选择音色' : 'Choose voice') : (isZh ? '模型默认' : 'Model default');
+  const isRunBlocked = voiceBlocked || !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -1096,10 +1224,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     if (
       node.type === 'audio' &&
-      modeId === normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model) &&
-      currentModel &&
-      isModelReadyForCurrentAccount(currentModel, providers, accountStatus) &&
-      modelSupportsMode(currentModel, 'audio', modeId)
+      modeId === normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model)
     ) {
       setOpenPop(null);
       return;
@@ -1117,52 +1242,90 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     setOpenPop(null);
   };
 
-  const activePresetCount = useMemo(() => {
-    const p = node.data.presets;
-    if (!p) return 0;
-    return [p.styleId, p.paletteId, p.compositionId, p.rhythmId, p.cameraId].filter(Boolean).length +
-      (p.characterIds?.length ?? 0);
-  }, [node.data.presets]);
+  const categoryPresetCounts = useMemo(
+    () => getCategoryPresetCounts(node.data.presets),
+    [node.data.presets],
+  );
 
-  const isPresetSelected = (preset: MaterialPreset): boolean => {
-    const p = node.data.presets;
-    if (!p) return false;
-    if (preset.category === 'style') return p.styleId === preset.id;
-    if (preset.category === 'palette') return p.paletteId === preset.id;
-    if (preset.category === 'composition') return p.compositionId === preset.id;
-    if (preset.category === 'rhythm') return p.rhythmId === preset.id;
-    if (preset.category === 'camera') return p.cameraId === preset.id;
-    if (preset.category === 'character') return Boolean(p.characterIds?.includes(preset.id));
-    return false;
-  };
+  const activePresetCount = useMemo(
+    () => countSelectedPresets(node.data.presets),
+    [node.data.presets],
+  );
+
+  const isPresetSelected = (preset: MaterialPreset): boolean =>
+    isPresetSelectedInNode(node.data.presets, preset.category, preset.id);
 
   const applyMaterialPreset = (preset: MaterialPreset) => {
-    const nextPresets: NodeStylePresets = { ...(node.data.presets ?? {}) };
-    if (preset.category === 'style') nextPresets.styleId = preset.id;
-    if (preset.category === 'palette') nextPresets.paletteId = preset.id;
-    if (preset.category === 'composition') nextPresets.compositionId = preset.id;
-    if (preset.category === 'rhythm') nextPresets.rhythmId = preset.id;
-    if (preset.category === 'camera') nextPresets.cameraId = preset.id;
-    if (preset.category === 'character') {
-      const prev = nextPresets.characterIds ?? [];
-      nextPresets.characterIds = prev.includes(preset.id)
-        ? prev.filter((id) => id !== preset.id)
-        : [...prev, preset.id];
+    const { presets: nextPresets, selected } = toggleNodeStylePreset(
+      node.data.presets,
+      preset.category,
+      preset.id,
+    );
+    const presetById = new Map(allPresets.map((p) => [p.id, p]));
+    const targetSnippet = preset.promptSnippet.trim();
+    const selectedSnippets = (presets: typeof node.data.presets) =>
+      getAllSelectedPresetIds(presets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter((s): s is string => typeof s === 'string' && s.length > 0 && s !== targetSnippet);
+    let nextPrompt = node.data.prompt ?? '';
+    if (selected) {
+      nextPrompt = appendPresetPromptSnippet(nextPrompt, preset.promptSnippet, selectedSnippets(node.data.presets));
+    } else {
+      const stillReferenced = getAllSelectedPresetIds(nextPresets).some(
+        (id) => presetById.get(id)?.promptSnippet.trim() === targetSnippet,
+      );
+      if (!stillReferenced) {
+        nextPrompt = removePresetPromptSnippet(nextPrompt, preset.promptSnippet, selectedSnippets(nextPresets));
+      }
     }
 
-    const prevPrompt = (node.data.prompt ?? '').trim();
-    const nextPrompt = prevPrompt.includes(preset.promptSnippet)
-      ? prevPrompt
-      : prevPrompt
-        ? `${prevPrompt}, ${preset.promptSnippet}`
-        : preset.promptSnippet;
-
-    updateNode(node.id, {
-      presets: nextPresets,
-      prompt: nextPrompt,
-      ...(preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
-    });
+    updateNode(
+      node.id,
+      {
+        presets: nextPresets,
+        prompt: nextPrompt,
+        ...(selected && preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
+      },
+      true,
+      true,
+    );
     setOpenPop(null);
+  };
+
+  const clearMaterialPresets = (category?: MaterialCategory) => {
+    const removedIds = category
+      ? getCategoryPresetIds(node.data.presets, category)
+      : getAllSelectedPresetIds(node.data.presets);
+    if (removedIds.length === 0) return;
+
+    const nextPresets = clearNodeStylePresets(node.data.presets, category);
+    const presetById = new Map(allPresets.map((p) => [p.id, p]));
+    const remainingSnippets = new Set(
+      getAllSelectedPresetIds(nextPresets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter((s): s is string => Boolean(s)),
+    );
+    const snippetsToRemove = Array.from(
+      new Set(
+        removedIds
+          .map((id) => presetById.get(id)?.promptSnippet.trim())
+          .filter((s): s is string => typeof s === 'string' && s.length > 0 && !remainingSnippets.has(s)),
+      ),
+    ).sort((a, b) => b.length - a.length);
+
+    const protectedSnippets = Array.from(remainingSnippets);
+    let nextPrompt = node.data.prompt ?? '';
+    for (const snippet of snippetsToRemove) nextPrompt = removePresetPromptSnippet(nextPrompt, snippet, protectedSnippets);
+
+    updateNode(
+      node.id,
+      {
+        presets: nextPresets,
+        prompt: nextPrompt,
+      },
+      true,
+      true,
+    );
   };
 
   const handleUploadToNode = async (files: FileList | null) => {
@@ -1274,19 +1437,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     });
   };
 
-  const isAudioNode = node.type === 'audio';
-  const audioMode =
-    node.data.mode === 'text-to-sfx' || node.data.mode === 'text-to-music'
-      ? node.data.mode
-      : 'text-to-speech';
-  const supportsTtsVoice =
-    isAudioNode &&
-    audioMode === 'text-to-speech' &&
-    (!effectiveModel?.supportedModes?.length ||
-      effectiveModel.supportedModes.includes('text-to-speech'));
-  const voices = getSpeechVoices(effectiveModel);
-  const voice = resolveSpeechVoice(effectiveModel, node.data.speakerVoice || node.data.voiceId);
-  const voiceLabel = voice ? speechVoiceLabel(voice, isZh) : (isZh ? '模型默认' : 'Model default');
   const audioTrackRoleLabel =
     (node.data.audioTrackKind ?? (audioMode === 'text-to-music' ? 'bgm' : audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) ===
     'bgm'
@@ -1747,34 +1897,32 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
     [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
+  const costId = React.useId();
   const costLabel = useDockCostLabel({
-    node, canvas, models, modelId, model: effectiveModel, promptLength, locale, atlasHasApiKey,
+    node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
     blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
-  const selectedStylePreset = useMemo(
-    () => allPresets.find((p) => p.category === 'style' && p.id === node.data.presets?.styleId),
-    [allPresets, node.data.presets?.styleId],
-  );
-  const selectedPalettePreset = useMemo(
-    () => allPresets.find((p) => p.category === 'palette' && p.id === node.data.presets?.paletteId),
-    [allPresets, node.data.presets?.paletteId],
-  );
-  const thirdPresetCategory: MaterialCategory = node.type === 'video' ? 'camera' : 'composition';
-  const selectedCompositionPreset = useMemo(
-    () => allPresets.find((p) => p.category === 'composition' && p.id === node.data.presets?.compositionId),
-    [allPresets, node.data.presets?.compositionId],
-  );
-  const selectedRhythmPreset = useMemo(
-    () => allPresets.find((p) => p.category === 'rhythm' && p.id === node.data.presets?.rhythmId),
-    [allPresets, node.data.presets?.rhythmId],
-  );
-  const selectedCameraPreset = useMemo(
-    () => allPresets.find((p) => p.category === 'camera' && p.id === node.data.presets?.cameraId),
-    [allPresets, node.data.presets?.cameraId],
-  );
-  const selectedThirdPreset = node.type === 'video' ? selectedCameraPreset : selectedCompositionPreset;
+  const isVisualNode = node.type === 'image' || node.type === 'video';
+  const quickPresets = useMemo(() => {
+    const categories: [MaterialCategory, string][] = [
+      ['style', isZh ? '风格' : 'Style'],
+      ['palette', isZh ? '配色' : 'Palette'],
+      node.type === 'video' ? ['camera', isZh ? '运镜' : 'Camera'] : ['composition', isZh ? '构图' : 'Frame'],
+    ];
+    return categories.map(([category, label]) => {
+      const selected = getCategoryPresetIds(node.data.presets, category)
+        .map(id => allPresets.find(p => p.category === category && p.id === id))
+        .filter((p): p is MaterialPreset => Boolean(p));
+      const preset = selected.at(-1);
+      const name = preset && (isZh ? preset.name : preset.nameEn);
+      const extra = selected.length > 1 ? ` +${selected.length - 1}` : '';
+      return { category, label, preset, value: name ? name + extra : label };
+    });
+  }, [allPresets, isZh, node.data.presets, node.type]);
+  const hasSelectedCameraPreset = getCategoryPresetIds(node.data.presets, 'camera').length > 0;
+  const hasSelectedRhythmPreset = getCategoryPresetIds(node.data.presets, 'rhythm').length > 0;
   const activeImageScenario = useMemo(
     () => (node.type === 'image' ? findImageScenario(node.data.imageScenarioId) : undefined),
     [node.type, node.data.imageScenarioId],
@@ -1783,8 +1931,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     () => (effectiveModel ? getModelPresentation(effectiveModel) : undefined),
     [effectiveModel],
   );
-
-  const togglePresetsTab = (tab: MaterialCategory | 'quick') => {
+  const togglePresetsTab = (tab: MaterialCategory) => {
     setOpenPop((prev) =>
       prev?.kind === 'presets' && prev.tab === tab ? null : { kind: 'presets', tab },
     );
@@ -1882,7 +2029,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (optimizing) return;
     setOptimizing(true);
     try {
-      const styleHints = [selectedStylePreset, selectedPalettePreset, selectedThirdPreset]
+      const presetById = new Map(allPresets.map((p) => [p.id, p]));
+      const styleHints = getAllSelectedPresetIds(node.data.presets)
+        .map((id) => presetById.get(id))
         .filter((p): p is MaterialPreset => Boolean(p))
         .map((p) => (isZh ? p.name : p.nameEn));
       const res = await api.optimizePrompt({
@@ -2138,7 +2287,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       style={promptExpanded ? undefined : anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="otv-param-dock otv-param-dock-slim" data-catalog-state={nodeModelCheck.catalogState}>
+      <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock')} data-catalog-state={nodeModelCheck.catalogState}>
         <input
           ref={uploadRef}
           type="file"
@@ -2148,166 +2297,33 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadToNode(e.target.files)}
         />
 
-        {/* Row 1 (Spacious visual quick-picker cards: 5 for Video, 3 for Image) */}
-        {(node.type === 'image' || node.type === 'video') && (
-          <div
-            className="otv-dock-visual-strip"
-            data-cols={node.type === 'video' ? '5' : '3'}
-            data-testid="dock-visual-quick-strip"
-          >
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'style') || Boolean(selectedStylePreset)
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('style')}
-            >
-              <MaterialVisualPreview preset={selectedStylePreset} category="style" size="dock" />
-              <span className="otv-dock-visual-card-text">
-                {selectedStylePreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedStylePreset.name : selectedStylePreset.nameEn}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '风格' : 'Style'}</span>
-                )}
-              </span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'palette') || Boolean(selectedPalettePreset)
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('palette')}
-            >
-              <MaterialVisualPreview preset={selectedPalettePreset} category="palette" size="dock" />
-              <span className="otv-dock-visual-card-text">
-                {selectedPalettePreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedPalettePreset.name : selectedPalettePreset.nameEn}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '配色' : 'Palette'}</span>
-                )}
-              </span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'composition') ||
-                Boolean(selectedCompositionPreset)
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('composition')}
-            >
-              <MaterialVisualPreview
-                preset={selectedCompositionPreset}
-                category="composition"
-                size="dock"
-              />
-              <span className="otv-dock-visual-card-text">
-                {selectedCompositionPreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '构图' : 'Frame'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedCompositionPreset.name : selectedCompositionPreset.nameEn}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '构图' : 'Frame'}</span>
-                )}
-              </span>
-            </Button>
-
-            {node.type === 'video' && (
-              <>
+        {isVisualNode && (
+          <div className="otv-dock-visual-strip" data-testid="dock-visual-quick-strip">
+            {quickPresets.map(({ category, label, preset, value }) => {
+              const expanded = openPop?.kind === 'presets' && openPop.tab === category;
+              const title = preset ? `${label} · ${value}` : label;
+              return (
                 <Button
+                  key={category}
                   type="button"
                   variant="plain"
                   className="otv-dock-visual-card"
+                  aria-label={title}
+                  title={title}
+                  aria-expanded={expanded}
                   data-dock-presets-trigger="true"
-                  data-active={
-                    (openPop?.kind === 'presets' && openPop.tab === 'rhythm') ||
-                    Boolean(selectedRhythmPreset)
-                      ? 'true'
-                      : 'false'
-                  }
-                  onClick={() => togglePresetsTab('rhythm')}
+                  data-active={expanded || categoryPresetCounts[category] > 0 ? 'true' : 'false'}
+                  onClick={(event) => {
+                    triggerRefs.current.presets = event.currentTarget;
+                    setOpenPop(expanded ? null : { kind: 'presets', tab: category });
+                  }}
                 >
-                  <MaterialVisualPreview
-                    preset={selectedRhythmPreset}
-                    category="rhythm"
-                    size="dock"
-                  />
-                  <span className="otv-dock-visual-card-text">
-                    {selectedRhythmPreset ? (
-                      <>
-                        <span className="otv-dock-visual-card-kicker">{isZh ? '节奏' : 'Rhythm'}</span>
-                        <span className="otv-dock-visual-card-value">
-                          {isZh ? selectedRhythmPreset.name : selectedRhythmPreset.nameEn}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="otv-dock-visual-card-value">{isZh ? '节奏' : 'Rhythm'}</span>
-                    )}
-                  </span>
+                  {preset && <MaterialVisualPreview preset={preset} category={category} size="dock" />}
+                  <span className="otv-dock-visual-card-value">{value}</span>
+                  <ChevronDown size={11} className="otv-subtle" aria-hidden="true" />
                 </Button>
-
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-dock-visual-card"
-                  data-dock-presets-trigger="true"
-                  data-active={
-                    (openPop?.kind === 'presets' && openPop.tab === 'camera') ||
-                    Boolean(selectedCameraPreset)
-                      ? 'true'
-                      : 'false'
-                  }
-                  onClick={() => togglePresetsTab('camera')}
-                >
-                  <MaterialVisualPreview
-                    preset={selectedCameraPreset}
-                    category="camera"
-                    size="dock"
-                  />
-                  <span className="otv-dock-visual-card-text">
-                    {selectedCameraPreset ? (
-                      <>
-                        <span className="otv-dock-visual-card-kicker">{isZh ? '相机' : 'Camera'}</span>
-                        <span className="otv-dock-visual-card-value">
-                          {isZh ? selectedCameraPreset.name : selectedCameraPreset.nameEn}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="otv-dock-visual-card-value">{isZh ? '相机' : 'Camera'}</span>
-                    )}
-                  </span>
-                </Button>
-              </>
-            )}
+              );
+            })}
           </div>
         )}
 
@@ -2356,6 +2372,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
 
         {/* Row 2 (LibTV-style layered composer box: action pills + spacious prompt input) */}
+        <div className="otv-dock-body">
         <div className="otv-dock-composer-box">
           <div className="otv-dock-top-strip">
           <div className="otv-dock-ref-slots">
@@ -2685,7 +2702,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-dock-add-ref-btn', Boolean(selectedCameraPreset) && 'active')}
+                className={cn('otv-dock-add-ref-btn', hasSelectedCameraPreset && 'active')}
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('camera')}
               >
@@ -2698,7 +2715,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-dock-add-ref-btn', Boolean(selectedRhythmPreset) && 'active')}
+                className={cn('otv-dock-add-ref-btn', hasSelectedRhythmPreset && 'active')}
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('rhythm')}
               >
@@ -2716,9 +2733,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   className={cn('otv-dock-add-ref-btn', (activePresetCount > 0 || openPop?.kind === 'presets') && 'active')}
                   aria-expanded={openPop?.kind === 'presets'}
                   data-testid="dock-presets-btn"
-                  onClick={() =>
-                    setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'quick' }))
-                  }
+                  data-dock-presets-trigger="true"
+                  onClick={(event) => {
+                    triggerRefs.current.presets = event.currentTarget;
+                    setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }));
+                  }}
                 >
                   <Palette size={12} aria-hidden="true" />
                   <span>{isZh ? '预设提示词' : 'Presets'}</span>
@@ -2732,93 +2751,26 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     dockRef={dockRef}
                     popoverRef={popoverRef}
                     anchorStyle={anchorStyle}
-                    repositionKey={openPop.tab}
+                    repositionKey={`${openPop.tab}:${activePresetCount}`}
                     className="otv-dock-popover-presets"
                     dataTestId="dock-presets-popover"
                   >
-                    <div className="otv-dock-preset-tabs">
-                      {MATERIAL_CATEGORY_TABS.map((tab) => (
-                        <Button
-                          key={tab.id}
-                          type="button"
-                          variant="plain"
-                          className={cn('otv-chip otv-dock-popover-preset-chip', openPop.tab === tab.id && 'active')}
-                          data-testid={`dock-preset-tab-${tab.id}`}
-                          onClick={() => setOpenPop({ kind: 'presets', tab: tab.id })}
-                        >
-                          {getMaterialCategoryIcon(tab.id, 11)}
-                          <span>{isZh ? tab.label : tab.labelEn}</span>
-                        </Button>
-                      ))}
-                      <Button
-                        type="button"
-                        variant="plain"
-                        className={cn('otv-chip otv-dock-popover-preset-chip', openPop.tab === 'quick' && 'active')}
-                        data-testid="dock-preset-tab-quick"
-                        onClick={() => setOpenPop({ kind: 'presets', tab: 'quick' })}
-                      >
-                        <Sparkles size={11} aria-hidden="true" />
-                        <span>{isZh ? '提示词' : 'Prompts'}</span>
-                      </Button>
-                    </div>
-
-                    <div className="otv-dock-popover-scroll">
-                      {openPop.tab === 'quick' ? (
-                        QUICK_PROMPT_TEMPLATES.length > 0 ? (
-                          QUICK_PROMPT_TEMPLATES.map((tpl) => (
-                            <Button
-                              key={tpl.id}
-                              type="button"
-                              variant="plain"
-                              className="otv-mention-item"
-                              onClick={() => {
-                                updateNode(node.id, { prompt: tpl.prompt });
-                                setOpenPop(null);
-                              }}
-                            >
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                <span style={{ fontWeight: 600 }}>{tpl.label}</span>
-                                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{tpl.prompt.slice(0, 56)}…</span>
-                              </div>
-                            </Button>
-                          ))
-                        ) : (
-                          <div className="otv-dock-popover-empty">
-                            {isZh ? '暂无可用预设提示词' : 'No prompt templates available'}
-                          </div>
-                        )
-                      ) : (() => {
-                        const tabPresets = allPresets.filter((p) => p.category === openPop.tab);
-                        if (tabPresets.length === 0) {
-                          return (
-                            <div className="otv-dock-popover-empty">
-                              {isZh ? '该分类暂无可用预设' : 'No presets available in this category'}
-                            </div>
-                          );
-                        }
-                        return tabPresets.map((preset) => {
-                          const selected = isPresetSelected(preset);
-                          return (
-                            <Button
-                              key={preset.id}
-                              type="button"
-                              variant="plain"
-                              className={cn('otv-mention-item', selected && 'active')}
-                              onClick={() => applyMaterialPreset(preset)}
-                            >
-                              <div className="otv-dock-preset-item-body">
-                                <MaterialVisualPreview preset={preset} category={preset.category} size="sm" />
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                  <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
-                                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
-                                </div>
-                              </div>
-                              {selected && <Check size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
-                            </Button>
-                          );
-                        });
-                      })()}
-                    </div>
+                    <DockPresetsPopoverContent
+                      activeTab={openPop.tab}
+                      locale={locale}
+                      allPresets={allPresets}
+                      categoryCounts={categoryPresetCounts}
+                      activePresetCount={activePresetCount}
+                      promptValue={promptValue}
+                      isPresetSelected={isPresetSelected}
+                      onSelectTab={(tab) => setOpenPop({ kind: 'presets', tab })}
+                      onSelectPreset={applyMaterialPreset}
+                      onSelectQuickPrompt={(prompt) => {
+                        updateNode(node.id, { prompt }, true, true);
+                        setOpenPop(null);
+                      }}
+                      onClearPresets={clearMaterialPresets}
+                    />
                   </DockPopoverPortal>
                 )}
               </div>
@@ -3117,7 +3069,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
         {/* Inline Mention Prompt Area inside the composer box */}
         <div
-          className={cn('otv-dock-prompt-stage', promptExpanded && 'is-expanded')}
+          className={cn('otv-dock-prompt-area otv-dock-prompt-stage', promptExpanded && 'is-expanded')}
           style={{ position: 'relative' }}
         >
           <PromptMentionEditor
@@ -3197,10 +3149,44 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             {conflict.message}
           </div>
         )}
+        {mediaIssue && (
+          <div role="alert" className="otv-dock-status-banner" data-testid="dock-invalid-media-banner">
+            <div className="otv-muted">{mediaIssue.message}</div>
+            {activeProjectId && activeCanvasId && (
+              <div className="otv-dock-status-banner-actions">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="dock-recheck-media-btn"
+                  loading={recheckingMedia}
+                  onClick={() => {
+                    if (recheckingMedia) return;
+                    setRecheckingMedia(true);
+                    void refreshCanvasMediaHealth(activeProjectId, activeCanvasId)
+                      .then((nextHealth) => {
+                        const stillInvalid = validateCanvasNodeMediaHealth(canvas, node, {
+                          locale,
+                          entities: activeProjectEntities,
+                          mediaHealth: nextHealth,
+                        });
+                        if (stillInvalid) {
+                          pushToast(stillInvalid.message, 'warning');
+                        }
+                      })
+                      .finally(() => setRecheckingMedia(false));
+                  }}
+                >
+                  {translations.workspace.recheckMedia}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
         {invalidUpscale && (
           <div role="alert" className="otv-muted">{upscaleWarning}</div>
         )}
-        {!nodeModelCheck.ready && (
+        {!nodeModelCheck.ready && !catalogPending && (
           <div
             data-testid="dock-model-unavailable-banner"
             className="otv-dock-status-banner"
@@ -3224,7 +3210,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   size="xs"
                   onClick={() => {
                     const target = nodeModelCheck.suggestedModel!;
-                    const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
+                    // An automatic model suggestion never confirms a carried speech ID.
+                    const reconciled = node.type === 'audio' ? {} : reconcileNodeParamsForModel(node.type, node.data, target);
                     updateNode(node.id, {
                       model: target.id,
                       providerId: target.providerId,
@@ -3279,8 +3266,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           >
             <div className="otv-muted">
               {isZh
-                ? '工作区模型目录加载失败，暂无法核验当前模型可用性，可重试加载或直接尝试生成。'
-                : 'Failed to load the workspace model catalog. Availability could not be verified—retry loading or try generating directly.'}
+                ? '工作区模型目录加载失败，请重新加载目录后再运行。'
+                : 'Could not load the workspace model catalog. Reload the catalog before running.'}
             </div>
             <div className="otv-dock-status-banner-actions">
               <Button
@@ -3299,7 +3286,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
         )}
 
-        {/* Row 3: Spacious Single-Line Footer (Model | Mode | Params | Scenarios + Optimize/Translate/Settings + Generate CTA) */}
+        </div>
         <div className="otv-dock-footer-bar">
           <div className="otv-dock-footer-controls">
             {/* Model Picker */}
@@ -3398,7 +3385,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       if (node.type === 'image' || node.type === 'video') {
                         Object.assign(
                           nextPatch,
-                          reconcileNodeParamsForModel(node.type, { ...node.data, ...nextPatch }, m),
+                          reconcileDockParams({ ...node.data, ...nextPatch }, m),
                         );
                       }
                       updateNode(node.id, nextPatch);
@@ -3412,7 +3399,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <span className="otv-dock-sep" aria-hidden="true" />
 
             {/* Mode Picker */}
-            <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
+            <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers.modes}
                 type="button"
@@ -3473,7 +3460,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <span className="otv-dock-sep" aria-hidden="true" />
 
             {/* Aspect / Resolution / Duration / Audio / Batch Popover */}
-            <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
+            <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers.params}
                 type="button"
@@ -3531,167 +3518,194 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   className="otv-dock-popover-params"
                   dataTestId="dock-params-popover"
                 >
-                  {node.type === 'video' ? (
-                    <VideoSpecPopoverContent
-                      isZh={isZh}
-                      node={node}
-                      effectiveModel={effectiveModel}
-                      takes={takes}
-                      currentTake={currentTake}
-                      cost={cost}
-                      isRunning={isRunning}
-                      onSelectTake={(index) => void selectNodeTake(node.id, index)}
-                      allowedAspectRatios={allowedAspectRatios}
-                      aspectLock={aspectLock}
-                      allowedResolutions={allowedResolutions}
-                      scaleOptions={scaleOptions}
-                      invalidUpscale={Boolean(invalidUpscale)}
-                      upscaleWarning={upscaleWarning}
-                      upscaler={upscaler}
-                      allowedDurations={allowedDurations}
-                      onUpdateNode={(patch) => updateNode(node.id, patch)}
-                      onSelectAspectRatio={(nextAspect) => {
-                        const reconciled = reconcileNodeParamsForModel(
-                          node.type,
-                          { ...node.data, aspectRatio: nextAspect },
-                          effectiveModel,
-                        );
-                        updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
-                      }}
-                    />
-                  ) : node.type === 'image' ? (
-                    <ImageSpecPopoverContent
-                      isZh={isZh}
-                      node={node}
-                      effectiveModel={effectiveModel}
-                      takes={takes}
-                      currentTake={currentTake}
-                      cost={cost}
-                      isRunning={isRunning}
-                      onSelectTake={(index) => void selectNodeTake(node.id, index)}
-                      allowedAspectRatios={allowedAspectRatios}
-                      aspectLock={aspectLock}
-                      allowedResolutions={allowedResolutions}
-                      scaleOptions={scaleOptions}
-                      invalidUpscale={Boolean(invalidUpscale)}
-                      upscaleWarning={upscaleWarning}
-                      upscaler={upscaler}
-                      onUpdateNode={(patch) => updateNode(node.id, patch)}
-                      onSelectAspectRatio={(nextAspect) => {
-                        const reconciled = reconcileNodeParamsForModel(
-                          node.type,
-                          { ...node.data, aspectRatio: nextAspect },
-                          effectiveModel,
-                        );
-                        updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
-                      }}
-                    />
-                  ) : (
-                    <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
-                      {takes.length > 1 && (
-                        <div className="otv-form-row">
-                          <span>{isZh ? '生成版本' : 'Takes'}</span>
-                          <div className="otv-node-takes">
-                            {takes.map((take, index) => (
-                              <Button
-                                key={take.id}
-                                type="button"
-                                variant="plain"
-                                className={cn('otv-chip', currentTake === index && 'active')}
-                                aria-pressed={currentTake === index}
-                                disabled={isRunning}
-                                onClick={() => void selectNodeTake(node.id, index)}
-                              >
-                                v{index + 1}
-                              </Button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {cost != null && cost > 0 && (
-                        <div className="otv-form-row">
-                          <span>{isZh ? '当前版本费用' : 'Current take cost'}</span>
-                          <span>${cost.toFixed(4)}</span>
-                        </div>
-                      )}
-
-                      {node.type === 'audio' && (
+                  {(() => {
+                    const takeSpecsNode =
+                      (node.type === 'video' || node.type === 'image') && visualTake ? (
                         <>
-                          {supportsTtsVoice ? (
-                            <div>
-                              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
-                                {isZh ? '配音音色' : 'Speaker Voice'}
+                          {output && (
+                            <div className="otv-form-stack" data-testid="take-specs">
+                              <div className="otv-form-row">
+                                <span>v{currentTake + 1} {isZh ? '实测' : 'File'}</span>
+                                <span>{measuredSpecs(node.type, isZh, output.width, output.height, outputDuration(node.data))}</span>
                               </div>
-                              <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                                {!voices.length && <span className="otv-muted">{voiceLabel}</span>}
-                                {voices.map((id) => (
-                                  <Button
-                                    key={id}
-                                    type="button"
-                                    variant="plain"
-                                    title={id}
-                                    className={cn('otv-chip', voice === id && 'active')}
-                                    onClick={() => updateNode(node.id, { voiceId: id, speakerVoice: id })}
-                                  >
-                                    {speechVoiceLabel(id, isZh)}
-                                  </Button>
-                                ))}
+                              <div className="otv-form-row">
+                                <span>{isZh ? '提交规格' : 'Submitted'}</span>
+                                <span>{requestSpecs(visualTake, node.type === 'video') || (isZh ? '未知' : 'Unknown')}</span>
                               </div>
-                            </div>
-                          ) : (
-                            <div>
-                              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
-                                {isZh ? '音频时长' : 'Audio Duration'}
-                              </div>
-                              <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                                {[3, 5, 10, 15].map((sec) => (
-                                  <Button
-                                    key={sec}
-                                    type="button"
-                                    variant="plain"
-                                    className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
-                                    onClick={() => updateNode(node.id, { durationSec: sec })}
-                                  >
-                                    {sec}s
-                                  </Button>
-                                ))}
+                              <div className="otv-subtle" style={{ overflowWrap: 'anywhere' }}>
+                                {[
+                                  formatShortModelName(visualTake.modelId, models),
+                                  modeOptions.find((option) => option.id === visualTake.mode)?.label ?? visualTake.mode,
+                                ].filter(Boolean).join(' · ')}
                               </div>
                             </div>
                           )}
+                          <div className="otv-form-row">
+                            <span>{isZh ? '下次生成' : 'Next run'}</span>
+                            <span>{requestSpecs(node.data, node.type === 'video') || (isZh ? '默认' : 'Default')}</span>
+                          </div>
+                        </>
+                      ) : null;
 
-                          <div>
-                            <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-2)' }}>
-                              {isZh ? '剪辑音轨用途' : 'Timeline Track Role'}
-                            </div>
-                            <div className="otv-muted" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-6)' }}>
-                              {isZh
-                                ? '仅用于成片剪辑混音归类，切换生成能力请使用上方模式菜单'
-                                : 'Controls stitch track mixing only; use Mode above to switch TTS/SFX/BGM'}
-                            </div>
-                            <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                              {(
-                                [
-                                  { id: 'voiceover', label: isZh ? '人声对白轨' : 'Voiceover' },
-                                  { id: 'bgm', label: isZh ? '背景音乐轨' : 'BGM' },
-                                  { id: 'sfx', label: isZh ? '场景音效轨' : 'SFX' },
-                                ] as const
-                              ).map((tk) => (
+                    if (node.type === 'video') {
+                      return (
+                        <VideoSpecPopoverContent
+                          isZh={isZh}
+                          node={node}
+                          effectiveModel={effectiveModel}
+                          takes={takes}
+                          currentTake={currentTake}
+                          cost={cost}
+                          isRunning={isRunning}
+                          onSelectTake={(index) => void selectNodeTake(node.id, index)}
+                          allowedAspectRatios={allowedAspectRatios}
+                          aspectLock={aspectLock}
+                          allowedResolutions={allowedResolutions}
+                          scaleOptions={scaleOptions}
+                          invalidUpscale={Boolean(invalidUpscale)}
+                          upscaleWarning={upscaleWarning}
+                          upscaler={upscaler}
+                          takeSpecsContent={takeSpecsNode}
+                          allowedDurations={allowedDurations}
+                          onUpdateNode={(patch) => updateNode(node.id, patch)}
+                          onSelectAspectRatio={(nextAspect) => {
+                            const reconciled = reconcileDockParams(
+                              { ...node.data, aspectRatio: nextAspect },
+                              effectiveModel,
+                            );
+                            updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
+                          }}
+                        />
+                      );
+                    }
+                    if (node.type === 'image') {
+                      return (
+                        <ImageSpecPopoverContent
+                          isZh={isZh}
+                          node={node}
+                          effectiveModel={effectiveModel}
+                          takes={takes}
+                          currentTake={currentTake}
+                          cost={cost}
+                          isRunning={isRunning}
+                          onSelectTake={(index) => void selectNodeTake(node.id, index)}
+                          allowedAspectRatios={allowedAspectRatios}
+                          aspectLock={aspectLock}
+                          allowedResolutions={allowedResolutions}
+                          scaleOptions={scaleOptions}
+                          invalidUpscale={Boolean(invalidUpscale)}
+                          upscaleWarning={upscaleWarning}
+                          upscaler={upscaler}
+                          takeSpecsContent={takeSpecsNode}
+                          onUpdateNode={(patch) => updateNode(node.id, patch)}
+                          onSelectAspectRatio={(nextAspect) => {
+                            const reconciled = reconcileDockParams(
+                              { ...node.data, aspectRatio: nextAspect },
+                              effectiveModel,
+                            );
+                            updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
+                          }}
+                        />
+                      );
+                    }
+                    return (
+                      <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
+                        {takes.length > 1 && (
+                          <div className="otv-form-row">
+                            <span>{isZh ? '生成版本' : 'Takes'}</span>
+                            <div className="otv-node-takes">
+                              {takes.map((take, index) => (
                                 <Button
-                                  key={tk.id}
+                                  key={take.id}
                                   type="button"
                                   variant="plain"
-                                  className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')}
-                                  onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
+                                  className={cn('otv-chip', currentTake === index && 'active')}
+                                  aria-pressed={currentTake === index}
+                                  disabled={isRunning}
+                                  onClick={() => void selectNodeTake(node.id, index)}
                                 >
-                                  {tk.label}
+                                  v{index + 1}
                                 </Button>
                               ))}
                             </div>
                           </div>
-                        </>
-                      )}
-                    </div>
-                  )}
+                        )}
+                        {cost != null && cost > 0 && (
+                          <div className="otv-form-row">
+                            <span>{isZh ? '当前版本费用' : 'Current take cost'}</span>
+                            <span>${cost.toFixed(4)}</span>
+                          </div>
+                        )}
+
+                        {node.type === 'audio' && (
+                          <>
+                            {supportsTtsVoice ? (
+                              <SpeechVoicePicker
+                                key={[node.id, node.data.providerId, node.data.model, node.data.activeTakeIndex, voiceState.requested].join('/')}
+                                state={voiceState}
+                                isZh={isZh}
+                                data={node.data}
+                                apply={(patch) => {
+                                  updateNode(node.id, patch, true, true);
+                                  setOpenPop(null);
+                                }}
+                                cancel={() => setOpenPop(null)}
+                              />
+                            ) : (
+                              <div>
+                                <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
+                                  {isZh ? '音频时长' : 'Audio Duration'}
+                                </div>
+                                <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                                  {[3, 5, 10, 15].map((sec) => (
+                                    <Button
+                                      key={sec}
+                                      type="button"
+                                      variant="plain"
+                                      className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
+                                      onClick={() => updateNode(node.id, { durationSec: sec })}
+                                    >
+                                      {sec}s
+                                    </Button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            <div>
+                              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-2)' }}>
+                                {isZh ? '剪辑音轨用途' : 'Timeline Track Role'}
+                              </div>
+                              <div className="otv-muted" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-6)' }}>
+                                {isZh
+                                  ? '仅用于成片剪辑混音归类，切换生成能力请使用上方模式菜单'
+                                  : 'Controls stitch track mixing only; use Mode above to switch TTS/SFX/BGM'}
+                              </div>
+                              <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                                {(
+                                  [
+                                    { id: 'voiceover', label: isZh ? '人声对白轨' : 'Voiceover' },
+                                    { id: 'bgm', label: isZh ? '背景音乐轨' : 'BGM' },
+                                    { id: 'sfx', label: isZh ? '场景音效轨' : 'SFX' },
+                                  ] as const
+                                ).map((tk) => (
+                                  <Button
+                                    key={tk.id}
+                                    type="button"
+                                    variant="plain"
+                                    className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')}
+                                    onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
+                                  >
+                                    {tk.label}
+                                  </Button>
+                                ))}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </DockPopoverPortal>
               )}
             </div>
@@ -3858,6 +3872,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
               title={
                 conflict?.message ??
+                mediaIssue?.message ??
+                (voiceBlocked ? voiceLabel : undefined) ??
                 (invalidUpscale
                   ? upscaleWarning
                   : !nodeModelCheck.ready
@@ -3869,8 +3885,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       : undefined)
               }
             >
+              {costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
               <Button
                 type="button"
+                aria-describedby={costLabel ? costId : undefined}
                 variant={isRunBlocked ? 'secondary' : 'primary'}
                 size="xs"
                 className="otv-dock-run-btn"
@@ -3890,26 +3908,27 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 <span>
                   {conflict
                     ? conflictAction
-                    : isRunBlocked
-                    ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
-                      ? isZh
-                        ? '请先登录'
-                        : 'Sign in required'
-                      : isZh
-                        ? '当前不可用'
-                        : 'Unavailable'
-                    : (
-                        <>
-                          {embedded && (node.data.outputAssets?.length ?? 0) > 0
-                            ? isZh
-                              ? '更新生成'
-                              : 'Update'
-                            : isZh
-                              ? '生成'
-                              : 'Generate'}
-                          {costLabel}
-                        </>
-                      )}
+                    : mediaIssue
+                      ? translations.workspace.replaceMedia
+                      : catalogPending
+                        ? catalogLabel
+                        : voiceBlocked && nodeModelCheck.ready
+                          ? voiceLabel
+                          : isRunBlocked
+                            ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
+                              ? isZh
+                                ? '请先登录'
+                                : 'Sign in required'
+                              : isZh
+                                ? '当前不可用'
+                                : 'Unavailable'
+                            : embedded && (node.data.outputAssets?.length ?? 0) > 0
+                              ? isZh
+                                ? '更新生成'
+                                : 'Update'
+                              : isZh
+                                ? '生成'
+                                : 'Generate'}
                 </span>
               </Button>
             </span>

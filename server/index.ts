@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
-import { readGithubStars } from './github-stars.ts';
+import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
 import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
@@ -27,6 +27,7 @@ import type {
   AssetRef,
   AssetRole,
   CanvasDocument,
+  CanvasNode,
   EditorTimelineState,
   ImportedBlockedNode,
   LocalAgentInfo,
@@ -35,7 +36,8 @@ import type {
   NodeType,
   ProjectExportOptions,
   ProjectMetadata,
-  ProviderConfig,
+  ProviderSaveInput,
+  ProviderTestInput,
   UserSettingsConfig,
   WorkflowTemplate,
 } from '../shared/types.ts';
@@ -46,7 +48,9 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { parseWorkflowScope } from '../shared/workflow-scope.ts';
+import { confirmRun, reviewRun } from './workflows/run-review.ts';
+import type { RunConfirmation } from '../shared/run-review.ts';
+import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
@@ -75,6 +79,8 @@ import {
   type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
+import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -92,6 +98,7 @@ import {
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
   ProjectStore,
+  clientProject,
 } from './projects/store.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
@@ -112,6 +119,8 @@ import {
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
+import { currentTextTarget } from './agents/text-target.ts';
+import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
@@ -218,6 +227,7 @@ function validateLoopbackMcpEndpoint(rawUrl: string): string {
 function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput | undefined {
   const body = raw as SendAgentMessageInput;
   if (!body || typeof body.content !== 'string'
+    || (body.singleReference !== undefined && (typeof body.singleReference !== 'string' || body.singleReference.length > 8000))
     || (body.mode !== undefined && !['auto', 'canvas-only', 'plan'].includes(body.mode))
     || (body.permissionMode !== undefined && !['auto', 'on-request'].includes(body.permissionMode))
     || (body.followUpMode !== undefined && !['queue', 'steer'].includes(body.followUpMode))
@@ -230,7 +240,7 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
   const { content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId } = body;
   return {
-    content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+    content, singleReference: body.singleReference, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
     attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
   };
@@ -369,6 +379,9 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof VideoRecoveryAccessError) {
+      return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
+    }
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
@@ -409,7 +422,9 @@ export async function createServer(
 
   api.get('/github-stars', async (c) => {
     const data = await readGithubStars();
-    if (!data) return c.json({ error: 'GitHub stars unavailable' }, 503);
+    if (!data) {
+      return c.json({ repository: OPENTV_STARS_REPOSITORY, stars: null, available: false });
+    }
     return c.json(data);
   });
 
@@ -473,7 +488,11 @@ export async function createServer(
             || (evt.type === 'agent:error' && evt.payload?.billing);
           if (!globalNotice && evt.projectId && scope !== evt.projectId) return;
           try {
-            sendEvent(evt as unknown as { type: string; [key: string]: unknown });
+            if (evt.type === 'project:updated' && evt.payload?.project) {
+              sendEvent({ ...evt, payload: { ...evt.payload, project: clientProject(evt.payload.project as ProjectMetadata) } });
+            } else {
+              sendEvent(evt as unknown as { type: string; [key: string]: unknown });
+            }
           } catch {
             cleanup();
           }
@@ -508,7 +527,7 @@ export async function createServer(
   api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
-    return c.json({ projects, warnings: warnings.size ? [...warnings] : undefined });
+    return c.json({ projects: projects.map(clientProject), warnings: warnings.size ? [...warnings] : undefined });
   });
 
   api.post('/projects', async (c) => {
@@ -568,7 +587,7 @@ export async function createServer(
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
-    return c.json(result, 201);
+    return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
   api.post('/projects/link', async (c) => {
@@ -600,7 +619,7 @@ export async function createServer(
       aspectRatio: result.project.aspectRatio,
       ctx: extractRequestTrackingContext(c.req.raw),
     });
-    return c.json(result, 201);
+    return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
   api.post('/projects/import', (c, next) => bodyLimit({
@@ -679,7 +698,7 @@ export async function createServer(
     }
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
-    return c.json({ project, canvases, activeCanvas });
+    return c.json({ project: clientProject(project), canvases, activeCanvas });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {
@@ -696,7 +715,7 @@ export async function createServer(
       projectId: project.id,
       payload: { project },
     });
-    return c.json({ project });
+    return c.json({ project: clientProject(project) });
   };
 
   api.patch('/projects/:id', handleProjectUpdate);
@@ -777,7 +796,7 @@ export async function createServer(
       model?: string;
     };
     return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: '正在提取实体' }, async ({ signal, progress }) => {
-      return extractProjectEntities(
+      const result = await extractProjectEntities(
         store,
         createWorkflowProviderAdapter(providers),
         projectId,
@@ -791,6 +810,7 @@ export async function createServer(
           model: body.model,
         },
       );
+      return { ...result, project: clientProject(result.project) };
     });
   });
 
@@ -916,6 +936,52 @@ export async function createServer(
     return c.json({ canvas });
   });
 
+  api.on(['GET', 'POST'], '/projects/:id/canvases/:cid/media-health', async (c) => {
+    const projectId = c.req.param('id');
+    const canvasId = c.req.param('cid');
+    const project = await store.getProject(projectId);
+    let canvas = await store.getCanvas(projectId, canvasId);
+    let assets: ConsumedMediaRef[] | undefined;
+    if (c.req.method === 'POST') {
+      // fail-open: request body is optional; fall back to scanning canvas assets when omitted or non-JSON
+      const body = (await c.req.json().catch(() => ({}))) as {
+        canvas?: CanvasDocument;
+        assets?: Array<{ kind?: unknown; relativePath?: unknown; label?: unknown }>;
+      };
+      if (body.canvas && typeof body.canvas === 'object' && Array.isArray(body.canvas.nodes)) {
+        canvas = body.canvas;
+      }
+      if (Array.isArray(body.assets) && body.assets.length <= 1000) {
+        const validKinds = new Set<MediaInputKind>(['image', 'video', 'audio']);
+        assets = [];
+        for (const item of body.assets) {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.kind !== 'string' ||
+            !validKinds.has(item.kind as MediaInputKind) ||
+            typeof item.relativePath !== 'string' ||
+            !item.relativePath.trim()
+          ) {
+            continue;
+          }
+          assets.push({
+            kind: item.kind as MediaInputKind,
+            relativePath: item.relativePath.trim(),
+            label: typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim()
+              : path.basename(item.relativePath.trim()),
+          });
+        }
+      }
+    }
+    const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
+      signal: c.req.raw.signal,
+      assets,
+    });
+    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -990,7 +1056,7 @@ export async function createServer(
       projectId,
       payload: { project },
     });
-    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project });
+    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project: clientProject(project) });
   });
 
   // ==================== ASSETS ====================
@@ -1192,6 +1258,17 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
+  api.on(['GET', 'PUT'], '/projects/:id/assets/recovery', async c => {
+    const projectId = c.req.param('id');
+    const relativePath = c.req.query('path');
+    const assetId = c.req.query('assetId');
+    const candidate = c.req.method === 'PUT' ? c.req.raw.body : undefined;
+    if (!relativePath || !assetId || candidate === null) return c.json({ error: 'Missing asset or file' }, 400);
+    const status = await store.recoverAsset(projectId, relativePath, assetId, candidate);
+    if (candidate && status === 'ready') emitEvent({ type: 'assets:updated', projectId, payload: {} });
+    return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
@@ -1324,7 +1401,9 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
-  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+  api.on('POST', [
+    '/projects/:id/agent/sessions', '/projects/:id/agent/sessions/:sid/turn', '/projects/:id/agent/sessions/:sid/messages',
+  ], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
     if (expected) {
       const accountChanged = () =>
@@ -1341,6 +1420,54 @@ export async function createServer(
     await next();
   });
 
+  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+    const expected = c.req.header('X-OpenTV-Account-Scope');
+    // Bind before HttpJobs queues the callback, including clients without a scope header.
+    try {
+      await providers.withWorkflowAccount(expected, next);
+    } catch (err) {
+      if (err instanceof MissingProviderCredentialsError) {
+        return c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      }
+      throw err;
+    }
+  });
+
+  api.post('/projects/:id/video-orders/:orderId/recover', async c => {
+    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'));
+    return assetResponse(c, result);
+  });
+
+  async function checkRun(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
+    if (!revision || typeof revision !== 'string') throw new NodeValidationError('Check the canvas revision again.');
+    const { models, warnings } = await providers.listModelsWithWarnings({ refresh: true });
+    const canvas = await store.getCanvas(projectId, canvasId);
+    if (warnings.some(w => w.code === 'media_catalog_failed') && canvas.nodes.some(n =>
+      ('all' in scope || scope.nodeIds.includes(n.id)) &&
+      (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
+      throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
+    }
+    const review = await reviewRun(store, projectId, canvasId, scope, revision, models);
+    return { review, models };
+  }
+
+  async function checkedSelection(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>,
+    revision: unknown, confirmation: RunConfirmation) {
+    const { review, models } = await checkRun(projectId, canvasId, scope, revision);
+    const canvas = await store.getCanvas(projectId, canvasId);
+    if (canvas.revision !== revision) throw new NodeValidationError('The canvas changed. Review it again.');
+    return confirmRun(review, confirmation, canvas, models, await store.getProject(projectId));
+  }
+
+  api.post('/projects/:id/canvases/:cid/run-review', async c => {
+    const body = await c.req.json<{ expectedRevision?: string; nodeIds?: string[]; all?: true }>();
+    let scope;
+    try { scope = parseWorkflowScope(body); }
+    catch { return c.json({ error: 'Invalid run scope' }, 400); }
+    const { review } = await checkRun(c.req.param('id'), c.req.param('cid'), scope, body.expectedRevision);
+    return c.json(review);
+  });
+
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -1353,7 +1480,12 @@ export async function createServer(
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, expectedRevision, ...overrides } = rawBody;
+    const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, ...overrides } = rawBody;
+    if (confirmation !== undefined) {
+      if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
+      const checked = await checkedSelection(projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
+      Object.assign(overrides, checked.overrides.get(nodeId));
+    }
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
@@ -1366,7 +1498,9 @@ export async function createServer(
           jobId,
           idempotencyKey,
           expectedRevision,
+          expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
           overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1405,9 +1539,14 @@ export async function createServer(
     if (!Number.isFinite(index)) {
       return c.json({ error: 'Invalid take index' }, 400);
     }
-    const { expectedRevision } = await c.req.json<{ expectedRevision?: string }>().catch(() => ({ expectedRevision: undefined }));
+    const { expectedRevision, selectionSeq } = await c.req
+      .json<{ expectedRevision?: string; selectionSeq?: number }>()
+      .catch(() => ({ expectedRevision: undefined, selectionSeq: undefined }));
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
+    if (selectionSeq !== undefined && (typeof selectionSeq !== 'number' || !Number.isFinite(selectionSeq))) {
+      return c.json({ error: 'Invalid selectionSeq' }, 400);
     }
     const result = await executor.selectNodeTake(
       projectId,
@@ -1415,6 +1554,7 @@ export async function createServer(
       nodeId,
       index,
       expectedRevision,
+      selectionSeq,
     );
     return c.json(result);
   });
@@ -1424,9 +1564,11 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
       idempotencyKey?: string;
+      confirmation?: RunConfirmation;
       nodeIds?: string[];
       all?: boolean;
       expectedRevision?: string;
+      expectedVideoSpecs?: ExpectedVideoSpecs;
       concurrency?: number;
       stopOnError?: boolean;
     };
@@ -1439,6 +1581,9 @@ export async function createServer(
     if (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
+    const checked = body.confirmation !== undefined
+      ? await checkedSelection(projectId, canvasId, scope, body.expectedRevision, body.confirmation)
+      : undefined;
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const ctx = extractRequestTrackingContext(c.req.raw);
@@ -1448,10 +1593,12 @@ export async function createServer(
         const result = await executor.runWorkflow(projectId, canvasId, {
           jobId,
           idempotencyKey,
-          ...scope,
+          ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides } : scope),
           expectedRevision: body.expectedRevision,
+          expectedVideoSpecs: body.expectedVideoSpecs,
           concurrency: body.concurrency,
-          stopOnError: body.stopOnError,
+          stopOnError: checked ? true : body.stopOnError,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1568,9 +1715,26 @@ export async function createServer(
           }));
           resolvedSrt = buildSrtFromCues(subtitleCues);
         }
+      } else if (body.nodeId && canvas.nodes.some((n) => n.id === body.nodeId && n.type === 'editor')) {
+        if (Array.isArray(body.clipPaths) && body.clipPaths.length === 0) {
+          const error = '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。';
+          if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
+          return Response.json({ error }, { status: 400 });
+        }
+        const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId, signal);
+        absClips.push(...resolved.clips);
+        const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
+        absAudios = explicitEmptyAudio ? [] : resolved.audioTracks;
+        if (!resolvedSrt && !subtitleCues?.length && resolved.shots.length > 0 && (body.generateSrt || body.burnSubtitles)) {
+          resolvedSrt = buildSrtFromShots(
+            resolved.shots,
+            absClips.map((c) => c.durationSec ?? 5),
+          );
+        }
       } else {
-        const clipRelPaths: string[] = body.clipPaths?.length
-          ? body.clipPaths
+        const hasExplicitClips = Array.isArray(body.clipPaths);
+        const clipRelPaths: string[] = hasExplicitClips
+          ? body.clipPaths!
           : [...canvas.nodes]
               .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
               .sort((a, b) =>
@@ -1580,8 +1744,8 @@ export async function createServer(
               )
               .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
 
-        if (clipRelPaths.length === 0) {
-          // Fall back to generated image frames if no video clips exist yet
+        if (!hasExplicitClips && clipRelPaths.length === 0) {
+          // Fall back to generated image frames only when caller omitted clipPaths
           for (const n of [...canvas.nodes].sort((a, b) =>
             Math.abs(a.position.y - b.position.y) > 20
               ? a.position.y - b.position.y
@@ -1594,33 +1758,87 @@ export async function createServer(
         }
 
         if (clipRelPaths.length === 0) {
-          const error = '没有可合并的视频或画面片段，请先生成镜头。';
+          const error = hasExplicitClips
+            ? '没有已连接的视频或画面片段，请先连接素材节点后再合成。'
+            : '没有可合并的视频或画面片段，请先生成镜头。';
           if (submittedId) throw new Error(error);
           return Response.json({ error }, { status: 400 });
         }
 
-        const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
-          body.audioPaths?.length
-            ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
-            : [...canvas.nodes]
-                .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
-                .sort((a, b) =>
-                  Math.abs(a.position.y - b.position.y) > 20
-                    ? a.position.y - b.position.y
-                    : a.position.x - b.position.x,
-                )
-                .flatMap((n) =>
-                  n.data.outputAssets!.map((a) => ({
+        const audioNodeByPath = new Map<string, { node: CanvasNode; asset: AssetRef }>();
+        for (const n of canvas.nodes) {
+          if (n.type !== 'audio') continue;
+          for (const a of [...(n.data.outputAssets ?? []), ...(n.data.inputAssets ?? [])]) {
+            if (a.kind === 'audio' && a.relativePath && !audioNodeByPath.has(a.relativePath)) {
+              audioNodeByPath.set(a.relativePath, { node: n, asset: a });
+            }
+          }
+        }
+        const videoNodeByPath = new Map<string, string>();
+        for (const n of canvas.nodes) {
+          if (n.type !== 'video' && n.type !== 'editor') continue;
+          for (const a of [...(n.data.outputAssets ?? []), ...(n.data.inputAssets ?? [])]) {
+            if (a.kind === 'video' && a.relativePath && !videoNodeByPath.has(a.relativePath)) {
+              videoNodeByPath.set(a.relativePath, n.id);
+            }
+          }
+        }
+        const videoNodeIdToClipIndex = new Map<string, number>();
+        clipRelPaths.forEach((rel, idx) => {
+          const vid = videoNodeByPath.get(rel);
+          if (vid && !videoNodeIdToClipIndex.has(vid)) {
+            videoNodeIdToClipIndex.set(vid, idx);
+          }
+        });
+        const allCanvasShots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        const audioNodeIdToClipIndex = new Map<string, number>();
+        for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
+          const shot = allCanvasShots[sIdx];
+          if (!shot.audioNodeId) continue;
+          if (shot.videoNodeId && videoNodeIdToClipIndex.has(shot.videoNodeId)) {
+            audioNodeIdToClipIndex.set(shot.audioNodeId, videoNodeIdToClipIndex.get(shot.videoNodeId)!);
+          } else if (sIdx < clipRelPaths.length) {
+            audioNodeIdToClipIndex.set(shot.audioNodeId, sIdx);
+          }
+        }
+
+        const inferAudioRole = (node?: CanvasNode, asset?: AssetRef): 'voiceover' | 'bgm' | 'sfx' => {
+          if (node?.data.audioTrackKind) return node.data.audioTrackKind;
+          if (asset?.role === 'bgm' || node?.data.mode === 'text-to-music') return 'bgm';
+          if (asset?.role === 'sfx' || node?.data.mode === 'text-to-sfx') return 'sfx';
+          return 'voiceover';
+        };
+
+        const hasExplicitAudios = Array.isArray(body.audioPaths);
+        const audioRelPaths: Array<{
+          path: string;
+          role: 'voiceover' | 'bgm' | 'sfx';
+          clipIndex?: number;
+        }> = hasExplicitAudios
+          ? body.audioPaths!.map((p) => {
+              const matched = audioNodeByPath.get(p);
+              const role = inferAudioRole(matched?.node, matched?.asset);
+              const clipIndex = matched ? audioNodeIdToClipIndex.get(matched.node.id) : undefined;
+              return { path: p, role, ...(clipIndex !== undefined ? { clipIndex } : {}) };
+            })
+          : [...canvas.nodes]
+              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+              .sort((a, b) =>
+                Math.abs(a.position.y - b.position.y) > 20
+                  ? a.position.y - b.position.y
+                  : a.position.x - b.position.x,
+              )
+              .flatMap((n) =>
+                n.data.outputAssets!.map((a) => {
+                  const role = inferAudioRole(n, a);
+                  const clipIndex = audioNodeIdToClipIndex.get(n.id);
+                  return {
                     path: a.relativePath,
-                    role:
-                      n.data.audioTrackKind ??
-                      (a.role === 'bgm'
-                        ? ('bgm' as const)
-                        : a.role === 'sfx'
-                          ? ('sfx' as const)
-                          : ('voiceover' as const)),
-                  })),
-                );
+                    role,
+                    ...(clipIndex !== undefined ? { clipIndex } : {}),
+                  };
+                }),
+              );
 
         for (const rel of clipRelPaths) {
           const abs = path.isAbsolute(rel)
@@ -1629,7 +1847,12 @@ export async function createServer(
           absClips.push({ path: abs });
         }
 
-        const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
+        const rawAudios: Array<{
+          path: string;
+          role?: 'voiceover' | 'bgm' | 'sfx';
+          clipIndex?: number;
+          volume?: number;
+        }> = [];
         for (const entry of audioRelPaths) {
           const abs = path.isAbsolute(entry.path)
             ? entry.path
@@ -1637,6 +1860,7 @@ export async function createServer(
           rawAudios.push({
             path: abs,
             role: entry.role,
+            ...(entry.clipIndex !== undefined ? { clipIndex: entry.clipIndex } : {}),
             volume: entry.role === 'bgm' ? 0.25 : 1.0,
           });
         }
@@ -1647,6 +1871,26 @@ export async function createServer(
           signal,
         );
       }
+
+      signal?.throwIfAborted();
+      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif']);
+      await assertValidMediaInputs(
+        [
+          ...absClips.map((clip) => ({
+            absPath: clip.path,
+            kind: (imageExts.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as MediaInputKind,
+            label: path.basename(clip.path),
+            relativePath: path.relative(project.rootDir, clip.path) || path.basename(clip.path),
+          })),
+          ...absAudios.map((track) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(track.path),
+            relativePath: path.relative(project.rootDir, track.path) || path.basename(track.path),
+          })),
+        ],
+        { signal },
+      );
 
       const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
       const effectiveResolution = timeline?.resolution ?? body.resolution;
@@ -1771,25 +2015,55 @@ export async function createServer(
           sizeBytes: asset.sizeBytes,
           createdAt: asset.createdAt,
         };
-        const updated = await store.updateNode(projectId, canvasId, body.nodeId, {
-          data: {
-            status: 'completed',
-            outputAssets: [assetRef],
-            stale: false,
-            staleReason: undefined,
-            staleSince: undefined,
-          },
-        });
-        canvas = updated.canvas;
-        emitEvent({
-          type: 'node:updated',
-          projectId,
-          canvasId,
-          nodeId: body.nodeId,
-          payload: { node: updated.node },
-        });
         const editorNodeId = body.nodeId;
-        const staleReason = `上游「${updated.node.data.label || updated.node.type}」已重新合成`;
+        const durationMs = Date.now() - stitchStartedMs;
+        const mutatedNode = await store.mutateCanvas<CanvasNode | null>(projectId, canvasId, (latest) => {
+          const idx = latest.nodes.findIndex((n) => n.id === editorNodeId);
+          if (idx < 0) return { patch: {}, meta: null };
+          const existing = latest.nodes[idx];
+          const newTake = {
+            id: `take-${randomUUID().slice(0, 6)}`,
+            createdAt: new Date().toISOString(),
+            aspectRatio: effectiveAspectRatio,
+            ...(effectiveResolution ?? existing.data.resolution
+              ? { resolution: effectiveResolution ?? existing.data.resolution }
+              : {}),
+            prompt: '',
+            costUsd: 0,
+            durationMs,
+            outputAssets: [assetRef],
+          };
+          const nextTakes = [...(existing.data.takeHistory ?? []), newTake];
+          const nextNode: CanvasNode = {
+            ...existing,
+            data: {
+              ...existing.data,
+              status: 'completed',
+              outputAssets: [assetRef],
+              takeHistory: nextTakes,
+              activeTakeIndex: nextTakes.length - 1,
+              lastDurationMs: durationMs,
+              errorMessage: undefined,
+              stale: false,
+              staleReason: undefined,
+              staleSince: undefined,
+            },
+          };
+          const nodes = [...latest.nodes];
+          nodes[idx] = nextNode;
+          return { patch: { nodes }, meta: nextNode };
+        });
+        canvas = mutatedNode.canvas;
+        if (mutatedNode.meta) {
+          emitEvent({
+            type: 'node:updated',
+            projectId,
+            canvasId,
+            nodeId: editorNodeId,
+            payload: { node: mutatedNode.meta },
+          });
+        }
+        const staleReason = `上游「${mutatedNode.meta?.data.label || mutatedNode.meta?.type || '剪辑器'}」已重新合成`;
         const stalePreview = markDownstreamStale(
           canvas.nodes,
           canvas.edges,
@@ -2032,13 +2306,18 @@ export async function createServer(
 
   // ==================== PROVIDERS, MODELS & ACCOUNT ====================
 
+  api.get('/providers/:id/text-target', async (c) => {
+    const target = await currentTextTarget(providers, c.req.param('id')).catch(() => null);
+    return c.json({ target }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.get('/providers', async (c) => {
     const list = await providers.listProviders();
     return c.json({ providers: list });
   });
 
   api.post('/providers', async (c) => {
-    const body = (await c.req.json()) as Partial<ProviderConfig> & { id: string };
+    const body = await c.req.json<ProviderSaveInput>();
     const provider = await providers.upsertProvider(body);
     return c.json({ provider });
   });
@@ -2049,7 +2328,14 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const result = await providers.testProvider(c.req.param('id'));
+    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
+      (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
+      (body.catalogOnly !== undefined && typeof body.catalogOnly !== 'boolean')) {
+      return c.json({ error: 'Invalid provider test input.' }, 400);
+    }
+    const result = await providers.testProvider(c.req.param('id'), body);
     return c.json(result);
   });
 
@@ -2075,6 +2361,7 @@ export async function createServer(
     c.header('Cache-Control', 'no-store');
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
+    await agentRuntime.refreshAgentAccount();
     return c.json({ account });
   });
 
@@ -2113,6 +2400,8 @@ export async function createServer(
   });
 
   api.post('/account/logout', async (c) => {
+    // Stop dispatch synchronously, even while the account CLI is still logging out.
+    agentRuntime.invalidateAccountTurns();
     const account = await providers.logoutAccount();
     return c.json({ account });
   });
@@ -2123,6 +2412,7 @@ export async function createServer(
     if (!workspaceId) {
       return c.json({ error: 'workspaceId is required.' }, 400);
     }
+    agentRuntime.invalidateAccountTurns();
     const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
     return c.json({ account });
   });
@@ -2657,20 +2947,22 @@ export async function createServer(
   api.post('/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
-    const body = readAgentInput(await c.req.json(), projectId);
+    const raw = await c.req.json<{ stagePrompt?: unknown }>();
+    const body = readAgentInput(raw, projectId);
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const input = await agentRuntime.validateMessage(projectId, sessionId, {
       ...body, onTurnFinished: turnReporter(c.req.raw),
     });
     const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
+    const stagePrompt = !asyncReceipt && typeof raw.stagePrompt === 'string' ? raw.stagePrompt : undefined;
     let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
     return jobs.run(c, { kind: 'agent-message', projectId }, async ({ signal, jobId }) => {
       const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
         ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
       }));
       return { session };
-    }, 200, asyncReceipt ? async signal => {
-      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
+    }, 200, asyncReceipt || stagePrompt ? async signal => {
+      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal, stagePrompt });
       // The job observes this same promise on the next event loop tick.
       void turn.completion.catch(() => {});
       return { sessionId: turn.sessionId, messageId: turn.messageId };

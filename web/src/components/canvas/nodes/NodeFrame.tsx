@@ -1,3 +1,4 @@
+import { mediaLimitMessage } from '@shared/media-limit';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
@@ -10,15 +11,19 @@ import {
   getNodeInputPorts,
   getNodeOutputPorts,
 } from '@shared/canvas-ports';
+import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import type { CanvasNodeData, NodeType } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { membership } from '@/i18n/membership';
+import { isPaidMultimodalPlan } from '@/utils/monetization';
+import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
-import { useNodeModelAvailability } from '../useMissingAccountModel';
+import { useNodeRunAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
+import { RecoverableMedia } from './RecoverableMedia';
 
 interface NodeFrameProps {
   id: string;
@@ -31,6 +36,7 @@ interface NodeFrameProps {
   layoutSignature?: string;
   eyebrowRight?: string;
   onPreview?: () => void;
+  retryPreview?: () => void;
   children: React.ReactNode;
 }
 
@@ -45,14 +51,36 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   layoutSignature,
   eyebrowRight,
   onPreview,
+  retryPreview,
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
+  const activeCanvas = useAppStore((s) =>
+    s.activeProjectId && s.activeCanvasId
+      ? s.canvases[`${s.activeProjectId}:${s.activeCanvasId}`]
+      : undefined,
+  );
+  const activeEntities = useAppStore((s) =>
+    s.activeProjectId
+      ? s.projects.find((p) => p.id === s.activeProjectId)?.entities
+      : undefined,
+  );
+  const canvasMediaHealth = useAppStore((s) =>
+    s.activeProjectId && s.activeCanvasId
+      ? s.canvasMediaHealth[`${s.activeProjectId}:${s.activeCanvasId}`]
+      : undefined,
+  );
   const openSettings = useAppStore((s) => s.openSettings);
   const canLogin = useAppStore(s => s.canLogin);
   const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = useState(false);
+  const [readyPreview, setReadyPreview] = useState('');
+  const asset = retryPreview ? data.outputAssets?.[0] : undefined;
+  const previewKey = asset && activeCanvas ? JSON.stringify([
+    activeCanvas.projectId, activeCanvas.id, asset.id, asset.relativePath, asset.sourceProjectId, asset.url,
+    data.takeHistory?.at(data.activeTakeIndex ?? -1)?.id,
+  ]) : '';
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
   const active = useAppStore((s) => s.selectedNodeIds.length === 1 && s.selectedNodeId === id);
   const runNode = useAppStore((s) => s.runNode);
@@ -76,13 +104,28 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isRunning = data.status === 'running' || data.status === 'queued';
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const tierFailure = data.errorCode === 'tier_limit_exceeded';
+  const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
+  const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
+  const errorMessage = tierFailure ? membership[locale].tierFailure : mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
     [id, nodeType, data],
   );
-  const modelAvailability = useNodeModelAvailability(nodeSnapshot);
-  const runDisabledReason = !modelAvailability.ready ? modelAvailability.reason : undefined;
+  const modelAvailability = useNodeRunAvailability(nodeSnapshot);
+  const mediaIssue = useMemo(
+    () =>
+      validateCanvasNodeMediaHealth(activeCanvas, nodeSnapshot, {
+        locale,
+        entities: activeEntities,
+        mediaHealth: canvasMediaHealth,
+      }),
+    [activeCanvas, nodeSnapshot, locale, activeEntities, canvasMediaHealth],
+  );
+  const runDisabledReason = !modelAvailability.ready
+    ? modelAvailability.reason
+    : mediaIssue?.message;
 
   const portMode = canvasPortMode(nodeSnapshot);
   const inputPorts = useMemo(
@@ -125,8 +168,22 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         pendingConnect.direction === direction,
     );
 
+  const isConnectDropTarget = Boolean(
+    activeConnect &&
+      activeConnect.nodeId !== id &&
+      (activeConnect.handleType === 'source'
+        ? canNodesConnect(activeConnect.nodeType, nodeType, portMode)
+        : canNodesConnect(nodeType, activeConnect.nodeType, activeConnect.nodeMode)),
+  );
+  const isConnectTargetHovered = isConnectDropTarget && hovered;
+  const connectTargetSide = isConnectTargetHovered
+    ? activeConnect?.handleType === 'source'
+      ? 'left'
+      : 'right'
+    : undefined;
+
   const updateMagneticHandle = (side: 'left' | 'right', clientX: number, clientY: number) => {
-    if (handleDownRef.current) return;
+    if (handleDownRef.current || activeConnect) return;
     const nodeEl = nodeRootRef.current;
     const handleEl = side === 'left' ? leftHandleRef.current : rightHandleRef.current;
     if (!nodeEl || !handleEl) return;
@@ -236,6 +293,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         isError && 'error',
         isStale && 'stale',
       )}
+      data-connect-target={isConnectTargetHovered ? 'true' : undefined}
+      data-connect-side={connectTargetSide}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={widthOverride ? { width: widthOverride } : undefined}
@@ -281,13 +340,13 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         </div>
       </div>
 
-      {!isMultiSelect && (hovered || active) && (
+      {!activeConnect && !isMultiSelect && (hovered || active) && (
         <NodeActions
           id={id}
           hovered={hovered}
           busy={isRunning || isUploading}
           runDisabledReason={runDisabledReason}
-          onPreview={onPreview}
+          onPreview={previewKey && readyPreview !== previewKey ? undefined : onPreview}
         />
       )}
 
@@ -330,7 +389,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
       {/* Main Immersive Card Surface */}
       <div className={cn('otv-node-surface', mediaFrameless && 'frameless')}>
-        {children}
+        {retryPreview && asset && activeCanvas ? (
+          <RecoverableMedia key={previewKey} previewKey={previewKey} onReady={setReadyPreview} retryPreview={retryPreview}
+            projectId={activeCanvas.projectId} canvasId={activeCanvas.id} asset={asset}>
+            {children}
+          </RecoverableMedia>
+        ) : children}
 
         {isRunning && (
           <NodeGenerationOverlay
@@ -350,28 +414,20 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {isError && (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorMessage}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <AlertCircle size={12} className="otv-node-error-icon" />
               <span>
-                {data.errorCode === 'insufficient_balance'
+                {data.errorCode === 'auth_expired'
                   ? isZh
-                    ? 'OpenDesign 额度不足，本次未扣费'
-                    : 'OpenDesign credits exhausted (not charged)'
-                  : data.errorCode === 'tier_limit_exceeded'
-                    ? isZh
-                      ? '当前套餐不含该多模态权益（Go Plus 起解锁图/视/音）'
-                      : 'Current plan does not include this multimodal tier (Go Plus+)'
-                    : data.errorCode === 'auth_expired'
-                      ? isZh
-                        ? 'OpenDesign 登录已过期，提示词已保留'
-                        : 'OpenDesign session expired (prompt preserved)'
-                      : data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
+                    ? 'OpenDesign 登录已过期，提示词已保留'
+                    : 'OpenDesign session expired (prompt preserved)'
+                  : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
               </span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||
-              data.errorCode === 'tier_limit_exceeded' ||
+              showTierUpgrade ||
               data.errorCode === 'auth_expired') && (
               <div
                 style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
@@ -390,7 +446,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     <span>{isZh ? '充值 / 升级' : 'Top up / Upgrade'}</span>
                   </AttributedOutboundLink>
                 )}
-                {data.errorCode === 'tier_limit_exceeded' && (
+                {showTierUpgrade && (
                   <AttributedOutboundLink
                     targetKind="billing_plan"
                     hookId="node_403_upgrade"

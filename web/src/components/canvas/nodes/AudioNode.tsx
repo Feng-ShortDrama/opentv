@@ -1,53 +1,85 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { AudioLines, ChevronRight, Film, Mic, Music, Pause, Play } from 'lucide-react';
+import { AudioLines, ChevronRight, Film, Mic, Music, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import { computeQuickSpawnPosition } from '@shared/canvas-graph';
 import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
-import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
+import { speechVoiceState, speechVoiceLabel } from '@shared/model-capabilities';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { usePreviewRetry } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
 const WAVE_BARS = [9, 17, 13, 22, 16, 25, 14, 19, 11, 21, 15, 18, 10, 16, 12, 20];
 
 interface AudioNodePlayerProps {
+  previewKey: string;
   audioUrl: string;
   durationHint?: number;
   isZh: boolean;
 }
 
-const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({ audioUrl, durationHint, isZh }) => {
+const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({
+  previewKey,
+  audioUrl,
+  durationHint,
+  isZh,
+}) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fallbackDurationRef = useRef(durationHint ?? 0);
   fallbackDurationRef.current = durationHint ?? 0;
   const [duration, setDuration] = useState(durationHint ?? 0);
+  const [muted, setMuted] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  const attachAudio = useCallback((el: HTMLAudioElement | null) => {
+    if (!el) return;
+    audioRef.current = el;
+    setReady(false);
+    setMuted(false);
+    const stopWhenHidden = () => {
+      if (document.hidden) el.pause();
+    };
+    document.addEventListener('visibilitychange', stopWhenHidden);
+    return () => {
+      document.removeEventListener('visibilitychange', stopWhenHidden);
+      el.pause();
+      audioRef.current = null;
+    };
+  }, []);
 
   useLayoutEffect(() => {
     setDuration(fallbackDurationRef.current);
     const el = audioRef.current;
-    if (el && audioUrl && el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0) {
-      setDuration(el.duration);
+    if (el && audioUrl && el.readyState >= 1) {
+      setReady(true);
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        setDuration(el.duration);
+      }
     }
-  }, [audioUrl]);
+  }, [previewKey, audioUrl]);
 
   const { playing, currentTime, scrubberStep, onSeekPreview, onSeekCommit, onSeekEnd } =
     useMediaScrubber({
       mediaRef: audioRef,
-      mediaKey: audioUrl,
+      mediaKey: previewKey,
       duration,
     });
 
   const maxDuration = duration > 0 ? duration : 1;
   const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const muteLabel = muted
+    ? (isZh ? '恢复试听声音' : 'Unmute preview')
+    : (isZh ? '静音试听' : 'Mute preview');
 
   const togglePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -60,11 +92,16 @@ const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({ audioUrl, durationHin
   return (
     <div className="otv-audio-player nodrag">
       <audio
-        key={audioUrl}
-        ref={audioRef}
+        key={previewKey}
+        ref={attachAudio}
+        muted={muted}
         src={audioUrl}
         preload="metadata"
+        onError={() => {
+          setReady(false);
+        }}
         onLoadedMetadata={(e) => {
+          setReady(true);
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
@@ -93,7 +130,7 @@ const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({ audioUrl, durationHin
           })}
         </div>
         <Slider
-          label="Seek audio"
+          label={isZh ? '试听进度' : 'Seek audio'}
           className="otv-audio-scrubber"
           min={0}
           max={maxDuration}
@@ -108,6 +145,21 @@ const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({ audioUrl, durationHin
       <span className="otv-audio-time">
         {formatMediaTime(playing ? currentTime : duration, duration)}
       </span>
+      {ready && (
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="otv-audio-mute-btn"
+          icon={muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          aria-label={muteLabel}
+          title={muteLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            setMuted((value) => !value);
+          }}
+        />
+      )}
     </div>
   );
 };
@@ -123,6 +175,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -133,11 +186,16 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const isZh = locale === 'zh-CN';
 
   const output = nodeData.outputAssets?.[0];
-  const audioUrl = output
+  const src = output
     ? api.getAssetFileUrl(activeProjectId, output)
     : nodeData.uploadState === 'uploading'
       ? (getUploadPreviewUrl(id) ?? '')
       : '';
+  const { url: audioUrl, retryPreview } = usePreviewRetry(src);
+
+  // A take can reuse the same file, and different canvases can reuse a node id.
+  const take = nodeData.takeHistory?.at(nodeData.activeTakeIndex ?? -1);
+  const previewKey = JSON.stringify([activeProjectId, activeCanvasId, output?.id, take?.id, audioUrl]);
 
   const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model, nodeData.providerId));
   const mode = model?.supportedModes?.length === 1 ? model.supportedModes[0] : nodeData.mode;
@@ -158,7 +216,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             ? '角色配音'
             : 'Voiceover';
   const isTts = Boolean(nodeData.model || !output) && mode !== 'text-to-music' && mode !== 'text-to-sfx' && mode !== 'text-to-sound-effects';
-  const voice = isTts && resolveSpeechVoice(model, nodeData.speakerVoice || nodeData.voiceId);
+  const { voice } = speechVoiceState(model, nodeData);
   const voiceDisplay = voice ? speechVoiceLabel(voice, isZh) : formatVoiceDisplay(nodeData.voiceId || nodeData.speakerVoice);
   const eyebrowRight = [modeLabel, isTts ? voiceDisplay : ''].filter(Boolean).join(' · ');
 
@@ -223,6 +281,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="audio"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       mediaFrameless={!audioUrl}
@@ -231,7 +290,12 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       eyebrowRight={eyebrowRight}
     >
       {audioUrl ? (
-        <AudioNodePlayer audioUrl={audioUrl} durationHint={output?.durationSec ?? nodeData.durationSec} isZh={isZh} />
+        <AudioNodePlayer
+          previewKey={previewKey}
+          audioUrl={audioUrl}
+          durationHint={output?.durationSec ?? nodeData.durationSec}
+          isZh={isZh}
+        />
       ) : (
         <div className="otv-media-empty otv-media-empty-rich otv-audio-empty-rich" style={{ minHeight: 244 }}>
           <div className="otv-empty-stage-center">

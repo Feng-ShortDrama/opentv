@@ -40,7 +40,7 @@ export function isArkVideoModel(providerId: string, baseUrl: string, model: stri
   return seedanceId.test(model) && isArkProvider(providerId, baseUrl);
 }
 
-// Never send an explicit account request to a different endpoint.
+// Never send an explicit account or explicitly pinned provider+model request to a different endpoint.
 export function compatibleMediaFallback(
   providers: readonly ProviderConfig[],
   modality: ModelModality,
@@ -48,7 +48,8 @@ export function compatibleMediaFallback(
   providerId?: string,
 ): ProviderConfig | undefined {
   if (modality !== 'image' && modality !== 'audio') return;
-  if (model?.startsWith('opendesign:') || (providerId && providerId !== 'atlascloud')) return;
+  if (model?.startsWith('opendesign:')) return;
+  if (providerId && (providerId !== 'atlascloud' || Boolean(model?.trim()))) return;
   return providers.find(p => {
     if (p.kind !== 'openai-compatible' || !p.enabled || !p.baseUrl?.trim()) return false;
     if (requiresCompatibleKey(p.id, p.baseUrl) && !p.hasApiKey && !p.apiKey?.trim()) return false;

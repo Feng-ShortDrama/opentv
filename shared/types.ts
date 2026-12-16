@@ -16,8 +16,10 @@ import type {
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
+import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export type { NodeStylePresets };
 
 export type NodeType =
   | 'text'
@@ -35,7 +37,7 @@ export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
 export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
-export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9';
+export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9' | '2.39:1';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
@@ -65,6 +67,7 @@ export type AssetRole =
   | 'output';
 
 export interface CanvasRef {
+  agentSourceCanvasId?: string;
   id: string;
   name: string;
   file: string;
@@ -73,7 +76,30 @@ export interface CanvasRef {
   updatedAt: string;
 }
 
+export interface TakeUsage {
+  id: string;
+  createdAt: string;
+  modality: string;
+  modelId?: string;
+  costUsd: number;
+  durationSec?: number;
+}
+
+export interface VideoOrder {
+  id: string;
+  taskId: string;
+  workspaceId?: string;
+  accountHash: string;
+  completionDigest?: string;
+  canvasId: string;
+  nodeId: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'saved';
+  actualCostUsd?: number;
+  take: NodeTake;
+}
+
 export interface ProjectMetadata {
+  videoOrders?: VideoOrder[];
   schemaVersion?: number;
   id: string;
   name: string;
@@ -86,6 +112,7 @@ export interface ProjectMetadata {
   canvases: CanvasRef[];
   coverAssetPath?: string;
   totalCostUsd: number;
+  archivedTakeUsage?: TakeUsage[];
   entities?: StoryEntity[];
   tags?: string[];
   sourceTemplateId?: string;
@@ -118,6 +145,10 @@ export interface NodeTake {
   modelId?: string;
   providerId?: string;
   voiceId?: string;
+  inputFingerprint?: string;
+  /** Submitted settings for this take, independent of the editable node. */
+  mode?: string;
+  outscale?: number;
   aspectRatio?: AspectRatio;
   resolution?: string;
   durationSec?: number;
@@ -125,6 +156,9 @@ export interface NodeTake {
   costUsd?: number;
   durationMs?: number;
   textContent?: string;
+  /** Only file-derived dimensions and durations are present on these outputs.
+   * Older video outputs may instead contain the requested duration. */
+  outputMetadataSource?: 'file';
   outputAssets?: AssetRef[];
 }
 
@@ -163,15 +197,6 @@ export interface AssetRef {
   durationSec?: number;
   sizeBytes?: number;
   createdAt: string;
-}
-
-export interface NodeStylePresets {
-  styleId?: string;
-  paletteId?: string;
-  compositionId?: string;
-  rhythmId?: string;
-  cameraId?: string;
-  characterIds?: string[];
 }
 
 export interface Stage3DCameraPin {
@@ -369,7 +394,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
-  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
@@ -377,6 +402,13 @@ export interface CanvasNodeData extends Record<string, unknown> {
   staleReason?: string;
   staleSince?: string;
   speakerVoice?: string;
+  voiceSource?: 'selected' | 'default' | 'unconfirmed' | 'built-in';
+  previousVoice?: {
+    model: string;
+    providerId?: string;
+    voiceId: string;
+    source: 'selected' | 'default';
+  };
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
   editorTimeline?: EditorTimelineState;
@@ -488,27 +520,39 @@ export interface WorkflowTemplate {
   updatedAt?: string;
 }
 
-export interface UsageAnalyticsSummary {
+export interface UsageCostSources {
+  /** Portion of the local total backed by receipts. Absent when none are available. */
+  settledCostUsd?: number;
+  /** Runs without a receipt or a positive local estimate. */
+  unknownCostCount?: number;
+}
+
+export interface UsageAnalyticsSummary extends UsageCostSources {
   totalCostUsd: number;
   totalGenerations: number;
   estimatedSeedanceBaselineUsd: number;
   totalSavingsUsd: number;
   savingsPercent: number;
-  byProject: Array<{
+  byProject: Array<UsageCostSources & {
     projectId: string;
     projectName: string;
     costUsd: number;
     generations: number;
   }>;
-  byModality: Record<string, { costUsd: number; count: number }>;
-  byModel: Array<{
+  byModality: Record<string, UsageCostSources & { costUsd: number; count: number }>;
+  byModel: Array<UsageCostSources & {
     modelId: string;
     costUsd: number;
     count: number;
   }>;
 }
 
+export type AssetRecoveryStatus =
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed' | 'manual-restore';
+
 export interface AssetItem extends AssetRef {
+  /** Recorded at ingestion. Older project files may not have a digest. */
+  sha256?: string;
   projectId: string;
   projectName?: string;
   canvasId?: string;
@@ -544,6 +588,25 @@ export interface ProviderConfig {
   updatedAt?: string;
 }
 
+export interface ProviderEndpointExpectation {
+  expectedKind?: ProviderKind;
+  expectedBaseUrl?: string;
+}
+
+export type ProviderSaveInput = Partial<ProviderConfig> & ProviderEndpointExpectation & { id: string; createOnly?: boolean };
+
+export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'>, ProviderEndpointExpectation {
+  catalogOnly?: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+  modelCount?: number;
+  latencyMs?: number;
+  models?: ModelDescriptor[];
+}
+
 export interface ModelParamSpec {
   key: string;
   label: string;
@@ -566,6 +629,7 @@ export interface ModelCapabilities {
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;
+  acceptsVoiceId?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
   supportsOmniReferenceExtend?: boolean;
@@ -616,7 +680,8 @@ export interface ModelDescriptor {
 export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
-  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  recheckAccount?: boolean;
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
 }
 
@@ -660,6 +725,10 @@ export interface AccountStatus {
   workspaceType?: OpenDesignWorkspaceType;
   workspaceRole?: string;
   activeWorkspace?: OpenDesignWorkspaceSummary;
+  /** An available fallback is only a proposal until the user selects it. */
+  workspaceConfirmationRequired?: boolean;
+  /** Only a verified empty list or a legacy 404 without a saved selection. */
+  personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
   accountScope?: string;
@@ -667,6 +736,7 @@ export interface AccountStatus {
   connectorInstalled: boolean;
   connectorVersion?: string;
   loginPending?: boolean;
+  reauthRequired?: boolean;
   authUrl?: string;
   error?: string;
   checkedAt: string;
@@ -745,13 +815,29 @@ export interface AgentTurnError {
   details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
 }
 
+export interface AgentCanvasReceipt {
+  kind: 'created' | 'edited';
+  canvasId: string;
+  name: string;
+  revision: string;
+  changes?: {
+    added: string[];
+    updated: string[];
+    deleted: string[];
+    connected: string[];
+    disconnected: string[];
+  };
+}
+
 export interface AgentMessage {
+  omitFromContext?: boolean;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
   canvasId?: string;
+  canvasReceipt?: AgentCanvasReceipt;
   modelId?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
@@ -759,6 +845,7 @@ export interface AgentMessage {
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   approvalDeclined?: boolean;
+  actionBlockReason?: import('./agent-action.ts').ActionBlockReason;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -777,6 +864,8 @@ export interface AgentQueuedMessage {
   requestId: string;
   content: string;
   canvasId?: string;
+  /** Legacy dock seed pending cleanup while a previous canvas write finishes. */
+  stagePrompt?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
   followUpMode?: AgentFollowUpMode;
@@ -793,7 +882,22 @@ export interface AgentQueuedMessage {
   updatedAt: number;
 }
 
+export interface AgentTextTarget {
+  id: string;
+  providerId: string;
+  host: string;
+  endpointId: string;
+  accountAlias: string;
+}
+
 export interface AgentSession {
+  textTarget?: AgentTextTarget;
+  textOnly?: boolean;
+  returnSessionId?: string;
+  /** Local draft saved when the composer opens an isolated conversation. */
+  localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
+  /** Opaque local account and workspace binding, independent of credential rotation. */
+  accountOwner?: string;
   turnError?: AgentTurnError;
   canUndoDeletion?: boolean;
   id: string;
@@ -834,6 +938,9 @@ export interface AgentSession {
 }
 
 export interface WorkflowJob {
+  workflowJobId?: string;
+  videoDispatch?: { status: 'submitting' | 'stopped'; workspaceId?: string };
+  videoTask?: Pick<VideoOrder, 'taskId' | 'workspaceId' | 'status' | 'actualCostUsd'>;
   id: string;
   projectId: string;
   canvasId: string;

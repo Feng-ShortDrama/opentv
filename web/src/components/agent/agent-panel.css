@@ -1646,6 +1646,13 @@
   flex-shrink: 0;
 }
 
+.otv-tool-failure {
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .otv-tool-summary {
   color: var(--otv-text-3);
   font-size: var(--od-text-xs);
@@ -2649,7 +2656,14 @@
 
 /* ==================== DOCKED STEP-BY-STEP APPROVAL PANEL ==================== */
 
+.otv-approval-timer {
+  font-size: var(--od-text-sm);
+  color: var(--otv-text-1);
+}
+
 .otv-approval-dock {
+  max-height: 45%;
+  overflow-y: auto;
   padding: var(--od-space-8) var(--od-space-12) 0;
   background: var(--otv-surface-1);
   flex-shrink: 0;
@@ -2777,6 +2791,9 @@
 }
 
 .otv-approval-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--otv-surface-1);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -3308,6 +3325,7 @@
 
 .otv-mention-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--od-space-4);
   padding: var(--od-space-4) var(--od-space-6);
@@ -3333,10 +3351,32 @@
   color: var(--otv-accent-text);
 }
 
+@container agent-panel (max-width: 360px) {
+  .otv-mention-tabs {
+    gap: var(--od-space-2);
+    padding-inline: var(--od-space-4);
+  }
+
+  .otv-mention-tab {
+    gap: var(--od-space-2);
+    padding-inline: var(--od-space-4);
+  }
+}
+
 .otv-mention-list {
   max-height: 200px;
   overflow-y: auto;
   padding: var(--od-space-4);
+}
+
+.otv-mention-types {
+  margin-bottom: var(--od-space-4);
+}
+
+.otv-mention-models {
+  max-height: 154px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .otv-mention-empty {
@@ -3841,4 +3881,39 @@
     background: none;
     color: var(--otv-text-2);
   }
+}
+
+.otv-agent-composer.otv-text-service {
+  display: grid;
+  gap: var(--od-space-10);
+  padding: var(--od-space-12);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-xs);
+  line-height: 1.55;
+  max-height: 75%;
+  overflow: auto;
+}
+.otv-text-service textarea, .otv-text-service pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--od-space-8);
+  font: inherit;
+  background: var(--otv-surface-1);
+  border-radius: var(--otv-radius-sm);
+  color: inherit;
+  min-width: 0;
+}
+.otv-text-service textarea { resize: vertical; }
+.otv-text-target, .otv-text-service p {
+  color: var(--otv-text-2);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.otv-text-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--od-space-4);
 }

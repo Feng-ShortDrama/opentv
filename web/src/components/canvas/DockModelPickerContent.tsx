@@ -184,7 +184,9 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
                       ))}
                     </div>
                     <div className="otv-model-row-desc">
-                      {!available && m.disabledReason ? m.disabledReason : summary}
+                      {!available && m.disabledReason
+                        ? `${m.id} · ${m.disabledReason}`
+                        : `${summary} · ${m.id}`}
                     </div>
                   </div>
                 </div>

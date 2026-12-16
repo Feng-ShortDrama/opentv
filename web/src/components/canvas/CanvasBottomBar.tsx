@@ -18,6 +18,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { getStaleNodeIds } from '@shared/canvas-graph';
+import { validateCanvasWorkflowInputs } from '@shared/node-validation';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
@@ -27,6 +28,7 @@ import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore, type ViewMode } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import type { CanvasInputMode } from '@/utils/canvasInput';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 
@@ -44,6 +46,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   onAutoLayout,
 }) => {
   const navigate = useNavigate();
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -54,11 +57,17 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const canvasMediaHealth = useAppStore((s) =>
+    activeProjectId && activeCanvasId
+      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+      : undefined,
+  );
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
   const runStaleNodes = useAppStore((s) => s.runStaleNodes);
-  const evaluateAvailability = useNodeAvailabilityEvaluator();
+  const evaluateAvailability = useNodeAvailabilityEvaluator(true);
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -80,10 +89,15 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   );
   const staleIds = canvas ? getStaleNodeIds(canvas.nodes) : [];
   const staleCount = staleIds.length;
+  const hasMediaHealthIssues = Boolean(canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0);
   const workflowDisabledReason = (() => {
     for (const node of canvas?.nodes ?? []) {
       const availability = evaluateAvailability(node);
       if (!availability.ready) return availability.reason;
+    }
+    if (canvas && hasMediaHealthIssues) {
+      const wfIssue = validateCanvasWorkflowInputs(canvas, undefined, locale, activeEntities, undefined, canvasMediaHealth);
+      if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
     }
     return undefined;
   })();
@@ -93,6 +107,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       if (!node) continue;
       const availability = evaluateAvailability(node);
       if (!availability.ready) return availability.reason;
+    }
+    if (canvas && hasMediaHealthIssues && staleIds.length > 0) {
+      const wfIssue = validateCanvasWorkflowInputs(canvas, staleIds, locale, activeEntities, undefined, canvasMediaHealth);
+      if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
     }
     return undefined;
   })();
@@ -308,15 +326,18 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         </PopoverContent>
       </Popover>
 
-      <IconButton
+      <Button
         type="button"
         variant="ghost"
         size="xs"
-        title={isZh ? '整理画布布局' : 'Arrange Layout'}
-        aria-label={isZh ? '整理画布布局' : 'Arrange Layout'}
-        icon={<LayoutGrid size={14} strokeWidth={1.6} aria-hidden="true" />}
+        title={t.workspace.autoLayoutTooltip}
+        aria-label={t.workspace.autoLayoutDesc}
+        data-testid="canvas-auto-layout-btn"
         onClick={onAutoLayout}
-      />
+      >
+        <LayoutGrid size={14} strokeWidth={1.6} aria-hidden="true" />
+        <span className="otv-bar-layout-label">{t.workspace.autoLayout}</span>
+      </Button>
 
       <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
 

@@ -1064,12 +1064,14 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       const draftWhileMenuOpen = await page.evaluate(() => {
         const menu = document.querySelector('[data-testid="quick-connect-menu"]');
         const svg = document.querySelector('[data-testid="quick-connect-draft-line"]');
+        const flowWrap = document.querySelector('.otv-flow-wrap');
         const pathEl = svg?.querySelector('path.otv-pending-connection-path') as SVGPathElement | null;
         const handleEl = document.querySelector('.react-flow__node[data-id="n-drag-video"] .otv-handle-right') as HTMLElement | null;
         const pRect = pathEl?.getBoundingClientRect();
         return {
           menuOpen: Boolean(menu),
           svgMounted: Boolean(svg),
+          draftConnectingAttr: flowWrap?.getAttribute('data-draft-connecting'),
           channel: svg?.getAttribute('data-channel'),
           d: pathEl?.getAttribute('d') ?? '',
           pathWidth: pRect ? Math.round(pRect.width) : 0,
@@ -1080,6 +1082,7 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       });
       assert.equal(draftWhileMenuOpen.menuOpen, true, 'QuickConnectMenu should open after dragging to blank canvas');
       assert.equal(draftWhileMenuOpen.svgMounted, true, 'Pending draft wire SVG must stay mounted while QuickConnectMenu is open');
+      assert.equal(draftWhileMenuOpen.draftConnectingAttr, 'true', 'Flow wrap should expose data-draft-connecting="true" during drag-blank menu');
       assert.equal(draftWhileMenuOpen.channel, 'video');
       assert.ok(
         draftWhileMenuOpen.d.startsWith('M') && draftWhileMenuOpen.d.includes('C'),
@@ -1087,8 +1090,8 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       );
       assert.ok(draftWhileMenuOpen.pathWidth > 80, `Expected non-zero draft path width, got ${draftWhileMenuOpen.pathWidth}`);
       assert.ok(draftWhileMenuOpen.pathHeight > 10, `Expected non-zero draft path height, got ${draftWhileMenuOpen.pathHeight}`);
-      assert.equal(draftWhileMenuOpen.handlePending, true, 'Anchor handle must have otv-handle-pending class');
-      assert.equal(draftWhileMenuOpen.handleOpacity, '1', 'Anchor handle must remain visible (opacity: 1)');
+      assert.equal(draftWhileMenuOpen.handlePending, false, 'Dragged + handle should stay hidden without pending ring after wire drag-out');
+      assert.equal(draftWhileMenuOpen.handleOpacity, '0', 'Anchor + handle must stay hidden (opacity: 0) while drag-blank wire is pending');
 
       await page.keyboard.press('Escape');
       await new Promise((r) => setTimeout(r, 150));
@@ -1280,18 +1283,63 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       const v2vBoxes = await page.evaluate(() => {
         const src = document.querySelector('.react-flow__node[data-id="n-src-video"] .otv-handle-right') as HTMLElement;
         const tgt = document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-handle-left') as HTMLElement;
-        return { src: src.getBoundingClientRect().toJSON(), tgt: tgt.getBoundingClientRect().toJSON() };
+        const tgtSurface = document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-node-surface') as HTMLElement;
+        return {
+          src: src.getBoundingClientRect().toJSON(),
+          tgt: tgt.getBoundingClientRect().toJSON(),
+          tgtSurface: tgtSurface.getBoundingClientRect().toJSON(),
+        };
       });
       await page.mouse.move(v2vBoxes.src.x + v2vBoxes.src.width / 2, v2vBoxes.src.y + v2vBoxes.src.height / 2);
       await page.mouse.down();
-      await page.mouse.move(v2vBoxes.tgt.x + v2vBoxes.tgt.width / 2, v2vBoxes.tgt.y + v2vBoxes.tgt.height / 2, { steps: 12 });
+      await page.mouse.move(
+        v2vBoxes.tgtSurface.x + 28,
+        v2vBoxes.tgtSurface.y + v2vBoxes.tgtSurface.height / 2,
+        { steps: 12 },
+      );
+      await new Promise((r) => setTimeout(r, 90));
+
+      const duringDragVisuals = await page.evaluate(() => {
+        const wrap = document.querySelector('.otv-flow-wrap');
+        const srcHandle = document.querySelector('.react-flow__node[data-id="n-src-video"] .otv-handle-right') as HTMLElement | null;
+        const tgtHandle = document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-handle-left') as HTMLElement | null;
+        const tgtNode = document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-node') as HTMLElement | null;
+        const tgtSurface = document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-node-surface') as HTMLElement | null;
+        const tgtActions = document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-node-actions');
+        return {
+          connectingAttr: wrap?.getAttribute('data-connecting'),
+          srcHandleOpacity: srcHandle ? getComputedStyle(srcHandle).opacity : '',
+          tgtHandleOpacity: tgtHandle ? getComputedStyle(tgtHandle).opacity : '',
+          tgtConnectTarget: tgtNode?.getAttribute('data-connect-target'),
+          tgtConnectSide: tgtNode?.getAttribute('data-connect-side'),
+          tgtTransform: tgtSurface ? getComputedStyle(tgtSurface).transform : '',
+          tgtActionsVisible: Boolean(tgtActions),
+        };
+      });
+      assert.equal(duringDragVisuals.connectingAttr, 'true', 'Flow wrap must expose data-connecting="true" while dragging wire');
+      assert.equal(duringDragVisuals.srcHandleOpacity, '0', 'Source + handle must hide during wire drag');
+      assert.equal(duringDragVisuals.tgtHandleOpacity, '0', 'Target + handle must hide during wire drag');
+      assert.equal(duringDragVisuals.tgtConnectTarget, 'true', 'Hovered compatible target card must enter connect-target state');
+      assert.equal(duringDragVisuals.tgtConnectSide, 'left', 'Downstream target card must report left connect side');
+      assert.ok(
+        duringDragVisuals.tgtTransform !== '' && duringDragVisuals.tgtTransform !== 'none',
+        `Target card surface must tilt during drag hover (got transform=${duringDragVisuals.tgtTransform})`,
+      );
+      assert.equal(duringDragVisuals.tgtActionsVisible, false, 'Target floating toolbar must stay hidden during wire drag');
+
+      await page.mouse.move(v2vBoxes.tgt.x + v2vBoxes.tgt.width / 2, v2vBoxes.tgt.y + v2vBoxes.tgt.height / 2, { steps: 4 });
       await page.mouse.up();
       await new Promise((r) => setTimeout(r, 260));
 
-      assert.equal(
-        await page.evaluate(() => document.querySelectorAll('.react-flow__edge').length),
-        1,
-        'Video -> Video drag-connect must succeed cleanly',
+      assert.deepEqual(
+        await page.evaluate(() => ({
+          edges: document.querySelectorAll('.react-flow__edge').length,
+          connectingAttr: document.querySelector('.otv-flow-wrap')?.getAttribute('data-connecting') ?? null,
+          tgtConnectTarget:
+            document.querySelector('.react-flow__node[data-id="n-tgt-video"] .otv-node')?.getAttribute('data-connect-target') ?? null,
+        })),
+        { edges: 1, connectingAttr: null, tgtConnectTarget: null },
+        'Video -> Video drag-connect must succeed cleanly and clear drag states on release',
       );
 
       // Select target video -> video ref chip appears -> hover -> locate upstream video node

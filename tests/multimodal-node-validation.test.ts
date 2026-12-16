@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { reconcileEdgesForNodeMode, resolveConnectionPlan } from '../shared/canvas-ports.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import {
@@ -27,6 +27,7 @@ import type {
   UsageAnalyticsSummary,
 } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
+import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { computeUsageAnalytics } from '../server/projects/analytics.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -601,27 +602,27 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     const { project, canvas } = await store.createProject({ name: 'TV-60 Executor Matrix' });
 
     const imgAssetA = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-png-a'),
+      buffer: makeValidPng(10, 20, 30),
       filename: 'frame-a.png',
       kind: 'image',
       category: 'image',
       role: 'first_frame',
     });
     const imgAssetB = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-png-b'),
+      buffer: makeValidPng(40, 50, 60),
       filename: 'frame-b.png',
       kind: 'image',
       category: 'image',
       role: 'end_frame',
     });
     const vidAsset = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-mp4'),
+      buffer: VALID_MP4_BUFFER,
       filename: 'clip-a.mp4',
       kind: 'video',
       category: 'video',
     });
     const audAsset = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-mp3'),
+      buffer: VALID_MP3_BUFFER,
       filename: 'voice-a.mp3',
       kind: 'audio',
       category: 'audio',
@@ -663,7 +664,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'image', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-img'), mimeType: 'image/png', filename: 'out.png' }],
+          outputs: [{ buffer: makeValidPng(70, 80, 90), mimeType: 'image/png', filename: 'out.png' }],
           model: input.model || 'mock/image',
           costUsd: 0.017,
         };
@@ -672,7 +673,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'video', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-vid'), mimeType: 'video/mp4', filename: 'out.mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4', filename: 'out.mp4' }],
           model: input.model || 'mock/video',
           costUsd: 0.075,
         };
@@ -681,7 +682,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'audio', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-aud'), mimeType: 'audio/mpeg', filename: 'out.mp3' }],
+          outputs: [{ buffer: VALID_MP3_BUFFER, mimeType: 'audio/mpeg', filename: 'out.mp3' }],
           model: input.model || 'mock/audio',
           costUsd: 0.004,
         };
@@ -768,7 +769,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       {
         name: 'image image-to-image referencing deleted file on disk',
         node: makeNode('case-img-deleted', 'image', { mode: 'image-to-image', inputAssets: [deletedRef] }),
-        expectedCode: 'image_i2i_missing_source',
+        expectedCode: 'media_input_missing',
       },
       {
         name: 'image upscale missing source',
@@ -1404,7 +1405,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
     const { project, canvas } = await handle.store.createProject({ name: 'TV-60 HTTP & MCP Probe' });
     const imgAssetA = await handle.store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('img-a'),
+      buffer: makeValidPng(12, 34, 56),
       filename: 'only-first.png',
       kind: 'image',
       role: 'first_frame',
@@ -1567,5 +1568,79 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     );
     assert.equal(overrideBlockRes.status, 400);
     assert.equal(((await overrideBlockRes.json()) as { reason?: string }).reason, 'text_missing_input');
+  });
+});
+
+it('TV-60 rejects a source image on a text-only image endpoint before any upstream work', () => {
+  const first = makeNode('first', 'image', { prompt: 'portrait' });
+  const source = makeAssetRef('src', 'image', 'assets/images/src.png');
+  for (const mode of ['text-to-image', 'image-to-image']) {
+    const target = makeNode('ref', 'image', {
+      model: 'google/nano-banana-3/text-to-image', providerId: 'atlascloud',
+      mode, prompt: 'red coat', inputAssets: [source],
+    });
+    const canvas = makeCanvas([first, target]);
+    assert.equal(validateCanvasNodeInputs(canvas, target)?.code, 'image_reference_model_conflict');
+    assert.equal(validateCanvasWorkflowInputs(canvas)?.nodeId, 'ref');
+    assert.equal(validateCanvasNodeInputs(canvas, target, {
+      overrides: { model: 'google/nano-banana-3/edit', mode: 'image-to-image' },
+    }), null);
+    assert.equal(target.data.model, 'google/nano-banana-3/text-to-image');
+  }
+});
+
+describe('#223 AtlasCloud reference routing', () => {
+  const preset = 'google/nano-banana-3/text-to-image';
+  const edit = 'google/nano-banana-3/edit';
+  async function setup(t: TestContext) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-refs-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'Locked character' });
+    const png = makeValidPng(10, 20, 30);
+    const source = await store.saveAssetBuffer(project.id, { buffer: png, filename: 'hero.png', kind: 'image' });
+    const service = new ProviderService(path.join(root, 'config.json'));
+    await service.upsertProvider({ id: 'atlascloud', enabled: true, apiKey: 'offline', baseUrl: 'https://atlas.invalid' });
+    const submissions: Record<string, unknown>[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return Response.json({ data: [preset, edit].map(model => ({ model, type: 'image' })) });
+      if (String(url).includes('/schema/')) return new Response(null, { status: 503 });
+      assert.ok(String(url).endsWith('/generateImage'));
+      submissions.push(JSON.parse(String(init?.body)));
+      return Response.json({ data: { id: 'test', status: 'completed', outputs: ['data:image/png;base64,' + png.toString('base64')] } });
+    });
+    const adapter = createWorkflowProviderAdapter(service);
+    return { store, project, canvas, source, submissions, executor: new WorkflowExecutor(store, adapter) };
+  }
+
+  it('keeps locked prompts on text-only images and sends the locked image to an edit endpoint', async t => {
+    const { store, project, canvas, source, submissions, executor } = await setup(t);
+    await store.updateProject(project.id, { entities: [
+      { id: 'hero', kind: 'character', name: 'Hero', description: 'Lead', visualPrompt: 'blue coat', refAssetPath: source.relativePath },
+    ] });
+    const target = makeNode('target', 'image', { model: preset, prompt: 'snow', providerId: 'atlascloud' });
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [target], edges: [], consistencyLock: { locked: true, characterIds: ['hero'], stylePrompt: 'ink' },
+    });
+    await executor.runNode(project.id, canvas.id, target.id);
+    assert.match(String(submissions[0].prompt), /blue coat/);
+    assert.match(String(submissions[0].prompt), /ink/);
+    assert.equal(submissions[0].reference_images, undefined);
+    const direct = await store.saveAssetBuffer(project.id, { buffer: makeValidPng(60, 70, 80), filename: 'scene.png', kind: 'image' });
+    await store.updateNode(project.id, canvas.id, target.id, { data: { model: edit, mode: 'image-to-image', inputAssets: [direct] } });
+    await executor.runNode(project.id, canvas.id, target.id);
+    assert.equal((submissions[1].reference_images as string[]).length, 2);
+  });
+
+  it('preflights the default endpoint before submitting a planned upstream image', async t => {
+    const { store, project, canvas, submissions, executor } = await setup(t);
+    const first = makeNode('first', 'image', { model: preset, prompt: 'hero' });
+    const target = makeNode('target', 'image', { providerId: 'atlascloud', mode: 'text-to-image', prompt: 'snow' });
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [first, target], edges: [{ id: 'edge', source: first.id, target: target.id }],
+    });
+    await assert.rejects(executor.runWorkflow(project.id, canvas.id, { all: true }), { code: 'image_reference_model_conflict' });
+    assert.equal(submissions.length, 0);
+    assert.equal(executor.listJobs(project.id).length, 0);
   });
 });

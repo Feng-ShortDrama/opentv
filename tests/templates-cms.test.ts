@@ -21,6 +21,7 @@ import { WORKFLOW_TEMPLATE_CATEGORIES } from '../shared/types.ts';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { OPENTV_MCP_TOOLS } from '../server/mcp/tools.ts';
 import {
+  filterVisibleCategories,
   formatModelLabel,
   normalizeCreationPrompt,
   resolveTemplateMode,
@@ -401,15 +402,27 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
   });
 
   it('python Warp deploy scripts compile and preserve editorial order & CMS-only cards', async () => {
-    await execFileAsync('python3', ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'], {
+    const pythonOptions = {
       cwd: REPO_ROOT,
-    });
+      env: { ...process.env, PYTHONPYCACHEPREFIX: await makeTempDir('opentv-warp-'), PYTHONOPTIMIZE: '0' },
+    };
+    await execFileAsync(
+      'python3',
+      ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'],
+      pythonOptions,
+    );
 
     const pyTest = `
-import json, sys
+import sys
+from importlib.util import module_from_spec, spec_from_file_location
+
 sys.path.insert(0, "scripts")
-from importlib.machinery import SourceFileLoader
-mod = SourceFileLoader("deploy_templates_dev", "scripts/deploy-templates-dev.py").load_module()
+spec = spec_from_file_location("deploy_templates_dev", "scripts/deploy-templates-dev.py")
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load scripts/deploy-templates-dev.py")
+mod = module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
 
 current = {
   "zh-CN": {
@@ -431,6 +444,8 @@ manifest = {
 merged, summary = mod.merge_editorial_content(current, manifest)
 zh = merged["zh-CN"]["templates"]
 assert [c["id"] for c in zh] == ["cms-only-banner", "tpl-a", "tpl-b"]
+assert zh[0] == current["zh-CN"]["templates"][0]
+assert summary["locales"]["zh-CN"]["preservedCmsOnly"] == ["cms-only-banner"]
 assert zh[1]["isVisible"] is True
 assert zh[1]["name"] == "Edited Title"
 assert zh[1]["coverImageUrl"] == "https://r.open-design.ai/files/custom.png"
@@ -502,7 +517,7 @@ pub_id = mod.verify_dev_channel_readback(
 assert pub_id == "pub-99"
 print("OK")
 `;
-    const { stdout } = await execFileAsync('python3', ['-c', pyTest], { cwd: REPO_ROOT });
+    const { stdout } = await execFileAsync('python3', ['-W', 'error::DeprecationWarning', '-c', pyTest], pythonOptions);
     assert.equal(stdout.trim(), 'OK');
   });
 
@@ -647,6 +662,26 @@ print("OK")
     assert.equal(formatModelLabel('/'), '');
     assert.equal(formatModelLabel('///'), '');
     assert.equal(formatModelLabel('google/nano-banana-3/text-to-image'), 'Nano Banana 3');
+
+    const sampleCats = [
+      { id: 'recommended' },
+      { id: 'short-drama' },
+      { id: 'pet-ip' },
+      { id: 'game-ad' },
+      { id: 'workflow' },
+    ];
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'short-drama' }, { category: 'workflow' }], 'recommended').map((c) => c.id),
+      ['recommended', 'short-drama', 'workflow'],
+    );
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'short-drama' }], 'pet-ip').map((c) => c.id),
+      ['recommended', 'short-drama', 'pet-ip'],
+    );
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'game-ad' }, { category: 'pet-ip' }], 'recommended').map((c) => c.id),
+      ['recommended', 'pet-ip', 'game-ad'],
+    );
 
     const mcpTool = OPENTV_MCP_TOOLS.find((t) => t.name === 'opentv_list_templates');
     assert.ok(mcpTool?.inputShape?.category, 'opentv_list_templates category schema missing');

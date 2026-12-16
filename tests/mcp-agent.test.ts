@@ -19,6 +19,7 @@ import {
 } from '../server/providers/store.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -198,12 +199,12 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     t.mock.method(deps.executor, 'runNode', async () => {
       throw new MissingProviderCredentialsError(failure);
     });
-    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
     assert.equal(run.isError, true);
     assert.match(run.content[0].text, /opentv_account_login/);
     for (const provider of ['fal', 'AtlasCloud', 'WaveSpeed']) {
       failure = `${provider} API key is missing. token=private-value`;
-      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
       assert.equal(result.isError, true);
       assert.ok(result.content[0].text.includes(`${provider} API key is missing`));
       assert.doesNotMatch(JSON.stringify(result), /private-value/);
@@ -876,7 +877,7 @@ esac
     try {
       const { project, canvas } = await store.createProject({ name: 'Editor commit' });
       const image = await store.saveAssetBuffer(project.id, {
-        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
       });
       const { node } = await store.addNode(project.id, canvas.id, {
         type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
@@ -929,7 +930,7 @@ esac
     try {
       const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
       const image = await handle.store.saveAssetBuffer(project.id, {
-        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
       });
       const register = t.mock.method(handle.store, 'registerExistingAsset');
       let files: string[] = [];
@@ -2369,6 +2370,7 @@ esac
       // 5. opentv_update_node rejects out-of-bounds data.activeTakeIndex and syncs take metadata
       await handle.store.updateNode(projectId, canvasId, nodeId, {
         data: {
+          model: 'next-image-model',
           takeHistory: [
             {
               id: 't1',
@@ -2407,7 +2409,9 @@ esac
         activeTakeIndex: 0,
       });
       assert.notEqual(syncedTake.isError, true);
-      assert.equal(syncedTake.structuredContent?.node.data.model, 'model-take-1');
+      assert.equal(syncedTake.structuredContent?.node.data.model, 'next-image-model');
+      assert.equal(syncedTake.structuredContent?.node.data.activeTakeIndex, 0);
+      assert.equal(syncedTake.structuredContent?.node.data.takeHistory?.[0]?.modelId, 'model-take-1');
       assert.equal(syncedTake.structuredContent?.node.data.lastCostUsd, 0.12);
       assert.equal(syncedTake.structuredContent?.node.data.lastDurationMs, 2400);
 
@@ -3188,6 +3192,7 @@ if (args.at(-1).includes('FAIL')) {
     };
 
     let apiBaseUrl = '';
+    let videoTaskId = 0;
     const mockOdServer = createHttpServer(async (req, res) => {
       const urlPath = req.url ?? '';
       const chunks: Buffer[] = [];
@@ -3288,15 +3293,15 @@ if (args.at(-1).includes('FAIL')) {
       if (urlPath === '/api/v1/media/videos/tasks') {
         submittedCalls.push({ path: urlPath, body: parsedBody });
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ task_id: 'vid-task-1' }));
+        res.end(JSON.stringify({ task_id: `video-${++videoTaskId}` }));
         return;
       }
-      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1') {
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}`) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'succeeded' }));
         return;
       }
-      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1/content') {
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) {
         res.writeHead(200, { 'Content-Type': 'video/mp4' });
         res.end(Buffer.from('fake-mp4-bytes'));
         return;
@@ -3661,7 +3666,10 @@ if (args.at(-1).includes('FAIL')) {
     );
     await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
 
-    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id);
+    await assert.rejects(executor.runNode(projectId, execCanvas.id, bareAud.id), /choose a supported voice/);
+    assert.equal(submittedCalls.some(call => call.path === '/api/v1/media/audio/speech'), false);
+    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id, { overrides: { voiceId: 'bp1' } });
+    assert.equal(audRun.node.data.takeHistory?.at(-1)?.voiceId, 'bp1');
     assert.equal(audRun.node.data.status, 'completed');
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');

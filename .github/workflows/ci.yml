@@ -83,7 +83,7 @@ jobs:
                   run_core=true
                   ;;
                 *.md|docs/*) continue ;;
-                .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
+                .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/cache-maintenance.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
                   run_templates=true
                   ;;
                 *)
@@ -126,11 +126,18 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            desktop/package-lock.json
-            packages/opentv/package-lock.json
+          package-manager-cache: false
+      # Restore the shared npm cache on all runs, but only save from main so PRs
+      # reuse main's cache without saturating the 10 GiB repository cache quota.
+      - name: Restore npm cache
+        id: npm_cache
+        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-linux-v1-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json') }}
+          restore-keys: |
+            npm-linux-v1-
       # ---- Gates on the pristine checkout (before any PR code runs) ----
       # continue-on-error keeps the core chain running; the final
       # "Fail on gate errors" step turns any gate failure into a red job.
@@ -233,13 +240,55 @@ jobs:
         run: |
           npm run build
           test -s web/dist/index.html
+      - name: Restore FFmpeg from R2 release cache
+        id: ffmpeg_r2
+        if: steps.scope.outputs.run_core != 'false'
+        env:
+          R2_CACHE_PUBLIC_ORIGIN: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN }}
+          R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
+          R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
+          MEDIA_KEY: ubuntu-24.04-x64-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+        run: |
+          node scripts/ci/r2-cache.ts restore \
+            --channel release \
+            --namespace media \
+            --key "$MEDIA_KEY" \
+            --base-dir "$RUNNER_TEMP/media-cache"
       - name: Ensure FFmpeg is available
         if: steps.scope.outputs.run_core != 'false'
         run: |
-          if ! command -v ffmpeg || ! command -v ffprobe; then
+          # Desktop builds can decode the audio formats without the encoders used by the test fixtures.
+          has_fixture_encoders() {
+            local encoders encoder
+            encoders=$("$1" -hide_banner -encoders 2>/dev/null | awk '{print $2}') || return 1
+            for encoder in libmp3lame libopus aac vorbis flac; do
+              grep -Fxq "$encoder" <<< "$encoders" || return 1
+            done
+          }
+          media_dir="$RUNNER_TEMP/media-cache/desktop/.media"
+          if [[ -x "$media_dir/ffmpeg" && -x "$media_dir/ffprobe" ]] \
+            && has_fixture_encoders "$media_dir/ffmpeg" \
+            && "$media_dir/ffprobe" -version >/dev/null 2>&1; then
+            echo "$media_dir" >> "$GITHUB_PATH"
+            echo "Using R2-cached FFmpeg from $media_dir"
+            ffmpeg_path="$media_dir/ffmpeg"
+            ffprobe_path="$media_dir/ffprobe"
+          elif has_fixture_encoders ffmpeg && ffprobe -version >/dev/null 2>&1; then
+            ffmpeg_path=$(command -v ffmpeg)
+            ffprobe_path=$(command -v ffprobe)
+          else
             sudo apt-get update
             sudo apt-get install -y ffmpeg
+            has_fixture_encoders /usr/bin/ffmpeg
+            /usr/bin/ffprobe -version >/dev/null
+            ffmpeg_path=/usr/bin/ffmpeg
+            ffprobe_path=/usr/bin/ffprobe
           fi
+          echo "Using $ffmpeg_path and $ffprobe_path for media fixtures"
+          echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
+          echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-test-browser
         if: steps.scope.outputs.run_core != 'false'
       - name: Run offline core tests
@@ -262,6 +311,13 @@ jobs:
           npm --prefix packages/opentv run build
           npm --prefix packages/opentv test
           npm --prefix packages/opentv run check
+
+      - name: Save npm cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true' && steps.install.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm_cache.outputs.cache-primary-key }}
 
       # ---- Advisory (never fails the job) ----
       - name: Harness unavailable

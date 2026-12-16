@@ -1,4 +1,5 @@
 import { KEY_REQUIRED_PRESETS } from '../../shared/compatible-provider.ts';
+import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-defaults.ts';
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
@@ -6,6 +7,7 @@ import { SwitchError } from '../agent-models/error.ts';
 import { createLink } from '../agent-models/link.ts';
 import { isLinkTextOutputModel, linkRoot, parseUpstreamAvailability } from '../providers/link.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
+import { appendTextPath } from '../providers/text-url.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
@@ -58,7 +60,7 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
   return configs.filter((p) => p.enabled &&
     ((p.kind === 'atlascloud' && p.hasApiKey) || (p.kind === 'openai-compatible' && p.baseUrl && (p.hasApiKey || !KEY_REQUIRED_PRESETS.has(p.id)))))
     .map((p) => {
-      const base = (p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '');
+      const base = p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL;
       return {
         id: 'opentv-byok-' + p.id,
         providerId: p.id,
@@ -72,7 +74,7 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
           }
           return models;
         },
-        async baseUrl() { return p.kind === 'atlascloud' ? base + '/v1' : base; },
+        async baseUrl() { return appendTextPath(new URL(base), p.kind === 'atlascloud' ? 'v1' : '').href; },
         apiKey: () => providers.getAgentProviderApiKey(p),
       };
     });
@@ -80,14 +82,17 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
 
 export async function selectAgentModel(
   providers: ProviderService, requested: string, signal: AbortSignal,
-  account = createVelaModelSource(providers.getAgentLinkProfile()),
+  account?: AgentModelSource,
 ) {
   const { providerId, model } = agentModelRequest(requested);
-  const signedIn = !providerId && Boolean(await account.apiKey());
+  const automatic = !requested || requested === DEFAULT_MODEL_BY_MODALITY.text;
+  const explicitAccount = requested.startsWith('opendesign:');
+  if (automatic || explicitAccount) account ??= createVelaModelSource(providers.getAgentLinkProfile('turn'));
+  const signedIn = (automatic || explicitAccount) && Boolean(await account?.apiKey());
   const unavailable = () => new AgentTurnError('model_unavailable', 'Select an available model and provider.');
   // Explicit selections never fall through to another endpoint. A legacy bare
   // model can still resolve to a single local source, but never by list order.
-  if (!requested.startsWith('opendesign:') && (requested || !signedIn)) {
+  if (!explicitAccount && (requested || !signedIn)) {
     const matches = [];
     for (const source of await compatibleSources(providers)) {
       if (providerId && source.providerId !== providerId) continue;
@@ -102,16 +107,16 @@ export async function selectAgentModel(
       if (selected) matches.push({ source, model: selected });
     }
     if (matches.length === 1) return matches[0];
-    if (providerId || matches.length > 1) throw unavailable();
+    if (!automatic || matches.length > 1) throw unavailable();
   }
-  if (!signedIn) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
+  if (!signedIn || !account) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
   const models = await account.listModels(signal).catch(() => {
     signal.throwIfAborted();
     throw new AgentTurnError('model_unavailable', 'Cannot load the account model catalog.');
   });
   const accountId = requested.replace(/^opendesign:/, '');
   const match = models.find((m) => m.id === accountId);
-  if (!match && requested.startsWith('opendesign:')) throw unavailable();
+  if (!match && !automatic) throw unavailable();
   const selected = match ?? models.find((m) => m.isDefault) ?? models[0];
   if (!selected) throw unavailable();
   return { source: account, model: selected };

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import {
   computeAlignedPositions,
   computeCompactAutoLayout,
+  ensureNonOverlappingLayout,
   findDownstreamNodeIds,
   getStaleNodeIds,
+  hasOverlappingNodes,
   markDownstreamStale,
 } from '../shared/canvas-graph.ts';
 import {
@@ -27,8 +29,10 @@ import {
   parsePromptMentions,
   type PromptMentionRef,
 } from '../shared/prompt-mentions.ts';
-import type { CanvasEdge, CanvasNode, NodeStatus, NodeType } from '../shared/types.ts';
+import type { CanvasEdge, CanvasNode, NodeStatus, NodeType, WorkflowTemplate } from '../shared/types.ts';
 import { ProjectStore } from '../server/projects/store.ts';
+import { BUILTIN_WORKFLOW_TEMPLATES, TemplateStore } from '../server/projects/templates.ts';
+import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
   type ProviderGatewayLike,
   WorkflowExecutor,
@@ -696,6 +700,119 @@ describe('shared/canvas-graph', () => {
     assert.equal(cyclicLayout[0].position.x, cyclicLayout[1].position.x);
     assert.ok(cyclicLayout[1].position.y >= cyclicLayout[0].position.y + 220 + 48);
   });
+
+  it('detects overlapping node boxes (including eyebrow/handle margin) and auto-layouts only when needed', () => {
+    const cleanNodes = [
+      makeNode('n1', 'text', { x: 80, y: 120 }),
+      makeNode('n2', 'director', { x: 560, y: 120 }),
+    ];
+    const cleanEdges = [makeEdge('e1', 'n1', 'n2')];
+    assert.equal(hasOverlappingNodes(cleanNodes), false);
+    const untouched = ensureNonOverlappingLayout(cleanNodes, cleanEdges);
+    assert.equal(untouched.relaidOut, false);
+    assert.strictEqual(untouched.nodes, cleanNodes);
+
+    // Vertically overlapping 9:16 video + audio (classic template overlap)
+    const verticalOverlap = [
+      {
+        ...makeNode('clip', 'video', { x: 1080, y: 80 }),
+        data: { label: 'clip', nodeType: 'video' as const, status: 'idle' as const, aspectRatio: '9:16' as const },
+      },
+      makeNode('tts', 'audio', { x: 1080, y: 310 }),
+    ];
+    assert.equal(hasOverlappingNodes(verticalOverlap), true);
+    const fixedVertical = ensureNonOverlappingLayout(verticalOverlap, []);
+    assert.equal(fixedVertical.relaidOut, true);
+    assert.equal(hasOverlappingNodes(fixedVertical.nodes), false);
+
+    // Clean under default widths, but overlapping when real rendered DOM cards are wider
+    const wideMeasured = {
+      n1: { width: 520, height: 248 },
+      n2: { width: 520, height: 280 },
+    };
+    assert.equal(hasOverlappingNodes(cleanNodes, wideMeasured), true);
+    const fixedWide = ensureNonOverlappingLayout(cleanNodes, cleanEdges, wideMeasured);
+    assert.equal(fixedWide.relaidOut, true);
+    assert.equal(hasOverlappingNodes(fixedWide.nodes, wideMeasured), false);
+  });
+
+  it('ships built-in and repository workflow templates without overlapping node positions and auto-fixes cramped custom templates on instantiate', async () => {
+    const renderedWidthMeasured = (nodes: CanvasNode[]): Record<string, { width?: number; height?: number }> => {
+      const measured: Record<string, { width?: number; height?: number }> = {};
+      for (const node of nodes) {
+        if (node.type === 'text') {
+          measured[node.id] = { width: 380, height: 248 };
+        } else if (node.type === 'audio') {
+          measured[node.id] = { width: 400, height: 320 };
+        } else if (node.type === 'director' || node.type === 'script') {
+          measured[node.id] = { width: 440, height: 280 };
+        } else if (node.type === 'editor' && node.data.aspectRatio === '9:16') {
+          measured[node.id] = { width: 400, height: 555 };
+        }
+      }
+      return measured;
+    };
+
+    for (const tpl of BUILTIN_WORKFLOW_TEMPLATES) {
+      assert.equal(
+        hasOverlappingNodes(tpl.nodes),
+        false,
+        `Built-in template ${tpl.id} has overlapping default node positions`,
+      );
+      assert.equal(
+        hasOverlappingNodes(tpl.nodes, renderedWidthMeasured(tpl.nodes)),
+        false,
+        `Built-in template ${tpl.id} overlaps at rendered node dimensions`,
+      );
+    }
+
+    const repoWorkflowsDir = path.resolve(process.cwd(), 'templates', 'workflows');
+    const dirs = await readdir(repoWorkflowsDir, { withFileTypes: true });
+    for (const entry of dirs) {
+      if (!entry.isDirectory()) continue;
+      const raw = await readFile(path.join(repoWorkflowsDir, entry.name, 'template.json'), 'utf8');
+      const tpl = JSON.parse(raw) as WorkflowTemplate;
+      assert.equal(
+        hasOverlappingNodes(tpl.nodes),
+        false,
+        `Repository template ${tpl.id} has overlapping default node positions`,
+      );
+      assert.equal(
+        hasOverlappingNodes(tpl.nodes, renderedWidthMeasured(tpl.nodes)),
+        false,
+        `Repository template ${tpl.id} overlaps at rendered node dimensions`,
+      );
+    }
+
+    // Instantiating a cramped/overlapping custom template automatically resolves overlaps
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-tpl-overlap-'));
+    try {
+      const projectStore = new ProjectStore(path.join(root, 'projects'));
+      const templateStore = new TemplateStore(path.join(root, 'templates.json'));
+      const saved = await templateStore.saveTemplate({
+        name: 'Cramped Template',
+        aspectRatio: '9:16',
+        nodes: [
+          makeNode('a', 'text', { x: 80, y: 100 }),
+          makeNode('b', 'director', { x: 160, y: 120 }),
+          {
+            ...makeNode('c', 'video', { x: 240, y: 80 }),
+            data: { label: 'c', nodeType: 'video', status: 'idle', aspectRatio: '9:16' },
+          },
+          makeNode('d', 'audio', { x: 240, y: 200 }),
+        ],
+        edges: [
+          makeEdge('e1', 'a', 'b'),
+          makeEdge('e2', 'b', 'c'),
+          makeEdge('e3', 'b', 'd'),
+        ],
+      });
+      const { canvas } = await templateStore.instantiateProject(projectStore, saved.id);
+      assert.equal(hasOverlappingNodes(canvas.nodes), false);
+    } finally {
+      await rm(root, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
 });
 
 describe('WorkflowExecutor handle routing & stale propagation', () => {
@@ -738,7 +855,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from(`fake-png-${imageCounter}`),
+              buffer: makeValidPng(imageCounter, 10, 20),
               filename: `gen-${imageCounter}.png`,
               mimeType: 'image/png',
             },
@@ -756,7 +873,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from('fake-mp4-bytes'),
+              buffer: VALID_MP4_BUFFER,
               filename: 'clip.mp4',
               mimeType: 'video/mp4',
             },
@@ -769,7 +886,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from('fake-mp3-bytes'),
+              buffer: VALID_MP3_BUFFER,
               filename: 'voice.mp3',
               mimeType: 'audio/mpeg',
             },
@@ -916,14 +1033,14 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       async generateImage() {
         counter += 1;
         return {
-          outputs: [{ buffer: Buffer.from(`img-${counter}`), filename: `legacy-${counter}.png`, mimeType: 'image/png' }],
+          outputs: [{ buffer: makeValidPng(counter, 40, 50), filename: `legacy-${counter}.png`, mimeType: 'image/png' }],
           model: 'mock-img',
         };
       },
       async generateVideo(input) {
         videoCalls.push({ firstFramePath: input.firstFramePath, lastFramePath: input.lastFramePath });
         return {
-          outputs: [{ buffer: Buffer.from('vid'), filename: 'legacy.mp4', mimeType: 'video/mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, filename: 'legacy.mp4', mimeType: 'video/mp4' }],
           model: 'mock-vid',
         };
       },
@@ -989,14 +1106,14 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       async generateImage() {
         counter += 1;
         return {
-          outputs: [{ buffer: Buffer.from(`role-img-${counter}`), filename: `role-${counter}.png`, mimeType: 'image/png' }],
+          outputs: [{ buffer: makeValidPng(counter, 60, 70), filename: `role-${counter}.png`, mimeType: 'image/png' }],
           model: 'mock-img',
         };
       },
       async generateVideo(input) {
         videoCalls.push({ firstFramePath: input.firstFramePath, lastFramePath: input.lastFramePath });
         return {
-          outputs: [{ buffer: Buffer.from('vid'), filename: 'role.mp4', mimeType: 'video/mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, filename: 'role.mp4', mimeType: 'video/mp4' }],
           model: 'mock-vid',
         };
       },

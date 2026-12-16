@@ -663,6 +663,43 @@ function PromptEditorPlugins({
     };
   }, [editor]);
 
+  useEffect(() => {
+    let activeRoot: HTMLElement | null = null;
+    const handleSyntheticInput = (event: Event) => {
+      if (event.isTrusted || !activeRoot || editor.isComposing()) return;
+      event.stopImmediatePropagation();
+      const nextText = activeRoot.textContent ?? '';
+      if (nextText === lastEmittedRef.current) return;
+      lastEmittedRef.current = nextText;
+      onEmptyChangeRef.current(nextText.length === 0);
+      onChangeRef.current(nextText);
+      queueMicrotask(() => {
+        if (lastEmittedRef.current !== nextText) return;
+        editor.update(
+          () => {
+            populateRootFromPrompt(nextText, refsRef.current, isZhRef.current);
+          },
+          { tag: EXTERNAL_SYNC_TAG },
+        );
+      });
+    };
+    const unregisterRoot = editor.registerRootListener((rootElement, prevRootElement) => {
+      if (prevRootElement) {
+        prevRootElement.removeEventListener('input', handleSyntheticInput, true);
+      }
+      activeRoot = rootElement;
+      if (rootElement) {
+        rootElement.addEventListener('input', handleSyntheticInput, true);
+      }
+    });
+    return () => {
+      if (activeRoot) {
+        activeRoot.removeEventListener('input', handleSyntheticInput, true);
+      }
+      unregisterRoot();
+    };
+  }, [editor, lastEmittedRef]);
+
   return null;
 }
 

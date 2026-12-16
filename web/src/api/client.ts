@@ -1,8 +1,9 @@
+import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
-import type { WorkflowScope } from '@shared/workflow-scope';
+import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
@@ -17,6 +18,7 @@ import type {
   AssetItem,
   AssetKind,
   AssetRef,
+  AssetRecoveryStatus,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
@@ -31,6 +33,9 @@ import type {
   ProjectExportOptions,
   ProjectMetadata,
   ProviderConfig,
+  ProviderSaveInput,
+  ProviderTestInput,
+  ProviderTestResult,
   ScultaBuildResult,
   ScultaPreset,
   ScultaStatus,
@@ -55,6 +60,8 @@ import {
 } from '../tracking/tracert';
 
 export interface AgentTurnInput {
+  singleReference?: string;
+  stagePrompt?: string;
   canvasId: string;
   content: string;
   agentId?: string;
@@ -70,7 +77,7 @@ export interface AgentTurnInput {
   explicitSettings?: AgentExplicitSettings;
 }
 
-type AgentTurnRequest = AgentTurnInput & { expectedRevision: string };
+type AgentTurnRequest = AgentTurnInput & { expectedRevision: string; expectedAccountScope?: string };
 
 export interface AgentModel {
   id: string;
@@ -423,6 +430,33 @@ export const api = {
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
+  async checkCanvasMediaHealth(
+    projectId: string,
+    canvasId: string,
+    payload?:
+      | ReadonlyArray<{ kind: 'image' | 'video' | 'audio'; relativePath: string; label?: string }>
+      | { canvas: CanvasDocument },
+    signal?: AbortSignal,
+  ): Promise<import('@shared/node-validation').MediaHealthMap> {
+    const pathUrl = `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/media-health`;
+    const body = Array.isArray(payload) ? { assets: payload } : payload;
+    const data = await request<unknown>(
+      pathUrl,
+      body
+        ? { method: 'POST', cache: 'no-store', signal, body: JSON.stringify(body) }
+        : { cache: 'no-store', signal },
+    );
+    return unwrap<import('@shared/node-validation').MediaHealthMap>(data, 'mediaHealth');
+  },
+
+  async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
+      { method: 'PUT', signal: AbortSignal.timeout(6000), body: JSON.stringify({ name, expectedRevision }) },
+    );
+    return unwrap<CanvasDocument>(data, 'canvas');
+  },
+
   async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
@@ -472,6 +506,18 @@ export const api = {
     return unwrap<AssetItem>(data, 'asset');
   },
 
+  async recoverAsset(projectId: string, asset: AssetRef, file?: File, signal?: AbortSignal): Promise<AssetRecoveryStatus> {
+    const query = new URLSearchParams({ path: asset.relativePath, assetId: asset.id });
+    const data = await request<{ status: AssetRecoveryStatus }>(
+      `/projects/${encodeURIComponent(projectId)}/assets/recovery?${query}`,
+      {
+        method: file ? 'PUT' : 'GET', cache: 'no-store', signal,
+        ...(file ? { body: file, headers: { 'Content-Type': 'application/octet-stream' } } : {}),
+      },
+    );
+    return data.status;
+  },
+
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {
     await request(
       `/projects/${encodeURIComponent(projectId)}/assets?path=${encodeURIComponent(relativePath)}`,
@@ -483,9 +529,15 @@ export const api = {
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
+  async reviewRun(projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string): Promise<RunReview> {
+    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run-review`, {
+      method: 'POST', body: JSON.stringify({ ...scope, expectedRevision }),
+    });
+  },
+
   async runNode(
     projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
-    expectedRevision: string, accountScope = 'local',
+    expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -493,12 +545,12 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...overrides, expectedRevision }),
+      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation }),
     });
   },
 
   async runWorkflow(
-    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local',
+    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -506,7 +558,7 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...scope, expectedRevision }),
+      body: JSON.stringify({ ...scope, expectedRevision, expectedVideoSpecs, confirmation }),
     });
   },
 
@@ -555,6 +607,12 @@ export const api = {
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+    return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
+      method: 'POST', body: '{}',
+    });
+  },
+
   async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
     return request(`/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, {
       method: 'POST',
@@ -568,12 +626,16 @@ export const api = {
     nodeId: string,
     index: number,
     expectedRevision: string,
-  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
+    selectionSeq?: number,
+  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode; ignored?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({ expectedRevision }),
+        body: JSON.stringify({
+          expectedRevision,
+          ...(selectionSeq !== undefined ? { selectionSeq } : {}),
+        }),
       },
     );
   },
@@ -684,7 +746,7 @@ export const api = {
     return unwrap<ProviderConfig[]>(data, 'providers');
   },
 
-  async upsertProvider(provider: ProviderConfig): Promise<ProviderConfig> {
+  async upsertProvider(provider: ProviderSaveInput): Promise<ProviderConfig> {
     const data = await request<unknown>('/providers', {
       method: 'POST',
       body: JSON.stringify(provider),
@@ -696,10 +758,10 @@ export const api = {
     await request(`/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
   },
 
-  async testProvider(providerId: string): Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }> {
+  async testProvider(providerId: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     return request(`/providers/${encodeURIComponent(providerId)}/test`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(input),
     });
   },
 
@@ -884,9 +946,18 @@ export const api = {
     return unwrap<AgentSession>(data, 'session');
   },
 
+  async getTextTarget(providerId: string) {
+    const data = await request<{ target: AgentSession['textTarget'] | null }>(
+      `/providers/${encodeURIComponent(providerId)}/text-target`,
+    );
+    return data.target;
+  },
+
   async createAgentSession(
     projectId: string,
     opts?: {
+      textOnlyTarget?: string;
+      returnSessionId?: string;
       title?: string;
       agentId?: string;
       modelId?: string;
@@ -895,9 +966,11 @@ export const api = {
       permissionMode?: AgentPermissionMode;
       canvasId?: string;
     },
+    expectedAccountScope?: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
       method: 'POST',
+      headers: expectedAccountScope ? { 'X-OpenTV-Account-Scope': expectedAccountScope } : undefined,
       body: JSON.stringify(opts ?? {}),
     });
     return unwrap<AgentSession>(data, 'session');
@@ -907,6 +980,7 @@ export const api = {
     projectId: string,
     sessionId: string,
     patch: {
+      localDraft?: AgentSession['localDraft'] | null;
       title?: string;
       pinned?: boolean;
       agentId?: string;
@@ -942,6 +1016,7 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
       {
         method: 'POST',
+        headers: payload.expectedAccountScope ? { 'X-OpenTV-Account-Scope': payload.expectedAccountScope } : undefined,
         body: JSON.stringify(payload),
       },
     );
@@ -1073,11 +1148,13 @@ export const api = {
     projectId: string,
     sessionId: string,
     payload: AgentTurnRequest,
+    onAccepted?: () => void,
   ): Promise<{ session: AgentSession }> {
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
+      headers: payload.expectedAccountScope ? { 'X-OpenTV-Account-Scope': payload.expectedAccountScope } : undefined,
       body: JSON.stringify(payload),
-    });
+    }, reportJob, undefined, onAccepted);
   },
 
   async getMcpConfig(): Promise<McpConfigResponse> {

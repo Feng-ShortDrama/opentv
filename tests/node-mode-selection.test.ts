@@ -6,11 +6,13 @@ import type { AccountStatus, CanvasNodeData, ModelDescriptor, ProviderConfig } f
 function makeModel(overrides: Partial<ModelDescriptor>): ModelDescriptor {
   return {
     id: 'model-id',
+    name: overrides.displayName ?? 'Model',
     providerId: 'opendesign-account',
     providerKind: 'opendesign-account',
     modality: 'video',
     displayName: 'Model',
     categories: ['IMAGE-TO-VIDEO'],
+    costTier: 'standard',
     available: true,
     ...overrides,
   };
@@ -18,7 +20,16 @@ function makeModel(overrides: Partial<ModelDescriptor>): ModelDescriptor {
 
 const OD_SIGNED_IN: AccountStatus = {
   signedIn: true,
-  state: 'signed_in',
+  mode: 'opendesign',
+  connectorInstalled: true,
+  checkedAt: '2026-12-16T00:00:00Z',
+};
+
+const OD_SIGNED_OUT: AccountStatus = {
+  signedIn: false,
+  mode: 'byok',
+  connectorInstalled: false,
+  checkedAt: '2026-12-16T00:00:00Z',
 };
 
 const OD_ONLY_PROVIDERS: ProviderConfig[] = [
@@ -224,7 +235,7 @@ describe('resolveNodeModeSwitchPatch', () => {
       modeId: 'text-to-video',
       models,
       providers: ATLAS_BYOK_PROVIDERS,
-      accountStatus: { signedIn: false, state: 'signed_out' },
+      accountStatus: OD_SIGNED_OUT,
     });
 
     assert.equal(t2vPatch.mode, 'text-to-video');
@@ -250,7 +261,7 @@ describe('resolveNodeModeSwitchPatch', () => {
       modeId: 'first-last-frame',
       models,
       providers: ATLAS_BYOK_PROVIDERS,
-      accountStatus: { signedIn: false, state: 'signed_out' },
+      accountStatus: OD_SIGNED_OUT,
     });
 
     // Keeps compatible current model and still reconciles resolution, duration, and always-on audio
@@ -274,7 +285,7 @@ describe('resolveNodeModeSwitchPatch', () => {
       modeId: 'first-last-frame',
       models: models.filter((m) => m.id !== 'sand-ai/magi-2/image-to-video'),
       providers: ATLAS_BYOK_PROVIDERS,
-      accountStatus: { signedIn: false, state: 'signed_out' },
+      accountStatus: OD_SIGNED_OUT,
     });
     assert.equal(fluxFlfPatch.model, 'black-forest-labs/flux-3/first-last-frame-to-video');
     assert.equal(fluxFlfPatch.generateAudio, false);
@@ -291,7 +302,7 @@ describe('resolveNodeModeSwitchPatch', () => {
       modeId: 'upscale',
       models,
       providers: ATLAS_BYOK_PROVIDERS,
-      accountStatus: { signedIn: false, state: 'signed_out' },
+      accountStatus: OD_SIGNED_OUT,
     });
     assert.equal(upscalePatch.mode, 'upscale');
     assert.equal(upscalePatch.model, 'atlascloud/image-upscaler');
@@ -343,7 +354,7 @@ describe('resolveNodeModeSwitchPatch', () => {
       modeId: 'text-to-music',
       models,
       providers: ATLAS_BYOK_PROVIDERS,
-      accountStatus: { signedIn: false, state: 'signed_out' },
+      accountStatus: OD_SIGNED_OUT,
     });
 
     assert.equal(musicPatch.mode, 'text-to-music');
@@ -367,7 +378,7 @@ describe('resolveNodeModeSwitchPatch', () => {
       modeId: 'text-to-speech',
       models,
       providers: ATLAS_BYOK_PROVIDERS,
-      accountStatus: { signedIn: false, state: 'signed_out' },
+      accountStatus: OD_SIGNED_OUT,
     });
 
     assert.equal(ttsPatch.mode, 'text-to-speech');

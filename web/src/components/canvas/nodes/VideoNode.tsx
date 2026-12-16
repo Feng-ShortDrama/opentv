@@ -5,7 +5,6 @@ import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeVideoMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
-import { api } from '@/api/client';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
@@ -17,9 +16,10 @@ import {
   openMediaLightbox,
   resolveMediaStageLayout,
 } from '@/utils/nodeVisuals';
-import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { useMediaPreviewUrl } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
+import { activeVisualTake, measuredSpecs, outputDuration } from '@/utils/takeSpecs';
 
 interface VideoTransportHudProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -97,18 +97,14 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
+  const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
-  const videoUrl = output
-    ? api.getAssetFileUrl(activeProjectId, output)
-    : nodeData.uploadState === 'uploading'
-      ? (getUploadPreviewUrl(id) ?? '')
-      : '';
+  const { url: videoUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const fallbackDurationRef = useRef(output?.durationSec ?? nodeData.durationSec ?? 0);
-  fallbackDurationRef.current = output?.durationSec ?? nodeData.durationSec ?? 0;
+  const fileDuration = outputDuration(nodeData) ?? 0;
 
   const [muted, setMuted] = useState(false);
-  const [duration, setDuration] = useState(output?.durationSec ?? nodeData.durationSec ?? 0);
+  const [duration, setDuration] = useState(fileDuration);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
   const eyebrowRight =
@@ -132,26 +128,28 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   }, []);
 
   useLayoutEffect(() => {
-    setDuration(fallbackDurationRef.current);
+    setDuration(fileDuration);
     const el = videoRef.current;
     if (el && videoUrl && el.readyState >= 1) {
       syncNaturalDimensions(el, videoUrl);
       if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
     }
-  }, [videoUrl, syncNaturalDimensions]);
+  }, [videoUrl, fileDuration, syncNaturalDimensions]);
 
   const activeNatural = naturalDims?.url === videoUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = videoUrl
     ? resolveMediaStageLayout({
-        aspectRatio: nodeData.aspectRatio,
+        aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
         asset: output,
         natural: activeNatural,
       })
     : getEmptyMediaNodeLayout('video');
-  const displayPrompt = (nodeData.prompt ?? '').replace(/@\[([^\]\r\n]+)\]/g, '@$1');
-  const modelShort = formatShortModelName(nodeData.model, models);
-  const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
-  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
+  const previewSubtitle = [
+    formatShortModelName(take?.modelId, models),
+    measuredSpecs('video', isZh, mediaWidth, mediaHeight, duration),
+    take && [isZh ? '提交规格' : 'Submitted', take.resolution?.toUpperCase(),
+      take.durationSec ? take.durationSec + 's' : undefined].filter(Boolean).join(' · '),
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -222,6 +220,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="video"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       onPreview={videoUrl ? preview : undefined}
@@ -272,11 +271,6 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <span className="otv-empty-stage-glyph" aria-hidden="true">
               <Play size={46} strokeWidth={1.35} fill="currentColor" />
             </span>
-            {displayPrompt && (
-              <div className="otv-media-empty-prompt" data-has-prompt="true">
-                {displayPrompt}
-              </div>
-            )}
           </div>
 
           <div className="otv-empty-try-section nodrag">

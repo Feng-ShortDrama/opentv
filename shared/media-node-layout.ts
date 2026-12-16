@@ -33,6 +33,8 @@ export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: numb
   switch (aspectRatio) {
     case '21:9':
       return { width: 368, cssAspect: '21 / 9' };
+    case '2.39:1':
+      return { width: MAX_LANDSCAPE_WIDTH, cssAspect: '2.39 / 1' };
     case '16:9':
       return { width: 344, cssAspect: '16 / 9' };
     case '3:2':

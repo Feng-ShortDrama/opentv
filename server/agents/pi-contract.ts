@@ -1,9 +1,11 @@
+import type { ChargeSnapshot } from './charge.ts';
 import type { CanvasDocument } from '../../shared/types.ts';
 
 export type AgentMode = 'auto' | 'plan' | 'canvas-only';
 
 export interface ToolConfirmRequest {
   toolName: string;
+  charge?: { args: Record<string, unknown>; callId: string; explicit: boolean };
   /** 给用户看的一句话标题，例如「生成 4 段视频」 */
   title: string;
   /** 详细说明，可能包含预计消耗；不含钥匙或本机绝对路径 */
@@ -17,6 +19,9 @@ export interface OpenTvToolContext {
   mode: AgentMode;
   signal?: AbortSignal;
   askBeforeExecution?: boolean;
+  workflowIssue?(args: Record<string, unknown>): string | { retry: string } | undefined;
+  blockMessage?(): string | undefined;
+  takeCharge?(callId: string): ChargeSnapshot | undefined;
   authorized?(name: string, args: Record<string, unknown>): boolean;
   rememberDeletion?(before: CanvasDocument, nodeId: string): void;
   recordResult?(name: string, result: unknown): void;

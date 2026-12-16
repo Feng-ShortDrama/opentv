@@ -9,7 +9,13 @@ import type {
   AgentToolCategory,
   AgentToolEvent,
 } from './agent-types.ts';
-import type { AgentMessage, AgentSession, AgentTaskSummary, LocalAgentInfo } from './types.ts';
+import type { AgentMessage, LocalAgentInfo } from './types.ts';
+export {
+  isSessionSnapshotStale,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+  summarizeAgentSession,
+} from './agent-session-utils.ts';
 
 export const DEFAULT_CHOICE_CARD_ACTION_LABEL = 'Start with defaults';
 export const MAX_CHOICE_CARD_GROUPS = 3;
@@ -351,7 +357,7 @@ export function classifyAgentTool(
     case 'opentv_run_node':
       return {
         category: 'media',
-        label: 'Generated node output',
+        label: 'Generate node output',
         readOnly: false,
         healKey: `opentv:run_node:${opentvNodeId ?? 'node'}`,
         summary: opentvNodeId,
@@ -360,7 +366,7 @@ export function classifyAgentTool(
     case 'opentv_run_workflow':
       return {
         category: 'media',
-        label: 'Executed canvas workflow',
+        label: 'Run canvas workflow',
         readOnly: false,
         healKey: 'opentv:run_workflow',
         summary: Array.isArray(args.nodeIds) ? `${args.nodeIds.length} nodes` : undefined,
@@ -882,29 +888,6 @@ export function summarizeChoiceCardSelections(
 
 // ==================== Session Summaries, Error Classification & Agent Selection ====================
 
-export function summarizeAgentSession(session: AgentSession, projectName?: string): AgentTaskSummary {
-  const visibleMessages = session.messages.filter((m) => m.role !== 'tool' && m.role !== 'reasoning');
-  const lastTurnId = visibleMessages.filter((m) => m.role === 'user').at(-1)?.id ?? visibleMessages.at(-1)?.id;
-  return {
-    id: session.id,
-    projectId: session.projectId,
-    ...(projectName ? { projectName } : {}),
-    ...(session.canvasId ? { canvasId: session.canvasId } : {}),
-    title: session.title,
-    ...(session.pinned ? { pinned: true } : {}),
-    agentId: session.agentId,
-    modelId: session.modelId,
-    ...(session.reasoning ? { reasoning: session.reasoning } : {}),
-    state: session.state ?? 'idle',
-    messageCount: visibleMessages.length,
-    ...(session.queuedMessages?.length ? { queuedCount: session.queuedMessages.length } : {}),
-    ...(lastTurnId ? { lastTurnId } : {}),
-    ...(session.turnActivity?.label ? { activeLabel: session.turnActivity.label } : {}),
-    updatedAt: session.updatedAt,
-    createdAt: session.createdAt,
-  };
-}
-
 export function classifyAgentErrorCode(rawError: string): AgentErrorCode {
   const msg = rawError || '';
   if (
@@ -1148,6 +1131,63 @@ export function describeAgentApproval(
     };
   }
 
+  if (['opentv_create_canvas', 'create_canvas', 'opentv_instantiate_template', 'instantiate_template'].includes(normTool)) {
+    const fromTemplate = normTool.endsWith('instantiate_template');
+    return {
+      heading: isZh ? '新建画布' : 'Create canvas',
+      summary: fromTemplate
+        ? (isZh ? '将在当前项目中从模板新建画布。' : 'Create a canvas from a template in the current project.')
+        : (isZh ? '将在当前项目中新建空画布。' : 'Create a blank canvas in the current project.'),
+      target: firstString(parsed?.name, parsed?.templateId),
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'opentv_update_node' || normTool === 'update_node') {
+    return {
+      heading: isZh ? '更新画布节点' : 'Update canvas node',
+      summary: isZh ? '将修改节点的位置或设置。' : 'Change the node’s position or settings.',
+      target: nodeId,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (['opentv_connect_nodes', 'connect_nodes', 'opentv_disconnect_nodes', 'disconnect_nodes'].includes(normTool)) {
+    const disconnect = normTool.endsWith('disconnect_nodes');
+    const pair = parsed?.source && parsed?.target ? `${parsed.source} → ${parsed.target}` : undefined;
+    return {
+      heading: disconnect ? (isZh ? '断开节点连线' : 'Disconnect nodes') : (isZh ? '连接画布节点' : 'Connect nodes'),
+      summary: disconnect
+        ? (isZh ? '将移除连线，保留两端的节点。' : 'Remove the connection and keep both nodes.')
+        : (isZh ? '将在两个节点之间添加连线。' : 'Add a connection between the two nodes.'),
+      target: firstString(parsed?.edgeId, pair),
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'opentv_import_asset' || normTool === 'import_asset') {
+    const source = firstString(parsed?.sourcePath, parsed?.assetRelativePath, parsed?.filename);
+    return {
+      heading: isZh ? '导入项目素材' : 'Import project asset',
+      summary: parsed?.createNode
+        ? (isZh ? '将导入素材并创建画布节点。' : 'Import the asset and create a canvas node.')
+        : (isZh ? '将素材导入当前项目。' : 'Import the asset into the current project.'),
+      target: source ? basenameOfApprovalPath(source) : undefined,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'opentv_stage_update' || normTool === 'stage_update') {
+    return {
+      heading: isZh ? '编辑 3D 场景' : 'Edit 3D stage',
+      summary: nodeId
+        ? (isZh ? '将修改场景节点的设置。' : 'Update the stage settings.')
+        : (isZh ? '将在画布上创建或更新场景节点。' : 'Create or update a stage node on the canvas.'),
+      target: nodeId,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
   if (normTool === 'delete_node' || normTool === 'opentv_delete_node') {
     return {
       heading: isZh ? '移除画布节点' : 'Remove canvas node',
@@ -1165,11 +1205,11 @@ export function describeAgentApproval(
       heading: isZh ? '运行画布工作流' : 'Run canvas workflow',
       summary: isZh
         ? count > 0
-          ? `将按拓扑顺序依次执行选中的 ${count} 个节点并生成素材。`
-          : '将按拓扑顺序依次运行当前画布中的上游至下游节点。'
+          ? `将按依赖顺序运行指定的 ${count} 个节点。`
+          : parsed?.all === true ? '将运行当前画布的全部节点。' : '将运行当前画布的工作流。'
         : count > 0
-          ? `Execute ${count} workflow nodes in topological order.`
-          : 'Execute the workflow pipeline on the active canvas.',
+          ? `Run ${count} workflow nodes in dependency order.`
+          : parsed?.all === true ? 'Run all nodes on the current canvas.' : 'Run the workflow on the current canvas.',
       target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : approval.target,
       technicalDetail: rawDetail || undefined,
     };
@@ -1284,7 +1324,10 @@ export function formatConsumerAgentError(
   return { summary: trimmed };
 }
 
+export const CANVAS_EDIT_DECLINED = 'Canvas edit was not approved. Retry and click “Approve”.';
+
 const TOOL_LABELS_ZH: Record<string, string> = {
+  [CANVAS_EDIT_DECLINED]: '画布修改未获批准。请重试并点击「确认执行」。',
   'Inspected canvas workflow': '检查画布工作流',
   'Updated execution plan': '更新执行计划',
   'Checked available AI models': '查看可用 AI 模型',
@@ -1302,6 +1345,8 @@ const TOOL_LABELS_ZH: Record<string, string> = {
   'Disconnected workflow nodes': '断开节点连线',
   'Built canvas workflow': '搭建画布工作流',
   'Generated node output': '生成节点素材',
+  'Run canvas workflow': '运行画布工作流',
+  'Generate node output': '生成节点输出',
   'Executed canvas workflow': '执行画布工作流',
   'Stitched final video with FFmpeg': 'FFmpeg 合成最终视频',
   'Extracted characters & story entities': '提取角色与场景设定',
@@ -1336,63 +1381,4 @@ export function localizeAgentToolLabel(label: string, isZh: boolean): string {
   if (label.startsWith('Searched ')) return `搜索 ${label.slice('Searched '.length)}`;
   if (label.startsWith('Fetched ')) return `抓取 ${label.slice('Fetched '.length)}`;
   return label;
-}
-
-/**
- * Legacy sessions created before canvas binding persisted `canvasId: undefined`.
- * Attach them only to `'canvas-1'` while `'canvas-1'` still exists, so newly created
- * canvases (e.g. Canvas 2) never adopt unbound history even if `'canvas-1'` is deleted.
- */
-export function resolveLegacyCanvasId(
-  canvases?: ReadonlyArray<{ id: string }>,
-): string | undefined {
-  return canvases?.some((c) => c.id === 'canvas-1') ? 'canvas-1' : undefined;
-}
-
-export function sessionBelongsToCanvas(
-  session: Pick<AgentSession, 'canvasId'>,
-  targetCanvasId: string | null | undefined,
-  legacyCanvasId?: string,
-): boolean {
-  const target = targetCanvasId?.trim();
-  if (!target) return false;
-  const bound = session.canvasId?.trim();
-  if (bound) return bound === target;
-  return Boolean(legacyCanvasId && target === legacyCanvasId);
-}
-
-/**
- * Guards store updates against out-of-order HTTP/SSE session snapshots without
- * blocking legitimate same-millisecond idle/failed -> running transitions.
- */
-export function isSessionSnapshotStale(
-  existing: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'> | undefined,
-  incoming: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'>,
-): boolean {
-  if (!existing) return false;
-  const existingTs = new Date(existing.updatedAt).getTime();
-  const incomingTs = new Date(incoming.updatedAt).getTime();
-  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs)) {
-    if (incomingTs < existingTs) return true;
-    if (incomingTs > existingTs) return false;
-  }
-  if (incoming.messages.length < existing.messages.length) return true;
-  if (incoming.messages.length > existing.messages.length) return false;
-
-  const existingLast = existing.messages.at(-1);
-  const incomingLast = incoming.messages.at(-1);
-  if (existingLast && incomingLast && existingLast.id === incomingLast.id) {
-    if (existingLast.role === 'assistant' && !existingLast.streaming && Boolean(incomingLast.streaming)) {
-      return true;
-    }
-    if (
-      existing.state !== 'running' &&
-      incoming.state === 'running' &&
-      Boolean(incoming.turnActivity) &&
-      !existing.turnActivity
-    ) {
-      return true;
-    }
-  }
-  return false;
 }

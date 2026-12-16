@@ -4,7 +4,6 @@ import { ChevronRight, Image as ImageIcon, Maximize2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
-import { api } from '@/api/client';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { useAppStore } from '@/store/useAppStore';
@@ -14,9 +13,10 @@ import {
   openMediaLightbox,
   resolveMediaStageLayout,
 } from '@/utils/nodeVisuals';
-import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { useMediaPreviewUrl } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
+import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 
 export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
@@ -33,12 +33,9 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
+  const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
-  const imgUrl = output
-    ? api.getAssetFileUrl(activeProjectId, output)
-    : nodeData.uploadState === 'uploading'
-      ? (getUploadPreviewUrl(id) ?? '')
-      : '';
+  const { url: imgUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
   const eyebrowRight =
     output?.width && output?.height ? `${output.width} × ${output.height}` : undefined;
 
@@ -65,15 +62,15 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const activeNatural = naturalDims?.url === imgUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = imgUrl
     ? resolveMediaStageLayout({
-        aspectRatio: nodeData.aspectRatio,
+        aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
         asset: output,
         natural: activeNatural,
       })
     : getEmptyMediaNodeLayout('image');
-  const displayPrompt = (nodeData.prompt ?? '').replace(/@\[([^\]\r\n]+)\]/g, '@$1');
-  const modelShort = formatShortModelName(nodeData.model, models);
-  const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
-  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase()]
+  const previewSubtitle = [
+    formatShortModelName(take?.modelId, models),
+    measuredSpecs('image', isZh, mediaWidth, mediaHeight),
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -117,6 +114,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="image"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       onPreview={imgUrl ? preview : undefined}
@@ -149,11 +147,6 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <span className="otv-empty-stage-glyph" aria-hidden="true">
               <ImageIcon size={50} strokeWidth={1.25} />
             </span>
-            {displayPrompt && (
-              <div className="otv-media-empty-prompt" data-has-prompt="true">
-                {displayPrompt}
-              </div>
-            )}
           </div>
 
           <div className="otv-empty-try-section nodrag">

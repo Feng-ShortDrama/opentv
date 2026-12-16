@@ -48,7 +48,7 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
   }
   for (const { id, optional } of platforms) {
     const count = files.filter(f => f.platform === id).length;
-    if (optional && count === 0) continue;
+    if ((optional || (channel === 'test' && id === 'mac-x64')) && count === 0) continue;
     if (count !== 1) throw new Error(`Expected one installer for ${id}`);
   }
   return { tag: release.tag_name, version, channel, publishedAt: release.published_at, files };

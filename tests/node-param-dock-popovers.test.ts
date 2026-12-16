@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { OFFICIAL_MATERIAL_PRESETS } from '../shared/material-presets.ts';
 import { createServer } from '../server/index.ts';
 import { computeDockPopoverLayout } from '../web/src/components/canvas/dockPopoverPosition.ts';
 
@@ -111,6 +112,92 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.equal(stickyBottom.top, 236);
   });
 
+  it('undoes and redoes a style independently of adding a video node (OPEND-7135)', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+
+    const root = await makeTempDir('opentv-style-history-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    t.after(() => handle.close());
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const { project, canvas } = await handle.store.createProject({ name: 'Style history' });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.locator('.otv-empty-card:nth-child(3)').click();
+    const input = '.otv-dock-prompt-input';
+    await page.waitForSelector(input);
+    const prompt = '蓝色小球在白色桌面滚动。';
+    await page.type(input, prompt);
+    const readNode = () => page.evaluate(() => ({
+      id: document.querySelector('.react-flow__node')?.getAttribute('data-id'),
+      prompt: document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue,
+      styled: document.querySelector('.otv-dock-visual-card')?.getAttribute('data-active'),
+    }));
+    const original = await readNode();
+    assert.ok(original.id);
+    assert.equal(original.prompt, prompt);
+    assert.equal(original.styled, 'false');
+    const previews = '.otv-dock-visual-strip .otv-material-visual-preview';
+    assert.equal(await page.$(previews), null);
+    assert.deepEqual(await page.$$eval('.otv-dock-visual-card', buttons =>
+      buttons.map(button => button.getBoundingClientRect().height)), [28, 28, 28]);
+
+    const style = OFFICIAL_MATERIAL_PRESETS.find(p => p.id === 'style-guofeng-cyber-comic')!;
+    await page.locator('.otv-dock-visual-card').click();
+    await page.waitForSelector('[data-testid="dock-presets-popover"] .otv-mention-item');
+    await page.$$eval('[data-testid="dock-presets-popover"] .otv-mention-item', (items, names) => {
+      const item = items.find(el => names.some(name => el.textContent?.includes(name)));
+      if (!(item instanceof HTMLElement)) throw new Error('Style preset missing');
+      item.click();
+    }, [style.name, style.nameEn]);
+    const styled = { ...original, prompt: `${prompt}, ${style.promptSnippet}`, styled: 'true' };
+    assert.deepEqual(await readNode(), styled);
+    assert.equal(await page.$$eval(previews, items => items.length), 1);
+    await page.locator('[data-testid="undo-btn"]').click();
+    assert.deepEqual(await readNode(), original);
+    assert.equal(await page.$(previews), null);
+    await page.locator('[data-testid="redo-btn"]').click();
+    assert.deepEqual(await readNode(), styled);
+
+    // The material drawer also applies presets directly to the selected node.
+    await page.locator('[data-testid="undo-btn"]').click();
+    const materials = '.otv-rail-btn:is([aria-label="素材广场"],[aria-label="Materials"])';
+    await page.locator(materials).click();
+    await page.waitForSelector('[role="tab"]');
+    await page.$$eval('[role="tab"]', tabs => {
+      const tab = tabs.find(el => /^(风格|Styles)$/.test(el.textContent?.trim() ?? ''));
+      if (!(tab instanceof HTMLElement)) throw new Error('Missing style tab');
+      tab.click();
+    });
+    await page.waitForFunction(
+      names => Array.from(document.querySelectorAll('.otv-material-card'))
+        .some(item => names.some(name => item.textContent?.includes(name))),
+      {}, [style.name, style.nameEn],
+    );
+    await page.$$eval('.otv-material-card', (items, names) => {
+      const card = items.find(item => names.some(name => item.textContent?.includes(name)));
+      if (!(card instanceof HTMLElement)) throw new Error('Missing material card');
+      card.click();
+    }, [style.name, style.nameEn]);
+    await page.locator(materials).click();
+    assert.deepEqual(await readNode(), styled);
+    await page.locator('[data-testid="undo-btn"]').click();
+    assert.deepEqual(await readNode(), original);
+    await page.locator('[data-testid="redo-btn"]').click();
+    assert.deepEqual(await readNode(), styled);
+  });
+
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -170,6 +257,25 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.ok(geometry.cardBottom <= geometry.dockTop && geometry.dockBottom <= height,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
+        if (type === 'video' || type === 'image') {
+          await page.focus('.otv-dock-prompt-input');
+          await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(50));
+          const layout = await page.evaluate(() => {
+            const dock = document.querySelector<HTMLElement>('.otv-param-dock')!;
+            const editor = dock.querySelector<HTMLElement>('.otv-dock-prompt-input')!;
+            const footer = dock.querySelector('.otv-dock-footer-bar')!.getBoundingClientRect();
+            return {
+              height: dock.offsetHeight,
+              footerHeight: footer.height,
+              dockScrolls: dock.scrollHeight > dock.clientHeight,
+              editorScrolls: editor.scrollHeight > editor.clientHeight,
+              footerVisible: footer.bottom <= dock.getBoundingClientRect().bottom,
+            };
+          });
+          assert.deepEqual(layout, {
+            height: 264, footerHeight: 36, dockScrolls: false, editorScrolls: true, footerVisible: true,
+          }, label);
+        }
         await page.locator(target).click();
         await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
           timeout: 5000,
@@ -761,5 +867,270 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await browser.close();
       await handle.close();
     }
+  });
+
+  it('syncs style preset badge count, per-tab indicators, clear, undo/redo, and reload (OPEND-7292)', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+
+    const root = await makeTempDir('opentv-style-preset-sync-');
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    t.after(() => handle.close());
+
+    const { project, canvas } = await handle.store.createProject({ name: 'OPEND-7292 Preset Sync' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: [
+        {
+          id: 'node-script-1',
+          type: 'script',
+          position: { x: 260, y: 180 },
+          data: {
+            label: '剧本分镜',
+            nodeType: 'script',
+            status: 'idle',
+            prompt: '雨夜天台对峙开场',
+          },
+        },
+      ],
+    });
+
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-id="node-script-1"]');
+    await page.click('[data-id="node-script-1"]');
+    await page.waitForSelector('[data-testid="dock-presets-btn"]');
+
+    const waitPopoverOpen = () => page.waitForSelector('[data-testid="dock-presets-popover"]');
+    const waitPopoverClosed = () =>
+      page.waitForFunction(() => !document.querySelector('[data-testid="dock-presets-popover"]'), { timeout: 5_000 });
+
+    const waitForStablePresetsButton = () =>
+      page.evaluate(async () => {
+        const selector = '[data-testid="dock-presets-btn"]';
+        const nextFrame = () =>
+          new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const read = () => {
+          const el = document.querySelector<HTMLElement>(selector);
+          if (!el) return null;
+          const rect = el.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          const hit = el.contains(document.elementFromPoint(x, y));
+          return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, hit };
+        };
+        const started = performance.now();
+        let prev = read();
+        let stableFrames = 0;
+        while (performance.now() - started < 5_000) {
+          await nextFrame();
+          const cur = read();
+          if (!cur || !cur.hit || cur.width <= 0 || cur.height <= 0) {
+            prev = cur;
+            stableFrames = 0;
+            continue;
+          }
+          if (
+            prev &&
+            Math.abs(cur.left - prev.left) < 0.01 &&
+            Math.abs(cur.top - prev.top) < 0.01 &&
+            Math.abs(cur.width - prev.width) < 0.01 &&
+            Math.abs(cur.height - prev.height) < 0.01
+          ) {
+            stableFrames += 1;
+            if (stableFrames >= 4) return cur;
+          } else {
+            stableFrames = 0;
+          }
+          prev = cur;
+        }
+        throw new Error('dock-presets-btn did not stabilize');
+      });
+
+    const openPresets = async () => {
+      const box = await waitForStablePresetsButton();
+      await page.mouse.click(box.left + box.width / 2, box.top + box.height / 2);
+      await waitPopoverOpen();
+    };
+
+    const clickPresetByNames = async (names: string[]) => {
+      await page.$$eval(
+        '[data-testid="dock-presets-popover"] .otv-mention-item',
+        (items, targetNames) => {
+          const item = items.find((el) => targetNames.some((n) => el.textContent?.includes(n)));
+          if (!(item instanceof HTMLElement)) {
+            throw new Error(`Preset item not found for ${targetNames.join(' / ')}`);
+          }
+          item.click();
+        },
+        names,
+      );
+      await waitPopoverClosed();
+    };
+
+    const readBadge = () =>
+      page.evaluate(() => document.querySelector('[data-testid="dock-presets-btn"] .otv-dock-count-dot')?.textContent?.trim() ?? '');
+
+    const readPrompt = () =>
+      page.evaluate(() => document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue ?? '');
+
+    const styleA = OFFICIAL_MATERIAL_PRESETS.find((p) => p.id === 'style-cinematic-neon')!;
+    const styleB = OFFICIAL_MATERIAL_PRESETS.find((p) => p.id === 'style-urban-glossy')!;
+    const charA = OFFICIAL_MATERIAL_PRESETS.find((p) => p.id === 'char-linye-detective')!;
+    const rhythmA = OFFICIAL_MATERIAL_PRESETS.find((p) => p.id === 'rhythm-hook-3s')!;
+
+    // 1. Same-category multi-select in Style tab: 1 -> 2
+    assert.equal(await readBadge(), '');
+    await openPresets();
+    await clickPresetByNames([styleA.name, styleA.nameEn]);
+    assert.equal(await readBadge(), '1');
+
+    await openPresets();
+    await clickPresetByNames([styleB.name, styleB.nameEn]);
+    assert.equal(await readBadge(), '2', 'Selecting two presets in the same category must sync badge count to 2');
+
+    // 2. Cross-category selections (Character + Rhythm): 2 -> 3 -> 4
+    await openPresets();
+    await page.click('[data-testid="dock-preset-tab-character"]');
+    await clickPresetByNames([charA.name, charA.nameEn]);
+    assert.equal(await readBadge(), '3');
+
+    await openPresets();
+    await page.click('[data-testid="dock-preset-tab-rhythm"]');
+    await clickPresetByNames([rhythmA.name, rhythmA.nameEn]);
+    assert.equal(await readBadge(), '4');
+
+    // 3. Reopen popover: verify per-tab count indicators, multi-select active items, and non-wrapping tab geometry
+    await openPresets();
+    const tabInspection = await page.evaluate(() => {
+      const pop = document.querySelector<HTMLElement>('[data-testid="dock-presets-popover"]');
+      const popRect = pop?.getBoundingClientRect();
+      const readCount = (id: string) =>
+        document.querySelector(`[data-testid="dock-preset-count-${id}"]`)?.textContent?.trim() ?? '';
+      const activeItems = document.querySelectorAll('[data-testid="dock-presets-popover"] .otv-mention-item.active').length;
+      const tabs = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="dock-preset-tab-"]')).map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.dataset.testid ?? '',
+          hasSelection: el.dataset.hasSelection ?? 'false',
+          height: r.height,
+          inPop: Boolean(popRect && r.left >= popRect.left - 1 && r.right <= popRect.right + 1),
+        };
+      });
+      return {
+        counts: {
+          character: readCount('character'),
+          style: readCount('style'),
+          palette: readCount('palette'),
+          composition: readCount('composition'),
+          rhythm: readCount('rhythm'),
+          camera: readCount('camera'),
+        },
+        activeItems,
+        tabs,
+      };
+    });
+    assert.deepEqual(tabInspection.counts, {
+      character: '1',
+      style: '2',
+      palette: '',
+      composition: '',
+      rhythm: '1',
+      camera: '',
+    });
+    assert.equal(tabInspection.activeItems, 2, 'Both selected style presets must show active checkmarks');
+    assert.equal(tabInspection.tabs.length, 7);
+    for (const tab of tabInspection.tabs) {
+      assert.equal(tab.inPop, true, `${tab.id} must remain inside popover bounds`);
+      assert.ok(tab.height <= 28, `${tab.id} must remain single-line without wrapping (${tab.height}px)`);
+    }
+
+    // 4. Deselect one style preset in Style tab: 4 -> 3 and remove its prompt snippet cleanly
+    await clickPresetByNames([styleA.name, styleA.nameEn]);
+    assert.equal(await readBadge(), '3');
+    const promptAfterDeselect = await readPrompt();
+    assert.equal(promptAfterDeselect.includes(styleA.promptSnippet), false, 'Deselected style snippet must be removed');
+    assert.equal(promptAfterDeselect.includes(styleB.promptSnippet), true, 'Remaining style snippet must stay');
+    assert.equal(promptAfterDeselect.includes(charA.promptSnippet), true, 'Character snippet must stay');
+    assert.equal(promptAfterDeselect.includes(rhythmA.promptSnippet), true, 'Rhythm snippet must stay');
+
+    // 5. Quick prompt tab shows selected dot indicator without inflating NodeStylePresets badge count
+    await openPresets();
+    await page.click('[data-testid="dock-preset-tab-quick"]');
+    await page.click('[data-testid="dock-presets-popover"] .otv-mention-item');
+    await waitPopoverClosed();
+    assert.equal(await readBadge(), '3');
+    await openPresets();
+    const quickSelected = await page.evaluate(() => ({
+      hasDot: Boolean(document.querySelector('[data-testid="dock-preset-dot-quick"]')),
+      hasAttr: document.querySelector<HTMLElement>('[data-testid="dock-preset-tab-quick"]')?.dataset.hasSelection,
+    }));
+    assert.deepEqual(quickSelected, { hasDot: true, hasAttr: 'true' });
+    await page.keyboard.press('Escape');
+    await waitPopoverClosed();
+
+    // Undo quick prompt so reload checks persisted 3 presets + snippets
+    await page.click('[data-testid="undo-btn"]');
+    await page.waitForFunction(
+      (snippet) => (document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue ?? '').includes(snippet),
+      { timeout: 5_000 },
+      styleB.promptSnippet,
+    );
+
+    // 6. Wait for debounced canvas save, reload page, and confirm strict consistency after reload
+    await new Promise((r) => setTimeout(r, 900));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-id="node-script-1"]');
+    await page.click('[data-id="node-script-1"]');
+    await page.waitForSelector('[data-testid="dock-presets-btn"]');
+    await waitForStablePresetsButton();
+    assert.equal(await readBadge(), '3', 'Badge count must persist identically across reload');
+
+    // 7. Clear current tab ("style") then clear all, then verify Undo & Redo
+    await openPresets();
+    await page.click('[data-testid="dock-presets-clear-tab-btn"]');
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="dock-presets-btn"] .otv-dock-count-dot')?.textContent?.trim() === '2',
+      { timeout: 5_000 },
+    );
+    assert.equal(await page.$('[data-testid="dock-preset-count-style"]'), null);
+
+    await page.click('[data-testid="dock-presets-clear-all-btn"]');
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="dock-presets-btn"] .otv-dock-count-dot'),
+      { timeout: 5_000 },
+    );
+    await page.keyboard.press('Escape');
+    await waitPopoverClosed();
+
+    await page.click('[data-testid="undo-btn"]');
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="dock-presets-btn"] .otv-dock-count-dot')?.textContent?.trim() === '2',
+      { timeout: 5_000 },
+    );
+    await page.click('[data-testid="redo-btn"]');
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="dock-presets-btn"] .otv-dock-count-dot'),
+      { timeout: 5_000 },
+    );
+
+    assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
   });
 });

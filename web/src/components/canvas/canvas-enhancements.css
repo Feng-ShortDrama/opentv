@@ -268,6 +268,99 @@
   opacity: 1;
 }
 
+/* ==================== Clean Wire Drag & Target Card Tilt/Glow ==================== */
+@property --otv-glow-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes otv-target-border-spin {
+  to {
+    --otv-glow-angle: 360deg;
+  }
+}
+
+/* Hide all + handles and tooltips once a wire is dragged out (or pending after drag-blank) */
+.otv-flow-wrap[data-connecting='true'] .otv-node .otv-handle.react-flow__handle,
+.otv-flow-wrap[data-connecting='true'] .otv-node .otv-handle-port.react-flow__handle,
+.otv-flow-wrap[data-draft-connecting='true'] .otv-node .otv-handle.react-flow__handle,
+.otv-flow-wrap[data-draft-connecting='true'] .otv-node .otv-handle-port.react-flow__handle {
+  opacity: 0;
+  animation: none;
+  box-shadow: none;
+}
+
+.otv-flow-wrap[data-connecting='true'] .otv-handle-tooltip,
+.otv-flow-wrap[data-draft-connecting='true'] .otv-handle-tooltip {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.otv-node .otv-node-surface {
+  transition:
+    border-color 140ms ease,
+    box-shadow 180ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-style: preserve-3d;
+}
+
+.otv-node[data-connect-target='true'] .otv-node-surface {
+  border-color: color-mix(in srgb, var(--otv-text-1) 20%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--otv-text-1) 20%, transparent),
+    0 0 22px color-mix(in srgb, var(--otv-cyan) 20%, transparent),
+    var(--otv-shadow-md);
+}
+
+.otv-node[data-connect-target='true'][data-connect-side='left'] .otv-node-surface {
+  transform: perspective(900px) rotateY(-5deg) rotateZ(-0.6deg) scale(1.012);
+}
+
+.otv-node[data-connect-target='true'][data-connect-side='right'] .otv-node-surface {
+  transform: perspective(900px) rotateY(5deg) rotateZ(0.6deg) scale(1.012);
+}
+
+.otv-node[data-connect-target='true'] .otv-node-surface::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--od-space-2);
+  pointer-events: none;
+  z-index: 4;
+  background: conic-gradient(
+    from var(--otv-glow-angle),
+    transparent 0deg 210deg,
+    color-mix(in srgb, var(--otv-cyan) 20%, transparent) 250deg,
+    var(--otv-cyan) 285deg,
+    var(--otv-text-1) 310deg,
+    var(--otv-cyan) 335deg,
+    color-mix(in srgb, var(--otv-cyan) 20%, transparent) 350deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(var(--otv-text-1) 0 0) content-box,
+    linear-gradient(var(--otv-text-1) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--otv-text-1) 0 0) content-box,
+    linear-gradient(var(--otv-text-1) 0 0);
+  mask-composite: exclude;
+  animation: otv-target-border-spin 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otv-node[data-connect-target='true'][data-connect-side='left'] .otv-node-surface,
+  .otv-node[data-connect-target='true'][data-connect-side='right'] .otv-node-surface {
+    transform: none;
+  }
+
+  .otv-node[data-connect-target='true'] .otv-node-surface::after {
+    animation: none;
+  }
+}
+
 /* ==================== Stale Node Visual State & Eyebrow Helpers ==================== */
 .otv-node.stale .otv-node-surface {
   border-color: var(--otv-warning);
@@ -1977,4 +2070,17 @@
 
 .otv-scenario-item-check {
   flex-shrink: 0;
+}
+
+/* Collapse bottom-bar auto-layout label on narrow canvas stages so controls never crowd. */
+@container canvas-stage (max-width: 640px) {
+  .otv-bar-layout-label {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .otv-workspace[data-agent-open='true'] .otv-bar-layout-label {
+    display: none;
+  }
 }

@@ -67,6 +67,7 @@ interface SharedSpecProps {
   invalidUpscale: boolean;
   upscaleWarning?: string;
   upscaler?: ModelDescriptor;
+  takeSpecsContent?: React.ReactNode;
   onUpdateNode: (patch: Partial<CanvasNode['data']>) => void;
   onSelectAspectRatio: (ar: AspectRatio) => void;
 }
@@ -91,6 +92,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
   invalidUpscale,
   upscaleWarning,
   upscaler,
+  takeSpecsContent,
   allowedDurations,
   onUpdateNode,
   onSelectAspectRatio,
@@ -108,7 +110,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
   const maxDur = allowedDurations[allowedDurations.length - 1] ?? 10;
   const activeDur = durPreview ?? node.data.durationSec ?? effectiveModel?.capabilities?.defaultDuration ?? minDur;
   const isContiguousRange =
-    allowedDurations.length >= 4 &&
+    allowedDurations.length > 8 &&
     allowedDurations.every((val, idx) => idx === 0 || val === allowedDurations[idx - 1]! + 1);
   const ticks = useMemo(() => durationTicks(allowedDurations), [allowedDurations]);
 
@@ -139,6 +141,8 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
         </div>
       )}
 
+      {takeSpecsContent}
+
       {cost != null && cost > 0 && (
         <div className="otv-spec-inline-row">
           <span className="otv-spec-label">{isZh ? '当前版本费用' : 'Current take cost'}</span>
@@ -160,7 +164,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                     key={ar}
                     type="button"
                     variant="plain"
-                    className="otv-ratio-tile"
+                    className={cn('otv-chip otv-ratio-tile', active && 'active')}
                     data-active={active ? 'true' : undefined}
                     onClick={() => onSelectAspectRatio(ar as AspectRatio)}
                   >
@@ -191,7 +195,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                   key={String(res)}
                   type="button"
                   variant="plain"
-                  className="otv-seg-btn"
+                  className={cn('otv-chip otv-seg-btn', active && 'active')}
                   data-active={active ? 'true' : undefined}
                   onClick={() =>
                     onUpdateNode(
@@ -236,7 +240,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                       key={tick}
                       type="button"
                       variant="plain"
-                      className="otv-duration-tick-btn"
+                      className={cn('otv-chip otv-duration-tick-btn', activeDur === tick && 'active')}
                       data-active={activeDur === tick ? 'true' : undefined}
                       onClick={() => {
                         setDurPreview(null);
@@ -255,7 +259,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                     key={sec}
                     type="button"
                     variant="plain"
-                    className="otv-seg-btn"
+                    className={cn('otv-chip otv-seg-btn', activeDur === sec && 'active')}
                     data-active={activeDur === sec ? 'true' : undefined}
                     onClick={() => onUpdateNode({ durationSec: sec })}
                   >
@@ -357,6 +361,7 @@ export const ImageSpecPopoverContent: React.FC<SharedSpecProps> = ({
   invalidUpscale,
   upscaleWarning,
   upscaler,
+  takeSpecsContent,
   onUpdateNode,
   onSelectAspectRatio,
 }) => {
@@ -397,6 +402,8 @@ export const ImageSpecPopoverContent: React.FC<SharedSpecProps> = ({
         </div>
       )}
 
+      {takeSpecsContent}
+
       {cost != null && cost > 0 && (
         <div className="otv-spec-inline-row">
           <span className="otv-spec-label">{isZh ? '当前版本费用' : 'Current take cost'}</span>
@@ -421,7 +428,7 @@ export const ImageSpecPopoverContent: React.FC<SharedSpecProps> = ({
                   key={String(res)}
                   type="button"
                   variant="plain"
-                  className="otv-seg-btn"
+                  className={cn('otv-chip otv-seg-btn', active && 'active')}
                   data-active={active ? 'true' : undefined}
                   onClick={() =>
                     onUpdateNode(
@@ -454,7 +461,7 @@ export const ImageSpecPopoverContent: React.FC<SharedSpecProps> = ({
                       key={ar}
                       type="button"
                       variant="plain"
-                      className="otv-ratio-tile"
+                      className={cn('otv-chip otv-ratio-tile', active && 'active')}
                       data-active={active ? 'true' : undefined}
                       onClick={() => onSelectAspectRatio(ar as AspectRatio)}
                     >
