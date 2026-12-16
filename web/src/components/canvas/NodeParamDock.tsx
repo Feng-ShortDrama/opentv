@@ -326,11 +326,12 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
       <span className="otv-subtle" role="status">
         {blocked && requested
           ? isZh ? `原音色 ${requested} 暂不可用，台词和旧配音已保留。` : `${requested} is unavailable. Your dialogue and audio are saved.`
+          : state.pendingVerification ? (isZh ? `生成前核验音色 · ${voice}` : `Verify before generation · ${voice}`)
           : voice ? (source === 'default' ? (isZh ? '模型默认 · ' : 'Model default · ') : (isZh ? '已选 · ' : 'Selected · ')) + voice
           : blocked ? (isZh ? '请先确认音色，再生成配音。' : 'Confirm a voice before generating speech.')
           : (isZh ? '此模型使用内置音色。' : 'This model uses its built-in voice.')}
       </span>
-      {voices.length > 0 ? (
+      {voices.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-4)', maxHeight: '25vh', overflowY: 'auto' }}>
           {voices.map(id => (
             <Button key={id} type="button" variant="plain" title={id} aria-pressed={selected === id}
@@ -339,7 +340,8 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
             </Button>
           ))}
         </div>
-      ) : blocked && (
+      )}
+      {(state.pendingVerification || (blocked && !voices.length)) && (
         <Button type="button" variant="secondary" size="xs" loading={refreshing}
           onClick={async () => {
             setRefreshing(true);
@@ -1009,8 +1011,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     (!effectiveModel?.supportedModes?.length ||
       effectiveModel.supportedModes.includes('text-to-speech'));
   const voiceState = speechVoiceState(effectiveModel, node.data);
-  const voiceBlocked = supportsTtsVoice && voiceState.blocked;
-  const voiceLabel = voiceState.voice ? speechVoiceLabel(voiceState.voice, isZh)
+  const voiceBlocked = supportsTtsVoice && nodeModelCheck.catalogState === 'ready' && voiceState.blocked;
+  const displayedVoice = voiceState.voice ?? (!voiceBlocked ? voiceState.requested : undefined);
+  const voiceLabel = displayedVoice ? speechVoiceLabel(displayedVoice, isZh)
     : voiceBlocked ? (isZh ? '选择音色' : 'Choose voice') : (isZh ? '模型默认' : 'Model default');
   const isRunBlocked = voiceBlocked || !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({

@@ -1008,6 +1008,7 @@ test('account status syncs workspaces and balances, switches to team workspace, 
 
   const audOut = await providers.generateAudio({
     model: 'opendesign:byteplus-tts-2',
+    voice: 'ws_nexu_team-voice',
     prompt: '  你好🌍  ',
   });
   assert.equal(audOut.estimatedCostUsd, 0.00009);

@@ -175,16 +175,28 @@ type SpeechData = Pick<CanvasNodeData, 'model' | 'providerId' | 'mode' | 'audioT
 export function speechVoiceState(model: ModelDescriptor | undefined, data: SpeechData) {
   const requested = data.speakerVoice?.trim() || data.voiceId?.trim();
   const voices = getSpeechVoices(model);
-  const hasHistory = data.voiceSource === 'unconfirmed' || Boolean(data.previousVoice) ||
-    data.takeHistory?.some(take => take.voiceId || !take.outputAssets?.length || take.outputAssets.some(asset => !asset.role || asset.role === 'voiceover')) ||
+  const hasNamedVoice = data.voiceSource === 'selected' || data.voiceSource === 'default' ||
+    Boolean(data.previousVoice || data.takeHistory?.some(take => take.voiceId));
+  const hasHistory = hasNamedVoice || data.voiceSource === 'unconfirmed' ||
+    data.takeHistory?.some(take => !take.outputAssets?.length || take.outputAssets.some(asset => !asset.role || asset.role === 'voiceover')) ||
     data.outputAssets?.some(asset => !asset.role || asset.role === 'voiceover');
   const conflict = data.speakerVoice?.trim() && data.voiceId?.trim() && data.speakerVoice.trim() !== data.voiceId.trim();
-  const needsConfirmation = Boolean(conflict || (!requested && hasHistory));
-  const voice = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
+  const account = model?.providerKind === 'opendesign-account';
+  const required = model?.capabilities?.voiceRequired;
+  // A model with no voice parameter can record a voiceover without a voice ID on every take.
+  const builtIn = model && !voices.length && !required && !account && !hasNamedVoice;
+  const needsConfirmation = Boolean(conflict || (!requested && hasHistory && !builtIn));
+  const verified = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
+  // An omitted enum (even with a default) cannot invalidate an explicit ID. Never carry
+  // a different model's selection into an unlisted custom endpoint without confirmation.
+  const prior = data.previousVoice;
+  const inherited = prior && prior.voiceId === requested && (prior.model !== model?.id || prior.providerId !== model?.providerId);
+  const unlisted = !verified && !needsConfirmation && !inherited && !required && requested &&
+    !model?.capabilities?.voices?.length && (account || model?.providerKind === 'openai-compatible');
+  const voice = verified || (unlisted ? requested : undefined);
   const source = requested ? data.voiceSource === 'default' ? 'default' : 'selected' : voice ? 'default' : undefined;
-  const blocked = !voice && Boolean(requested || hasHistory || voices.length || model?.capabilities?.voiceRequired ||
-    model?.providerKind === 'opendesign-account');
-  return { requested, voice, voices, source, blocked, needsConfirmation } as const;
+  const blocked = !voice && Boolean(requested || needsConfirmation || voices.length || required || account);
+  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification: !!unlisted && account } as const;
 }
 
 // A shot keeps its own previous model and voice. Changing a model never consents to replacing a voice.

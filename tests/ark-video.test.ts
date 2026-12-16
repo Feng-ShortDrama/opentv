@@ -10,7 +10,7 @@ import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, MissingProviderCredentialsError, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { getAllowedAspectRatios, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
+import { getAllowedAspectRatios, reconcileNodeParamsForModel, speechVoiceState } from '../shared/model-capabilities.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
@@ -210,6 +210,46 @@ test('OPEND-7187 Ark voiceover stays unbound and blocked across graph creation, 
     await assert.rejects(service.generateAudio({ ...data, prompt: 'Rain' }), /TTS/);
   }
   assert.equal(calls.length, 0);
+});
+
+test('OPEND-7130: compatible built-in speech remains usable after a saved voiceover', async context => {
+  const audio = () => new Response('voice', { headers: { 'content-type': 'audio/mpeg' } });
+  const { service, root, calls } = await setup(context, [audio(), audio(), audio()]);
+  const model = 'custom-tts';
+  const providerId = 'voice';
+  await service.upsertProvider({
+    id: providerId, baseUrl: 'https://voice.example', customModels: [{
+      id: model, name: model, displayName: model, providerId, providerKind: 'openai-compatible',
+      modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
+  const entry = (await service.listModels({ providerId })).find(item => item.id === model);
+  assert.ok(entry);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Built-in voice' });
+  const { node } = await store.addNode(project.id, canvas.id, {
+    type: 'audio', data: { model, providerId, prompt: 'First', mode: 'text-to-speech', audioTrackKind: 'voiceover' },
+  });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  const run = () => executor.runNode(project.id, canvas.id, node.id);
+  await run();
+  const data = (await store.getCanvas(project.id, canvas.id)).nodes[0].data;
+  assert.equal(data.takeHistory?.at(-1)?.outputAssets?.[0]?.role, 'voiceover');
+  assert.equal(data.takeHistory?.at(-1)?.voiceId, undefined);
+  await store.updateNode(project.id, canvas.id, node.id, { data: { prompt: 'Second' } });
+  await run();
+  assert.equal(speechVoiceState(entry, data).blocked, false);
+  assert.equal(speechVoiceState(entry, { ...data, voiceId: 'private', speakerVoice: 'other' }).blocked, true);
+  assert.equal(speechVoiceState(entry, {
+    ...data, voiceId: 'old', previousVoice: { model: 'old-tts', providerId, voiceId: 'old', source: 'selected' },
+  }).blocked, true);
+  assert.equal(speechVoiceState({ ...entry, capabilities: { defaultVoice: 'new' } }, data).blocked, true);
+  assert.equal(speechVoiceState({ ...entry, capabilities: { voiceRequired: true } }, data).blocked, true);
+  const explicit = await service.generateAudio({ model, providerId, prompt: 'Third', voice: ' private ' });
+  assert.equal(explicit.voiceId, 'private');
+  assert.deepEqual(calls.map(({ body }) => body), ['First', 'Second', 'Third'].map((input, index) => ({
+    input, model, response_format: 'mp3', ...(index === 2 && { voice: 'private' }),
+  })));
 });
 
 test('OPEND-7187 compatible speech only accepts supported models and voices', async context => {

@@ -96,6 +96,7 @@ async function createCatalogFixture(t: TestContext) {
   const runtimeKey = randomUUID();
   const state: {
     mediaStatus: number;
+    speechSchemaStatus: number;
     linkStatus: number;
     mediaModels: MockMediaRow[];
     linkModels: MockLinkRow[];
@@ -105,6 +106,7 @@ async function createCatalogFixture(t: TestContext) {
     videoTasks: Array<{ model: string; images?: Array<{ asset_id: string; role: string }> }>;
   } = {
     mediaStatus: 200,
+    speechSchemaStatus: 200,
     linkStatus: 200,
     mediaModels: [
       {
@@ -214,6 +216,7 @@ async function createCatalogFixture(t: TestContext) {
       return json({ models: state.mediaModels });
     }
     if (req.url === '/api/v1/media/models/elevenlabs-v3/schema' && bearer === `Bearer ${controlKey}`) {
+      if (state.speechSchemaStatus !== 200) return json({}, state.speechSchemaStatus);
       return json(speechRows[0].input_schema);
     }
     if (req.url === '/api/v1/media/models/unlisted-tts/schema' && bearer === `Bearer ${controlKey}`) {
@@ -350,13 +353,20 @@ test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and
 });
 
 test('OPEND-7130: incomplete speech rows use the individual schema and preserve catalog text limits', async t => {
-  const { state, signIn, audio } = await createCatalogFixture(t);
+  const { state, signIn, audio, providers } = await createCatalogFixture(t);
   state.mediaModels = [
     { model: 'elevenlabs-v3', kind: 'audio_speech', limits: { max_prompt_length: 2 } },
     { model: 'unlisted-tts', kind: 'audio_speech' },
     { model: 'byteplus-tts-2', kind: 'audio_speech' },
   ];
   await signIn();
+  const catalog = await providers.listModels({ providerId: 'opendesign-account', modality: 'audio' });
+  const entry = catalog.find(item => item.id === 'opendesign:elevenlabs-v3');
+  assert.deepEqual(speechVoiceState(entry, {}).voices, ['el1', 'el2']);
+  assert.equal(speechVoiceState(entry, {}).blocked, true);
+  assert.equal(speechVoiceState(entry, { voiceId: ' el2 ' }).voice, 'el2');
+  assert.equal(speechVoiceState(entry, { voiceId: 'missing' }).blocked, true);
+  assert.equal(audio.length, 0);
   const speak = (voice?: string, model = 'elevenlabs-v3', prompt = '对白') =>
     generateOpenDesignAudio({ model, prompt, voice });
   await speak(' el2 ');
@@ -370,14 +380,42 @@ test('OPEND-7130: incomplete speech rows use the individual schema and preserve 
 });
 
 test('OPEND-7130: a default alone is not an exhaustive voice list', async t => {
-  const { state, signIn, audio } = await createCatalogFixture(t);
+  const { state, signIn, audio, providers } = await createCatalogFixture(t);
   const model = 'elevenlabs-v3';
   state.mediaModels = [{ model, kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
   await signIn();
+  const [entry] = await providers.listModels({ providerId: 'opendesign-account', modality: 'audio' });
+  assert.equal(speechVoiceState(entry, { voiceId: ' el1 ' }).voice, 'el1');
+  assert.equal(speechVoiceState(entry, {}).voice, 'el2');
+  assert.equal(speechVoiceState(entry, { voiceSource: 'unconfirmed' }).blocked, true);
+  assert.equal(audio.length, 0);
   await generateOpenDesignAudio({ model, prompt: '对白', voice: ' el1 ' });
   await generateOpenDesignAudio({ model, prompt: '对白' });
   assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el1', 'el2']);
   assert.ok(state.requests.includes(`GET /api/v1/media/models/${model}/schema`));
+});
+
+test('OPEND-7130: partial catalogs preserve an unverified voice and retry the schema on refresh', async t => {
+  const { state, signIn, audio, providers } = await createCatalogFixture(t);
+  const model = 'elevenlabs-v3';
+  state.mediaModels = [{ model, kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
+  state.speechSchemaStatus = 503;
+  await signIn();
+  const list = (refresh = false) => providers.listModels({ providerId: 'opendesign-account', modality: 'audio', refresh });
+  const [partial] = await list();
+  const original = { voiceId: ' el1 ' };
+  const pending = speechVoiceState(partial, original);
+  assert.equal(pending.voice, 'el1');
+  assert.equal(pending.pendingVerification, true);
+  assert.equal(pending.blocked, false);
+  await assert.rejects(generateOpenDesignAudio({ model, prompt: '对白', voice: pending.voice }), /voice schema unavailable/);
+  assert.equal(audio.length, 0);
+  state.speechSchemaStatus = 200;
+  const [available] = await list(true);
+  assert.equal(speechVoiceState(available, original).pendingVerification, false);
+  assert.deepEqual(speechVoiceState(available, original).voices, ['el1', 'el2']);
+  assert.equal(speechVoiceState(available, { voiceId: 'removed' }).blocked, true);
+  assert.equal(audio.length, 0);
 });
 
 test('OPEND-7130: a disabled or removed audio provider cannot redirect dialogue to a second provider', async t => {
@@ -702,7 +740,8 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
   const { state, signIn, providers, home, runtime, apiUrl } = await createCatalogFixture(t);
-  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  // The list omits the ElevenLabs choices. Only its individual schema carries the enum.
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech' }, speechRows[1], { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
   await signIn();
   await providers.upsertProvider({
     id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
