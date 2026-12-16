@@ -3,9 +3,9 @@ import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiLockLine from 'open-design-ui/icons/lock-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
-import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
+import { SearchField } from '../common/SearchField';
 import { getModelPresentation } from '@shared/model-presentation';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AccountStatus, ModelDescriptor, ModelModality, ProviderConfig } from '@shared/types';
@@ -77,15 +77,14 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
           ))}
         </div>
 
-        <div className="otv-search-wrap">
-          <RiSearchLine size={13} className="otv-subtle" />
+        <SearchField>
           <input
             type="text"
             value={modelSearch}
             onChange={(e) => onModelSearchChange(e.target.value)}
             placeholder={isZh ? '搜索模型名称…' : 'Search models…'}
           />
-        </div>
+        </SearchField>
       </div>
 
       {canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (

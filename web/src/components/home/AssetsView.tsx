@@ -8,11 +8,10 @@ import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { SearchField } from '../common/SearchField';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { PortalContainer } from '../../productRoot';
@@ -21,6 +20,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { LazyStyle } from '../common/LazyStyle';
 import assetsViewCss from './assets-view.css?inline';
+import { PageHeader, PageHeaderButton } from './PageHeader';
 
 const WAVE_HEIGHTS = [12, 22, 16, 30, 20, 34, 18, 28, 14, 26, 20, 32, 16, 24, 12];
 
@@ -88,25 +88,21 @@ export function AssetsView() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="assets-view">
       <LazyStyle id="otv-assets-view" css={assetsViewCss} />
-      <div className="otv-page-header">
-        <div>
-          <h1 className="otv-page-title">{t.app.assets}</h1>
-          <div className="otv-page-subtitle">
-            {locale === 'zh-CN'
-              ? '跨项目浏览所有本地生成的图片、视频片段、配音与成片 MP4'
-              : 'Browse all locally generated images, clips, audio stems, and stitched finals'}
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          icon={<RiRefreshLine size={14} aria-hidden="true" />}
+      <PageHeader
+        title={t.app.assets}
+        subtitle={
+          locale === 'zh-CN'
+            ? '跨项目浏览所有本地生成的图片、视频片段、配音与成片 MP4'
+            : 'Browse all locally generated images, clips, audio stems, and stitched finals'
+        }
+      >
+        <PageHeaderButton
+          kind="refresh"
           onClick={() => void refreshAllAssets()}
         >
-          <span>{t.app.refresh}</span>
-        </Button>
-      </div>
+          {t.app.refresh}
+        </PageHeaderButton>
+      </PageHeader>
 
       <div className="otv-filter-bar">
         <Tabs
@@ -135,15 +131,14 @@ export function AssetsView() {
           </TabsList>
         </Tabs>
 
-        <div className="otv-search-wrap" style={{ width: 'min(240px, 100%)', maxWidth: '100%' }}>
-          <RiSearchLine size={14} className="otv-subtle" />
+        <SearchField className="otv-list-search">
           <input
             type="text"
             placeholder={t.app.search}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </div>
+        </SearchField>
       </div>
 
       {filtered.length === 0 ? (

@@ -15,7 +15,6 @@ import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPlugLine from 'open-design-ui/icons/plug-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
-import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiToolsLine from 'open-design-ui/icons/tools-line';
 import { resolveAgentBrandId } from '@shared/brand-icons';
@@ -33,6 +32,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { AgentAvatar, ModelAvatar } from '@/components/common/BrandIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { SearchField } from '../common/SearchField';
 import { trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
 import { LazyStyle } from '@/components/common/LazyStyle';
@@ -658,8 +658,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
 
               {/* Middle column: Search + Capability + Model list */}
               <div className="otv-picker-col-models">
-                <div className="otv-picker-search-wrap">
-                  <RiSearchLine size={13} className="otv-picker-search-icon" aria-hidden="true" />
+                <SearchField>
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -696,7 +695,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                     onClick={() => void handleRefresh()}
                     icon={<RiRefreshLine size={12} className={refreshing ? 'otv-spin' : ''} />}
                   />
-                </div>
+                </SearchField>
 
                 {isFavoritesTab ? (
                   <div className="otv-picker-list" role="listbox" aria-label={isZh ? '收藏模型' : 'Favorites'}>

@@ -4,9 +4,9 @@ import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { SearchField } from './SearchField';
 import { PortalContainer } from '../../productRoot';
 import { useI18n } from '../../store/useI18n';
 import type { SelectDropdownOption, SelectDropdownProps } from './SelectDropdown';
@@ -125,14 +125,13 @@ export function ModelPicker({
             aria-label={ariaLabel}
             onWheel={event => event.stopPropagation()}
           >
-            <div className="otv-search-wrap">
-              <RiSearchLine size={15} aria-hidden="true" />
+            <SearchField>
               <Combobox.Input ref={input} placeholder={t.searchModels} aria-label={t.searchModels} />
               <Combobox.Clear render={
                 <IconButton type="button" variant="ghost" size="xs"
                   aria-label={t.clearSearch} icon={<RiCloseLine size={14} aria-hidden="true" />} />
               } />
-            </div>
+            </SearchField>
             {provider && !term && (
               <Button type="button" variant="ghost" size="sm" className="otv-model-provider"
                 onClick={() => browse()} aria-label={t.backToModels}>
