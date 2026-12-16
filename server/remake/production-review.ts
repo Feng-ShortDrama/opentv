@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runCommand as run } from '../child-processes.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, CanvasNodeData, ScriptShot } from '../../shared/types.ts';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import { observeTake, type TakeReviewer } from './take-observer.ts';
 
-const run = promisify(execFile);
 export type FilmReview = NonNullable<CanvasNodeData['adaptFilmReview']>;
 type Entry = { shot: ScriptShot; video: CanvasNode; image?: CanvasNode };
 type Cut = { left: Entry; right: Entry; handoff: 'continue' | 'reverse' };

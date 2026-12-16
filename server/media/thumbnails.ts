@@ -46,7 +46,7 @@ async function cachedFrame(file: string, source: string, relative: string, versi
     const dir = path.dirname(file);
     const temporary = path.join(dir, '.thumb-.tmp-' + randomUUID() + path.extname(file));
     try {
-      const ok = await ffmpegMedia.extractVideoPosterFrame(source, temporary, size, shared);
+      const ok = await ffmpegMedia.extractVideoPosterFrame(source, temporary, shared, size);
       shared.throwIfAborted();
       if (!ok) {
         if (failures.size >= 512) failures.delete(failures.keys().next().value!);

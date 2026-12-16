@@ -116,6 +116,17 @@ test('thumbnail failures expire, skip repeat encodes across widths and reset on 
   assert.equal(encode.mock.callCount(), 3);
 });
 
+test('project poster extraction preserves the job cancellation signal', async t => {
+  if (!(await resolveMediaBinaries()).ffmpeg) return t.skip('Requires FFmpeg');
+  const { root } = await thumbnailServer(t);
+  const input = path.join(root, 'source.mp4');
+  const poster = path.join(root, 'poster.jpg');
+  await writeFile(input, VALID_MP4_BUFFER);
+  const signal = AbortSignal.abort(new Error('cancel poster'));
+  await assert.rejects(ffmpegMedia.extractVideoPosterFrame(input, poster, signal), /cancel poster/);
+  await assert.rejects(fs.stat(poster), { code: 'ENOENT' });
+});
+
 test('thumbnail publishing retries Windows sharing violations and removes temporary files', async t => {
   if (!(await resolveMediaBinaries()).ffmpeg) return t.skip('Requires FFmpeg');
   const { dir, project, thumb } = await thumbnailServer(t);
@@ -164,7 +175,7 @@ test('aborting the last HTTP request stops the running encode without caching a 
   const started = Promise.withResolvers<AbortSignal>();
   t.mock.method(ffmpegMedia, 'resolveMediaBinaries', async () => ({ ffmpeg: 'ffmpeg' }));
   const encode = t.mock.method(ffmpegMedia, 'extractVideoPosterFrame', async () => false);
-  encode.mock.mockImplementationOnce(async (_file: string, _output: string, _size?: number, signal?: AbortSignal) => {
+  encode.mock.mockImplementationOnce(async (_file: string, _output: string, signal?: AbortSignal) => {
     assert.ok(signal);
     started.resolve(signal);
     return new Promise<boolean>(resolve => signal.addEventListener('abort', () => resolve(false)));

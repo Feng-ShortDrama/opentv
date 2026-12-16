@@ -14,18 +14,46 @@ export class ApiError extends Error {
 
 export class JobCancelledError extends Error {}
 
-function pause(ms: number, signal: AbortSignal) {
+// Only a stream subscribed to this job's project receives its progress.
+const subscriptions = new Map<string, number>();
+type PendingRead = { projectId: string; terminal: boolean; wake?: () => void };
+const waiting = new Map<string, PendingRead>();
+
+export function connectJobEvents(projectId: string) {
+  subscriptions.set(projectId, (subscriptions.get(projectId) ?? 0) + 1);
+  return () => {
+    const remaining = (subscriptions.get(projectId) ?? 1) - 1;
+    if (remaining) subscriptions.set(projectId, remaining);
+    else {
+      subscriptions.delete(projectId);
+      for (const pending of waiting.values()) if (pending.projectId === projectId) pending.wake?.();
+    }
+  };
+}
+
+export function notifyJobProgress(job: WorkflowJob) {
+  if (!['completed', 'error', 'waiting', 'cancelled'].includes(job.status)) return;
+  const pending = waiting.get(job.id);
+  if (pending?.projectId === job.projectId) {
+    // A completion may race the response to a read that still says running.
+    pending.terminal = true;
+    pending.wake?.();
+  }
+}
+
+function pause(pending: PendingRead, ms: number, signal: AbortSignal) {
   signal.throwIfAborted();
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
-    function abort() {
+    const timer = setTimeout(wake, ms);
+    function wake() {
       clearTimeout(timer);
-      reject(signal.reason);
+      pending.wake = undefined;
+      signal.removeEventListener('abort', wake);
+      if (signal.aborted) reject(signal.reason);
+      else resolve();
     }
-    signal.addEventListener('abort', abort, { once: true });
+    pending.wake = wake;
+    signal.addEventListener('abort', wake, { once: true });
   });
 }
 
@@ -47,6 +75,7 @@ export async function pollJob<T>(
   const signals = [lifetime.signal, deadline.signal];
   if (init.signal) signals.push(init.signal);
   const signal = AbortSignal.any(signals);
+  let registered: string | undefined;
   try {
     signal.throwIfAborted();
     const submitted = await request<{ jobId?: string; job?: WorkflowJob }>(url, { ...init, signal });
@@ -60,15 +89,20 @@ export async function pollJob<T>(
       throw new Error('Unexpected job submission response (please restart the backend server if it is outdated)');
     }
     const { jobId, job } = submitted;
+    const pending: PendingRead = { projectId: job.projectId, terminal: false };
+    registered = jobId;
+    waiting.set(jobId, pending);
     onSubmitted?.();
     report?.(job);
     let failures = 0;
-    let delay = 100;
+    let initial = true;
     const path = `/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(job.projectId)}`;
     for (;;) {
-      await pause(delay * (1 + failures), signal);
+      const delay = initial ? 100 : subscriptions.has(job.projectId) && !failures ? 5000 : 750;
+      if (!pending.terminal || failures) await pause(pending, delay * (1 + failures), signal);
+      pending.terminal = false;
       signal.throwIfAborted();
-      delay = 750;
+      initial = false;
       let snapshot: { job: WorkflowJob; result?: T };
       try {
         snapshot = await request(path, { cache: 'no-store', signal });
@@ -97,6 +131,7 @@ export async function pollJob<T>(
       }
     }
   } finally {
+    if (registered) waiting.delete(registered);
     clearTimeout(timeout);
   }
 }

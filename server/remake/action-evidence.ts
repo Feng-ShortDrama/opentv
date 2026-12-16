@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process';
+import { runCommand as run } from '../child-processes.ts';
 import { copyFile, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { readScreenCaptions } from './caption-evidence.ts';
 
-const run = promisify(execFile);
 const FPS = 8;
 const PIXELS = 80 * 48;
 const FRAMES_PER_GROUP = 6;
