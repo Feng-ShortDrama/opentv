@@ -19,6 +19,8 @@ import { PortalContainer } from '../../productRoot';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { LazyStyle } from '../common/LazyStyle';
+import assetsViewCss from './assets-view.css?inline';
 
 const WAVE_HEIGHTS = [12, 22, 16, 30, 20, 34, 18, 28, 14, 26, 20, 32, 16, 24, 12];
 
@@ -75,6 +77,7 @@ export function AssetsView() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="assets-view">
+      <LazyStyle id="otv-assets-view" css={assetsViewCss} />
       <div className="otv-page-header">
         <div>
           <h1 className="otv-page-title">{t.app.assets}</h1>
