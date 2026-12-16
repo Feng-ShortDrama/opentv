@@ -1,8 +1,16 @@
 import { createHash } from 'node:crypto';
 import { API_ENDPOINTS, endpoints } from '../shared/api-environment.ts';
+import { DEFAULT_DSH_PORT } from '../shared/ports.ts';
+
+// DSH may reuse a running Studio. Never derive allowed ancestors from the requesting page.
+function dshFrameAncestors(): string {
+  const port = Number(process.env.OPENTV_DSH_PORT?.trim() || DEFAULT_DSH_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "'none'";
+  return `http://127.0.0.1:${port} http://localhost:${port}`;
+}
 
 // Hash only the build's theme bootstrap, before inserting runtime data or rewriting URLs.
-export function rendererPolicy(template: string, collector?: string | null): string {
+export function rendererPolicy(template: string, collector?: string | null, dshEmbed = false): string {
   const boot = /<script data-otv-theme-boot>([\s\S]*?)<\/script>/.exec(template)?.[1];
   const hash = boot && createHash('sha256').update(boot.replace(/\r\n?/g, '\n')).digest('base64');
   const assets = [endpoints.prism, endpoints.releases, 'https://images.unsplash.com'].filter(Boolean).join(' ');
@@ -24,7 +32,7 @@ export function rendererPolicy(template: string, collector?: string | null): str
     "media-src 'self' blob: data: " + assets,
     "connect-src 'self' blob: data: " + [...connections].join(' '),
     "worker-src 'self' blob:",
-    "object-src 'none'", "frame-src 'none'", "frame-ancestors 'none'",
+    "object-src 'none'", "frame-src 'none'", "frame-ancestors " + (dshEmbed ? dshFrameAncestors() : "'none'"),
     "base-uri 'none'", "form-action 'self'",
   ].join('; ');
 }

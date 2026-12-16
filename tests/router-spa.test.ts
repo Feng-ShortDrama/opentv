@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './helpers/browser.ts';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
@@ -200,7 +201,17 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.equal(parseWorkspacePath('/projects/%E0%A4%A/canvas'), null);
   });
 
-  it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async () => {
+  function isolateDshPort(t: TestContext) {
+    const previous = process.env.OPENTV_DSH_PORT;
+    t.after(() => {
+      if (previous === undefined) delete process.env.OPENTV_DSH_PORT;
+      else process.env.OPENTV_DSH_PORT = previous;
+    });
+    delete process.env.OPENTV_DSH_PORT;
+  }
+
+  it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async t => {
+    isolateDshPort(t);
     const projectsRoot = await makeTempDir('opentv-spa-proj-');
     const cfgDir = await makeTempDir('opentv-spa-cfg-');
     const fakeDist = await makeTempDir('opentv-spa-dist-');
@@ -276,6 +287,19 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
         assert.ok(body.includes('<div id="root">SPA</div>'), `Expected index.html for ${route}`);
       }
+
+      const embed = await fetch(url + '/?hostChrome=1&theme=light', {
+        headers: { referer: 'https://outside.invalid/', origin: 'https://outside.invalid' },
+      });
+      const policy = embed.headers.get('content-security-policy') ?? '';
+      assert.match(policy, /frame-ancestors http:\/\/127\.0\.0\.1:3085 http:\/\/localhost:3085;/);
+      assert.match(policy, /frame-src 'none';/);
+      assert.equal(embed.headers.get('x-frame-options'), null);
+      const remote = await handle.app.request('https://studio.invalid/?hostChrome=1');
+      assert.match(remote.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
+      process.env.OPENTV_DSH_PORT = '3085 https://outside.invalid';
+      const invalid = await fetch(url + '/?hostChrome=1');
+      assert.match(invalid.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
 
       // Existing hashed static assets under /assets/* return 200 with immutable cache
       const jsRes = await fetch(`${url}/assets/index-abc123.js`);
@@ -379,6 +403,55 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         `Chunk ${file} is ${(info.size / 1024).toFixed(1)} kB (exceeds 500 kB limit)`,
       );
     }
+  });
+
+  it('loads Studio inside DSH but refuses other frame ancestors', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-dsh-frame-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, writeRuntimeState: false,
+    });
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    const parent = createHttpServer((_request, response) => {
+      response.setHeader('Content-Type', 'text/html');
+      response.end(`
+        <script>onmessage = e => {
+          if (e.origin === '${url}' && e.data?.type === 'opentv:state') document.title = e.data.view;
+        }</script>
+        <iframe src="${url}/?hostChrome=1&theme=dark&view=projects"></iframe>`);
+    });
+    await new Promise<void>(resolve => parent.listen(0, '127.0.0.1', resolve));
+    t.after(() => { parent.close(); });
+    const address = parent.address();
+    assert.ok(address && typeof address === 'object');
+    isolateDshPort(t);
+    process.env.OPENTV_DSH_PORT = String(address.port);
+    const host = `http://127.0.0.1:${address.port}/`;
+    await page.goto(host);
+    await page.waitForFunction(() => document.title === 'projects');
+    async function expectBlocked(origin: string) {
+      const violations: string[] = [];
+      const listen = (message: { text(): string }) => violations.push(message.text());
+      page.on('console', listen);
+      await page.goto(origin);
+      page.off('console', listen);
+      assert.match(violations.join('\n'), /frame-ancestors/, origin);
+      assert.equal(await page.title(), '');
+    }
+    // A distinct site that resolves locally keeps the check offline and avoids
+    // Chrome's public-to-local network prompt masking the CSP decision.
+    await expectBlocked(`http://outside.localhost:${address.port}/`);
+    process.env.OPENTV_DSH_PORT = String(address.port - 1);
+    await expectBlocked(host);
   });
 
   it('stages video attachments together and submits only the checked adaptation source', async t => {

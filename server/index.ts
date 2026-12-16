@@ -4,7 +4,7 @@ import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
-import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
+import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
@@ -3806,7 +3806,9 @@ export async function createServer(
       throw err;
     }
     const trackingConfig = tracker.getBrowserRuntimeConfig();
-    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint);
+    const dshEmbed = c.req.query('hostChrome') === '1' && !options.canAccessProject && !hasPublicOrigin
+      && !!localRequestPort(c.req.raw, peerSocket(c));
+    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint, dshEmbed);
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
