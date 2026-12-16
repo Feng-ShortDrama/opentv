@@ -12,7 +12,7 @@
 | macOS | 可供仓库使用的 Secrets `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` | 前两项用于 Developer ID 签名，后三项用于公证。核对签名证书有效期及文末 G2 检查 |
 | Windows | `windows-signing` Environment 仅允许 main，审批人为 `@heggria`（以实时名单为准）。环境 Secrets 为 `CERTUM_EMAIL`、`CERTUM_OTP`。仓库变量 `WINDOWS_PUBLISHER` 匹配证书 Subject，`WINDOWS_SIGNER=ssign` | 审批人核对运行来源和 SHA。确认签名、会话清理和安装后验签均成功。配置顺序见 [Windows signing](../desktop/README.md#windows-signing) |
 | 候选缓存 | `CLOUDFLARE_R2_CI_CACHE_` 前缀的 Secrets 包括 `BUCKET`、`URL`、`READ_AK`、`READ_SK`、可选 `PUBLIC_ORIGIN`。写缓存使用 `WRITE_AK`、`WRITE_SK` 和受保护的 `ci-cache-write` 环境 | 核对媒体缓存命中或本机构建工具可用。不要把缓存凭据与发布桶凭据混用 |
-| 发布桶 | 仓库 Secrets `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 需有目标对象读写权限。仓库变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`（S3 端点），可选 `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN`（默认 `https://releases.open-design.ai`） | 确认公网域名、桶和渠道对应。同步任务需要能访问公网和内网镜像 |
+| 发布桶 | 仓库 Secrets `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 需有目标对象读写权限。仓库变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`（S3 端点），可选 `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN`（默认 `https://releases.open-design.ai`） | 确认公网域名、桶和渠道对应。托管 runner 只需访问公网，镜像由内网机器单独核对 |
 | 清理与通知 | 仓库变量 `DESKTOP_RELEASE_PRUNE` 默认开启，设为 `false` 可关闭。飞书需要变量 `FEISHU_DESKTOP_NOTIFY_ENABLED=true` 和 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK`，启用签名时另需 `FEISHU_DESKTOP_NOTIFY_SECRET` | 确认是否要清理、通知以及此前有无发送成功。手动同步默认静默，分批和指针操作不发卡 |
 
 用以下只读命令查找当前审批人和可见的配置名称。无权查看时请管理员核对组织授权及环境保护规则。
@@ -40,22 +40,22 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 ## 1. 通过普通 PR 同步版本
 
-从最新的 `main` 新建分支，执行以下命令。
+从最新的 `main` 新建分支，安装仓库依赖后执行以下命令。
 
 ```sh
 version=0.1.1
-for dir in desktop . packages/opentv; do
-  (cd "$dir" && npm version "$version" --no-git-tag-version --ignore-scripts) || break
-done
+(cd desktop && npm version "$version" --no-git-tag-version --ignore-scripts) &&
+  npm version "$version" --no-git-tag-version --ignore-scripts &&
+  node scripts/release/sync-versions.ts
 ```
 
-以 `desktop/package.json` 为准。上面的命令同步三个 npm 包及各自锁文件的顶层版本和 `packages[""].version`。再同步以下 JSON 的顶层 `version`，保留依赖版本、协议版本和独立的 `integrations/dsh` 版本。
+上面的两次 `npm version` 更新桌面端和根目录的 `package.json`、`package-lock.json`。如果这四个文件已升版，直接执行 `node scripts/release/sync-versions.ts`。脚本以 `desktop/package.json` 为准，核对两个锁文件的顶层版本和 `packages[""].version`，然后同步以下七个文件，保留依赖版本、协议版本和独立的 `integrations/dsh` 版本。
 
-- `packages/opentv/open-design.json`
+- `packages/opentv/package.json`、`packages/opentv/package-lock.json`、`packages/opentv/open-design.json`
 - `.claude-plugin/plugin.json`、`.cursor-plugin/plugin.json`、`.codex-plugin/plugin.json`
 - `.claude-plugin/marketplace.json`，并更新 `plugins` 中名为 `opentv` 的条目
 
-执行 `node --test tests/release-consistency.test.ts`，检查 `git diff` 后提交到同一个 PR。OpenTV checks 的离线测试也会检查一致性。合入 `main` 后再打包，记下提交 SHA。此时不要创建 tag。
+执行 `node --test tests/release-consistency.test.ts`，检查 `git diff` 后提交到同一个 PR。OpenTV checks 的离线测试也会检查一致性。仅修改候选工作流、两份发版指南或 0.1.1 升级说明时，CI 单独运行该测试。合入 `main` 后再打包，记下提交 SHA。此时不要创建 tag。
 
 ## 2. 在 main 上打候选包
 
@@ -165,9 +165,9 @@ gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main 
 
 ## 5. 从公网验证更新源和下载地址
 
-完整同步写入 R2 后，`Verify public feeds, downloads, ZIP ranges and internal mirror` 自动执行以下检查。每次请求限时 15 秒，只对失败的地址按 5、15、45、90、150 秒退避重试。清单还要与本次写入的文件逐字节一致，固定地址和镜像的大小必须与发布清单一致。失败会阻断 GitHub 清理和实际发卡，仍可查看未签名预览。此时已发布的 Release 和已写入的 R2 文件仍然存在。
+完整同步写入 R2 后，`Verify public feeds, downloads and ZIP ranges` 自动执行以下检查。每次请求限时 15 秒，只对失败的地址按 5、15、45、90、150 秒退避重试。清单还要与本次写入的文件逐字节一致，固定地址的大小必须与发布清单一致。失败会阻断 GitHub 清理和实际发卡，仍可查看未签名预览。此时已发布的 Release 和已写入的 R2 文件仍然存在。
 
-补写历史版本且未移动渠道指针时，只核验该版本的 ZIP 和镜像。早期只有安装包的测试版无需清单和 ZIP。预演、仅改分批比例和退回指针不运行此门禁，变更指针后请人工复核。
+补写历史版本且未移动渠道指针时，不检查渠道入口，仍验证该版本的 ZIP 分块响应。早期只有安装包的测试版无需清单和 ZIP，例如 `0.1.0-test.2` 固定地址应返回清单中的原始文件名 `OpenTV-0.1.0-mac-arm64.dmg` 和对应大小。预演、仅改分批比例和退回指针不运行此门禁，变更指针后请人工复核。
 
 手动排查时在同一终端中依次执行。两份清单都应返回 HTTP 200 和 `Cache-Control: no-cache`。核对 `version` 为 `0.1.1`，每个 `url` 和顶层 `path` 都以 `0.1.1/` 开头。Mac 清单应先列 x64 ZIP，再列 arm64 ZIP。
 
@@ -196,15 +196,17 @@ for arch in arm64 x64; do
 done
 ```
 
-镜像由仓库外的服务提供，仓库工作流只做回读，未配置主动同步任务。发布前与镜像维护人确认来源、触发方式和同步状态。用下列命令核对卡片上的版本化地址。测试渠道将 `stable` 换成 `prerelease`。应返回 200，核对 `Content-Length` 和镜像提供的 `X-Mirror-SHA256` 与本次发布记录一致。
+### 在内网单独核对镜像
+
+外部服务异步同步镜像，文件可能晚于公网出现。GitHub 托管 runner 不访问内网，镜像状态不影响 GitHub 清理和飞书通知。请镜像维护人确认同步来源和周期，在能解析内网域名的可信机器上复核。
+
+从目标 tag 的 `desktop-release-preview` 产物取得 `latest.json`，核对 tag、渠道和版本。通过本机受保护配置提供 `OPENTV_MIRROR_URL`（不含渠道的 HTTPS 根地址），不要在公开日志中输出地址。执行以下只读命令。
 
 ```sh
-mirror=https://mirror.inner.nexu.space/f/opentv/stable
-for suffix in mac-arm64.dmg mac-x64.dmg win-x64-setup.exe; do
-  curl --suppress-connect-headers -fsSI "$mirror/$version/OpenDesign-TV-$version-$suffix" |
-    grep -Ei '^(HTTP/|content-length:|x-mirror-sha256:)'
-done
+node scripts/release/verify-mirror.ts /path/to/latest.json
 ```
+
+脚本按渠道追加 `stable` 或 `prerelease`、版本和清单中的安装包文件名。每个地址只发一次 HEAD，检查 HTTP 200、`Content-Length` 和可用的 `X-Mirror-SHA256`。未配置地址会提示跳过，网络失败、404 或内容不符会逐项告警。等待镜像同步完成后单独复查，无需重跑发布。
 
 ## 6. 在 Mac 上验证自动升级
 
@@ -256,7 +258,7 @@ xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$PROFILE" |
 ### R2 同步、回读或镜像失败
 
 - 上传失败时查桶、S3 端点、凭据作用域和失败对象。出现 ETag 冲突或拒绝覆盖时，先比对当前 `latest.json`、GitHub 资产摘要和目标版本，排除并发修改或同版本内容变化。不要直接打开 `replace_existing`。
-- 回读失败时用第 5 节区分 CDN 旧缓存、错误的响应头、Range 失效和镜像缺件。镜像不可达时由维护人核实 runner 网络、镜像来源、对应渠道与版本的同步记录，必要时按镜像服务流程补同步。确认镜像文件匹配后再重试。
+- 公网回读失败时用第 5 节排查 CDN 旧缓存、错误的响应头和 Range 失效。若仅内网检查告警，由维护人核实内网 DNS、镜像来源和同步记录，必要时按镜像服务流程补同步。仅镜像异常时跳过下面的发布重试。
 - 用第 4 节的原 tag 和相同分批比例预演，确认后单独重跑同步，先保持 `notify=false`。已有相同文件会复用，缺失文件按对象补写。核对门禁及 GitHub 附件，确认未发卡且需要通知时再显式启用通知。
 
 ### GitHub 清理中断
@@ -275,5 +277,7 @@ xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$PROFILE" |
 openssl pkcs12 -in "$P12" -clcerts -nokeys |
   openssl x509 -noout -nameopt RFC2253 -subject -issuer -dates -fingerprint -sha256
 ```
+
+若 OpenSSL 3 提示旧加密算法不受支持，可在上述命令的 `openssl pkcs12` 后加 `-legacy` 读取旧版钥匙串导出的文件，保留 `-nokeys`。
 
 确认叶证书的 Subject 是目标团队的 `Developer ID Application`，并与当前 CI 签名身份的指纹核对。看 **issuer** 中的 `CN=Developer ID Certification Authority` 与 `OU=G2`。旧链的 issuer 为 `OU=Apple Certification Authority`。叶证书自身的 OU 是团队标识。若来源无法对应、证书过期、读取报错或未确认 G2，交由证书管理员复核并在旧中间证书到期前安排轮换和两个架构的签名、公证、安装验证。巡检只记录结论和到期时间。

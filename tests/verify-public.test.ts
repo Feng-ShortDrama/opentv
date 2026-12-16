@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse, stringify } from 'yaml';
 import { plan, sums } from '../scripts/release/manifest.ts';
+import { checkMirror } from '../scripts/release/verify-mirror.ts';
 import { verifyPublic } from '../scripts/release/verify-public.ts';
 
 const version = '1.2.3';
@@ -11,6 +12,7 @@ const dmg = [prefix + 'mac-x64.dmg', prefix + 'mac-arm64.dmg'];
 const zips = dmg.map(name => name.replace('.dmg', '.zip'));
 const win = prefix + 'win-x64-setup.exe';
 const digest = 'a'.repeat(64);
+const mirrorBase = 'https://mirror.example.invalid/f/opentv';
 
 function fixture(prerelease = false, installersOnly = false) {
   const names = [...dmg, win, sums, ...(installersOnly ? [] : [...zips, 'latest-mac.yml', 'latest.yml'])];
@@ -19,7 +21,7 @@ function fixture(prerelease = false, installersOnly = false) {
     assets: names.map(name => ({ name, size: 107, digest: 'sha256:' + digest })),
   }, 'https://releases.example.org');
   const root = 'https://releases.example.org/opentv/desktop/' + (prerelease ? 'test' : 'stable') + '/';
-  const mirror = 'https://mirror.inner.nexu.space/f/opentv/' + (prerelease ? 'prerelease' : 'stable') + '/' + version + '/';
+  const mirror = mirrorBase + '/' + (prerelease ? 'prerelease' : 'stable') + '/' + version + '/';
   function readFeed(name: string) {
     const files = (name === 'latest.yml' ? [win] : zips).map(file => ({ url: version + '/' + file }));
     return stringify({ version, files, path: files[0].url });
@@ -54,21 +56,81 @@ function fixture(prerelease = false, installersOnly = false) {
   return { root, mirror, manifest, calls, responses, options: { request, pointersUpdated: true, readFeed, backoff: [] as number[] } };
 }
 
-test('checks both feeds, three aliases, two ZIP ranges and every card mirror on both channels', async () => {
+test('the hosted gate checks only the seven public endpoints on both channels', async () => {
   for (const prerelease of [false, true]) {
-    const { manifest, options, calls, responses } = fixture(prerelease);
-    assert.equal(await verifyPublic(manifest, options), 10);
-    assert.deepEqual(calls.sort(), [...responses.keys()].sort());
+    const { manifest, options, calls, responses, mirror } = fixture(prerelease);
+    assert.equal(await verifyPublic(manifest, options), 7);
+    assert.deepEqual(calls.sort(), [...responses.keys()].filter(url => !url.startsWith(mirror)).sort());
   }
+});
+
+test('the optional internal check uses the configured base, mirror channel and case-insensitive hashes', async () => {
+  for (const prerelease of [false, true]) {
+    const { manifest, calls, mirror, options, responses } = fixture(prerelease);
+    assert.match((await checkMirror(manifest, undefined, options.request))[0], /skipped/);
+    assert.match((await checkMirror(manifest, 'http://mirror.example.invalid', options.request))[0], /Invalid/);
+    assert.equal(calls.length, 0);
+    responses.set(mirror + win, () => new Response(null, {
+      headers: { 'Content-Length': '107', 'X-Mirror-Sha256': digest.toUpperCase() },
+    }));
+    assert.deepEqual(await checkMirror(manifest, mirrorBase + '/', options.request), []);
+    assert.deepEqual(calls.sort(), [...dmg, win].map(name => mirror + name).sort());
+  }
+});
+
+test('DNS failures, delayed replication and stale mirror bytes never block or leak into public verification', async () => {
+  const { manifest, calls, mirror, responses, options } = fixture();
+  responses.set(mirror + dmg[0], () => { throw new Error('ENOTFOUND ' + mirror); });
+  responses.set(mirror + dmg[1], () => new Response(null, { status: 404 }));
+  responses.set(mirror + win, () => new Response(null, {
+    headers: { 'Content-Length': '107', 'X-Mirror-Sha256': 'b'.repeat(64) },
+  }));
+  assert.equal(await verifyPublic(manifest, options), 7);
+  assert.ok(calls.every(url => !url.startsWith(mirror)));
+  const warnings = await checkMirror(manifest, mirrorBase, options.request);
+  assert.equal(warnings.length, 3);
+  assert.match(warnings[0], /DNS/);
+  assert.match(warnings[1], /HTTP 404/);
+  assert.match(warnings[2], /SHA-256/);
+  assert.ok(warnings.every(message => !message.includes('example.invalid')));
+  assert.equal(calls.length, 10);
 });
 
 test('backfills check versioned URLs only and historical test installers need no ZIPs or feeds', async () => {
   const { manifest, options, calls } = fixture();
-  assert.equal(await verifyPublic(manifest, { ...options, pointersUpdated: false }), 5);
+  assert.equal(await verifyPublic(manifest, { ...options, pointersUpdated: false }), 2);
   assert.ok(calls.every(url => url.includes('/' + version + '/')));
   const legacy = fixture(true, true);
-  assert.equal(await verifyPublic(legacy.manifest, legacy.options), 6);
+  assert.equal(await verifyPublic(legacy.manifest, legacy.options), 3);
   await assert.rejects(verifyPublic(fixture(false, true).manifest, options), /Missing updater ZIP/);
+});
+
+test('historical v0.1.0-test.2 uses OpenTV-0.1.0 installers but still requires exact filenames and sizes', async () => {
+  const { options, root, responses } = fixture(true, true);
+  const names = [...dmg, win].map(name => name.replace(prefix, 'OpenTV-0.1.0-'));
+  const manifest = plan({
+    tag_name: 'v0.1.0-test.2', draft: false, prerelease: true, published_at: '2026-12-01T00:00:00Z',
+    assets: [...names, sums].map(name => ({ name, size: 107, digest: 'sha256:' + digest })),
+  }, 'https://releases.example.org');
+  const alias = (name: string) => root + 'latest/' + name.replace('OpenTV-0.1.0-', 'OpenDesign-TV-');
+  const head = (name: string, size = 107) => new Response(null, {
+    headers: { 'Content-Disposition': `attachment; filename="${name}"`, 'Content-Length': String(size) },
+  });
+  for (const name of names) responses.set(alias(name), () => head(name));
+  assert.equal(await verifyPublic(manifest, options), 3);
+  responses.set(alias(names[0]), () => head(names[0], 106));
+  await assert.rejects(verifyPublic(manifest, options), /Content-Disposition/);
+  responses.set(alias(names[0]), () => head(names[1]));
+  await assert.rejects(verifyPublic(manifest, options), /Content-Disposition/);
+});
+
+test('reports all failing public endpoints together', async () => {
+  const { manifest, options, responses, root } = fixture();
+  for (const name of ['latest.yml', 'latest-mac.yml']) {
+    responses.set(root + name, () => new Response(null, { status: 404 }));
+  }
+  await assert.rejects(verifyPublic(manifest, options), error =>
+    error instanceof Error && error.message.includes('latest.yml') && error.message.includes('latest-mac.yml'));
 });
 
 test('rejects incorrect version, path and architecture order even when uploaded YAML matches the CDN', async () => {
@@ -79,8 +141,8 @@ test('rejects incorrect version, path and architecture order even when uploaded 
   }
 });
 
-test('rejects cached feeds, stale aliases, invalid ranges and unavailable or stale mirrors', async () => {
-  const { manifest, options, responses, root, mirror } = fixture();
+test('rejects cached feeds, stale aliases, and invalid ranges', async () => {
+  const { manifest, options, responses, root } = fixture();
   const zip = root + version + '/' + zips[0];
   const cases: [string, () => Response, RegExp][] = [
     [root + 'latest.yml', () => new Response('wrong', { headers: { 'Cache-Control': 'no-cache-foo' } }), /Cache-Control/],
@@ -91,8 +153,6 @@ test('rejects cached feeds, stale aliases, invalid ranges and unavailable or sta
     [zip, () => new Response('ignored range'), /HTTP 200/],
     [zip, () => new Response('x', { status: 206, headers: { 'Content-Range': 'bytes 0-0/108' } }), /Content-Range/],
     [zip, () => new Response('xx', { status: 206, headers: { 'Content-Range': 'bytes 0-0/107' } }), /oversized/],
-    [mirror + win, () => new Response(null, { status: 403 }), /HTTP 403/],
-    [mirror + win, () => new Response(null, { headers: { 'Content-Length': '107', 'X-Mirror-Sha256': 'b'.repeat(64) } }), /SHA-256/],
   ];
   for (const [url, response, error] of cases) {
     const original = responses.get(url)!;
@@ -110,7 +170,7 @@ test('retries only lagging endpoints and stops after the retry budget', async ()
   responses.set(url, () => ++attempts === 1 ? new Response(null, { status: 404 }) : good());
   options.backoff = [1];
   await verifyPublic(manifest, options);
-  assert.equal(calls.length, 11);
+  assert.equal(calls.length, 8);
   calls.length = 0;
   responses.set(url, () => { throw new Error('timeout'); });
   await assert.rejects(verifyPublic(manifest, options), /timeout/);
@@ -120,6 +180,7 @@ test('retries only lagging endpoints and stops after the retry budget', async ()
 test('only a verified full sync can prune or notify, and verification runs without credentials', () => {
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   const steps = workflow.jobs.sync.steps;
+  assert.doesNotMatch(JSON.stringify(steps), /verify-mirror\.ts/);
   const verify = steps.findIndex((step: { id?: string }) => step.id === 'verify');
   assert.ok(verify > steps.findIndex((step: { id?: string }) => step.id === 'upload'));
   assert.equal(steps[verify].run, 'node scripts/release/verify-public.ts');

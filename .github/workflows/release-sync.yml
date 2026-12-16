@@ -138,7 +138,7 @@ jobs:
           echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
           exit 1
 
-      - name: Verify public feeds, downloads, ZIP ranges and internal mirror
+      - name: Verify public feeds, downloads and ZIP ranges
         id: verify
         if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.upload.outputs.synced == 'true'
         env:

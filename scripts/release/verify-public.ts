@@ -45,12 +45,10 @@ export async function verifyPublic(manifest: Manifest, {
 }: Options) {
   const { channel, version, files } = manifest;
   const root = new URL('../', files[0].url);
-  const mirror = `https://mirror.inner.nexu.space/f/opentv/${channel === 'test' ? 'prerelease' : 'stable'}/${version}/`;
   const checks: (() => Promise<void>)[] = [];
 
   function check(url: string, init: RequestInit, status: number, validate: (response: Response) => Promise<void> | void) {
-    const label = url.startsWith(mirror) ? 'mirror ' + url.slice(mirror.length) : url;
-    checks.push(() => retryPublic(label, backoff, async () => {
+    checks.push(() => retryPublic(url, backoff, async () => {
       const response = await request(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(15_000) });
       try {
         if (response.status !== status) throw new Error(`HTTP ${response.status}, expected ${status}`);
@@ -98,19 +96,15 @@ export async function verifyPublic(manifest: Manifest, {
     const file = files.find(f => f.platform === id);
     if (!file) continue;
     if (pointersUpdated) {
+      // v0.1.0-test.2 shipped OpenTV-0.1.0-* installers without the tag suffix.
+      const legacy = installersOnly && version.startsWith('0.1.0-') && file.name === 'OpenTV-0.1.0' + suffix;
       check(new URL('latest/OpenDesign-TV' + suffix, root).href, { method: 'HEAD' }, 200, ({ headers }) => {
         if (headers.get('content-disposition') !== `attachment; filename="${file.name}"` ||
-            !file.name.includes(`-${version}-`) || Number(headers.get('content-length')) !== file.size) {
+            (!legacy && !file.name.includes(`-${version}-`)) || Number(headers.get('content-length')) !== file.size) {
           throw new Error(`expected Content-Disposition for ${file.name} and ${file.size} bytes`);
         }
       });
     }
-    check(mirror + file.name, { method: 'HEAD' }, 200, ({ headers }) => {
-      const digest = headers.get('x-mirror-sha256');
-      if (Number(headers.get('content-length')) !== file.size || (digest !== null && digest !== file.sha256)) {
-        throw new Error('mirror size or SHA-256 mismatch');
-      }
-    });
   }
   for (const zip of zips) {
     check(zip.url, { headers: { Range: 'bytes=0-0' } }, 206, async response => {
@@ -120,7 +114,9 @@ export async function verifyPublic(manifest: Manifest, {
       }
     });
   }
-  await Promise.all(checks.map(run => run()));
+  const results = await Promise.allSettled(checks.map(run => run()));
+  const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason.message] : []);
+  if (failures.length) throw new Error(failures.join('\n'));
   return checks.length;
 }
 
@@ -133,7 +129,7 @@ if (import.meta.main) {
     pointersUpdated: updated === 'true',
     readFeed: name => readFileSync(join(dir, name), 'utf8'),
   });
-  const message = `Verified ${count} public and mirror endpoints for ${manifest.tag}` +
+  const message = `Verified ${count} public endpoints for ${manifest.tag}` +
     (updated === 'true' ? '.' : ' (backfill, channel pointers unchanged).');
   console.log(message);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + '\n\n');
