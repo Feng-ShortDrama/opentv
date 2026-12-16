@@ -69,7 +69,7 @@ import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
-import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
+import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
   inspectMcpHostStatuses,
@@ -3506,8 +3506,19 @@ export async function createServer(
     });
   });
 
-  const probeStdio = (transport: Parameters<typeof checkStdioMcpTransport>[0]) =>
-    checkStdioMcpTransport(transport, { hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled });
+  // Only our own MCP probes need desktop catalog verification. Keep these
+  // settings out of external agent environments and persisted host entries.
+  const probeStdio = (transport: StdioMcpTransportConfig) => {
+    const packaged = process.env.OPENTV_DESKTOP_APP === '1' && process.env.OPENTV_DESKTOP_PACKAGED === '1';
+    const env = {
+      ...(packaged && { OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' }),
+      ...(process.env.OPENTV_SKILLS_SOURCE && { OPENTV_SKILLS_SOURCE: process.env.OPENTV_SKILLS_SOURCE }),
+      ...transport.env,
+    };
+    return checkStdioMcpTransport({ ...transport, env }, {
+      hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled,
+    });
+  };
 
   api.post('/mcp/check', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);

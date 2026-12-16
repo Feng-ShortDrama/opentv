@@ -35,7 +35,10 @@ test('stale configuration directories alone do not opt hosts into startup writes
 });
 
 test('one-shot agents shed desktop environment while keeping the explicit MCP URL', () => {
-  const baseEnv = { ELECTRON_RUN_AS_NODE: '1', OPENTV_PARENT_PID: '32', OPENTV_DESKTOP_APP: '1', PATH: 'keep' };
+  const baseEnv = {
+    ELECTRON_RUN_AS_NODE: '1', OPENTV_PARENT_PID: '32', OPENTV_DESKTOP_APP: '1',
+    OPENTV_DESKTOP_PACKAGED: '1', OPENTV_SKILLS_SOURCE: 'hosted', PATH: 'keep',
+  };
   const { env } = buildLocalCliInvocation({
     agentId: 'claude', mode: 'auto', projectRootDir: '.', instructions: '', latestUserMsg: '',
     mcpUrl: 'http://localhost/mcp', baseEnv,
