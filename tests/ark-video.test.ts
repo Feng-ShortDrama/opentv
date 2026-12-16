@@ -409,7 +409,7 @@ test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in 
 
 test('OPEND-7174 MCP normalizes frame handles before saving and keeps references separate', async context => {
   const { service, root, calls } = await setup(context, [
-    Response.json({ data: [{ b64_json: 'cG5n' }] }), Response.json({ id: 'cgt-1' }),
+    Response.json({ data: [{ b64_json: makeValidPng(70, 80, 90).toString('base64') }] }), Response.json({ id: 'cgt-1' }),
     Response.json(success), new Response(mp4, { headers: { 'content-type': 'video/mp4' } }),
   ]);
   const projectStore = new ProjectStore(root);
