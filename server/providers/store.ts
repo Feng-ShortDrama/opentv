@@ -29,7 +29,7 @@ import {
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
-import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
@@ -87,6 +87,8 @@ import {
 } from './local-video.ts';
 import {
   clearOpenDesignCaches,
+  withWorkflowAccount,
+  hasWorkflowAccount,
   generateOpenDesignAudio,
   generateOpenDesignImage,
   generateOpenDesignText,
@@ -411,6 +413,13 @@ class UnavailableSessionModelError extends ModelUnavailableError {
   constructor(id: string) {
     super(id, 'Select an available model and provider.');
   }
+}
+
+function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string) {
+  // Compatible endpoints have a stricter per-route check in compatibleImageSpec.
+  if (provider.kind === 'openai-compatible') return;
+  const error = imageReferenceModelError(model, mode);
+  if (error) throw new NodeValidationError(error, 'image_reference_model_conflict');
 }
 
 function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
@@ -1047,12 +1056,17 @@ export class ProviderService {
     return removed;
   }
 
+  async withWorkflowAccount<T>(expectedScope: string | undefined, run: () => Promise<T>) {
+    return withWorkflowAccount(await this.getOpenDesignScopeOptions(), expectedScope, run);
+  }
+
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
     const scope = await this.getOpenDesignScopeOptions();
     const status = await getOpenDesignAccountStatus(refresh, scope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
-    const mode = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    const mode: AccountStatus['mode'] = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    if (!refresh && hasWorkflowAccount()) return { ...status, mode };
     const nextKey = `${status.signedIn ? 1 : 0}|${status.userId ?? ''}|${status.workspaceId ?? ''}|${mode}`;
     if (refresh || (this.lastAccountCacheKey !== null && this.lastAccountCacheKey !== nextKey)) {
       this.clearModelCatalogCache();
@@ -1064,9 +1078,11 @@ export class ProviderService {
     };
   }
 
-  async getAgentLinkProfile() {
+  async getAgentLinkProfile(usage: 'catalog' | 'turn' | 'dispatch' = 'catalog') {
     const scope = await this.getOpenDesignScopeOptions();
-    return getOpenDesignAgentLinkProfile(scope);
+    if (usage === 'catalog') return getOpenDesignAgentLinkProfile(scope);
+    return withWorkflowAccount(scope, undefined, () => getOpenDesignAgentLinkProfile(scope, usage === 'dispatch'),
+      () => this.getOpenDesignScopeOptions());
   }
 
   async getAccountBalanceUsd(expectedScope?: string): Promise<number | null> {
@@ -1218,6 +1234,10 @@ export class ProviderService {
     refresh?: boolean;
     signal?: AbortSignal;
   } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+    if (hasWorkflowAccount()) {
+      const providers = await this.loadInternalProviders();
+      return this.collectModelsWithWarnings(providers.filter(p => p.enabled && (!opts.providerId || p.id === opts.providerId)), opts);
+    }
     const odEpoch = getOpenDesignCacheEpoch();
     if (this.lastOpenDesignCacheEpoch !== odEpoch) {
       this.clearModelCatalogCache();
@@ -2429,6 +2449,13 @@ export class ProviderService {
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
+    if (hasWorkflowAccount()) return this.dispatchText(req);
+    // Direct Agent, prompt optimization and entity calls can await model discovery before dispatch.
+    return withWorkflowAccount(await this.getOpenDesignScopeOptions(), undefined, () => this.dispatchText(req),
+      () => this.getOpenDesignScopeOptions());
+  }
+
+  private async dispatchText(req: TextGenerationRequest): Promise<TextGenerationResult> {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
@@ -2523,6 +2550,7 @@ export class ProviderService {
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     checkProviderSupport(provider, 'image');
+    if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
 
@@ -3031,6 +3059,7 @@ export function getProviderService(): ProviderService {
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
     checksDispatch: true,
+    withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
     async validateMediaBindings(
       nodes: CanvasNode[],
@@ -3080,11 +3109,20 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           continue;
         }
+        // Dynamic account models and aliases are only known after resolution.
+        // Reuse the binding, including planned upstream images, without loading the full catalog.
+        const resolveBinding = async () => {
+          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          if (type === 'image' && context.hasReferenceImages) {
+            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
+          }
+          return binding;
+        };
         if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
             (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
               imageProviders.some(provider => provider.id === data.providerId))) {
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages]);
-          const binding = imageBindings.get(key) ?? await service.resolveModel(rawModel, type, data.providerId, signal, context);
+          const binding = imageBindings.get(key) ?? await resolveBinding();
           if (binding.provider.kind === 'openai-compatible') {
             imageBindings.set(key, binding);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
@@ -3100,7 +3138,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (context.requireProvider || rawModel.startsWith('opendesign:') || data.providerId === 'opendesign-account') {
           const key = JSON.stringify([modality, data.providerId ?? 'opendesign-account', rawModel, context]);
           if (!checked.has(key)) {
-            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            await resolveBinding();
             checked.add(key);
           }
           continue;
@@ -3126,7 +3164,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (accountModality(type, data) && (await isAccountRouted())) {
           const key = JSON.stringify([modality, data.providerId ?? '', rawModel, context]);
           if (!checked.has(key)) {
-            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            await resolveBinding();
             checked.add(key);
           }
         }

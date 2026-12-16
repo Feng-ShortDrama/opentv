@@ -93,6 +93,7 @@ export interface UtmAttributionSnapshot {
 
 export interface OutboundAttributionInput {
   readonly billingUrl?: string;
+  readonly billingWorkspaceId?: string;
   readonly target: OutboundConversionTarget;
   readonly hookId: OpenTvHookId;
   readonly entryId?: string;
@@ -739,14 +740,22 @@ function sanitizeSafeSegment(raw: string | undefined, fallback: string): string 
   return SAFE_SEGMENT_RE.test(normalized) ? normalized : fallback;
 }
 
+export function isBillingDashboard(url: URL): boolean {
+  return url.origin === 'https://open-design.ai' && /^\/cloud\/dashboard\/?$/.test(url.pathname);
+}
+
 export function buildOpenDesignOutboundUrl(
   input: OutboundAttributionInput,
 ): BuiltOutboundLink {
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
-  if (input.billingUrl && (input.target === 'billing_plan' || input.target === 'billing_recharge')) {
-    const destination = new URL(safeRechargeUrl(input.billingUrl));
+  if (input.target === 'billing_plan' || input.target === 'billing_recharge') {
+    const destination = new URL(input.billingUrl ? safeRechargeUrl(input.billingUrl) : cleanUrl);
     for (const key of new Set(destination.searchParams.keys())) {
       if (/^(od_|utm_|hook_id$)/i.test(key)) destination.searchParams.delete(key);
+    }
+    if (isBillingDashboard(destination)) {
+      destination.searchParams.delete('workspaceId');
+      if (input.billingWorkspaceId) destination.searchParams.set('workspaceId', input.billingWorkspaceId);
     }
     cleanUrl = destination.href;
   }
