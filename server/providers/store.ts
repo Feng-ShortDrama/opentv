@@ -29,7 +29,7 @@ import {
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
-import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
@@ -403,6 +403,13 @@ class UnavailableSessionModelError extends ModelUnavailableError {
   constructor(id: string) {
     super(id, 'Select an available model and provider.');
   }
+}
+
+function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string) {
+  // Compatible endpoints have a stricter per-route check in compatibleImageSpec.
+  if (provider.kind === 'openai-compatible') return;
+  const error = imageReferenceModelError(model, mode);
+  if (error) throw new NodeValidationError(error, 'image_reference_model_conflict');
 }
 
 function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
@@ -2491,6 +2498,7 @@ export class ProviderService {
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     checkProviderSupport(provider, 'image');
+    if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
 
@@ -3021,6 +3029,15 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        // Dynamic account models and aliases are only known after resolution.
+        // Reuse the binding, including planned upstream images, without loading the full catalog.
+        const resolveBinding = async () => {
+          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          if (type === 'image' && context.hasReferenceImages) {
+            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
+          }
+          return binding;
+        };
         if (type === 'video' && context.mode === 'lipsync' && context.hasAudioInput) {
           const binding = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           assertLipsyncAudioSupport(binding.model, binding.provider);
@@ -3042,7 +3059,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
               imageProviders.some(provider => provider.id === data.providerId))) {
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages]);
-          const binding = imageBindings.get(key) ?? await service.resolveModel(rawModel, type, data.providerId, signal, context);
+          const binding = imageBindings.get(key) ?? await resolveBinding();
           if (binding.provider.kind === 'openai-compatible') {
             imageBindings.set(key, binding);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
@@ -3058,7 +3075,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (context.requireProvider || rawModel.startsWith('opendesign:') || data.providerId === 'opendesign-account') {
           const key = JSON.stringify([modality, data.providerId ?? 'opendesign-account', rawModel, context]);
           if (!checked.has(key)) {
-            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            await resolveBinding();
             checked.add(key);
           }
           continue;
@@ -3084,7 +3101,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (accountModality(type, data) && (await isAccountRouted())) {
           const key = JSON.stringify([modality, data.providerId ?? '', rawModel, context]);
           if (!checked.has(key)) {
-            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            await resolveBinding();
             checked.add(key);
           }
         }
