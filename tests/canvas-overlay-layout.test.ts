@@ -34,21 +34,22 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
   const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
   context.after(() => browser.close());
   const failures: string[] = [];
-  const noAnchors = '.otv-row2,.otv-drawer-header,.otv-canvas-stage,.otv-drawer,.otv-quick-edit{anchor-name:none!important}';
+  const noAnchors = '.otv-row2,.otv-drawer-header,.otv-quick-edit{anchor-name:none!important}';
   for (const theme of ['dark', 'light']) {
     const { project, canvas } = await server.templateStore.instantiateProject(server.store, 'tpl-comic-changan-16x9');
     const message = '生成失败，服务暂时不可用。'.repeat(12);
     const pairs = [];
     for (const type of ['image', 'video']) {
       const [upper, lower] = canvas.nodes.filter(node => node.type === type).sort((first, second) => first.position.y - second.position.y);
+      const errorCode = type === 'video' ? 'insufficient_balance' : theme === 'light' ? 'auth_expired' : undefined;
       await server.store.updateNode(project.id, canvas.id, upper.id, {
-        data: { status: 'error', errorMessage: message, errorCode: type === 'image' ? 'auth_expired' : 'insufficient_balance' },
+        data: { status: 'error', errorMessage: message, errorCode },
       });
       pairs.push({
         upper: upper.id,
         lower: lower.id,
         title: type === 'image' ? message : '当前工作区额度不足，本次未扣费。',
-        summary: type === 'image' ? 'OpenDesign 登录已过期，提示词已保留' : undefined,
+        summary: errorCode === 'auth_expired' ? 'OpenDesign 登录已过期，提示词已保留' : undefined,
       });
     }
 
@@ -123,30 +124,25 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
     await page.click('[data-testid="rail-sculta-3d-btn"]');
     await page.waitForSelector('.otv-toast-stack > *', { visible: true });
     const toastClear = await page.evaluate(() => {
-      const toast = document.querySelector('.otv-toast-stack')!.getBoundingClientRect();
+      const toast = document.querySelector('.otv-toast')!.getBoundingClientRect();
       const subbar = document.querySelector('.otv-row2')!.getBoundingClientRect();
       const close = document.querySelector('[aria-label="关闭抽屉"]')!;
       const bounds = close.getBoundingClientRect();
       return toast.top >= Math.max(bounds.bottom, subbar.bottom) + 8 && toast.bottom <= innerHeight &&
         close.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
     });
-    const fallbackStyle = await page.addStyleTag({ content: noAnchors });
-    const checkToastFallback = (mode: 'drawer' | 'subbar') => page.evaluate((target) => {
-      const card = document.querySelector('.otv-toast-stack > *')!.getBoundingClientRect();
-      const subbar = document.querySelector('.otv-row2')!.getBoundingClientRect();
-      const header = document.querySelector('.otv-drawer-header')?.getBoundingClientRect();
-      const origin = target === 'drawer' ? Math.max(subbar.bottom, header!.bottom) : subbar.bottom;
-      return Math.abs(card.top - (origin + 12)) <= 1;
-    }, mode);
-    const toastFallback: Record<string, boolean> = { drawer: await checkToastFallback('drawer') };
+    const toastGap = (target: typeof page, selector = '.otv-row2') => target.evaluate(origin =>
+      document.querySelector('.otv-toast')!.getBoundingClientRect().top -
+      document.querySelector(origin)!.getBoundingClientRect().bottom, selector);
+    await page.addStyleTag({ content: noAnchors });
+    assert.equal(await toastGap(page, '.otv-drawer-header'), 12, `${theme} drawer fallback`);
     await page.click('[aria-label="关闭抽屉"]');
     await page.waitForFunction(() => !document.querySelector('.otv-drawer'));
-    toastFallback.subbar = await checkToastFallback('subbar');
+    assert.equal(await toastGap(page), 12, `${theme} subbar fallback`);
     await page.click('[data-testid="dismiss-banner"]');
     await page.waitForFunction(() => !document.querySelector('.otv-announcement'));
-    toastFallback.noAnnouncement = await checkToastFallback('subbar');
-    await fallbackStyle.evaluate(el => el.remove());
-    for (const [check, passed] of Object.entries({ ...layout, toastClear, ...toastFallback })) {
+    assert.equal(await toastGap(page), 12, `${theme} no announcement`);
+    for (const [check, passed] of Object.entries({ ...layout, toastClear })) {
       if (!passed) failures.push(`${theme} ${check}`);
     }
     if (theme === 'dark') {
@@ -158,13 +154,8 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
       await host.click('[data-testid="rail-sculta-3d-btn"]');
       await host.waitForSelector('.otv-toast-stack > *', { visible: true });
       await host.addStyleTag({ content: noAnchors });
-      const hiddenRowFallback = await host.evaluate(() => {
-        const card = document.querySelector('.otv-toast-stack > *')!.getBoundingClientRect();
-        const row2 = document.querySelector('.otv-row2')!.getBoundingClientRect();
-        return !document.querySelector('.otv-row1, .otv-announcement') &&
-          Math.abs(card.top - (row2.bottom + 12)) <= 1;
-      });
-      if (!hiddenRowFallback) failures.push('dark hiddenRowFallback');
+      assert.equal(await host.$('.otv-row1, .otv-announcement'), null);
+      assert.equal(await toastGap(host), 12, 'host chrome fallback');
       await host.close();
 
       const quick = await session.newPage();
@@ -175,13 +166,9 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
       await quick.waitForSelector('.otv-quick-edit', { visible: true });
       await quick.click('[data-testid="rail-sculta-3d-btn"]');
       await quick.waitForSelector('.otv-toast-stack > *', { visible: true });
-      const quickTop = () => quick.evaluate(() =>
-        document.querySelector('.otv-toast-stack > *')!.getBoundingClientRect().top -
-        document.querySelector('.otv-quick-edit')!.getBoundingClientRect().bottom);
-      const quickAnchored = await quickTop();
+      assert.ok(await toastGap(quick, '.otv-quick-edit') >= 8, 'quick edit');
       await quick.addStyleTag({ content: noAnchors });
-      const quickFallback = await quickTop();
-      if (quickAnchored < 8 || quickFallback < 8) failures.push('dark quickEditFallback');
+      assert.ok(await toastGap(quick, '.otv-quick-edit') >= 8, 'quick edit fallback');
       await quick.close();
     }
     await session.close();
