@@ -90,7 +90,7 @@ test('private directories and files are restricted and reject symlink destinatio
     args.push(params);
     return { stdout: 'S-1-5-123' };
   }, true);
-  assert.deepEqual(args[1], [dir, '/inheritance:r', '/grant:r', '*S-1-5-123:(OI)(CI)F']);
+  assert.deepEqual(args.slice(1), [[dir, '/grant:r', '*S-1-5-123:(OI)(CI)F'], [dir, '/inheritance:r']]);
   if (process.platform === 'win32') {
     // Check effective SID-based rules without depending on icacls localization.
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
@@ -102,7 +102,13 @@ test('private directories and files are restricted and reject symlink destinatio
         if ($item -eq $env:PRIVATE_DIR) { $acl = [System.IO.Directory]::GetAccessControl($item) }
         else { $acl = [System.IO.File]::GetAccessControl($item) }
         $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { throw 'Unexpected inherited or additional grants' }
+        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) {
+          $kind = if ($item -eq $env:PRIVATE_DIR) { 'directory' } else { 'file' }
+          $summary = foreach ($ace in $rules) {
+            "self=$($ace.IdentityReference.Value -eq $sid), inherited=$($ace.IsInherited), rights=$($ace.FileSystemRights)"
+          }
+          throw "$kind protected=$($acl.AreAccessRulesProtected) expected one private grant, found $summary"
+        }
         $rule = $rules[0]
         if ($rule.IdentityReference.Value -ne $sid -or $rule.AccessControlType -ne 'Allow' -or
             $rule.FileSystemRights -ne 'FullControl') { throw 'Missing private full control' }

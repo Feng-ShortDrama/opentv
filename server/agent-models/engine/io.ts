@@ -82,7 +82,11 @@ export async function restrictWindows(file: string, run: Run = runCommand, direc
     cached.catch(() => sids.delete(run));
   }
   const sid = await cached;
-  await run(path.win32.join(system, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', '*' + sid + (directory ? ':(OI)(CI)F' : ':F')], options);
+  const icacls = path.win32.join(system, 'icacls.exe');
+  // A combined invocation can report success while retaining inherited ACEs.
+  // Establish explicit owner access before removing inherited grants.
+  await run(icacls, [file, '/grant:r', '*' + sid + (directory ? ':(OI)(CI)F' : ':F')], options);
+  await run(icacls, [file, '/inheritance:r'], options);
 }
 
 const platformAcl = process.platform === 'win32' ? restrictWindows : undefined;
