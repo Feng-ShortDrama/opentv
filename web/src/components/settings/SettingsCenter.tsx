@@ -1,3 +1,4 @@
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
@@ -447,7 +448,7 @@ export function SettingsCenter() {
                       </span>
                     </div>
                     <div className="otv-sc-row-desc">
-                      {scope.isTeam
+                      {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={accountBusy} /> : scope.isTeam
                         ? isZh
                           ? `当前所有 OpenDesign 生成与模型权限均归属团队工作区「${scope.displayName}」，独立于个人空间余额。`
                           : `OpenDesign generations and model access are billed to team workspace “${scope.displayName}”, separate from personal balance.`

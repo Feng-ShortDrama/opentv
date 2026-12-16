@@ -1,4 +1,5 @@
 import { videoOrders } from '../../i18n/video-orders';
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, useState } from 'react';
 import {
@@ -958,7 +959,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     </span>
                   </div>
                   <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {cloudBilling
+                    {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={billingBusy} /> : cloudBilling
                       ? cloudBilling.subscriptionCreditsUsd !== undefined ||
                         cloudBilling.rechargeCreditsUsd !== undefined
                         ? isZh
