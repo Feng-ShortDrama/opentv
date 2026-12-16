@@ -680,6 +680,10 @@ export interface AccountStatus {
   workspaceType?: OpenDesignWorkspaceType;
   workspaceRole?: string;
   activeWorkspace?: OpenDesignWorkspaceSummary;
+  /** An available fallback is only a proposal until the user selects it. */
+  workspaceConfirmationRequired?: boolean;
+  /** Only a verified empty list or a legacy 404 without a saved selection. */
+  personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
   accountScope?: string;

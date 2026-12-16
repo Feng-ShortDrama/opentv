@@ -83,6 +83,8 @@ import {
 } from './local-video.ts';
 import {
   clearOpenDesignCaches,
+  withWorkflowAccount,
+  hasWorkflowAccount,
   generateOpenDesignAudio,
   generateOpenDesignImage,
   generateOpenDesignText,
@@ -1033,12 +1035,17 @@ export class ProviderService {
     return removed;
   }
 
+  async withWorkflowAccount<T>(expectedScope: string | undefined, run: () => Promise<T>) {
+    return withWorkflowAccount(await this.getOpenDesignScopeOptions(), expectedScope, run);
+  }
+
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
     const scope = await this.getOpenDesignScopeOptions();
     const status = await getOpenDesignAccountStatus(refresh, scope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
-    const mode = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    const mode: AccountStatus['mode'] = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    if (!refresh && hasWorkflowAccount()) return { ...status, mode };
     const nextKey = `${status.signedIn ? 1 : 0}|${status.userId ?? ''}|${status.workspaceId ?? ''}|${mode}`;
     if (refresh || (this.lastAccountCacheKey !== null && this.lastAccountCacheKey !== nextKey)) {
       this.clearModelCatalogCache();
@@ -1050,9 +1057,11 @@ export class ProviderService {
     };
   }
 
-  async getAgentLinkProfile() {
+  async getAgentLinkProfile(usage: 'catalog' | 'turn' | 'dispatch' = 'catalog') {
     const scope = await this.getOpenDesignScopeOptions();
-    return getOpenDesignAgentLinkProfile(scope);
+    if (usage === 'catalog') return getOpenDesignAgentLinkProfile(scope);
+    return withWorkflowAccount(scope, undefined, () => getOpenDesignAgentLinkProfile(scope, usage === 'dispatch'),
+      () => this.getOpenDesignScopeOptions());
   }
 
   async getAccountBalanceUsd(expectedScope?: string): Promise<number | null> {
@@ -1193,6 +1202,10 @@ export class ProviderService {
     refresh?: boolean;
     signal?: AbortSignal;
   } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+    if (hasWorkflowAccount()) {
+      const providers = await this.loadInternalProviders();
+      return this.collectModelsWithWarnings(providers.filter(p => p.enabled && (!opts.providerId || p.id === opts.providerId)), opts);
+    }
     const odEpoch = getOpenDesignCacheEpoch();
     if (this.lastOpenDesignCacheEpoch !== odEpoch) {
       this.clearModelCatalogCache();
@@ -2401,6 +2414,13 @@ export class ProviderService {
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
+    if (hasWorkflowAccount()) return this.dispatchText(req);
+    // Direct Agent, prompt optimization and entity calls can await model discovery before dispatch.
+    return withWorkflowAccount(await this.getOpenDesignScopeOptions(), undefined, () => this.dispatchText(req),
+      () => this.getOpenDesignScopeOptions());
+  }
+
+  private async dispatchText(req: TextGenerationRequest): Promise<TextGenerationResult> {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
@@ -3003,6 +3023,7 @@ export function getProviderService(): ProviderService {
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
     checksDispatch: true,
+    withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
     async validateMediaBindings(
       nodes: CanvasNode[],

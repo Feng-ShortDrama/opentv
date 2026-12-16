@@ -90,7 +90,7 @@ import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
 import type { Locale } from '../i18n';
 import { videoOrders } from '../i18n/video-orders';
-import { pricingUnavailable } from '../i18n/pricing';
+import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -1363,6 +1363,13 @@ function createAppStore(
       return;
     }
     return saved.revision;
+  }
+
+  function workspaceFailure(code: string | undefined, message: string) {
+    if (code !== 'account_changed' && code !== 'workspace_unavailable') return;
+    const state = store.getState();
+    void state.refreshAccount(true);
+    return code === 'account_changed' ? message : workspaceUnavailable[state.locale];
   }
 
   let bootstrapPromise: Promise<void> | null = null;
@@ -3375,11 +3382,8 @@ function createAppStore(
             detail?.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
           )
         : limit ?? (err instanceof Error ? err.message : 'Node execution failed');
-      if (detail?.code === 'account_changed') void get().refreshAccount(true);
-      const isValidationError =
-        detail?.code === 'node_validation_error' ||
-        detail?.code === 'account_changed' ||
-        isModelUnavailable;
+      const workspaceError = workspaceFailure(detail?.code, msg);
+      const isValidationError = detail?.code === 'node_validation_error' || workspaceError || isModelUnavailable;
       if (isValidationError || detail?.code === 'missing_provider_credentials') {
         if (canUpdate) get().updateNode(
           nodeId,
@@ -3396,7 +3400,7 @@ function createAppStore(
         if (detail?.code === 'missing_provider_credentials' && onTarget()) {
           promptForProvider(revision, true, detail.providerId);
         }
-        get().pushToast(msg, 'warning');
+        get().pushToast(workspaceError ?? msg, 'warning');
         return;
       }
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
@@ -3523,10 +3527,9 @@ function createAppStore(
               providerDisabled?: boolean;
             })
           : undefined;
-      if (err instanceof ApiError && err.status === 409) {
-        if (detail?.code === 'account_changed') void get().refreshAccount(true);
-        else refreshRemoteCanvas(activeProjectId, activeCanvasId);
-      }
+      const workspaceError = workspaceFailure(detail?.code, msg);
+      if (workspaceError) return get().pushToast(workspaceError, 'warning');
+      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
       if (detail?.code === 'node_validation_error') {
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
@@ -5008,6 +5011,7 @@ function createAppStore(
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
       const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
+      if (event.type === 'agent:error' && event.payload?.code === 'workspace_unavailable') void state.refreshAccount(true);
 
       if (billing && !blockingAgentSessions.has(event.sessionId)
         && !showsBillingCard(state, event.projectId, event.sessionId)) {

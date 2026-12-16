@@ -281,6 +281,19 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     ]);
   });
 
+  await t.test('OPEND-7211: pi stops if the workspace changes between discovery and generation', async t => {
+    const profile = await handle.providers.getAgentLinkProfile();
+    assert.ok(profile);
+    t.mock.method(handle.providers, 'getAgentLinkProfile', async (usage?: string) => ({
+      ...profile, workspaceId: usage === 'dispatch' ? 'other' : 'original',
+    }));
+    const before = workspaceRequests.length;
+    const error = next('agent:error');
+    await post('messages?wait=1', { content: 'hello' });
+    assert.deepEqual(workspaceRequests.slice(before), [['/v1/models', 'original']]);
+    assert.equal((await error).payload?.code, 'workspace_unavailable');
+  });
+
   await t.test('a preferred account model overrides the Link default and keeps its prefix locally', async () => {
     const settings = await handle.providers.getUserSettings();
     try {

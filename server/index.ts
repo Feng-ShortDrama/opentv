@@ -1327,19 +1327,15 @@ export async function createServer(
 
   api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
-    if (expected) {
-      const accountChanged = () =>
-        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
-      try {
-        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
-          return accountChanged();
-        }
-      } catch (err) {
-        if (err instanceof MissingProviderCredentialsError) return accountChanged();
-        throw err;
+    // Bind before HttpJobs queues the callback, including clients without a scope header.
+    try {
+      await providers.withWorkflowAccount(expected, next);
+    } catch (err) {
+      if (err instanceof MissingProviderCredentialsError) {
+        return c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
       }
+      throw err;
     }
-    await next();
   });
 
   api.post('/projects/:id/video-orders/:orderId/recover', async c => {
