@@ -1,3 +1,8 @@
+import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
+import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup } from '../../shared/storage.ts';
+import { createInventory } from './storage.ts';
+import { findActivation, parseLink, type Activation } from './activation.ts';
+import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
@@ -10,7 +15,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
-import { ownsUpdateProtocol, toastRequest, updateProtocol } from './windowsUpdateToast.ts';
+import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { createUpdateTracking } from './updateTracking.ts';
@@ -33,15 +38,16 @@ declare const __OPENTV_UPDATE_CHANNEL__: UpdateChannel;
 const updateChannel = typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined' ? 'none' : __OPENTV_UPDATE_CHANNEL__;
 
 // Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
-const profileName = updateChannel === 'test' || candidate ? 'OpenTV Test' : 'OpenTV';
+const isolated = Boolean(candidate) || updateChannel === 'test';
+const profileName = isolated ? 'OpenTV Test' : 'OpenTV';
 const profile = path.join(app.getPath('appData'), profileName);
 const crashDumps = path.join(profile, 'Crashpad');
 const logs = platform === 'darwin'
   ? path.join(app.getPath('home'), 'Library', 'Logs', profileName)
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
-mkdirSync(crashDumps, { recursive: true });
-mkdirSync(logs, { recursive: true });
+mkdirSync(crashDumps, { recursive: true, mode: 0o700 });
+mkdirSync(logs, { recursive: true, mode: 0o700 });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setPath('crashDumps', crashDumps);
@@ -49,8 +55,8 @@ app.setPath('logs', logs);
 
 // Electron 43 takes the macOS Keychain service and Linux password store name
 // from app.name during PostCreateMainMessageLoop, before ready.
-if (platform !== 'win32') app.setName('OpenTV');
-if (platform === 'win32' && app.isPackaged) app.setAppUserModelId('io.opentv.desktop');
+if (platform !== 'win32') app.setName(profileName);
+if (platform === 'win32' && app.isPackaged) app.setAppUserModelId(isolated ? 'io.opentv.desktop.candidate' : 'io.opentv.desktop');
 
 function resolveAppRoot(): string {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -77,6 +83,13 @@ if (!singleLock || toastLaunch) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
+const inventory = createInventory({
+  home: os.homedir(), temp: os.tmpdir(), profile, logs,
+  projects: path.resolve(appRoot, projectsDir),
+  cache: path.resolve(appRoot, process.env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
+    API_ENV === 'test' ? 'test' : '.'),
+  runtime: resolveRuntimeStatePath(),
+});
 
 interface DesktopOpenTarget {
   projectId?: string;
@@ -112,10 +125,9 @@ function parseOpenTargetArgs(argv: readonly string[]): DesktopOpenTarget | null 
   };
 }
 
-function buildDesktopTargetUrl(baseUrl: string, target: DesktopOpenTarget): string {
-  const origin = baseUrl.replace(/\/+$/, '');
+function desktopTargetRoute(target: DesktopOpenTarget): string {
   if (target.projectId) {
-    const base = `${origin}/projects/${encodeURIComponent(target.projectId)}/canvas`;
+    const base = `/projects/${encodeURIComponent(target.projectId)}/canvas`;
     return target.canvasId ? `${base}/${encodeURIComponent(target.canvasId)}` : base;
   }
   const viewPaths: Record<string, string> = {
@@ -127,27 +139,10 @@ function buildDesktopTargetUrl(baseUrl: string, target: DesktopOpenTarget): stri
     settings: '/settings/providers',
     canvas: '/',
   };
-  return `${origin}${viewPaths[target.view ?? 'home'] ?? '/'}`;
+  return target.view && Object.hasOwn(viewPaths, target.view) ? viewPaths[target.view] : '/';
 }
 
 let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArgs);
-
-function navigateToOpenTarget(target: DesktopOpenTarget): void {
-  if (!sidecarAppUrl || !mainWindow || mainWindow.isDestroyed()) {
-    pendingOpenTarget = target;
-    return;
-  }
-  const win = mainWindow;
-  const targetUrl = buildDesktopTargetUrl(sidecarAppUrl, target);
-  focusMainWindow(win);
-  if (afterCanvasSave) {
-    void afterCanvasSave('reload', () => {
-      if (!win.isDestroyed()) void win.loadURL(targetUrl);
-    });
-  } else {
-    void win.loadURL(targetUrl);
-  }
-}
 
 const sidecar = new DesktopSidecarManager({
   resolveProxy: url => session.defaultSession.resolveProxy(url),
@@ -170,7 +165,7 @@ const sidecar = new DesktopSidecarManager({
       focusMainWindow(mainWindow);
       // If SSE was paused/disconnected (e.g. hidden tab), navigate directly.
       if (target && payload.activeClients === 0) {
-        navigateToOpenTarget(target);
+        enqueue({ route: desktopTargetRoute(target) });
       }
     } else if (app.isReady()) {
       if (target) {
@@ -189,80 +184,69 @@ function readDesktopPreferences() {
 const startupPreferences = readDesktopPreferences();
 let nativeLocale: UiLocale = startupPreferences.locale ?? 'zh-CN';
 
-function usesChinese(): boolean {
-  return nativeLocale === 'system' ? app.getLocale().startsWith('zh') : nativeLocale === 'zh-CN';
+function currentLocale() {
+  return resolveNativeLocale(nativeLocale, () => app.getLocale());
+}
+
+function strings() {
+  return nativeStrings[currentLocale()];
 }
 
 let mainWindow: BrowserWindow | null = null;
 let startupFailed = false;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
-let drainingBundles = false;
-const pendingBundlePaths: string[] = [];
+const pending: Activation[] = [];
+const initial = pendingOpenTarget ? undefined : findActivation(initialArgs, isolated);
+if (initial) pending.push(initial);
+let draining = false;
+let opening: Promise<void> | undefined;
 
-function isBundleFilePath(filePath: string): boolean {
-  const lower = filePath.toLowerCase();
-  return lower.endsWith('.opendesign-tv.zip') || lower.endsWith('.opentv.zip');
+function enqueue(activation: Activation) {
+  pending.push(activation);
+  if (!app.isReady() || opening || shutdown.active) return;
+  if (!mainWindow) void openMainWindow();
+  else void drainActivations();
 }
 
-function findBundleArg(argv: string[]): string | null {
-  for (const arg of argv) {
-    if (typeof arg !== 'string' || arg.startsWith('-')) continue;
-    if (isBundleFilePath(arg) && existsSync(arg)) {
-      return arg;
-    }
-  }
-  return null;
+async function navigateTo(win: BrowserWindow, route: string) {
+  focusMainWindow(win);
+  let loading: Promise<void> | undefined;
+  await afterCanvasSave('reload', () => {
+    if (!win.isDestroyed() && sidecarAppUrl) loading = win.loadURL(sidecarAppUrl + route);
+  });
+  await loading;
 }
 
-const initialBundleArg = findBundleArg(initialArgs);
-if (initialBundleArg) {
-  pendingBundlePaths.push(initialBundleArg);
-}
-
-async function drainPendingBundleImports(): Promise<void> {
-  if (drainingBundles || !sidecarAppUrl || !mainWindow || mainWindow.isDestroyed() || pendingBundlePaths.length === 0) {
-    return;
-  }
-  drainingBundles = true;
+async function drainActivations(): Promise<void> {
+  if (draining) return;
+  draining = true;
   try {
-    while (pendingBundlePaths.length > 0 && sidecarAppUrl && mainWindow && !mainWindow.isDestroyed()) {
-      const filePath = pendingBundlePaths.shift()!;
+    while (pending.length && sidecarAppUrl && mainWindow && !mainWindow.isDestroyed() && !shutdown.active) {
+      const activation = pending.shift()!;
       try {
-        const payload = await uploadBundle(sidecarAppUrl, filePath) as {
+        if ('route' in activation) {
+          await navigateTo(mainWindow, activation.route);
+          continue;
+        }
+        const payload = await uploadBundle(sidecarAppUrl, activation.file) as {
           project?: { id?: string; activeCanvasId?: string };
           canvas?: { id?: string };
         };
         const projectId = payload.project?.id;
         if (projectId && mainWindow && !mainWindow.isDestroyed()) {
           const canvasId = payload.canvas?.id || payload.project?.activeCanvasId;
-          const targetUrl = canvasId
-            ? `${sidecarAppUrl}/projects/${encodeURIComponent(projectId)}/canvas/${encodeURIComponent(canvasId)}`
-            : `${sidecarAppUrl}/projects/${encodeURIComponent(projectId)}/canvas`;
-          const win = mainWindow;
-          if (win.isMinimized()) win.restore();
-          win.show();
-          win.focus();
-          if (afterCanvasSave) {
-            void afterCanvasSave('reload', () => {
-              if (!win.isDestroyed()) void win.loadURL(targetUrl);
-            });
-          } else {
-            void win.loadURL(targetUrl);
-          }
+          const route = `/projects/${encodeURIComponent(projectId)}/canvas`;
+          await navigateTo(mainWindow, canvasId ? `${route}/${encodeURIComponent(canvasId)}` : route);
         }
       } catch (err) {
-        const zh = usesChinese();
-        dialog.showErrorBox(
-          'OpenDesign TV',
-          zh
-            ? `导入项目包失败：${err instanceof Error ? err.message : String(err)}`
-            : `Failed to import bundle: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const t = strings();
+        const message = err instanceof Error ? err.message : String(err);
+        dialog.showErrorBox('OpenDesign TV', 'route' in activation ? t.openFailed(message) : t.importFailed(message));
       }
     }
   } finally {
-    drainingBundles = false;
+    draining = false;
   }
 }
 // Installation errors can arrive after the sidecar has exited.
@@ -274,10 +258,10 @@ const updateTracking = tracker && !candidate && updateChannel === 'stable'
   : undefined;
 const recovery = desktopRecovery({
   app, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
-  chinese: usesChinese, shuttingDown: () => startupFailed || shutdown.active,
+  locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
   rendererGone: reason => { health?.rendererGone(reason); },
   publish: url => { sidecarAppUrl = url; },
-  ready: () => { void drainPendingBundleImports(); },
+  ready: () => { void drainActivations(); },
 });
 const shutdown = createShutdown(
   () => {
@@ -288,15 +272,9 @@ const shutdown = createShutdown(
   },
   () => app.quit(),
   reason => {
-    const zh = usesChinese();
-    const detail = reason === 'withdrawn'
-      ? (zh ? '此更新已撤回或已更换。请重新检查更新。' : 'This update was withdrawn or replaced. Check for updates again.')
-      : reason === 'offline'
-        ? (zh ? '无法联网确认更新。请连接网络后重试。' : 'Could not verify the update online. Reconnect and try again.')
-        : reason === 'failed'
-          ? (zh ? '无法验证安装包。请重新检查更新或手动下载。' : 'Could not verify the installer. Check again or download it manually.')
-          : (zh ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
-            : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.');
+    const t = strings();
+    const detail = reason === 'withdrawn' ? t.withdrawn : reason === 'offline' ? t.offline :
+      reason === 'failed' ? t.verificationFailed : t.installFailed;
     dialog.showErrorBox('OpenDesign TV', detail);
   },
   updateTracking && { ...updateTracking, staged: () => updates?.staged },
@@ -306,13 +284,13 @@ const shutdown = createShutdown(
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 
 async function confirmDiscard(win: BrowserWindow) {
-  const zh = usesChinese();
+  const t = strings();
   const result = await dialog.showMessageBox(win, {
     title: 'OpenDesign TV',
     type: 'info',
-    message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
-    detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
-    buttons: zh ? ['留下', '放弃并离开'] : ['Stay', 'Discard and leave'],
+    message: t.saveFailed,
+    detail: t.leaveWarning,
+    buttons: t.leaveButtons,
     defaultId: 0,
     cancelId: 0,
   });
@@ -402,31 +380,65 @@ function checkForUpdates() {
 }
 
 function registerIpc(): void {
+  function isSidecarPage(url: string) {
+    const page = URL.parse(url);
+    return page && ['http:', 'https:'].includes(page.protocol) && sidecarAppUrl &&
+      page.origin === new URL(sidecarAppUrl).origin;
+  }
+
   function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
     ipcMain.handle(channel, (event, ...args: Args) => {
       const win = mainWindow;
       const frame = event.senderFrame;
       if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
           !frame || frame !== win.webContents.mainFrame) return;
-      const page = URL.parse(frame.url);
-      if (!page || !['http:', 'https:'].includes(page.protocol) || page.origin !== new URL(sidecarAppUrl).origin) return;
+      if (!isSidecarPage(frame.url)) return;
       return run(win, ...args);
     });
   }
+
+  handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
+    const frame = win.webContents.mainFrame;
+    // Recheck after asynchronous scans and the native confirmation dialog.
+    const trusted = () => win === mainWindow && !win.isDestroyed() &&
+      frame === win.webContents.mainFrame && isSidecarPage(frame.url);
+    if (command === 'scan') return inventory.scan();
+    if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
+    if (command === 'reveal') {
+      const dir = await inventory.folder(group);
+      if (!dir || !trusted() || await shell.openPath(dir)) throw new Error('Folder unavailable');
+      return [];
+    }
+    if (command !== 'clean') throw new Error('Invalid storage command');
+    await inventory.clean(group, async bytes => {
+      if (!trusted()) return false;
+      const locale = currentLocale();
+      const t = storageText[locale];
+      const action = group === 'models' ? t.remove : t.clean;
+      const result = await dialog.showMessageBox(win, {
+        title: 'OpenDesign TV', type: 'info',
+        message: `${action} · ${t[group]} (${formatStorage(bytes, locale)})`,
+        detail: group === 'models' ? t.modelWarning : t.warning,
+        buttons: [t.cancel, action], defaultId: 0, cancelId: 0,
+      });
+      return result.response === 1 && Boolean(trusted());
+    });
+    return inventory.scan();
+  });
 
   handle('opentv:check-for-updates', () => checkForUpdates());
 
   if (candidate) {
     handle('opentv:switch-api-environment', async (win, next: unknown) => {
       if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
-      const zh = usesChinese();
+      const t = strings();
       const { response } = await dialog.showMessageBox(win, {
         title: 'OpenDesign TV',
         type: 'info',
-        message: zh ? `切换到 ${next.toUpperCase()} 环境并重启？` : `Restart in ${next.toUpperCase()}?`,
-        detail: (next === 'prod' ? (zh ? '生产环境会真实扣款。' : 'Production charges are real. ') : '') +
-          (zh ? '运行中的任务会中断，重启后需要重新登录。' : 'Running tasks will stop. Sign in again after restart.'),
-        buttons: zh ? ['取消', '切换并重启'] : ['Cancel', 'Switch and restart'],
+        message: t.switchTo(next.toUpperCase()),
+        detail: (next === 'prod' ? t.charges : '') +
+          t.tasksStop,
+        buttons: t.switchButtons,
         defaultId: 0, cancelId: 0,
       });
       if (response !== 1 || win !== mainWindow || shutdown.active) return;
@@ -440,10 +452,10 @@ function registerIpc(): void {
   }
 
   handle('opentv:select-folder', async parent => {
-    const zh = usesChinese();
+    const t = strings();
     const options = {
-      title: zh ? '连接本地 OpenDesign TV 文件夹' : 'Connect Local OpenDesign TV Folder',
-      buttonLabel: zh ? '选择文件夹' : 'Select Folder',
+      title: t.folderTitle,
+      buttonLabel: t.selectFolder,
       defaultPath: projectsDir,
       properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
     };
@@ -469,7 +481,7 @@ function registerIpc(): void {
     if (!next || next !== value) return;
     nativeLocale = next;
     // Electron's system locale may already have changed since the last menu was built.
-    if (usesChinese() !== menuUsesChinese) installMenu();
+    if (strings() !== menuStrings) installMenu();
   });
 
   handle(
@@ -527,12 +539,12 @@ function registerIpc(): void {
 
 // Preserve the passive restart command across locale changes, including with no open window.
 let menuUpdateVersion: string | undefined;
-let menuUsesChinese: boolean;
+let menuStrings: ReturnType<typeof strings>;
 function installMenu(): void {
   const readyVersion = menuUpdateVersion;
-  const zh = usesChinese();
+  const t = strings();
   const checkItem = {
-    label: zh ? '检查更新…' : 'Check for Updates…',
+    label: t.check,
     enabled: app.isPackaged && updateChannel !== 'none',
     click: () => { void checkForUpdates()?.catch(() => {}); },
   };
@@ -541,87 +553,97 @@ function installMenu(): void {
       ? [{
           label: 'OpenDesign TV',
           submenu: [
-            { role: 'about', label: zh ? '关于 OpenDesign TV' : 'About OpenDesign TV' },
+            { role: 'about', label: t.about },
             checkItem,
             ...(readyVersion ? [{
-              label: zh ? `重启以安装 ${readyVersion}` : `Restart to Install ${readyVersion}`,
+              label: t.restartToInstall(readyVersion),
               click: () => {
                 const staged = updates.staged;
                 if (staged?.target === readyVersion) void restartAndInstall(staged.updater, readyVersion);
               },
             }] : []),
             { type: 'separator' },
-            { label: zh ? '设置…' : 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
+            { label: t.settings, accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
             { type: 'separator' },
-            { role: 'hide', label: zh ? '隐藏 OpenDesign TV' : 'Hide OpenDesign TV' },
-            { role: 'hideOthers', label: zh ? '隐藏其他应用' : 'Hide Others' },
-            { role: 'unhide', label: zh ? '全部显示' : 'Show All' },
+            { role: 'hide', label: t.hide },
+            { role: 'hideOthers', label: t.hideOthers },
+            { role: 'unhide', label: t.showAll },
             { type: 'separator' },
-            { role: 'quit', label: zh ? '退出 OpenDesign TV' : 'Quit OpenDesign TV' },
+            { role: 'quit', label: t.quitApp },
           ],
         }]
       : []),
     {
-      label: zh ? '文件' : 'File',
+      label: t.file,
       submenu: [
         // On Windows/Linux the renderer checks focus and dialogs before handling these shortcuts.
         {
-          label: zh ? '新建项目' : 'New Project',
+          label: t.newProject,
           accelerator: 'CmdOrCtrl+N',
           registerAccelerator: platform === 'darwin',
           click: () => dispatchMenuAction('new-project'),
         },
         {
-          label: zh ? '连接本地文件夹…' : 'Connect Local Folder…',
+          label: t.connect,
           accelerator: 'CmdOrCtrl+O',
           registerAccelerator: platform === 'darwin',
           click: () => dispatchMenuAction('link-folder'),
         },
         { type: 'separator' },
         ...(platform === 'darwin'
-          ? [{ role: 'close', label: zh ? '关闭窗口' : 'Close Window' }]
-          : [{ role: 'quit', label: zh ? '退出' : 'Quit' }]),
+          ? [{ role: 'close', label: t.close }]
+          : [{ role: 'quit', label: t.quit }]),
       ],
     },
     {
-      label: zh ? '编辑' : 'Edit',
+      label: t.edit,
       submenu: [
-        { role: 'undo', label: zh ? '撤销' : 'Undo' },
-        { role: 'redo', label: zh ? '重做' : 'Redo' },
+        { role: 'undo', label: t.undo },
+        { role: 'redo', label: t.redo },
         { type: 'separator' },
-        { role: 'cut', label: zh ? '剪切' : 'Cut' },
-        { role: 'copy', label: zh ? '复制' : 'Copy' },
-        { role: 'paste', label: zh ? '粘贴' : 'Paste' },
-        { role: 'selectAll', label: zh ? '全选' : 'Select All' },
+        { role: 'cut', label: t.cut },
+        { role: 'copy', label: t.copy },
+        { role: 'paste', label: t.paste },
+        { role: 'selectAll', label: t.selectAll },
       ],
     },
     {
-      label: zh ? '显示' : 'View',
+      label: t.view,
       submenu: [
-        { label: zh ? '重新加载' : 'Reload', accelerator: 'CmdOrCtrl+R', click: () => dispatchMenuAction('reload-app') },
-        { role: 'toggleDevTools', label: zh ? '切换开发者工具' : 'Toggle Developer Tools' },
+        { label: t.reload, accelerator: 'CmdOrCtrl+R', click: () => dispatchMenuAction('reload-app') },
+        { role: 'toggleDevTools', label: t.devTools },
         { type: 'separator' },
-        { role: 'togglefullscreen', label: zh ? '切换全屏' : 'Toggle Full Screen' },
+        { role: 'togglefullscreen', label: t.fullscreen },
       ],
     },
     ...(platform === 'darwin' ? [{
       role: 'windowMenu',
-      label: zh ? '窗口' : 'Window',
+      label: t.window,
       submenu: [
-        { role: 'minimize', label: zh ? '最小化' : 'Minimize' },
-        { role: 'zoom', label: zh ? '缩放' : 'Zoom' },
+        { role: 'minimize', label: t.minimize },
+        { role: 'zoom', label: t.zoom },
         { type: 'separator' },
-        { role: 'front', label: zh ? '前置全部窗口' : 'Bring All to Front' },
+        { role: 'front', label: t.front },
       ],
     }] : []),
     // Windows uses a hidden title bar with an overlay. Settings exposes About & Updates.
-    ...(platform === 'linux' ? [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }] : []),
+    ...(platform === 'linux' ? [{ label: t.help, submenu: [checkItem] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-  menuUsesChinese = zh;
+  menuStrings = t;
 }
 
-async function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
+function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
+  return opening ??= createMainWindow(preferences, initial).then(() => {
+    opening = undefined;
+    void drainActivations();
+  }, error => {
+    opening = undefined;
+    throw error;
+  });
+}
+
+async function createMainWindow(preferences: typeof startupPreferences, initial: boolean): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
 
   const savedTheme = preferences.theme;
@@ -685,7 +707,7 @@ async function openMainWindow(preferences = readDesktopPreferences(), initial = 
     initialUrl(origin) {
       const target = pendingOpenTarget;
       pendingOpenTarget = null;
-      return target ? buildDesktopTargetUrl(origin, target) : origin;
+      return target ? new URL(desktopTargetRoute(target), origin).href : origin;
     },
     launch: initial ? {
       sidecarReady: () => health?.sidecarReady(),
@@ -695,14 +717,17 @@ async function openMainWindow(preferences = readDesktopPreferences(), initial = 
   });
 }
 
-app.on('open-file', (event, filePath) => {
-  if (!isBundleFilePath(filePath) || !existsSync(filePath)) return;
+app.on('open-url', (event, url) => {
   event.preventDefault();
-  pendingBundlePaths.push(filePath);
-  if (app.isReady()) {
-    if (!mainWindow) void openMainWindow();
-    else void drainPendingBundleImports();
-  }
+  const link = parseLink(url, isolated);
+  if (link) enqueue(link);
+});
+
+app.on('open-file', (event, filePath) => {
+  const activation = findActivation([filePath], isolated);
+  if (!activation || !('file' in activation)) return;
+  event.preventDefault();
+  enqueue(activation);
 });
 
 function focusMainWindow(win: BrowserWindow): void {
@@ -736,7 +761,7 @@ function focusMainWindow(win: BrowserWindow): void {
 // Retain the Electron object too, so GC cannot detach live banner events.
 let windowsUpdateToast: { notification: Notification; uri?: string; restart: () => void } | undefined;
 
-app.on('second-instance', (_event, argv, _cwd, data) => {
+app.on('second-instance', (_event, argv, cwd, data) => {
   if (platform === 'win32') {
     // Electron 43 adds this switch in PreSandboxStartup. Check both the
     // original payload and forwarded argv, including any extra arguments.
@@ -749,25 +774,12 @@ app.on('second-instance', (_event, argv, _cwd, data) => {
       return;
     }
   }
-  const openTarget = parseOpenTargetArgs(argv);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    focusMainWindow(mainWindow);
-    if (openTarget) {
-      navigateToOpenTarget(openTarget);
-    }
-  } else {
-    if (openTarget) {
-      pendingOpenTarget = openTarget;
-    }
-    if (app.isReady() && !shutdown.active) {
-      void openMainWindow();
-    }
-  }
-  const bundleArg = findBundleArg(argv);
-  if (bundleArg) {
-    pendingBundlePaths.push(bundleArg);
-    void drainPendingBundleImports();
-  }
+  const args = argv.slice(1);
+  const target = parseOpenTargetArgs(args);
+  const activation = target ? { route: desktopTargetRoute(target) } : findActivation(args, isolated, cwd);
+  if (activation) enqueue(activation);
+  else if (mainWindow && !mainWindow.isDestroyed()) focusMainWindow(mainWindow);
+  else if (app.isReady() && !shutdown.active) void openMainWindow();
 });
 
 app.on('window-all-closed', () => {
@@ -791,10 +803,10 @@ app.on('before-quit', event => {
   const win = mainWindow;
   void afterCanvasSave('quit', async () => {
     if (updates?.mandatory && await updateReadiness(sidecar.origin) === 'busy') {
-      const zh = usesChinese();
+      const t = strings();
       const { response } = await dialog.showMessageBox(win, {
-        type: 'warning', message: zh ? '仍有任务在运行，确定中断并退出？' : 'Stop running tasks and quit?',
-        buttons: zh ? ['继续等待', '中断并退出'] : ['Keep waiting', 'Stop and quit'],
+        type: 'warning', message: t.stopTasks,
+        buttons: t.stopButtons,
         defaultId: 0, cancelId: 0,
       });
       if (response !== 1) return false as const;
@@ -807,9 +819,7 @@ app.on('before-quit', event => {
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
   if (updates.staged?.target !== version) return;
   if (await updateReadiness(sidecar.origin) !== 'idle') {
-    if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', usesChinese()
-      ? '仍有任务在运行或无法确认任务状态。请在任务完成后重试更新。'
-      : 'Wait for generation to finish and the local service to respond, then retry the update.');
+    if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', strings().waitForTasks);
     return;
   }
   const win = mainWindow;
@@ -849,18 +859,17 @@ function createUpdates() {
       }
     },
     async required(version, ready, url) {
-      const zh = usesChinese();
+      const t = strings();
       const state = await updateReadiness(sidecar.origin);
       if (shutdown.active) return;
-      const message = zh ? '请更新到 OpenDesign TV ' + version : 'Update to OpenDesign TV ' + version;
+      const message = t.required(version);
       if (state === 'busy') {
         // Leave the canvas usable so the user can inspect or cancel stuck work.
         if (waitingForJobs !== version && Notification.isSupported()) {
           waitingForJobs = version;
           const notice = new Notification({
             title: message, silent: true,
-            body: zh ? '正在等待任务完成。你可以在画布中查看或取消任务。'
-              : 'Waiting for work to finish. You can review or cancel tasks on the canvas.',
+            body: t.waiting,
           });
           notice.show();
         }
@@ -870,17 +879,8 @@ function createUpdates() {
       const install = state === 'idle' && ready;
       const { response } = await show({
         type: 'warning', message,
-        detail: state === 'unavailable'
-          ? (zh ? '本地服务暂时无法响应，已暂停重启。你可以重试或退出。'
-            : 'The local service is unavailable. Restart is paused. You can retry or quit.')
-          : install
-            ? (zh ? '当前版本已停止支持。应用会先保存画布，再重启安装更新。' : 'This version is no longer supported. Your canvas will be saved before restarting.')
-            : (zh ? '当前版本已停止支持。请重试更新或手动下载安装。' : 'This version is no longer supported. Retry the update or download the installer manually.'),
-        buttons: [
-          install ? (zh ? '保存并重启' : 'Save and restart') : (zh ? '重新检查' : 'Check again'),
-          zh ? '手动下载' : 'Download manually',
-          zh ? '退出…' : 'Quit…',
-        ],
+        detail: state === 'unavailable' ? t.paused : install ? t.unsupportedVersion : t.retryRequired,
+        buttons: [install ? t.saveRestart : t.recheck, t.downloadManually, t.quit + '…'],
         defaultId: 0, cancelId: 2,
       });
       if (shutdown.active) return;
@@ -890,8 +890,8 @@ function createUpdates() {
       } else {
         // Escape also reaches this path. Never exit or launch a browser implicitly.
         const confirm = await show({
-          type: 'question', message: zh ? '退出 OpenDesign TV？' : 'Quit OpenDesign TV?',
-          buttons: zh ? ['取消', '退出'] : ['Cancel', 'Quit'], defaultId: 0, cancelId: 0,
+          type: 'question', message: t.confirmQuit,
+          buttons: [t.cancel, t.quit], defaultId: 0, cancelId: 0,
         });
         if (confirm.response === 1) app.quit();
       }
@@ -899,22 +899,22 @@ function createUpdates() {
     },
     async notify(notice) {
       if (shutdown.active) return;
-      const zh = usesChinese();
+      const t = strings();
       const details = {
-        current: zh ? `当前版本 ${app.getVersion()}` : `Current version: ${app.getVersion()}`,
-        development: zh ? '开发版不支持检查更新。' : 'Development builds cannot check for updates.',
-        unsupported: zh ? '此安装方式不支持检查更新。' : 'This installation does not support update checks.',
-        failed: zh ? '无法获取版本信息。请检查网络连接后重试。' : 'Could not retrieve version information. Check your connection and try again.',
-        download: zh ? '无法下载更新。请稍后重试。' : 'Could not download the update. Try again later.',
-        open: zh ? '无法在浏览器中开始下载。请稍后重试。' : 'Could not start the download in your browser. Try again later.',
+        current: t.current(app.getVersion()),
+        development: t.development,
+        unsupported: t.unsupported,
+        failed: t.failed,
+        download: t.download,
+        open: t.open,
       };
       await show({
         type: 'info',
         message: notice === 'current'
-          ? (zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date')
-          : (zh ? 'OpenDesign TV 检查更新失败' : 'OpenDesign TV could not check for updates'),
+          ? t.upToDate
+          : t.checkFailed,
         detail: details[notice],
-        buttons: [zh ? '好' : 'OK'],
+        buttons: [t.ok],
         defaultId: 0,
         cancelId: 0,
       });
@@ -923,12 +923,12 @@ function createUpdates() {
     openExternal: url => shell.openExternal(url),
     async promptRelease(version, shown) {
       if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
-      const zh = usesChinese();
+      const t = strings();
       const dialog = show({
         type: 'info',
-        message: zh ? `发现新版本 OpenDesign TV ${version}` : `OpenDesign TV ${version} is available`,
-        detail: zh ? '可通过浏览器下载安装包，手动更新。' : 'Download the installer in your browser to update manually.',
-        buttons: zh ? ['下载新版本', '稍后', '不再提示这个版本'] : ['Download update', 'Later', 'Skip this version'],
+        message: t.available(version),
+        detail: t.manual,
+        buttons: t.downloadButtons,
         defaultId: 1,
         cancelId: 1,
       });
@@ -947,19 +947,20 @@ function createUpdates() {
         installMenu();
       }
       if (!Notification.isSupported()) return;
-      const zh = usesChinese();
+      const t = strings();
       const notification = new Notification({
-        title: zh ? `OpenDesign TV ${version} 已准备好` : `OpenDesign TV ${version} is ready`,
-        body: zh ? '退出时将自动更新。点击此通知立即重启。' : 'Updates automatically when you quit. Click to restart now.',
+        title: t.ready(version),
+        body: t.automatic,
         silent: true,
-        ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: zh ? '立即重启' : 'Restart now' }] } : {}),
+        ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: t.restart }] } : {}),
       });
       let activate = restart;
       if (platform === 'win32') {
         // Use Windows protocol activation for both the banner and its retained
         // card. Electron generates a fresh UUID for each Notification. Only
         // this running instance can match it to the current staged update.
-        const useProtocol = await ownsUpdateProtocol(app, process.execPath);
+        const updateProtocol = updateProtocolFor(isolated);
+        const useProtocol = await ownsUpdateProtocol(app, process.execPath, updateProtocol);
         if (shutdown.active || updates.staged?.target !== version) return;
         const launch = useProtocol ? `${updateProtocol}://restart/${notification.id}` : `type=click&tag=${notification.id}`;
         activate = () => {
@@ -984,12 +985,12 @@ function createUpdates() {
     },
     async confirmRestart(version, shown) {
       if (shutdown.active) return;
-      const zh = usesChinese();
+      const t = strings();
       const dialog = show({
         type: 'info',
-        message: zh ? `OpenDesign TV ${version} 已下载，是否重启安装？` : `Restart to install OpenDesign TV ${version}?`,
-        detail: zh ? '选择稍后，退出应用时将自动更新。' : 'Choose Later to update automatically when you quit.',
-        buttons: zh ? ['立即重启', '稍后'] : ['Restart now', 'Later'],
+        message: t.confirm(version),
+        detail: t.later,
+        buttons: t.restartButtons,
         defaultId: 1,
         cancelId: 1,
       });
@@ -1022,9 +1023,7 @@ async function failStartup(error: unknown) {
   if (startupFailed || shutdown.active) return;
   startupFailed = true;
   await health?.failed(error);
-  dialog.showErrorBox('OpenDesign TV', usesChinese()
-    ? `无法启动 OpenDesign TV：${String(error)}`
-    : `Unable to start OpenDesign TV: ${String(error)}`);
+  dialog.showErrorBox('OpenDesign TV', strings().startFailed(String(error)));
   // The failed window cannot service a canvas save request.
   await shutdown.quit();
 }

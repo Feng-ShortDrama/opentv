@@ -1,3 +1,4 @@
+import { pruneCache } from '../storage-maintenance.ts';
 import { runCommand as exec } from '../child-processes.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -106,6 +107,7 @@ async function compile() {
     await writeFile(file, source);
     await exec('/usr/bin/swiftc', [file, '-o', output], { timeout: 120_000 });
     await rename(output, binary);
+    await pruneCache(binary, 'vision').catch(() => undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

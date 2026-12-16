@@ -103,6 +103,7 @@ import {
   type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assetThumbnail } from './media/thumbnails.ts';
 import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
 import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
 import {
@@ -1410,6 +1411,8 @@ export async function createServer(
     if (candidate && status === 'ready') emitEvent({ type: 'assets:updated', projectId, payload: {} });
     return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
   });
+
+  api.get('/projects/:id/assets/thumb', c => assetThumbnail(store, c.req.param('id'), c.req.raw));
 
   api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');

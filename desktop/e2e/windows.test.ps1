@@ -54,8 +54,9 @@ $running = Join-Path $Work 'unrelated/setup.exe'
 Assert-Failure { & $driver VerifyUpdate -Root $target -Installer $staged } 'incomplete resources'
 
 # Simulate a clean user install, a switch to all users, then uninstall.
-$userKey = 'HKCU:\Software\Classes\opentv-update'
-$machineKey = 'HKLM:\Software\Classes\opentv-update'
+$scheme = if ($env:OPENTV_API_ENV -eq 'test' -or $env:OPENTV_UPDATE_CHANNEL -eq 'test') { 'opentv-update-candidate' } else { 'opentv-update' }
+$userKey = "HKCU:\Software\Classes\$scheme"
+$machineKey = "HKLM:\Software\Classes\$scheme"
 $expected = '"' + (Join-Path $target 'OpenTV.exe') + '" -- "%1"'
 function Get-ItemPropertyValue($LiteralPath, $Name) {
   if ($LiteralPath -in $protocolKeys -and $Name -eq 'URL Protocol') { return '' }

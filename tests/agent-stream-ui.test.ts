@@ -4,7 +4,7 @@ import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { preview } from 'vite';
 import type { AgentMessage, AppEventType } from '../shared/types.ts';
 
@@ -176,8 +176,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   });
   t.after(() => { stream?.end(); return server.close(); });
   const origin = new URL(server.resolvedUrls!.local[0]).origin;
-  const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(String(err)));

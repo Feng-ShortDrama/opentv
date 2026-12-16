@@ -1,3 +1,4 @@
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -10,7 +11,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce } from '../server/providers/store.ts';
@@ -1208,16 +1209,10 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
   });
 
   it('guards runWorkflow, runFromNode and runStaleNodes against unavailable nodes without calling the API', async (t) => {
-    const { createServer } = await import('vite');
-    const vite = await createServer({
-      configFile: 'web/vite.config.ts',
-      server: { middlewareMode: true, hmr: false, watch: null },
-      optimizeDeps: { noDiscovery: true },
-    });
+    const vite = await createTestViteModuleLoader(t);
     let session: { dispose: () => Promise<void> } | undefined;
     t.after(async () => {
       await session?.dispose();
-      await vite.close();
       Reflect.deleteProperty(globalThis, 'document');
       Reflect.deleteProperty(globalThis, 'window');
     });
@@ -1348,12 +1343,9 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     }
 
     // Launch Chrome before narrowing process.env so Linux CI preserves PATH / XDG_RUNTIME_DIR.
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       args: ['--no-sandbox', '--disable-gpu', '--autoplay-policy=no-user-gesture-required'],
-    });
-    t.after(async () => {
-      await browser.close().catch(() => undefined);
     });
 
     const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-7183-e2e-'));
@@ -1388,7 +1380,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const controlKey = randomUUID();
     const runtimeKey = randomUUID();
     const atlasKey = randomUUID();
-    const artifactsDir = originalEnv.OPENTV_TEST_ARTIFACTS;
+    const artifactsDir = originalEnv.OPENTV_TEST_SCREENSHOTS === '1' ? originalEnv.OPENTV_TEST_ARTIFACTS : undefined;
 
     let mediaCatalogStatus = 200;
     let mediaGenerateHits = 0;

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { storedCanvas } from '../server/projects/asset-paths.ts';
 import {
@@ -143,7 +143,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       writeRuntimeState: false,
     });
 
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {
       await browser.close();
       await handle.close();
@@ -191,8 +191,9 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       });
       await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
       const canvasFills = checkFills ? await toggleFills('.otv-canvas-bottom-bar-track') : null;
-      const buttons = await page.$$('.otv-editor-card-actions button');
-      await buttons[0].click();
+      // Initial canvas layout can move the card after it becomes visible.
+      // Let the locator wait for a stable bounding box before clicking.
+      await page.locator('.otv-editor-card-actions [data-testid="open-video-editor-btn"]').click();
       await page.waitForSelector('[data-testid="video-editor-workbench"]', { visible: true });
       await page.waitForFunction(() => {
         const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');

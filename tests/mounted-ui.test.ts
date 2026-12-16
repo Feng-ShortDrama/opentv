@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { build } from 'vite';
 import config from '../packages/opentv/postcss.config.mjs';
 
@@ -37,10 +37,9 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
     <div id="viewport"></div><div data-opentv-portals></div></div>
     <aside data-od-header-slot="actions"><button class="inline-flex">Shell</button></aside>
     <i id="probe" class="inline-flex"></i></main><script type="module" src="/entry.js"></script>`;
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-gpu'],
   });
-  t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
   const errors: string[] = [];

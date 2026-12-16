@@ -6,9 +6,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $Root 'OpenTV.exe'
 $uninstaller = Join-Path $Root 'Uninstall OpenTV.exe'
-# UUID.v5(io.opentv.desktop, electron-builder's NSIS namespace)
+# UUID.v5(appId, electron-builder's NSIS namespace)
+$appId = 'io.opentv.desktop'
+$protocol = 'Software\Classes\opentv-update'
 $key = 'Software\3d1622a2-7a0f-5bac-b20c-f582dcad5040'
 $names = '^(OpenTV|OpenDesign TV)( \(\d+\))?$'
+if ($env:OPENTV_API_ENV -eq 'test' -or $env:OPENTV_UPDATE_CHANNEL -eq 'test') {
+  $appId = 'io.opentv.desktop.candidate'
+  $protocol = 'Software\Classes\opentv-update-candidate'
+  $key = 'Software\2ab22c32-2d01-5c91-b44c-95da1bdf6c17'
+  $names = '^(OpenTV|OpenDesign TV|OpenDesign TV Candidate)( \(\d+\))?$'
+}
 function Get-Installs {
   foreach ($hive in 'HKCU:', 'HKLM:') {
     $parent = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -21,7 +29,6 @@ function Get-Links([string]$Folder) {
   Get-ChildItem -LiteralPath ([Environment]::GetFolderPath($Folder)) -Filter '*.lnk' -Recurse |
     Where-Object { $_.BaseName -match $names }
 }
-$protocol = 'Software\Classes\opentv-update'
 if ($Action -eq 'VerifyProtocol') {
   foreach ($hive in 'HKCU', 'HKLM') {
     $base = "${hive}:\$protocol"
@@ -57,7 +64,7 @@ function Assert-Installed {
   # Get-StartApps depends on an interactive shell and a refreshed Start cache.
   if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
     $apps = @(Get-StartApps | Where-Object { $_.Name -match $names })
-    if ($apps.Count -gt 0 -and ($apps.Count -ne 1 -or $apps[0].AppID -ne 'io.opentv.desktop')) {
+    if ($apps.Count -gt 0 -and ($apps.Count -ne 1 -or $apps[0].AppID -ne $appId)) {
       throw 'Unexpected Start AppUserModelID'
     }
     if (!$apps.Count) { Write-Warning 'Get-StartApps has not indexed the shortcut' }

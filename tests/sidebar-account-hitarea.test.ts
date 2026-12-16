@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer as createStudio } from '../server/index.ts';
 
 const SIGNED_IN_ACCOUNT = {
@@ -52,7 +52,7 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
     writeRuntimeState: false,
     tracking: { spmA: null },
   });
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
   });

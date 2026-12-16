@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import RiAnchorLine from 'open-design-ui/icons/anchor-line';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -1077,10 +1078,10 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                             sourceProjectId: clip.sourceProjectId,
                           });
                           if (thumbSrc && clip.kind === 'image') {
-                            return <img src={thumbSrc} alt="" draggable={false} />;
+                            return <MediaThumbnail src={thumbSrc} alt="" />;
                           }
                           if (thumbSrc && clip.kind === 'video' && widthPx >= 64) {
-                            return <video src={thumbSrc} muted preload="metadata" />;
+                            return <MediaThumbnail src={thumbSrc} kind="video" />;
                           }
                           return clip.kind === 'image' ? (
                             <RiImageLine size={13} aria-hidden="true" />

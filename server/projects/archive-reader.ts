@@ -1,3 +1,4 @@
+import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Transform } from 'node:stream';
@@ -6,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { fromBufferPromise, openPromise, type Entry, type ZipFile } from 'yauzl';
 
-export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
+export { MAX_ARCHIVE_BYTES };
 const MAX_METADATA_BYTES = 32 * 1024 * 1024;
 
 export async function withArchive<T>(source: Buffer | string, read: (zip: ZipFile) => Promise<T>) {

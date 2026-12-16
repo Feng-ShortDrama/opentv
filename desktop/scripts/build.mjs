@@ -28,12 +28,17 @@ if (rootSpki !== null) {
 }
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
-  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
+  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
 const common = { platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
-    ...(name === 'main' ? environment : {}),
+    // The updater's bundled YAML parser imports Node builtins via CommonJS.
+    // Keep require local to the ESM main process, never expose it in preload.
+    ...(name === 'main' ? {
+      ...environment,
+      banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+    } : {}),
     define: { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,

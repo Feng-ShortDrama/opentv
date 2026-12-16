@@ -142,7 +142,7 @@ export function ProjectsView() {
           <input
             ref={fileRef}
             type="file"
-            accept=".zip,.opendesign-tv.zip,.opentv.zip"
+            accept=".zip,.opendesign-tv.zip,.opentv.zip,.odtv"
             style={{ display: 'none' }}
             onChange={async (e) => {
               const f = e.target.files?.[0];
