@@ -408,9 +408,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const prism = { ...saved, source: 'prism', category: 'short-drama' };
       t.mock.method(handle.templateStore, 'listTemplates', async () => [
         saved,
-        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
         { ...prism, id: 'repeat', name: 'Second cut', coverImageUrl: '/covers/neon-rain.jpg' },
         { ...prism, id: 'repeat-title', name: 'Second cut', coverImageUrl: '/stills/neon-rain.webp' },
+        { ...prism, id: 'other-cat', name: 'Other scene', category: 'mv', coverImageUrl: '/stills/cyber-changan.webp' },
+        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
       ]);
       const { url } = await handle.listen(0, '127.0.0.1');
       const page = await browser.newPage();
@@ -469,7 +470,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.ok(narrow.create > narrow.upload && narrow.create > narrow.project);
       assert.equal(new Set(narrow.height).size, 1);
       await page.setViewport({ width: 1440, height: 1550 });
-      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 10);
+      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 4);
+      assert.equal(await page.$('[data-testid="featured-case-case-xianxia-sword"]'), null);
+      assert.equal(await page.$('[data-testid="featured-case-case-cyber-changan"]'), null);
       assert.equal(new Set(featured).size, featured.length - 1);
       const sources = await page.$$eval('.otv-featured-card img:not(.otv-cover-blur)', (imgs) =>
         imgs.map((img) => img.getAttribute('src')),
