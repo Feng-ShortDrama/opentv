@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 import { channelFeed, compareVersions, isLatestRelease, stagingPercentage } from '../scripts/release/channel.ts';
-import { buildCard } from '../scripts/release/feishu-release-card.ts';
+import { buildCard, send } from '../scripts/release/feishu-release-card.ts';
 import { completeRelease, installerNotes, pruneRelease, type Release } from '../scripts/release/github.ts';
 import { inspectRelease, plan, prunePlan, sums, verify } from '../scripts/release/manifest.ts';
 import { updatePointers } from '../scripts/release/pointers.ts';
@@ -186,7 +186,8 @@ test('a curated list overrides v0.1.1 notes and drops engineering references bef
     '- [#432](https://github.com/nexu-io/opendesign-tv/pull/432)',
     '- `abcdef0`',
     '- https://github.com/nexu-io/opendesign-tv/actions/runs/12345/job/9876',
-    '- 画布支持批量生成。 [构建](https://github.com/nexu-io/opendesign-tv/actions/runs/432)',
+    '- 画布支持批量生成。',
+    '- 构建记录 [构建](https://github.com/nexu-io/opendesign-tv/actions/runs/432)',
     '- 修复导出画幅。 （OPENTV-321） ' + 'aB12'.repeat(10),
     '- run 12345',
   ].join('\r\n');
@@ -198,12 +199,105 @@ test('a curated list overrides v0.1.1 notes and drops engineering references bef
 
 test('only bold list leads from update and fix sections survive in the fallback', () => {
   const body = [
-    "## What's new", '- **Faster downloads. (#123)** Details', '- **7654321**', '- no **lead**',
-    '### Fixes', '- **Fixed UTF-8 subtitles. https://github.com/org/repo/pull/42** Details',
-    '- **Better audio. ABCDEF7 https://github.com/org/repo/actions/runs/135**',
+    "## What's new", '- **Faster downloads. (#123)** Details', '- **765432a**', '- no **lead**',
+    '### Fixes', '- **Fixed UTF-8 subtitles.** Details https://github.com/org/repo/pull/42',
+    '- **Better audio. ABCDEF7** https://github.com/org/repo/actions/runs/135',
     '## Installation', '- **Ignore this.**',
   ].join('\n');
   assert.equal(highlights(body), '**本次更新**\n- Faster downloads.\n- Fixed UTF-8 subtitles.\n- Better audio.');
+});
+
+function curated(...items: string[]) {
+  return highlights(['<!-- feishu-summary -->', ...items.map(item => '- ' + item), '<!-- /feishu-summary -->'].join('\n'));
+}
+
+for (const item of [
+  'OpenDesign-TV-0.1.1-mac-arm64.dmg',
+  '请参阅 https://open-design.ai/abcdef1',
+  '转场从 1 < 2 变为 3 > 2',
+  '支持背景色 #000000、#111827、#63fe13、#ff0000、#aabbccdd、#123456',
+  '修复轨道 #1 与镜头 #2 同步问题，支持 C#12',
+  '支持最高 1000000 像素与 20261216 格式命名',
+  '支持 1920x1080 与 1080p 导出，码率 8000000 bps',
+  '支持版本 v0.1.1 和 0.1.1234567',
+  'Fixed defaced and acceded facade decade feedback effaced',
+  '支持 UTF-8、UTF-16、UTF-32 字幕导出',
+  '提供 SHA-256 与 SHA-512 校验，支持 BT-709、BT-2020 色域',
+  '修复 RTX-4090 与 AES-256 兼容性，修复 HTTP-502 重试',
+  '保留 #12345678、#a123bcde、abcdef1234567 和 123abc',
+]) {
+  test('preserves user-facing text: ' + item, () => {
+    assert.equal(curated(item), '**本次更新**\n- ' + item);
+  });
+}
+
+for (const reference of [
+  '[OPEND-1234](https://plane.powerformer.net/powerformer/browse/OPEND-1234/)',
+  'https://plane.powerformer.net/powerformer/projects/1a2b3c4d-5e6f-7890-abcd-ef1234567890/issues/9a8b7c6d',
+  'https://code.powerformer.net/org/project',
+  'https://sentry.powerformer.net/issues/4',
+  'https://other.powerformer.net/path',
+  'linear.app/team/issue/TV-5',
+  ...['pull/432', 'issues/380', 'compare/v0.1.0...v0.1.1', 'runs/123456789', 'actions/runs/123/job/4',
+    'actions/workflows/desktop-release.yml', 'commit/abcdef0', 'commits/main']
+    .map(path => 'https://github.com/nexu-io/opendesign-tv/' + path),
+]) {
+  test('omits the entire item before shortening an engineering link: ' + reference, () => {
+    assert.equal(curated('修复崩溃 ' + reference, '下载提速。'), '**本次更新**\n- 下载提速。');
+    assert.equal(highlights(`## Fixes\n- **修复崩溃 ${reference}**\n- **下载提速。**`), '**本次更新**\n- 下载提速。');
+  });
+}
+
+for (const id of ['opend-1234', 'TV-5', 'BUG-9', 'OPENTV-321', '#123', 'PR #123456', 'a1b2c3d', '12345678abcd', 'aB12'.repeat(10)]) {
+  test('filters standalone engineering references: ' + id, () => {
+    assert.equal(curated('修复导出。 ' + id), '**本次更新**\n- 修复导出。');
+  });
+}
+
+test('does not leave partial URLs or empty formatting after removing references', () => {
+  const url = 'https://open-design.ai/docs/' + 'x'.repeat(70);
+  assert.equal(curated('查看 ' + url), `**本次更新**\n- 查看…\n[查看完整说明](${releaseUrl})`);
+  assert.equal(curated('打开 [指南](https://open-design.ai/docs_(Mac))'), '**本次更新**\n- 打开 指南');
+  assert.equal(curated('修复 **OPEND-123** 导出'), '**本次更新**\n- 修复 导出');
+});
+
+test('strips Feishu markup and keeps public link labels without their destinations', () => {
+  const item = '<at id=all></at><font color="red">更新</font> [帮助](https://open-design.ai/docs)';
+  assert.equal(curated(item), '**本次更新**\n- 更新 帮助');
+  assert.equal(curated('[发布页](https://github.com/org/repo/releases/tag/v1)'), '**本次更新**\n- 发布页');
+});
+
+for (const [name, markup] of [
+  ['bold', '**' + '字'.repeat(80) + '**'],
+  ['code', '`' + '字'.repeat(80) + '`'],
+  ['link', '[' + '字'.repeat(80) + '](https://open-design.ai/docs)'],
+]) {
+  test('shortens ' + name + ' without splitting markup or swallowing the next line', () => {
+    assert.equal(curated(markup, '下一条'), `**本次更新**\n- ${'字'.repeat(59)}…\n- 下一条\n[查看完整说明](${releaseUrl})`);
+  });
+}
+
+test('counts complete emoji as single characters when shortening a line', () => {
+  const family = '👨‍👩‍👧‍👦';
+  assert.equal(curated(family.repeat(15)), '**本次更新**\n- ' + family.repeat(15));
+  assert.equal(curated(family.repeat(61)), `**本次更新**\n- ${family.repeat(59)}…\n[查看完整说明](${releaseUrl})`);
+});
+
+test('falls back when the summary is empty, malformed or has no safe bullets', () => {
+  for (const summary of ['<!--\n-->', '漏写列表符', '- #123']) {
+    const body = `<!-- feishu-summary -->\n${summary}\n<!-- /feishu-summary -->\n## Fixes\n- **Fixed.**`;
+    assert.equal(highlights(body), '**本次更新**\n- Fixed.');
+  }
+});
+
+test('skips fenced examples, including fake summary markers, headings and bullets', () => {
+  const body = [
+    "## What's new ##", '- **First.**',
+    '```sh', '# shell comment', '- **Hidden.**', '```', '- **Second.**',
+    '~~~markdown', '<!-- feishu-summary -->', '- Fake', '<!-- /feishu-summary -->', '~~~',
+    '### Fixes ###', '- **Third.**',
+  ].join('\n');
+  assert.equal(highlights(body), '**本次更新**\n- First.\n- Second.\n- Third.');
 });
 
 test('overlong or missing updates point to the full release without empty bullets', () => {
@@ -235,8 +329,9 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.deepEqual(buttons.map(b => b.text.content), ['macOS Apple 芯片', 'macOS Intel', 'Windows 安装版', 'Linux AppImage']);
       const footer = card.body.elements.at(-1);
       assert.ok(footer && 'text_size' in footer && footer.text_size === 'notation');
-      assert.match(footer.content, /^<font color='grey'>内网镜像下载 .* · \[GitHub 发布页\]/);
-      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opendesign-tv/releases/tag/${tag})</font>`));
+      assert.doesNotMatch(footer.content, /<\/?font/);
+      assert.match(footer.content, /^内网镜像下载 .* · \[GitHub 发布页\]/);
+      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opendesign-tv/releases/tag/${tag})`));
       buttons.forEach((button, i) => {
         assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
         assert.equal(button.type, i ? 'default' : 'primary_filled');
@@ -244,6 +339,35 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       });
     }
   }
+});
+
+test('Feishu delivery validates its destination and signs the preview payload offline', async t => {
+  const card = buildCard(stableManifest, true, releaseBody);
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 0 }));
+  const destination = new URL('/open-apis/bot/v2/hook/test-only', 'https://open.feishu.cn');
+  await assert.rejects(send(card, destination.href + '?redirect=true'), /Invalid Feishu webhook/);
+  await assert.rejects(send(card, destination.href.replace('open.feishu.cn', 'example.org')), /Invalid Feishu webhook/);
+  assert.equal(request.mock.callCount(), 0);
+
+  const key = 'test-only';
+  await send(card, destination.href, key);
+  const [, init] = request.mock.calls[0].arguments;
+  assert.equal(init?.method, 'POST');
+  assert.equal(init?.redirect, 'error');
+  const { timestamp, sign, ...payload } = JSON.parse(String(init?.body));
+  assert.match(timestamp, /^\d+$/);
+  assert.equal(sign, createHmac('sha256', timestamp + '\n' + key).digest('base64'));
+  assert.deepEqual(payload, card);
+
+  request.mock.mockImplementationOnce(async () => Response.json({ StatusCode: 0 }));
+  await send(card, destination.href);
+  assert.deepEqual(JSON.parse(String(request.mock.calls[1].arguments[1]?.body)), card);
+  for (const response of [Response.json({ code: 1 }), Response.json({ code: 0 }, { status: 503 }), new Response('invalid')]) {
+    request.mock.mockImplementationOnce(async () => response);
+    await assert.rejects(send(card, destination.href), /Feishu rejected card/);
+  }
+  request.mock.mockImplementationOnce(async () => { throw new Error('offline'); });
+  await assert.rejects(send(card, destination.href), { message: 'Feishu request failed' });
 });
 
 test('R2 protects other versions from conflicts and checks public sizes before committing latest', async t => {
