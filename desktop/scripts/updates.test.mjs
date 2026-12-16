@@ -678,6 +678,7 @@ describe('desktop update entry points', () => {
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
       native: electron.autoUpdater, get checks() { return checks; },
@@ -750,6 +751,27 @@ describe('desktop update entry points', () => {
         assert.equal(dialogs[1].buttonLabel, zh ? '选择文件夹' : 'Select Folder');
       }
     }
+  });
+
+  test('System refreshes the installed menu and update dialog after a live language change', async t => {
+    const fixture = await desktopFixture(t, 'darwin', false);
+    const { bridge, result, dialogs } = fixture;
+    assert.equal(fixture.menu[0].submenu[1].label, 'Check for Updates…');
+    result.resolve({ isUpdateAvailable: false });
+    fixture.setSystemLocale('zh-CN');
+    await bridge.setLocale('system');
+    await bridge.setLocale('system');
+    assert.equal(fixture.menuCount, 2);
+    assert.equal(fixture.menu[0].submenu[1].label, '检查更新…');
+    await bridge.checkForUpdates();
+    assert.equal(dialogs[0].buttons[0], '好');
+
+    fixture.setSystemLocale('en-US');
+    await bridge.setLocale('system');
+    assert.equal(fixture.menuCount, 3);
+    assert.equal(fixture.menu[0].submenu[1].label, 'Check for Updates…');
+    await bridge.checkForUpdates();
+    assert.equal(dialogs[1].buttons[0], 'OK');
   });
 
   test('only the main frame can switch menus and an in-flight check uses the latest language', async t => {

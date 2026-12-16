@@ -841,6 +841,21 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
         await page.waitForSelector('[data-testid="locale-zh-btn"]', { visible: true });
         await page.click('[data-testid="locale-zh-btn"]');
         await page.waitForFunction(() => document.documentElement.dataset.nativeLocale === 'zh-CN');
+
+        // The preference stays on System while the resolved language changes.
+        await page.evaluateOnNewDocument(() => {
+          Object.defineProperty(navigator, 'languages', { configurable: true, value: ['en-US'] });
+        });
+        await page.goto(new URL('?lang=system', sLegacy2.url).href, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-testid="home-view"]', { visible: true });
+        for (const language of ['zh-CN', 'en-US']) {
+          await page.evaluate((next) => {
+            Object.defineProperty(navigator, 'languages', { configurable: true, value: [next] });
+            window.dispatchEvent(new Event('languagechange'));
+          }, language);
+          await page.waitForFunction((lang) => document.documentElement.dataset.nativeLocale === lang, {}, language);
+          assert.equal(await page.evaluate(() => document.documentElement.lang), language === 'en-US' ? 'en' : language);
+        }
       } finally {
         await ctxLegacy2.close();
       }

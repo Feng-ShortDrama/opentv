@@ -79,10 +79,10 @@ function readDesktopPreferences() {
 
 // Match the renderer's first-run default before its preference sync is available.
 const startupPreferences = readDesktopPreferences();
-let languagePreference: UiLocale = startupPreferences.locale ?? 'zh-CN';
+let nativeLocale: UiLocale = startupPreferences.locale ?? 'zh-CN';
 
 function usesChinese(): boolean {
-  return languagePreference === 'system' ? app.getLocale().startsWith('zh') : languagePreference === 'zh-CN';
+  return nativeLocale === 'system' ? app.getLocale().startsWith('zh') : nativeLocale === 'zh-CN';
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -342,10 +342,10 @@ function registerIpc(): void {
     if (!win || win.isDestroyed() || event.sender !== win.webContents ||
         event.senderFrame !== win.webContents.mainFrame) return;
     const next = parseUiLocale(value);
-    if (!next || next !== value || next === languagePreference) return;
-    const wasChinese = usesChinese();
-    languagePreference = next;
-    if (usesChinese() !== wasChinese) installMenu();
+    if (!next || next !== value) return;
+    nativeLocale = next;
+    // Electron's system locale may already have changed since the last menu was built.
+    if (usesChinese() !== menuUsesChinese) installMenu();
   });
 
   ipcMain.handle(
@@ -416,6 +416,7 @@ function registerIpc(): void {
 
 // Preserve the passive restart command across locale changes, including with no open window.
 let menuUpdateVersion: string | undefined;
+let menuUsesChinese: boolean;
 function installMenu(): void {
   const readyVersion = menuUpdateVersion;
   const zh = usesChinese();
@@ -506,6 +507,7 @@ function installMenu(): void {
     ...(platform === 'linux' ? [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  menuUsesChinese = zh;
 }
 
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {

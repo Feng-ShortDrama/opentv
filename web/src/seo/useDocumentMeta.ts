@@ -36,9 +36,10 @@ export function useDocumentMeta(): void {
     if (productRoot) return;
     const host = getHost();
     if (host.available(nativeLocale)) {
-      void host.invoke(nativeLocale, 'setLocale', { locale: preference });
+      // System can resolve to a new language without changing the saved preference.
+      void host.invoke(nativeLocale, 'setLocale', { locale });
     }
-  }, [productRoot, preference]);
+  }, [productRoot, locale]);
 
   useEffect(() => {
     if (productRoot || preference !== 'system') return;
