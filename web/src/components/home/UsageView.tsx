@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
 import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiVipCrown2Line from 'open-design-ui/icons/vip-crown-2-line';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
@@ -12,6 +15,7 @@ import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
 import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { selectUsageProjects } from '../../utils/usageProjectList';
 import { Button } from 'open-design-ui/button';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -141,8 +145,13 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   );
   const modalityTotalCost = modalityEntries.reduce((acc, [, s]) => acc + s.costUsd, 0);
 
-  const sortedProjects = [...summary.byProject].sort((a, b) => b.costUsd - a.costUsd);
-  const maxProjectCost = sortedProjects.reduce((m, r) => Math.max(m, r.costUsd), 0);
+  const [projectQuery, setProjectQuery] = useState('');
+  const [hideZero, setHideZero] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const projectList = useMemo(
+    () => selectUsageProjects(summary.byProject, { query: projectQuery, hideZero, expanded }),
+    [summary.byProject, projectQuery, hideZero, expanded],
+  );
 
   const topModels = summary.byModel.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
@@ -498,21 +507,71 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
       {/* Hairline-Divided Spend Ledgers */}
       <div className="otv-grid-2">
-        <section className="otv-ledger-panel">
+        <section className="otv-ledger-panel" aria-label={t.usage.byProject}>
           <div className="otv-section-head">
             <h2 className="otv-section-title">{t.usage.byProject}</h2>
-            <span className="otv-section-meta">
-              {isZh ? `${sortedProjects.length} 个项目` : `${sortedProjects.length} projects`}
-            </span>
+            {projectList.canExpand ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(value => !value)}
+              >
+                {expanded
+                  ? t.usage.collapseProjects
+                  : t.usage.showAllProjects.replace('{count}', String(projectList.count))}
+                {expanded ? <RiArrowUpSLine aria-hidden="true" /> : <RiArrowDownSLine aria-hidden="true" />}
+              </Button>
+            ) : !projectList.onlyZeroCost && (
+              <span className="otv-section-meta">
+                {projectList.count === 1
+                  ? t.usage.oneProject
+                  : t.usage.projectCount.replace('{count}', String(projectList.count))}
+              </span>
+            )}
           </div>
 
-          {sortedProjects.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
+          {summary.byProject.length > 0 && (
+            <div className="otv-filter-bar otv-usage-project-filters">
+              <div className="otv-search-wrap">
+                <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label={t.usage.searchProjects}
+                  placeholder={t.usage.searchProjects}
+                  value={projectQuery}
+                  onChange={event => {
+                    setProjectQuery(event.target.value);
+                    setExpanded(false);
+                  }}
+                />
+              </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={hideZero}
+                  onChange={event => {
+                    setHideZero(event.target.checked);
+                    setExpanded(false);
+                  }}
+                />
+                {t.usage.hideZeroCost}
+              </label>
+            </div>
+          )}
+
+          {projectList.rows.length === 0 ? (
+            <div className="otv-muted" role="status" style={{ fontSize: 'var(--od-text-sm)' }}>
+              {!summary.byProject.length
+                ? t.usage.noData
+                : projectList.onlyZeroCost ? t.usage.zeroCostHidden : t.home.noMatches}
+            </div>
           ) : (
             <div className="otv-ledger-list">
-              {sortedProjects.map((row) => {
+              {projectList.rows.map((row) => {
                 const details = costDetails(row, row.costUsd, isZh);
-                const ratio = maxProjectCost > 0 ? (row.costUsd / maxProjectCost) * 100 : 0;
+                const ratio = projectList.maxCost > 0 ? (row.costUsd / projectList.maxCost) * 100 : 0;
                 return (
                   <Button variant="plain"
                     key={row.projectId}
@@ -530,10 +589,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     }}
                   >
                     <div className="otv-ledger-main">
-                      <span className="otv-ledger-title">{row.projectName}</span>
+                      <span className="otv-ledger-title" title={row.projectName}>{row.projectName}</span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                         <span className="otv-ledger-sub">
-                          {row.generations} {isZh ? '次生成' : 'runs'}
+                          {row.generations === 1
+                            ? t.usage.oneRun
+                            : t.usage.runCount.replace('{count}', String(row.generations))}
                         </span>
                         {ratio > 0 && (
                           <span className="otv-ledger-bar-track" aria-hidden="true">

@@ -3255,6 +3255,25 @@ svg.otv-subtle {
   min-width: 0;
 }
 
+.otv-usage-project-filters .otv-search-wrap {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.otv-usage-project-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-sm);
+  color: var(--otv-text-2);
+  cursor: pointer;
+}
+
+.otv-usage-project-filters input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--otv-accent);
+}
+
 .otv-ledger-list {
   display: flex;
   flex-direction: column;
