@@ -43,6 +43,7 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
+import { formatUserError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -4707,8 +4708,14 @@ function createAppStore(
 
   pushToast: (message, kind = 'info', billing) => {
     if (signal.aborted) return;
+    const displayMessage = kind === 'error' && !billing
+      ? formatUserError(message, get().locale, { context: 'toast' })
+      : message;
+    if (kind === 'error' && !billing && displayMessage !== message) {
+      console.warn('[OpenTV error]', message);
+    }
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message, billing }] }));
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message: displayMessage, billing }] }));
     if (billing) return;
     const timer = window.setTimeout(() => {
       toastTimers.delete(timer);
@@ -4760,6 +4767,9 @@ function createAppStore(
         if (hasUnsavedChanges(key)) return deferRefresh(event.projectId, event.canvasId);
         if (existing) {
           set((s) => ({
+            ...(updatedNode.data.errorCode === 'auth_expired' && s.accountStatus?.signedIn
+              ? { sessionExpired: true }
+              : {}),
             canvases: {
               ...s.canvases,
               [key]: {
@@ -4836,7 +4846,7 @@ function createAppStore(
             target.streaming = false;
           } else if (event.type === 'agent:error') {
             target.streaming = false;
-            if (errMsg) target.content = target.content || errMsg;
+            if (errMsg) target.content = target.content || formatUserError(errMsg, s.locale, { context: 'agent' });
           }
 
           msgs[lastIdx] = target;

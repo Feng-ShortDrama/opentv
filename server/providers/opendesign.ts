@@ -1980,6 +1980,7 @@ async function uploadOpenDesignReference(
   taskKey?: string,
   slot = 'upload',
   workspaceId?: string,
+  modality: 'image' | 'video' | 'audio' = 'image',
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
@@ -2013,6 +2014,10 @@ async function uploadOpenDesignReference(
     signal: signal ?? AbortSignal.timeout(30_000),
   });
   if (!createRes.ok) {
+    if (createRes.status === 401 || createRes.status === 402 || createRes.status === 403 || createRes.status === 429) {
+      const errText = await createRes.text().catch(() => '');
+      throw new OpenDesignMediaError(modality, createRes.status, errText);
+    }
     throw new Error(`OpenDesign upload init failed (HTTP ${createRes.status})`);
   }
   const created = (await createRes.json()) as { asset_id?: string; upload_url?: string };
@@ -2037,6 +2042,10 @@ async function uploadOpenDesignReference(
     signal: signal ?? AbortSignal.timeout(30_000),
   });
   if (!commitRes.ok) {
+    if (commitRes.status === 401 || commitRes.status === 402 || commitRes.status === 403 || commitRes.status === 429) {
+      const errText = await commitRes.text().catch(() => '');
+      throw new OpenDesignMediaError(modality, commitRes.status, errText);
+    }
     throw new Error(`OpenDesign upload commit failed (HTTP ${commitRes.status})`);
   }
   return created.asset_id;
@@ -2071,12 +2080,58 @@ function stripProviderPrefix(modelId: string): string {
   return modelId.startsWith('opendesign:') ? modelId.slice('opendesign:'.length) : modelId;
 }
 
+export function createOpenDesignTaskFailureError(
+  modality: 'image' | 'video' | 'audio',
+  taskStatus: string,
+  taskError: unknown,
+): Error {
+  const errObj = taskError && typeof taskError === 'object' ? (taskError as Record<string, unknown>) : undefined;
+  const rawCode = typeof errObj?.code === 'string' ? errObj.code.trim().toLowerCase() : '';
+  const rawMessage = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
+  const rawSerialized = JSON.stringify(taskError ?? {});
+  const detail = rawMessage || rawSerialized;
+
+  if (
+    rawCode === 'insufficient_balance' ||
+    rawCode === 'insufficient_credits' ||
+    /insufficient[_\s]*(balance|credits?)/i.test(rawMessage)
+  ) {
+    return new OpenDesignMediaError(modality, 402, detail);
+  }
+  if (
+    rawCode === 'tier_limit_exceeded' ||
+    rawCode === 'plan_required' ||
+    rawCode === 'forbidden' ||
+    rawCode === 'not_entitled' ||
+    /tier[_\s]*limit[_\s]*exceeded/i.test(rawMessage)
+  ) {
+    return new OpenDesignMediaError(modality, 403, detail);
+  }
+  if (
+    rawCode === 'unauthorized' ||
+    rawCode === 'auth_expired' ||
+    rawCode === 'invalid_token' ||
+    rawCode === 'token_expired'
+  ) {
+    return new OpenDesignMediaError(modality, 401, detail);
+  }
+  if (
+    rawCode === 'rate_limited' ||
+    rawCode === 'rate_limit_exceeded' ||
+    rawCode === 'too_many_requests'
+  ) {
+    return new OpenDesignMediaError(modality, 429, detail);
+  }
+  return new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}`);
+}
+
 async function pollOpenDesignTask(
   taskUrl: string,
   token: string,
   timeoutMs: number,
   signal?: AbortSignal,
   workspaceId?: string,
+  modality: 'image' | 'video' | 'audio' = 'image',
 ): Promise<Record<string, any>> {
   const deadline = Date.now() + timeoutMs;
   const pollHeaders = {
@@ -2092,12 +2147,16 @@ async function pollOpenDesignTask(
     });
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) continue;
+      if (res.status === 401 || res.status === 402 || res.status === 403) {
+        const errText = await res.text().catch(() => '');
+        throw new OpenDesignMediaError(modality, res.status, errText);
+      }
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }
     const task = (await res.json()) as Record<string, any>;
     if (task.status === 'succeeded') return task;
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
-      throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}`);
+      throw createOpenDesignTaskFailureError(modality, String(task.status), task.error);
     }
   }
   throw new Error('OpenDesign media generation timed out');
@@ -2214,6 +2273,7 @@ export async function generateOpenDesignImage(opts: {
             taskKey,
             `ref-${idx}`,
             auth.workspaceId,
+            'image',
           ),
         ),
       )
@@ -2253,6 +2313,7 @@ export async function generateOpenDesignImage(opts: {
     180_000,
     opts.signal,
     auth.workspaceId,
+    'image',
   );
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
@@ -2440,6 +2501,7 @@ export async function generateOpenDesignVideo(opts: {
       taskKey,
       'video-ref',
       auth.workspaceId,
+      'video',
     );
     videos.push({ asset_id: vidId, role: 'reference' });
   }
@@ -2456,6 +2518,7 @@ export async function generateOpenDesignVideo(opts: {
       taskKey,
       'first-frame',
       auth.workspaceId,
+      'video',
     );
     images.push({ asset_id: id, role: treatFirstImageAsStyleRef ? 'reference' : 'first_frame' });
   }
@@ -2468,6 +2531,7 @@ export async function generateOpenDesignVideo(opts: {
       taskKey,
       'last-frame',
       auth.workspaceId,
+      'video',
     );
     images.push({ asset_id: id, role: 'last_frame' });
   }
@@ -2485,6 +2549,7 @@ export async function generateOpenDesignVideo(opts: {
           taskKey,
           `ref-${idx}`,
           auth.workspaceId,
+          'video',
         ),
       ),
     );
@@ -2523,7 +2588,7 @@ export async function generateOpenDesignVideo(opts: {
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId);
+  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId, 'video');
 
   const contentRes = await fetch(`${taskUrl}/content`, {
     headers: {
@@ -2534,6 +2599,10 @@ export async function generateOpenDesignVideo(opts: {
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
   if (!contentRes.ok) {
+    if (contentRes.status === 401 || contentRes.status === 402 || contentRes.status === 403) {
+      const errText = await contentRes.text().catch(() => '');
+      throw new OpenDesignMediaError('video', contentRes.status, errText);
+    }
     throw new Error(`OpenDesign video download HTTP ${contentRes.status}`);
   }
   const buf = Buffer.from(await contentRes.arrayBuffer());
@@ -2655,6 +2724,7 @@ export async function generateOpenDesignAudio(opts: {
     180_000,
     opts.signal,
     auth.workspaceId,
+    'audio',
   );
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')

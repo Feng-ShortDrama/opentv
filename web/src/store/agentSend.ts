@@ -8,6 +8,7 @@ import { api, ApiError } from '../api/client';
 import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
 import { needsProviderSetupForAgent } from '../utils/providerReadiness';
+import { formatUserError } from '../utils/errorDisplay';
 import { getTranslations } from '../i18n';
 import { agentDraftKey, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
 
@@ -355,7 +356,9 @@ export async function sendMessage(
         return {
           ...s,
           messages: s.messages.map((m) =>
-            m.id === tempAssistantId ? { ...m, streaming: false, content: m.content || `Error: ${msg}` } : m,
+            m.id === tempAssistantId
+              ? { ...m, streaming: false, content: m.content || formatUserError(msg, get().locale, { context: 'agent' }) }
+              : m,
           ),
         };
       });

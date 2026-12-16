@@ -14,6 +14,7 @@ import {
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
+import { formatUserError } from '@/utils/errorDisplay';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
@@ -287,26 +288,17 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         )}
       </div>
 
-      {isError && (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorMessage}>
+      {isError && (() => {
+        const displayError = formatUserError(data.errorMessage, isZh ? 'zh-CN' : 'en-US', {
+          errorCode: data.errorCode,
+          context: 'node',
+        });
+        return (
+        <div role="alert" className="otv-node-error-strip nodrag" title={displayError}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <AlertCircle size={12} className="otv-node-error-icon" />
-              <span>
-                {data.errorCode === 'insufficient_balance'
-                  ? isZh
-                    ? 'OpenDesign 额度不足，本次未扣费'
-                    : 'OpenDesign credits exhausted (not charged)'
-                  : data.errorCode === 'tier_limit_exceeded'
-                    ? isZh
-                      ? '当前套餐不含该多模态权益（Go Plus 起解锁图/视/音）'
-                      : 'Current plan does not include this multimodal tier (Go Plus+)'
-                    : data.errorCode === 'auth_expired'
-                      ? isZh
-                        ? 'OpenDesign 登录已过期，提示词已保留'
-                        : 'OpenDesign session expired (prompt preserved)'
-                      : data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
-              </span>
+              <span>{displayError}</span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||
               data.errorCode === 'tier_limit_exceeded' ||
@@ -370,7 +362,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {outputPorts.map((port, idx) => {
         const topPct = `${((idx + 1) / (outputPorts.length + 1)) * 100}%`;
