@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { AgentTurnNotSavedError } from '../server/agents/runtime.ts';
 import { requestedVideoVersions } from '../server/agents/turn-policy.ts';
 import { mediaLimitMessage } from '../shared/media-limit.ts';
 import { classifyNodeError } from '../web/src/utils/monetization.ts';
@@ -584,7 +585,9 @@ async function chargeFixture(t: TestContext) {
   Object.assign(workspaces[1], { planTier: 'plus', workspaceName: 'Team B', balanceUsd: '9' });
   state.freeModels = PLUS_MEDIA_MODELS;
   const { project, canvas } = await studio.store.createProject({ name: 'Charge confirmation' });
-  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, permissionMode: 'auto' });
+  const openSession = () => studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, permissionMode: 'auto' });
+  let session = await openSession();
+  const newSession = async () => { session = await openSession(); };
   await studio.store.addNode(project.id, canvas.id, {
     id: 'clip', type: 'video', data: {
       label: 'Clip', model: 'opendesign:happywan', providerId: 'opendesign-account',
@@ -606,7 +609,8 @@ async function chargeFixture(t: TestContext) {
     }
     assert.fail('Expected confirmation, submissions: ' + JSON.stringify(state.videoSubmissions));
   };
-  return { studio, project, canvas, state, url, run, approve, pending };
+  const currentSession = () => studio.agentRuntime.getSession(project.id, session.id);
+  return { studio, project, canvas, state, url, run, approve, pending, newSession, currentSession };
 }
 
 test('OPEND-7249: only an explicit count on one selected target allows extra takes', () => {
@@ -696,7 +700,7 @@ test('OPEND-7249: a settled agent order survives repeated download failures and 
 
 for (const action of ['logout', 'logout then switch', 'switch without logout', 'deny', 'legacy logout'] as const) {
   test('OPEND-7254: invalidate pending card on ' + action, async t => {
-    const { studio, state, url, run, approve, pending } = await chargeFixture(t);
+    const { studio, state, url, run, approve, pending, newSession, currentSession } = await chargeFixture(t);
     if (action === 'legacy logout') {
       process.env.OPENTV_PI_AGENT = '0';
       state.scriptedToolCall = () => ({ kind: 'tool', toolName: 'run_node', args: { nodeId: 'clip' } });
@@ -718,6 +722,10 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
     assert.equal(state.videoSubmissions.length, 0);
     assert.equal(state.chatAttempts, 1);
     if (action === 'logout then switch') {
+      assert.equal(await currentSession(), null);
+      await assert.rejects(run(), AgentTurnNotSavedError);
+      assert.equal(state.chatAttempts, 1);
+      await newSession();
       const next = run();
       const fresh = await pending(next);
       assert.notEqual(fresh.id, card.id);
@@ -729,7 +737,7 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
 }
 
 test('OPEND-7254: a CLI account switch revokes session grants even in the same workspace', { timeout: 30_000 }, async t => {
-  const { state, run, approve, pending } = await chargeFixture(t);
+  const { state, run, approve, pending, newSession, currentSession } = await chargeFixture(t);
   const first = run();
   const card = await pending(first);
   await approve(card.id, 'session');
@@ -737,7 +745,12 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   // A second turn with the original login should still honor the grant.
   await run();
   assert.equal(state.videoSubmissions.length, 2);
+  const attempts = state.chatAttempts;
   await state.switchAccount();
+  assert.equal(await currentSession(), null);
+  await assert.rejects(run(), AgentTurnNotSavedError);
+  assert.equal(state.chatAttempts, attempts);
+  await newSession();
   const next = run();
   const fresh = await pending(next);
   assert.notEqual(fresh.id, card.id);
