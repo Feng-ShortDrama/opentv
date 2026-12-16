@@ -645,9 +645,20 @@ export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'base
   catalogOnly?: boolean;
 }
 
+export type ProviderConnectionErrorCode =
+  | 'connection_refused'
+  | 'dns_not_found'
+  | 'timeout'
+  | 'tls_error'
+  | 'invalid_url'
+  | 'network_unreachable';
+
 export interface ProviderTestResult {
   ok: boolean;
   message: string;
+  errorCode?: ProviderConnectionErrorCode;
+  errorTarget?: string;
+  isLocalEndpoint?: boolean;
   modelCount?: number;
   latencyMs?: number;
   models?: ModelDescriptor[];

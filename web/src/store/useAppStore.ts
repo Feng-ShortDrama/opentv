@@ -4121,18 +4121,19 @@ function createAppStore(
       providers: state.providers.some((p) => p.id === saved.id)
         ? state.providers.map((p) => (p.id === saved.id ? saved : p))
         : [...state.providers, saved],
-      modelsStatus: 'loading',
+      ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
-    await get().refreshModels();
+    void get().refreshModels().catch(() => false);
   },
 
   deleteProvider: async (providerId) => {
     await api.deleteProvider(providerId);
     set((state) => ({
       providers: state.providers.filter((p) => p.id !== providerId),
-      modelsStatus: 'loading',
+      models: state.models.filter((m) => m.providerId !== providerId),
+      ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
-    await get().refreshModels();
+    void get().refreshModels().catch(() => false);
   },
 
   testProvider: async (providerId, input) => {
@@ -4146,7 +4147,13 @@ function createAppStore(
     if (!get().modelsLoaded || get().modelsStatus === 'error') {
       set({ modelsStatus: 'loading' });
     }
-    const result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+    let result: Awaited<ReturnType<NonNullable<Capabilities['models']>['listModels']>>;
+    try {
+      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+    } catch {
+      if (request === modelRequest) set({ modelsStatus: 'error' });
+      return false;
+    }
     if (request !== modelRequest) return false;
     if (!result.ok) {
       set({ modelsStatus: 'error' });
