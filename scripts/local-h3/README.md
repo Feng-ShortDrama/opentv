@@ -1,8 +1,8 @@
 # Local MiniMax H3 Deployment Guide · 本地免费部署指南
 
-Run **MiniMax H3** locally for **$0 generation cost** and auto-connect it to OpenTV — zero manual URL/port copy-pasting.
+Run **MiniMax H3** locally for **$0 generation cost** and auto-connect it to OpenDesign TV — zero manual URL/port copy-pasting.
 
-本地免费运行 **MiniMax H3**（文本生视频 / 图生视频 / 首尾帧 / 音画同步），脚本执行完成后自动写入 `~/.opentv/config.json`，打开 OpenTV 即可直接选用 `local/minimax-h3-fl2va` 与 `local/minimax-h3-ref2va`。
+本地免费运行 **MiniMax H3**（文本生视频 / 图生视频 / 首尾帧 / 音画同步），脚本执行完成后自动写入 `~/.opentv/config.json`，打开 OpenDesign TV 即可直接选用 `local/minimax-h3-fl2va` 与 `local/minimax-h3-ref2va`。
 
 ---
 
@@ -12,9 +12,9 @@ Run **MiniMax H3** locally for **$0 generation cost** and auto-connect it to Ope
 | --- | --- | --- |
 | **Windows / Linux (NVIDIA)** | RTX 30xx / 40xx / 50xx (`Compute >= 8.0`), **>= 8 GB VRAM** | `FreeVideo` (或已有 `ComfyUI` / `SGLang`) |
 | **macOS (Apple Silicon)** | M1 / M2 / M3 / M4, **>= 24 GB Unified Memory** | `FreeVideo.app` 或 `h3.c` |
-| **Disk / 磁盘空间** | 建议预留 **35 GB+** 可用 SSD 空间 | 模型权重不随仓库分发，按需下载 |
+| **Disk / 磁盘空间** | h3.c 自动下载 FL2VA 权重约 **135 GB**，请预留 **140 GB**（含已缓存部分） | 可用 `--offline-dir` 指定外接盘上已有的权重 |
 
-> **硬件不足怎么办？** 如果本机没有满足上述门槛的显卡/统一内存，无需折腾本地环境，直接在 OpenTV 中使用云端 `minimax/h3-developer`（约 **$0.015/s**）即可。
+> **硬件不足怎么办？** 如果本机没有满足上述门槛的显卡/统一内存，无需折腾本地环境，直接在 OpenDesign TV 中使用云端 `minimax/h3-developer`（约 **$0.015/s**）即可。
 
 先跑一次硬件与本地服务体检：
 
@@ -29,7 +29,7 @@ node scripts/local-h3/doctor-h3.mjs
 ### Windows (PowerShell / 双击)
 
 ```powershell
-# 首次安装并自动接入 OpenTV
+# 首次安装并自动接入 OpenDesign TV
 powershell -ExecutionPolicy Bypass -File scripts/local-h3/setup-h3.ps1
 
 # 日常启动（也可以直接双击 scripts/local-h3/start-h3.cmd）
@@ -39,10 +39,10 @@ powershell -ExecutionPolicy Bypass -File scripts/local-h3/start-h3.ps1
 ### macOS & Linux
 
 ```bash
-# 首次安装并自动接入 OpenTV
+# 首次安装并自动接入 OpenDesign TV
 bash scripts/local-h3/setup-h3.sh
 
-# 日常启动（等待服务就绪并自动注册到 OpenTV）
+# 日常启动（等待服务就绪并自动注册到 OpenDesign TV）
 bash scripts/local-h3/start-h3.sh
 ```
 
@@ -54,6 +54,10 @@ bash scripts/local-h3/start-h3.sh
 bash scripts/local-h3/setup-h3.sh --engine h3c
 bash scripts/local-h3/start-h3.sh --engine h3c
 ```
+
+需要 macOS 15 或更新系统及对应的 Xcode Command Line Tools SDK。安装脚本固定使用 `antirez/h3.c` 的 `8974cc0`，会在重试时切换已有的干净仓库并重新编译。旧 SDK 通过兼容头补齐 Metal 4 的枚举值 `5002`，运行时仍由 macOS 版本和设备能力决定是否启用 Metal 4。
+
+仅验证编译时可执行 `bash scripts/local-h3/setup-h3.sh --engine h3c --install-dir "$(mktemp -d)" --build-only`。这个命令不下载权重，也不写入 OpenDesign TV 配置。
 
 ---
 
@@ -102,7 +106,7 @@ node scripts/local-h3/register-h3.mjs --base-url http://127.0.0.1:30000 --engine
 
 ## Upstream Licenses & Attribution / 上游开源协议参考
 
-OpenTV does **not** bundle any model weights or third-party runtimes. The helper scripts download or connect to upstream open-source tools on user request:
+OpenDesign TV does **not** bundle any model weights or third-party runtimes. The helper scripts download or connect to upstream open-source tools on user request:
 
 - **FreeVideo** (`FlashML-org/FreeVideo`): Apache License 2.0
 - **h3.c** (`antirez/h3.c`): Open-source C inference implementation (see upstream repository LICENSE)

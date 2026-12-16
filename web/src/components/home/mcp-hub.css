@@ -99,6 +99,14 @@
   box-shadow: var(--otv-shadow-sm);
 }
 
+.otv-mcp-host-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .otv-mcp-host-name {
   min-width: 0;
   overflow: hidden;
@@ -141,7 +149,7 @@
 .otv-mcp-detail {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: var(--od-space-20);
   padding: var(--od-space-24) var(--od-space-26);
   min-width: 0;
@@ -159,6 +167,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-12);
+  min-height: var(--od-control);
   flex-wrap: wrap;
 }
 
@@ -247,6 +256,39 @@
   justify-content: space-between;
   gap: var(--od-space-8);
   flex-wrap: wrap;
+}
+
+.otv-mcp-toggle-chevron {
+  flex-shrink: 0;
+  transition: transform var(--od-duration-fast) var(--od-ease-out);
+}
+
+.otv-mcp-toggle-chevron[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+.otv-mcp-catalog-toggle {
+  min-width: 96px;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.otv-mcp-copy-btn {
+  min-width: 74px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.otv-mcp-copy-config-btn {
+  min-width: 102px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otv-mcp-toggle-chevron {
+    transition: none;
+  }
 }
 
 .otv-mcp-advanced {
@@ -392,6 +434,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-12);
+  min-height: var(--od-control);
   flex-wrap: wrap;
 }
 

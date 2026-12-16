@@ -5,9 +5,13 @@ export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   if (error && typeof error === 'object') {
     const status = (error as { status?: unknown }).status;
-    if (status === 429) return 'rate_limited';
+    if (status === 429) {
+      const code = (error as { body?: { code?: unknown } }).body?.code;
+      return code === 'video_concurrency_limit_exceeded' || code === 'tier_limit_exceeded' ? code : 'rate_limited';
+    }
     if (typeof status === 'number' && status >= 500) return undefined;
     const body = (error as { body?: Record<string, unknown> }).body;
+    if (body?.code === 'link_forbidden') return undefined;
     const billingCode = (body?.billing as { code?: unknown } | undefined)?.code;
     if (billingCode === 'insufficient_balance') return 'insufficient_balance';
     if (billingCode === 'tier_limit_exceeded') return 'tier_limit_exceeded';

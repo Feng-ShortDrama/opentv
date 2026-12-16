@@ -8,14 +8,41 @@ import { importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
 const root = join(import.meta.dirname, '..');
+const readmes = ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md'];
+
+test('each Quick Start links to stable desktop installers before the GitHub fallback', async () => {
+  const base = 'https://releases.open-design.ai/opentv/desktop/stable/latest/';
+  const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
+  for (const file of readmes) {
+    const markdown = await readFile(join(root, file), 'utf8');
+    const quickStart = markdown.split('<a id="quick-start"></a>')[1]?.split('```sh')[0] ?? '';
+    const links = [...quickStart.matchAll(/\[([^\]]+)\]\((https:\/\/[^)]+)\)/g)]
+      .filter(([, , url]) => url.startsWith(base) || url.startsWith(releases));
+    assert.deepEqual(links.map(([, , url]) => url), [
+      base + 'OpenDesign-TV-mac-arm64.dmg',
+      base + 'OpenDesign-TV-mac-x64.dmg',
+      base + 'OpenDesign-TV-win-x64-setup.exe',
+      releases,
+    ], file);
+    assert.match(links[0][1], /Apple/, file);
+    assert.match(links[1][1], /Intel/, file);
+    assert.match(links[2][1], /Windows/, file);
+  }
+});
 
 test('all localized READMEs cover the published MCP tools and resources', async () => {
   const catalog = [
     ...listMcpToolCatalog().map((tool) => tool.name),
     ...listMcpResourceCatalog().map((resource) => resource.uri),
   ].sort();
-  for (const file of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md']) {
+  for (const file of readmes) {
     const markdown = await readFile(join(root, file), 'utf8');
+    for (const line of markdown.split('\n')) {
+      if (!line.startsWith('| **') || !line.includes('| `opentv_')) continue;
+      const [, group, tools] = line.split('|');
+      const count = group.match(/[(（](\d+)[)）]/)?.[1];
+      assert.equal(Number(count), tools.match(/`opentv_\w+`/g)?.length, `${file}: ${group}`);
+    }
     const entries = markdown.matchAll(/`(opentv_[a-z0-9_]+|opentv:\/\/[a-z0-9/-]+)`/g);
     const names = new Set(Array.from(entries, (entry) => entry[1]));
     assert.deepEqual([...names].sort(), catalog, file);

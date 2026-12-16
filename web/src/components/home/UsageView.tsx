@@ -1,10 +1,37 @@
-import { useEffect, useMemo } from 'react';
-import { ArrowRight, ChevronRight, Crown, Gem, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiVipCrown2Line from 'open-design-ui/icons/vip-crown-2-line';
+import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
+import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
 import { useNavigate } from 'react-router';
-import { CURATED_MODELS } from '@shared/model-presets';
+import type { UsageAnalyticsSummary, UsageCostSources } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
+import { selectUsageProjects } from '../../utils/usageProjectList';
 import { Button } from 'open-design-ui/button';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
+import { LazyStyle } from '../common/LazyStyle';
+import { SelectDropdown } from '../common/SelectDropdown';
+import usageProjectListCss from './usage-project-list.css?inline';
+import {
+  formatPlanTierLabel,
+  pendingPlanLabel,
+  formatUsd,
+  formatWorkspaceOptionLabel,
+  formatWorkspaceScope,
+} from '../../utils/accountBilling';
+import {
+  aggregateUsageModels,
+  buildUsageModelLookup,
+} from '../../utils/usageModelDisplay';
 
 const MODALITY_VIZ_COLORS = [
   'var(--otv-viz-1)',
@@ -12,6 +39,29 @@ const MODALITY_VIZ_COLORS = [
   'var(--otv-viz-3)',
   'var(--otv-viz-4)',
 ];
+
+const localUsd = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6,
+});
+
+function localCost(cost: number, sources: UsageCostSources) {
+  if (!cost && sources.unknownCostCount && sources.settledCostUsd === undefined) return '—';
+  return localUsd.format(cost);
+}
+
+function costDetails(sources: UsageCostSources, total: number, isZh: boolean) {
+  const { settledCostUsd, unknownCostCount } = sources;
+  const parts: string[] = [];
+  if (settledCostUsd !== undefined) {
+    parts.push(`${isZh ? '已结算' : 'Settled'} ${localUsd.format(settledCostUsd)}`);
+    const estimate = Number((total - settledCostUsd).toFixed(6));
+    if (estimate > 0) parts.push(`${isZh ? '预估' : 'Estimated'} ${localUsd.format(estimate)}`);
+  }
+  if (unknownCostCount) {
+    parts.push(isZh ? `${unknownCostCount} 次费用未知` : `Unknown cost for ${unknownCostCount} ${unknownCostCount === 1 ? 'run' : 'runs'}`);
+  }
+  return parts.join(' · ');
+}
 
 function formatModalityLabel(mod: string, isZh: boolean): string {
   switch (mod.toLowerCase()) {
@@ -23,30 +73,11 @@ function formatModalityLabel(mod: string, isZh: boolean): string {
       return isZh ? '音频与配音' : 'Audio';
     case 'text':
       return isZh ? '剧本与对话' : 'Text';
+    case '3d':
+      return isZh ? '3D 生成' : '3D';
     default:
       return mod;
   }
-}
-
-function formatFriendlyModelName(modelId: string, lookup: Map<string, string>): string {
-  const known = lookup.get(modelId);
-  if (known) return known;
-  const parts = modelId.split('/').filter(Boolean);
-  const core = parts.length >= 2 ? parts[1] : parts[0] ?? modelId;
-  return core
-    .split(/[-_]+/)
-    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
-    .join(' ');
-}
-
-function formatModelCategoryHint(modelId: string, isZh: boolean): string {
-  const lower = modelId.toLowerCase();
-  if (lower.includes('image-to-video')) return isZh ? '图生视频' : 'Image to Video';
-  if (lower.includes('text-to-video')) return isZh ? '文生视频' : 'Text to Video';
-  if (lower.includes('text-to-image')) return isZh ? '文生图' : 'Text to Image';
-  if (lower.includes('tts') || lower.includes('speech')) return isZh ? '语音配音' : 'Voice';
-  if (lower.includes('edit')) return isZh ? '图像编辑' : 'Image Edit';
-  return isZh ? '文本与编排' : 'Text & Script';
 }
 
 export function UsageView({ embedded = false }: { embedded?: boolean }) {
@@ -59,24 +90,19 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const projects = useAppStore((s) => s.projects);
   const models = useAppStore((s) => s.models);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
+  const refreshAccount = useAppStore((s) => s.refreshAccount);
+  const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
+  const pushToast = useAppStore((s) => s.pushToast);
   const openModal = useAppStore((s) => s.openModal);
+  const [cloudBusy, setCloudBusy] = useState(false);
 
   useEffect(() => {
     void refreshUsageAnalytics();
   }, [refreshUsageAnalytics]);
 
-  const modelNameLookup = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const m of CURATED_MODELS) {
-      map.set(m.id, m.displayName);
-    }
-    for (const m of models) {
-      if (!map.has(m.id)) map.set(m.id, m.displayName);
-    }
-    return map;
-  }, [models]);
+  const modelLookup = useMemo(() => buildUsageModelLookup(models), [models]);
 
-  const summary = usageAnalytics ?? {
+  const summary: UsageAnalyticsSummary = usageAnalytics ?? {
     totalCostUsd: projects.reduce((acc, p) => acc + (p.totalCostUsd ?? 0), 0),
     totalGenerations: 0,
     estimatedSeedanceBaselineUsd: 0,
@@ -97,45 +123,246 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   );
   const modalityTotalCost = modalityEntries.reduce((acc, [, s]) => acc + s.costUsd, 0);
 
-  const sortedProjects = [...summary.byProject].sort((a, b) => b.costUsd - a.costUsd);
-  const maxProjectCost = sortedProjects.reduce((m, r) => Math.max(m, r.costUsd), 0);
+  const [projectQuery, setProjectQuery] = useState('');
+  const [hideZero, setHideZero] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const projectList = useMemo(
+    () => selectUsageProjects(summary.byProject, { query: projectQuery, hideZero, expanded }),
+    [summary.byProject, projectQuery, hideZero, expanded],
+  );
 
-  const topModels = summary.byModel.slice(0, 10);
+  const aggregatedModels = useMemo(
+    () => aggregateUsageModels(summary.byModel, summary.byModelModality, modelLookup, isZh),
+    [summary.byModel, summary.byModelModality, modelLookup, isZh],
+  );
+  const topModels = aggregatedModels.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
 
-  const tierLabel = accountStatus?.signedIn
-    ? 'OpenDesign Cloud'
-    : isZh
-      ? '开源本地版'
-      : 'Local Studio';
+  const pricing = useAppStore(showPricing);
+  const scope = formatWorkspaceScope(accountStatus, isZh);
+  const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
+  const billing = accountStatus?.billing;
+  const workspaces = accountStatus?.workspaces ?? [];
+  const activeWorkspaceId =
+    accountStatus?.workspaceId ??
+    accountStatus?.activeWorkspace?.workspaceId ??
+    workspaces[0]?.workspaceId ??
+    '';
+
+  const plan = useAppStore(selectPlan);
+  const standalone = useAppStore(s => s.standalone);
+  const tierLabel = !standalone
+    ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter
+    : !accountStatus
+      ? pendingPlanLabel(isZh)
+      : accountStatus.signedIn
+        ? `${planLabel ? `OpenDesign ${planLabel}` : pendingPlanLabel(isZh)} · ${scope.shortBadge}`
+        : isZh
+          ? '开源本地版'
+          : 'Local Studio';
+
+  const handleRefreshAll = async () => {
+    setCloudBusy(true);
+    await Promise.all([
+      refreshUsageAnalytics(),
+      accountStatus?.signedIn ? refreshAccount(true) : Promise.resolve(null),
+    ]);
+    setCloudBusy(false);
+  };
 
   return (
     <div className="otv-usage-root" data-testid="usage-view">
       {!embedded && (
-        <div className="otv-page-header">
-          <div>
+        <div className="otv-page-header" data-testid="usage-page-header">
+          <div className="otv-page-header-copy">
             <h1 className="otv-page-title">{t.usage.title}</h1>
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            <Button variant="plain"
+          <div className="otv-page-header-actions" data-testid="usage-header-actions">
+            {pricing && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="otv-btn-gold"
+                data-testid="usage-member-center-btn"
+                icon={<RiVipDiamondLine size={14} aria-hidden="true" />}
+                onClick={() => {
+                  trackUiClick('usage', 'open_pricing', { hook_id: 'settings_usage_pricing' });
+                  openModal('pricing', undefined, 'settings_usage_pricing');
+                }}
+              >
+                <span>{t.app.memberCenter}</span>
+              </Button>
+            )}
+            <Button
               type="button"
-              className="otv-btn otv-btn-gold"
-              onClick={() => openModal('pricing')}
+              variant="secondary"
+              size="sm"
+              loading={cloudBusy}
+              data-testid="usage-refresh-btn"
+              icon={cloudBusy ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
+              onClick={() => void handleRefreshAll()}
             >
-              <Gem size={13} />
-              <span>{t.app.memberCenter}</span>
-            </Button>
-            <Button variant="plain"
-              type="button"
-              className="otv-btn"
-              onClick={() => void refreshUsageAnalytics()}
-            >
-              <RefreshCw size={13} />
               <span>{t.app.refresh}</span>
             </Button>
           </div>
         </div>
+      )}
+
+      {/* OpenDesign Cloud Workspace & Live Balance (Separate from Local Project Estimates) */}
+      {!standalone && accountStatus?.signedIn && pricing && (
+        <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
+          <HostedBillingSummary balanceTestId="usage-cloud-balance" />
+        </section>
+      )}
+      {standalone && accountStatus?.signedIn && (
+        <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
+          <div
+            className="otv-section-head"
+            style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+              <h2 className="otv-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                <RiWallet3Line size={14} aria-hidden="true" />
+                <span>{isZh ? 'OpenDesign 云端工作区与余额' : 'OpenDesign Cloud Workspace & Balance'}</span>
+              </h2>
+              <span
+                className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
+                data-testid="usage-workspace-badge"
+              >
+                <RiBuilding2Line size={11} aria-hidden="true" />
+                <span>
+                  {scope.isTeam
+                    ? isZh
+                      ? `团队 · ${scope.displayName}`
+                      : `Team · ${scope.displayName}`
+                    : scope.kindLabel}
+                </span>
+              </span>
+              {planLabel && <span className="otv-badge">{planLabel}</span>}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+              {workspaces.length > 0 && (
+                <SelectDropdown
+                  size="md"
+                  placement="bottom-end"
+                  disabled={cloudBusy}
+                  style={{ minWidth: 190, maxWidth: 260 }}
+                  value={activeWorkspaceId}
+                  testId="usage-workspace-select"
+                  ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
+                  onValueChange={async (nextWorkspaceId) => {
+                    if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
+                    setCloudBusy(true);
+                    const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
+                    setCloudBusy(false);
+                    if (updated) {
+                      const nextScope = formatWorkspaceScope(updated, isZh);
+                      const balText = updated.billing
+                        ? ` (${formatUsd(updated.billing.balanceUsd)})`
+                        : '';
+                      pushToast(
+                        isZh
+                          ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
+                          : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
+                        'success',
+                      );
+                    }
+                  }}
+                  options={workspaces.map((ws) => ({
+                    value: ws.workspaceId,
+                    label: formatWorkspaceOptionLabel(ws, isZh),
+                  }))}
+                />
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                loading={cloudBusy}
+                data-testid="usage-refresh-cloud-btn"
+                icon={cloudBusy ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
+                onClick={() => void handleRefreshAll()}
+              >
+                <span>{isZh ? '刷新余额' : 'Refresh balance'}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="otv-kpi-strip">
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">
+                {scope.isTeam
+                  ? isZh
+                    ? `云端可用余额（${scope.displayName}）`
+                    : `Cloud Balance (${scope.displayName})`
+                  : isZh
+                    ? '云端可用余额（个人空间）'
+                    : 'Cloud Balance (Personal)'}
+              </span>
+              <div className="otv-kpi-value" data-testid="usage-cloud-balance">
+                {billing ? formatUsd(billing.balanceUsd) : '—'}
+              </div>
+              <span className="otv-kpi-sub">
+                {billing
+                  ? isZh
+                    ? 'OpenDesign 云端实时可用余额（独立于本地估算）'
+                    : 'Live OpenDesign cloud balance (separate from local estimates)'
+                  : accountStatus.billingSyncWarning
+                    ? isZh
+                      ? '云端余额暂未同步，请点击「刷新余额」重试'
+                      : 'Balance sync failed — click Refresh balance'
+                    : isZh
+                      ? '点击「刷新余额」拉取实时额度'
+                      : 'Click Refresh balance to sync live quota'}
+              </span>
+            </div>
+
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">
+                {isZh ? '当前计费主体' : 'Active Billing Scope'}
+              </span>
+              <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
+                {scope.displayName}
+              </div>
+              <span className="otv-kpi-sub">
+                {scope.isTeam
+                  ? isZh
+                    ? `团队共享计费${accountStatus.workspaceRole ? ` · ${accountStatus.workspaceRole}` : ''}`
+                    : `Team billing${accountStatus.workspaceRole ? ` · ${accountStatus.workspaceRole}` : ''}`
+                  : isZh
+                    ? `个人账号 · ${accountStatus.email ?? 'OpenDesign'}`
+                    : `Personal · ${accountStatus.email ?? 'OpenDesign'}`}
+              </span>
+            </div>
+
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">
+                {isZh ? '套餐与积分构成' : 'Plan & Credit Breakdown'}
+              </span>
+              <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
+                {planLabel ?? pendingPlanLabel(isZh)}
+              </div>
+              <span className="otv-kpi-sub">
+                {billing &&
+                (billing.subscriptionCreditsUsd !== undefined ||
+                  billing.rechargeCreditsUsd !== undefined)
+                  ? isZh
+                    ? `套餐 ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · 非订阅/充值 ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
+                    : `Plan ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · Credits ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
+                  : billing?.planStatus
+                    ? isZh
+                      ? `订阅状态：${billing.planStatus}${billing.billingInterval ? ` (${billing.billingInterval})` : ''}`
+                      : `Status: ${billing.planStatus}${billing.billingInterval ? ` (${billing.billingInterval})` : ''}`
+                    : isZh
+                      ? '按当前所选工作区权限计费'
+                      : 'Billed under active workspace permissions'}
+              </span>
+            </div>
+          </div>
+        </section>
       )}
 
       {/* Top Executive KPI Strip + Black-Card Savings Pass */}
@@ -143,9 +370,11 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
         <div className="otv-kpi-strip">
           <div className="otv-kpi-cell">
             <span className="otv-kpi-label">{t.usage.totalSpend}</span>
-            <div className="otv-kpi-value">${summary.totalCostUsd.toFixed(4)}</div>
+            <div className="otv-kpi-value" data-testid="usage-local-spend">
+              {localCost(summary.totalCostUsd, summary)}
+            </div>
             <span className="otv-kpi-sub">
-              {isZh ? '本地项目实时累计' : 'Across all local projects'}
+              {usageAnalytics && (costDetails(summary, summary.totalCostUsd, isZh) || (isZh ? '暂无结算回执' : 'No settlement receipts'))}
             </span>
           </div>
 
@@ -160,7 +389,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <div className="otv-kpi-cell">
             <span className="otv-kpi-label">{t.usage.seedanceBaseline}</span>
             <div className="otv-kpi-value">
-              ${summary.estimatedSeedanceBaselineUsd.toFixed(4)}
+              {localUsd.format(summary.estimatedSeedanceBaselineUsd)}
             </div>
             <span className="otv-kpi-sub">
               {isZh ? '旗舰基准同等用量' : 'Equivalent flagship cost'}
@@ -171,36 +400,33 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
         <div className="otv-savings-pass">
           <div className="otv-savings-pass-top">
             <span className="otv-member-eyebrow">
-              <Crown size={12} />
+              <RiVipCrown2Line size={12} />
               <span>{t.usage.totalSavings}</span>
             </span>
             <span className="otv-savings-pass-pct">
-              {summary.savingsPercent > 0
-                ? isZh
-                  ? `已省 ${summary.savingsPercent.toFixed(1)}%`
-                  : `${summary.savingsPercent.toFixed(1)}% saved`
-                : isZh
-                  ? '1/10 成本路由'
-                  : '1/10-Cost Routing'}
+              {summary.savingsPercent.toFixed(1)}%
             </span>
           </div>
 
           <div className="otv-savings-pass-value-row">
             <span className="otv-savings-pass-value">
-              ${summary.totalSavingsUsd.toFixed(4)}
+              {localUsd.format(summary.totalSavingsUsd)}
             </span>
           </div>
 
           <div className="otv-savings-pass-foot">
             <span>{tierLabel}</span>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
-              onClick={() => openModal('pricing')}
+              onClick={() => {
+                trackUiClick('usage', 'open_pricing', { hook_id: 'settings_usage_pricing' });
+                openModal('pricing', undefined, 'settings_usage_pricing');
+              }}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
-              <ArrowRight size={12} />
-            </Button>
+              <RiArrowRightLine size={12} />
+            </Button>)}
           </div>
         </div>
       </div>
@@ -243,6 +469,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
             <div className="otv-modality-legend">
               {modalityEntries.map(([mod, stats], idx) => {
+                const details = costDetails(stats, stats.costUsd, isZh);
                 const pct =
                   modalityTotalCost > 0
                     ? ((stats.costUsd / modalityTotalCost) * 100).toFixed(1)
@@ -259,11 +486,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                       <span>{formatModalityLabel(mod, isZh)}</span>
                     </div>
                     <div className="otv-modality-item-val">
-                      ${stats.costUsd.toFixed(4)}
+                      {localCost(stats.costUsd, stats)}
                     </div>
                     <div className="otv-modality-item-meta">
                       {isZh ? `${stats.count} 次 · ${pct}%` : `${stats.count} runs · ${pct}%`}
                     </div>
+                    {details && <div className="otv-modality-item-meta">{details}</div>}
                   </div>
                 );
               })}
@@ -274,20 +502,71 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
       {/* Hairline-Divided Spend Ledgers */}
       <div className="otv-grid-2">
-        <section className="otv-ledger-panel">
+        <section className="otv-ledger-panel" aria-label={t.usage.byProject}>
           <div className="otv-section-head">
             <h2 className="otv-section-title">{t.usage.byProject}</h2>
-            <span className="otv-section-meta">
-              {isZh ? `${sortedProjects.length} 个项目` : `${sortedProjects.length} projects`}
-            </span>
+            {projectList.canExpand ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(value => !value)}
+              >
+                {expanded
+                  ? t.usage.collapseProjects
+                  : t.usage.showAllProjects.replace('{count}', String(projectList.count))}
+                {expanded ? <RiArrowUpSLine aria-hidden="true" /> : <RiArrowDownSLine aria-hidden="true" />}
+              </Button>
+            ) : !projectList.onlyZeroCost && (
+              <span className="otv-section-meta">
+                {projectList.count === 1
+                  ? t.usage.oneProject
+                  : t.usage.projectCount.replace('{count}', String(projectList.count))}
+              </span>
+            )}
           </div>
 
-          {sortedProjects.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
+          {summary.byProject.length > 0 && (
+            <div className="otv-filter-bar otv-usage-project-filters">
+              <div className="otv-search-wrap">
+                <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label={t.usage.searchProjects}
+                  placeholder={t.usage.searchProjects}
+                  value={projectQuery}
+                  onChange={event => {
+                    setProjectQuery(event.target.value);
+                    setExpanded(false);
+                  }}
+                />
+              </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={hideZero}
+                  onChange={event => {
+                    setHideZero(event.target.checked);
+                    setExpanded(false);
+                  }}
+                />
+                {t.usage.hideZeroCost}
+              </label>
+            </div>
+          )}
+
+          {projectList.rows.length === 0 ? (
+            <div className="otv-muted" role="status" style={{ fontSize: 'var(--od-text-sm)' }}>
+              {!summary.byProject.length
+                ? t.usage.noData
+                : projectList.onlyZeroCost ? t.usage.zeroCostHidden : t.home.noMatches}
+            </div>
           ) : (
             <div className="otv-ledger-list">
-              {sortedProjects.map((row) => {
-                const ratio = maxProjectCost > 0 ? (row.costUsd / maxProjectCost) * 100 : 0;
+              {projectList.rows.map((row) => {
+                const details = costDetails(row, row.costUsd, isZh);
+                const ratio = projectList.maxCost > 0 ? (row.costUsd / projectList.maxCost) * 100 : 0;
                 return (
                   <Button variant="plain"
                     key={row.projectId}
@@ -305,10 +584,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     }}
                   >
                     <div className="otv-ledger-main">
-                      <span className="otv-ledger-title">{row.projectName}</span>
+                      <span className="otv-ledger-title" title={row.projectName}>{row.projectName}</span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                         <span className="otv-ledger-sub">
-                          {row.generations} {isZh ? '次生成' : 'runs'}
+                          {row.generations === 1
+                            ? t.usage.oneRun
+                            : t.usage.runCount.replace('{count}', String(row.generations))}
                         </span>
                         {ratio > 0 && (
                           <span className="otv-ledger-bar-track" aria-hidden="true">
@@ -319,10 +600,11 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                           </span>
                         )}
                       </div>
+                      {details && <span className="otv-kpi-sub">{details}</span>}
                     </div>
                     <div className="otv-ledger-right">
-                      <span className="otv-ledger-cost">${row.costUsd.toFixed(4)}</span>
-                      <ChevronRight size={14} className="otv-ledger-chevron" />
+                      <span className="otv-ledger-cost">{localCost(row.costUsd, row)}</span>
+                      <RiArrowRightSLine size={14} className="otv-ledger-chevron" />
                     </div>
                   </Button>
                 );
@@ -335,7 +617,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <div className="otv-section-head">
             <h2 className="otv-section-title">{t.usage.byModel}</h2>
             <span className="otv-section-meta">
-              {isZh ? `按花费排序` : 'Ranked by spend'}
+              {isZh ? '按预估成本排序' : 'Ranked by estimated cost'}
             </span>
           </div>
 
@@ -344,15 +626,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           ) : (
             <div className="otv-ledger-list">
               {topModels.map((m) => {
+                const details = costDetails(m, m.costUsd, isZh);
                 const ratio = maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0;
-                const friendlyName = formatFriendlyModelName(m.modelId, modelNameLookup);
-                const hint = formatModelCategoryHint(m.modelId, isZh);
                 return (
-                  <div key={m.modelId} className="otv-ledger-row" title={m.modelId}>
+                  <div key={m.key} className="otv-ledger-row" title={m.modelIds.join(', ')}>
                     <div className="otv-ledger-main">
-                      <span className="otv-ledger-title">{friendlyName}</span>
+                      <span className="otv-ledger-title">{m.friendlyName}</span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
-                        <span className="otv-ledger-sub">{hint}</span>
+                        <span className="otv-ledger-sub">{m.categoryHint}</span>
                         {ratio > 0 && (
                           <span className="otv-ledger-bar-track" aria-hidden="true">
                             <span
@@ -362,12 +643,13 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                           </span>
                         )}
                       </div>
+                      {details && <span className="otv-kpi-sub">{details}</span>}
                     </div>
                     <div className="otv-ledger-right">
                       <span className="otv-ledger-count">
                         {isZh ? `${m.count} 次` : `${m.count}x`}
                       </span>
-                      <span className="otv-ledger-cost">${m.costUsd.toFixed(4)}</span>
+                      <span className="otv-ledger-cost">{localCost(m.costUsd, m)}</span>
                     </div>
                   </div>
                 );
@@ -376,6 +658,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           )}
         </section>
       </div>
+      <LazyStyle id="usage-project-list" css={usageProjectListCss} />
     </div>
   );
 }

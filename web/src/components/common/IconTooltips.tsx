@@ -2,10 +2,15 @@ import { useEffect, useRef } from 'react';
 
 function iconControl(target: EventTarget | null) {
   if (!(target instanceof Element)) return null;
-  const control = target.closest<HTMLElement>('button, a[href], [role="button"]');
+  const control = target.closest<HTMLElement>('button, a[href], [role="button"], [data-icon-tooltip]');
   if (!control || control.matches('[aria-expanded="true"], [role="switch"]')) return null;
-  if (control.matches('[data-odui-component="icon-button"], .otv-github-stars')) return control;
-  if (control.textContent?.trim() || !control.querySelector('svg')) return null;
+  // A labeled button can provide supplementary help for both keyboard and pointer users.
+  if (control.matches('button[aria-description]')) return control;
+  if (control.matches('[data-odui-component="icon-button"], [data-odui-component="avatar"], .otv-github-stars')) return control;
+  if (!control.hasAttribute('data-icon-tooltip') && !control.querySelector('svg')) return null;
+  // Responsive labels can stay in the DOM while hidden. A visible count alone isn't a label.
+  const text = control.innerText?.trim();
+  if (text && text !== control.querySelector<HTMLElement>('[data-odui-component="badge"]')?.innerText.trim()) return null;
   return control;
 }
 
@@ -35,7 +40,7 @@ export function IconTooltips() {
     function show(control: HTMLElement, delay: number) {
       if (control === active) return;
       hide();
-      const label = control.title || control.getAttribute('aria-label');
+      const label = control.dataset.iconTooltip || control.getAttribute('aria-description') || control.title || control.getAttribute('aria-label');
       if (!label) return;
       active = control;
       nativeTitle = control.getAttribute('title');
@@ -44,11 +49,14 @@ export function IconTooltips() {
       timer = window.setTimeout(() => {
         if (!control.isConnected || control.matches('[aria-expanded="true"]')) return hide();
         tip.textContent = label;
+        tip.style.left = '';
+        tip.style.top = '';
         tip.showPopover();
         const anchor = control.getBoundingClientRect();
         const { width, height } = tip.getBoundingClientRect();
         const x = anchor.left + (anchor.width - width) / 2;
-        const y = anchor.top > height + 12 ? anchor.top - height - 6 : anchor.bottom + 6;
+        const preferBelow = control.dataset.iconTooltipSide === 'bottom' && anchor.bottom + height + 12 <= window.innerHeight;
+        const y = !preferBelow && anchor.top > height + 12 ? anchor.top - height - 6 : anchor.bottom + 6;
         tip.style.left = Math.max(6, Math.min(x, window.innerWidth - width - 6)) + 'px';
         tip.style.top = Math.max(6, Math.min(y, window.innerHeight - height - 6)) + 'px';
         observer.observe(control);

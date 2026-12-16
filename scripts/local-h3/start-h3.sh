@@ -56,7 +56,7 @@ print_ready_banner() {
   local ep="$2"
   echo ""
   echo "============================================================"
-  echo "  Local MiniMax H3 is ready for OpenTV!"
+  echo "  Local MiniMax H3 is ready for OpenDesign TV!"
   echo "  Engine   : ${eng}"
   echo "  Endpoint : ${ep}"
   echo "  Models   : local/minimax-h3-fl2va, local/minimax-h3-ref2va"
@@ -116,23 +116,7 @@ for candidate in "${INSTALL_DIR}/h3.c/h3" "${HOME}/h3.c/h3" "$(command -v h3 2>/
 done
 
 if [[ "$ENGINE" == "h3c" ]] || [[ "$ENGINE" == "auto" && "$PLATFORM" == "Darwin" ]] || [[ "$ENGINE" == "auto" && -n "$H3C_BIN" && ! -d "${INSTALL_DIR}/FreeVideo" ]]; then
-  MODEL_DIR="${INSTALL_DIR}/models/MiniMax-H3"
-  if [[ -z "$H3C_BIN" || ! -f "${MODEL_DIR}/.fl2va-complete" ]]; then
-    log "Preparing headless h3.c runtime & weights via setup-h3.sh --engine h3c..."
-    bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR"
-    H3C_BIN="${INSTALL_DIR}/h3.c/h3"
-  fi
-  node "$SCRIPT_DIR/register-h3.mjs" \
-    --base-url "h3c://${MODEL_DIR}" \
-    --engine h3c \
-    --h3c-bin "$H3C_BIN" \
-    --h3c-model-dir "$MODEL_DIR"
-  if [[ -f "${MODEL_DIR}/.fl2va-complete" ]]; then
-    print_ready_banner "h3c" "h3c://${MODEL_DIR}"
-  else
-    log "h3.c Metal binary is compiled and registered at ${H3C_BIN}, waiting for MiniMax-H3 FL2VA weights in ${MODEL_DIR}."
-  fi
-  exit 0
+  exec bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR" --port "$PORT"
 fi
 
 # 3. Launch installed FreeVideo or ComfyUI server (Linux headless)

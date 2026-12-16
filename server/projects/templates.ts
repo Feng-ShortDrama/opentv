@@ -1,10 +1,12 @@
 import { loadGraphModels, type BlockedNode } from './account-models.ts';
 import type { ProviderService } from '../providers/store.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import type {
   AspectRatio,
   CanvasDocument,
@@ -27,7 +29,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     id: 'tpl-short-drama-9x16',
     name: '9:16 都市悬疑短剧模板',
     description:
-      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与 FFmpeg 竖屏成片。',
+      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与竖屏成片。',
     category: 'short-drama',
     aspectRatio: '9:16',
     tags: ['短剧', 'AI导演', '1/10成本'],
@@ -37,7 +39,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'n-premise',
         type: 'text',
-        position: { x: 80, y: 180 },
+        position: { x: 80, y: 240 },
         data: {
           label: '剧情梗概',
           nodeType: 'text',
@@ -54,7 +56,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'n-director',
         type: 'director',
-        position: { x: 400, y: 180 },
+        position: { x: 560, y: 240 },
         data: {
           label: 'AI 导演台',
           nodeType: 'director',
@@ -68,7 +70,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'n-keyframe-1',
         type: 'image',
-        position: { x: 740, y: 80 },
+        position: { x: 1100, y: 80 },
         data: {
           label: '开场关键帧',
           nodeType: 'image',
@@ -82,7 +84,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'n-clip-1',
         type: 'video',
-        position: { x: 1080, y: 80 },
+        position: { x: 1510, y: 80 },
         data: {
           label: '分镜 1 视频 · H3',
           nodeType: 'video',
@@ -97,7 +99,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'n-tts-1',
         type: 'audio',
-        position: { x: 1080, y: 310 },
+        position: { x: 1510, y: 700 },
         data: {
           label: '角色对白配音',
           nodeType: 'audio',
@@ -114,9 +116,9 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'n-editor',
         type: 'editor',
-        position: { x: 1420, y: 180 },
+        position: { x: 2010, y: 200 },
         data: {
-          label: 'FFmpeg 竖屏成片',
+          label: '竖屏成片',
           nodeType: 'editor',
           status: 'idle',
           aspectRatio: '9:16',
@@ -148,7 +150,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-script',
         type: 'script',
-        position: { x: 80, y: 180 },
+        position: { x: 80, y: 360 },
         data: {
           label: '漫剧分镜脚本',
           nodeType: 'script',
@@ -165,7 +167,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-panel-1',
         type: 'image',
-        position: { x: 420, y: 80 },
+        position: { x: 620, y: 80 },
         data: {
           label: '漫剧画格 1',
           nodeType: 'image',
@@ -179,7 +181,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-panel-2',
         type: 'image',
-        position: { x: 420, y: 310 },
+        position: { x: 620, y: 440 },
         data: {
           label: '漫剧画格 2',
           nodeType: 'image',
@@ -193,7 +195,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-vid-1',
         type: 'video',
-        position: { x: 760, y: 80 },
+        position: { x: 1240, y: 80 },
         data: {
           label: '动态漫片段 1',
           nodeType: 'video',
@@ -207,7 +209,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-vid-2',
         type: 'video',
-        position: { x: 760, y: 310 },
+        position: { x: 1240, y: 440 },
         data: {
           label: '动态漫片段 2 · MAGI-2',
           nodeType: 'video',
@@ -221,7 +223,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-tts',
         type: 'audio',
-        position: { x: 760, y: 520 },
+        position: { x: 1240, y: 800 },
         data: {
           label: '侠客旁白配音',
           nodeType: 'audio',
@@ -238,7 +240,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'c-editor',
         type: 'editor',
-        position: { x: 1120, y: 240 },
+        position: { x: 1860, y: 360 },
         data: {
           label: '漫剧合成器',
           nodeType: 'editor',
@@ -273,7 +275,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'l-portrait',
         type: 'image',
-        position: { x: 100, y: 120 },
+        position: { x: 80, y: 120 },
         data: {
           label: '数字人形象照',
           nodeType: 'image',
@@ -287,7 +289,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'l-base-video',
         type: 'video',
-        position: { x: 440, y: 120 },
+        position: { x: 490, y: 80 },
         data: {
           label: '自然动作底片',
           nodeType: 'video',
@@ -301,7 +303,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'l-tts',
         type: 'audio',
-        position: { x: 440, y: 340 },
+        position: { x: 490, y: 700 },
         data: {
           label: '口播台词 TTS',
           nodeType: 'audio',
@@ -311,14 +313,14 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
           voiceId: 'Kore',
           speakerVoice: 'Kore',
           audioTrackKind: 'voiceover',
-          dialogueText: '大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。',
-          prompt: '大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。',
+          dialogueText: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
+          prompt: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
         },
       },
       {
         id: 'l-lipsync',
         type: 'video',
-        position: { x: 800, y: 210 },
+        position: { x: 990, y: 200 },
         data: {
           label: 'Lip-Sync 口型同步',
           nodeType: 'video',
@@ -332,7 +334,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'l-editor',
         type: 'editor',
-        position: { x: 1140, y: 210 },
+        position: { x: 1400, y: 200 },
         data: {
           label: '导出成片',
           nodeType: 'editor',
@@ -363,7 +365,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'ab-prompt',
         type: 'text',
-        position: { x: 80, y: 200 },
+        position: { x: 80, y: 420 },
         data: {
           label: '镜头创意描述',
           nodeType: 'text',
@@ -375,7 +377,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'ab-keyframe',
         type: 'image',
-        position: { x: 400, y: 200 },
+        position: { x: 560, y: 260 },
         data: {
           label: '基准关键帧',
           nodeType: 'image',
@@ -389,7 +391,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'ab-h3',
         type: 'video',
-        position: { x: 760, y: 90 },
+        position: { x: 970, y: 80 },
         data: {
           label: '方案 A · MiniMax H3 Dev',
           nodeType: 'video',
@@ -403,7 +405,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       {
         id: 'ab-happywan',
         type: 'video',
-        position: { x: 760, y: 310 },
+        position: { x: 970, y: 700 },
         data: {
           label: '方案 B · HappyWan',
           nodeType: 'video',
@@ -430,8 +432,50 @@ export function getTemplatesFilePath(): string {
   );
 }
 
+function buildRemixDirectorNode(template: WorkflowTemplate): CanvasNode {
+  const parts: string[] = [];
+  if (template.creationPrompt?.trim()) {
+    parts.push(template.creationPrompt.trim());
+  } else {
+    parts.push(`基于模板「${template.name}」复刻同款短片（画幅 ${template.aspectRatio ?? '9:16'}）。`);
+    if (template.description?.trim()) parts.push(template.description.trim());
+    if (template.beats?.length) {
+      parts.push(
+        '参考分镜节奏：\n' +
+          template.beats
+            .map((b, idx) => `${idx + 1}. ${b.title}${b.description ? `：${b.description}` : ''}`)
+            .join('\n'),
+      );
+    }
+  }
+  return {
+    id: `node-${randomUUID().slice(0, 8)}`,
+    type: 'director',
+    position: { x: 160, y: 160 },
+    data: {
+      label: `AI 导演台 · ${template.name}`.slice(0, 60),
+      nodeType: 'director',
+      status: 'idle',
+      prompt: parts.join('\n\n'),
+      aspectRatio: template.aspectRatio ?? '9:16',
+      autoCreateWorkflow: true,
+    },
+  };
+}
+
 async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
-  const routing = template.builtin && providers ? await loadGraphModels(providers) : undefined;
+  if (template.nodes.length === 0) {
+    const directorNode = buildRemixDirectorNode(template);
+    const routing = providers ? await loadGraphModels(providers, [{ ...directorNode.data, type: directorNode.type }]) : undefined;
+    routing?.bind(directorNode.type, directorNode.data, true, true);
+    return { nodes: [directorNode], edges: [] as CanvasEdge[], ...routing?.report([directorNode]) };
+  }
+  const routing = template.builtin && providers
+    ? await loadGraphModels(
+        providers,
+        template.nodes.map((node) => ({ ...node.data, type: node.type })),
+      )
+    : undefined;
   const idMap = new Map<string, string>();
   const nodes: CanvasNode[] = template.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;
@@ -442,7 +486,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     delete clonedData.errorMessage;
     // A/B comparisons need distinct video families even when only one alternative exists.
     const compare = template.id === 'tpl-ab-compare-h3-happywan' && node.type === 'video';
-    routing?.bind(node.type, clonedData, !compare);
+    routing?.bind(node.type, clonedData, !compare, !compare);
     return {
       ...structuredClone(node),
       id: newId,
@@ -460,7 +504,8 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
       animated: false,
     }));
 
-  return { nodes, edges, ...routing?.report(nodes) };
+  const { nodes: laidOutNodes } = ensureNonOverlappingLayout(nodes, edges);
+  return { nodes: laidOutNodes, edges, ...routing?.report(laidOutNodes) };
 }
 
 function localizeTemplate(template: WorkflowTemplate, locale?: string): WorkflowTemplate {
@@ -491,6 +536,7 @@ export interface ListTemplatesOptions {
 export class TemplateStore {
   readonly templatesPath: string;
   readonly prismCatalog: PrismTemplateCatalog;
+  private readonly syncErrorContext = new AsyncLocalStorage<{ syncError: string | null }>();
 
   constructor(templatesPath?: string, prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions) {
     this.templatesPath = path.resolve(templatesPath ?? getTemplatesFilePath());
@@ -520,18 +566,51 @@ export class TemplateStore {
     await writeJsonAtomic(this.templatesPath, list);
   }
 
+  private static builtinTemplates(): WorkflowTemplate[] {
+    return BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
+      ...t,
+      source: 'builtin' as const,
+      nodeCount: t.nodeCount ?? t.nodes.length,
+      canvasCount: t.canvasCount ?? 1,
+    }));
+  }
+
+  private readRepositoryTemplates(refresh?: boolean): Promise<WorkflowTemplate[]> {
+    // fail-open: unreadable repository templates fall back to built-in/empty catalog
+    return this.prismCatalog.getRepositoryTemplates(Boolean(refresh)).catch(() => []);
+  }
+
+  async captureListTemplatesSync(
+    fn: () => Promise<WorkflowTemplate[]>,
+  ): Promise<{ templates: WorkflowTemplate[]; syncError: string | null }> {
+    const box = { syncError: null as string | null };
+    const templates = await this.syncErrorContext.run(box, fn);
+    return { templates, syncError: box.syncError };
+  }
+
   async listTemplates(
     category?: WorkflowTemplate['category'],
     opts: ListTemplatesOptions = {},
   ): Promise<WorkflowTemplate[]> {
     const locale = opts.locale ?? 'zh-CN';
-    const [custom, prism, repository] = await Promise.all([
+    const [custom, prismResult] = await Promise.all([
       this.readCustomTemplates(),
-      this.prismCatalog.listPrismTemplates(locale, Boolean(opts.refresh)).catch(() => []),
-      this.prismCatalog.getRepositoryTemplates(Boolean(opts.refresh)).catch(() => []),
+      this.prismCatalog
+        .listPrismTemplatesWithStatus(locale, Boolean(opts.refresh))
+        .catch((err) => ({
+          templates: [] as WorkflowTemplate[],
+          syncError: err instanceof Error ? err.message : String(err),
+        })),
     ]);
+    const ctx = this.syncErrorContext.getStore();
+    if (ctx) {
+      ctx.syncError = prismResult.syncError;
+    }
+    const prism = prismResult.templates;
 
-    // Merge priority: user custom > Prism CMS published > repository templates > inline fallback
+    // Merge priority: user custom > Prism CMS published.
+    // Repository & inline built-in starters act strictly as offline fallbacks when Prism returns none,
+    // so legacy starter cards are not mixed into the published Prism catalog.
     const merged: WorkflowTemplate[] = [];
     const seen = new Set<string>();
     const add = (list: WorkflowTemplate[], shouldLocalize: boolean) => {
@@ -544,23 +623,28 @@ export class TemplateStore {
 
     add(custom, false);
     add(prism, false);
-    add(repository, true);
-    add(
-      BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
-        ...t,
-        source: 'builtin' as const,
-        nodeCount: t.nodeCount ?? t.nodes.length,
-        canvasCount: t.canvasCount ?? 1,
-      })),
-      true,
-    );
+    if (prism.length === 0) {
+      const repository = await this.readRepositoryTemplates(opts.refresh);
+      add(repository, true);
+      add(TemplateStore.builtinTemplates(), true);
+    }
 
     return category ? merged.filter((t) => t.category === category) : merged;
   }
 
   async getTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
     const all = await this.listTemplates(undefined, opts);
-    return all.find((t) => t.id === id);
+    const direct = all.find((t) => t.id === id);
+    if (direct) return direct;
+
+    // Keep legacy repository/built-in starters resolvable by explicit ID (e.g. DSH deep links
+    // and existing project/template references) even when omitted from online catalog listings.
+    const locale = opts.locale ?? 'zh-CN';
+    const repository = await this.readRepositoryTemplates(opts.refresh);
+    const repoMatch = repository.find((t) => t.id === id);
+    if (repoMatch) return localizeTemplate(repoMatch, locale);
+    const builtinMatch = TemplateStore.builtinTemplates().find((t) => t.id === id);
+    return builtinMatch ? localizeTemplate(builtinMatch, locale) : undefined;
   }
 
   async getCatalogStatus(): Promise<PrismTemplateCatalogStatus> {
@@ -642,7 +726,7 @@ export class TemplateStore {
   async instantiateProject(
     projectStore: ProjectStore,
     templateId: string,
-    opts: { name?: string; locale?: string; providers?: ProviderService } = {},
+    opts: { name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{
     project: ProjectMetadata;
     canvas: CanvasDocument;
@@ -654,15 +738,45 @@ export class TemplateStore {
       throw new Error(`Template not found: ${templateId}`);
     }
 
+    opts.signal?.throwIfAborted();
     if (template.bundleSha256) {
-      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
-      const { project, canvas } = await importProjectZip(projectStore, zipBytes, {
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
+      opts.signal?.throwIfAborted();
+      opts.onPersist?.();
+      let { project, canvas } = await importProjectZip(projectStore, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
+      if (opts.providers) {
+        const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
+        if (routing) {
+          for (const ref of project.canvases) {
+            const doc = ref.id === canvas.id ? canvas : await projectStore.getCanvas(project.id, ref.id);
+            let changed = false;
+            const nextNodes = doc.nodes.map((node) => {
+              if (node.type !== 'image' && node.type !== 'video') return node;
+              const cloned = structuredClone(node.data);
+              const beforeModel = cloned.model;
+              const beforeProvider = cloned.providerId;
+              routing.bind(node.type, cloned, true, true);
+              if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
+                changed = true;
+                return { ...node, data: cloned };
+              }
+              return node;
+            });
+            if (changed) {
+              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: nextNodes });
+              if (ref.id === canvas.id) canvas = saved;
+            }
+          }
+        }
+      }
       return { project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }), canvas, template };
     }
 
     const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    opts.signal?.throwIfAborted();
+    opts.onPersist?.();
     const kind: ProjectMetadata['kind'] =
       template.kind ??
       (template.category === 'comic-drama'
@@ -693,25 +807,52 @@ export class TemplateStore {
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string; locale?: string; providers?: ProviderService } = {},
+    opts: { agentSource?: { canvasId: string; revision: string }; name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate; blockedNodes?: BlockedNode[] }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
     }
+    opts.signal?.throwIfAborted();
     if (template.bundleSha256) {
-      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
-      const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
+      opts.signal?.throwIfAborted();
+      opts.onPersist?.();
+      let canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
         name: opts.name?.trim() || template.name,
+        agentSource: opts.agentSource,
       });
+      if (opts.providers) {
+        const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
+        if (routing) {
+          let changed = false;
+          const nextNodes = canvas.nodes.map((node) => {
+            if (node.type !== 'image' && node.type !== 'video') return node;
+            const cloned = structuredClone(node.data);
+            const beforeModel = cloned.model;
+            const beforeProvider = cloned.providerId;
+            routing.bind(node.type, cloned, true, true);
+            if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
+              changed = true;
+              return { ...node, data: cloned };
+            }
+            return node;
+          });
+          if (changed) {
+            canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: nextNodes });
+          }
+        }
+      }
       return { canvas, template };
     }
     const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    opts.signal?.throwIfAborted();
+    opts.onPersist?.();
     const canvas = await projectStore.createCanvas(projectId, {
       name: opts.name?.trim() || template.name,
       nodes,
       edges,
-      activate: true,
+      agentSource: opts.agentSource,
     });
     return { canvas, template, ...report };
   }

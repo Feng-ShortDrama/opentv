@@ -1,13 +1,18 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
+import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
+import { normalizeNodeStylePresets, STYLE_PRESETS_SCHEMA } from './preset-schema.ts';
+import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -24,10 +29,22 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
-import { isModelAvailable } from '../../shared/model-capabilities.ts';
+import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
-import { ffmpegMedia } from '../media/ffmpeg.ts';
+import {
+  detectRemakeShots,
+  extractShotAssets,
+  ffmpegMedia,
+  probeRemakeInput,
+  trimRemakeSource,
+} from '../media/ffmpeg.ts';
+import { downloadVideo } from '../remake/url-ingest.ts';
+import type { AdaptService } from '../remake/adapt.ts';
+import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
+import { createAdaptMcpTools } from './adapt-tools.ts';
+import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
+import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -40,11 +57,20 @@ import {
   CANVAS_REVISION_PATTERN,
   CanvasRevisionConflictError,
   ProjectStore,
+  clientProject,
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
-import { loadGraphModels } from '../projects/account-models.ts';
+import {
+  audioTrackForBinding,
+  loadGraphModels,
+  modelUpdateModes,
+  normalizeCanvasMedia,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
+import { getSkillStore, SkillStore } from '../skills/store.ts';
 import {
   getLocalH3LaunchStatus,
   launchLocalH3StartScript,
@@ -57,6 +83,8 @@ import {
 } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
+import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
@@ -84,7 +112,6 @@ function buildStudioPreviewUrl(
     assets: '/assets',
     plugins: '/plugins',
     featured: '/community/featured',
-    usage: '/usage',
     settings: '/settings/providers',
     canvas: '/',
   };
@@ -110,7 +137,7 @@ function openExternalBrowserDetached(url: string): boolean {
 }
 
 export const OPENTV_MCP_INSTRUCTIONS =
-  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
+  'OpenDesign TV Headless MCP server for local-first AI short dramas, motion comics, reference-drama adaptation, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director for canvas orchestration or opentv://skills/drama-adaptation when breaking down a reference video/URL for adaptation, use opentv_adapt_analyze / opentv_adapt_list_sources / opentv_adapt_get_source / opentv_adapt_draft_script / opentv_adapt_build_workflow for reusable 1-to-N short-drama adaptation shared with the /remake UI, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
 
 export interface McpSessionState {
   currentProjectId?: string;
@@ -118,20 +145,43 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  canAccessProject?: (id: string) => boolean;
+  /** Host-owned scope for calls originating in an embedded agent turn. */
+  conversationKey?: string;
+  /** The embedded agent may only inspect this project and export through the host. */
+  projectScope?: {
+    id: string;
+    writeArchive(filename: string, buffer: Buffer): Promise<string>;
+  };
+  signal?: AbortSignal;
   projectStore: ProjectStore;
   providers: ProviderService;
   executor: WorkflowExecutor;
   templateStore?: TemplateStore;
+  adaptService?: AdaptService;
+  onProjectCreated?: (projectId: string) => void | Promise<void>;
+  skillStore?: SkillStore;
   state?: McpSessionState;
+  turn?: TurnGuard;
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
   trackingContext?: RequestTrackingContext;
+  skipToolCallTracking?: boolean;
+  locale?: string;
+}
+
+function projectAccessFor(deps: McpDeps, projectId: string) {
+  const scope = deps.projectScope?.id ?? deps.turn?.binding.projectId;
+  const allowed = (id: string) => (!scope || id === scope) && (deps.canAccessProject?.(id) ?? true);
+  if (!allowed(projectId)) throw new Error('Project not found');
+  return allowed;
 }
 
 export function createDefaultMcpDeps(options: {
   projectsRoot?: string;
   configPath?: string;
   templatesPath?: string;
+  skillStore?: SkillStore;
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
@@ -142,16 +192,21 @@ export function createDefaultMcpDeps(options: {
   const executor = new WorkflowExecutor(
     projectStore,
     createWorkflowProviderAdapter(providers),
+    {},
+    options.tracker,
   );
   const templateStore = new TemplateStore(options.templatesPath);
+  const skillStore = options.skillStore ?? getSkillStore();
   return {
     projectStore,
     providers,
     executor,
     templateStore,
+    skillStore,
     state: {},
     ...(options.tracker ? { tracker: options.tracker } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
+    ...(options.transport === 'stdio' ? { trackingContext: { surface: 'external_mcp' } } : {}),
   };
 }
 
@@ -193,7 +248,9 @@ const NODE_TYPE_ENUM = z.enum([
 ]);
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
-const RESOLUTION_ENUM = z.enum(['480p', '720p', '1080p', '2k', '4k']);
+const RESOLUTION_ENUM = z.enum(NODE_RESOLUTIONS);
+// Codex skips tools with tuple-style JSON Schema items. Keep a single numeric schema and exact arity.
+const STAGE_VECTOR = z.array(z.number()).length(3);
 
 const EXPECTED_REVISION_SCHEMA = z
   .string()
@@ -201,16 +258,22 @@ const EXPECTED_REVISION_SCHEMA = z
   .optional()
   .describe('Optional 64-char SHA-256 canvasRevision from opentv_get_canvas for optimistic concurrency control.');
 
-const STYLE_PRESETS_SCHEMA = z
-  .object({
-    styleId: z.string().optional(),
-    paletteId: z.string().optional(),
-    compositionId: z.string().optional(),
-    rhythmId: z.string().optional(),
-    cameraId: z.string().optional(),
-    characterIds: z.array(z.string()).optional(),
-  })
-  .optional();
+const TARGET_HANDLE_ALIASES = new Map([
+  ['first-frame', 'first_frame'], ['start_frame', 'first_frame'],
+  ['last-frame', 'last_frame'], ['end_frame', 'last_frame'],
+  ['ref-image', 'ref_image'], ['reference', 'ref_image'],
+]);
+const TARGET_HANDLE_SCHEMA = z.enum([
+  'in', 'prompt', 'first_frame', 'last_frame', 'ref_image', 'video', 'audio',
+  ...TARGET_HANDLE_ALIASES.keys(),
+]).nullable().optional().describe(
+  'Use first_frame or last_frame for video frames, ref_image for references only, prompt, video or audio for other inputs. Omit or use in for legacy routing.',
+);
+
+function normalizeTargetHandle(handle: string | null | undefined) {
+  const parsed = TARGET_HANDLE_SCHEMA.parse(handle);
+  return parsed == null ? parsed : TARGET_HANDLE_ALIASES.get(parsed) ?? parsed;
+}
 
 function rememberCurrent(deps: McpDeps, projectId: string, canvasId?: string): void {
   if (!deps.state) deps.state = {};
@@ -239,7 +302,7 @@ function defaultLabelForType(type: NodeType): string {
   }
 }
 
-function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
+export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
   width: number;
   height: number;
 } {
@@ -270,15 +333,15 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
   {
     uri: 'opentv://skills/director',
     name: 'opentv-director',
-    title: 'OpenTV Director Playbook',
-    description: 'How coding agents operate an OpenTV local folder & MCP tools to build infinite-canvas video workflows.',
+    title: 'OpenDesign TV Director Playbook',
+    description: 'How coding agents operate an OpenDesign TV local folder & MCP tools to build infinite-canvas video workflows.',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-director'),
   },
   {
     uri: 'opentv://skills/short-drama',
     name: 'opentv-short-drama',
-    title: 'OpenTV Short Drama Playbook',
+    title: 'OpenDesign TV Short Drama Playbook',
     description: 'End-to-end 9:16 vertical short drama production playbook (script -> keyframes -> H3/HappyWan -> TTS/BGM -> FFmpeg).',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-short-drama'),
@@ -286,7 +349,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
   {
     uri: 'opentv://skills/comic-drama',
     name: 'opentv-comic-drama',
-    title: 'OpenTV Motion Comic Playbook',
+    title: 'OpenDesign TV Motion Comic Playbook',
     description: 'End-to-end motion comic (漫剧) production playbook (novel -> character sheet -> panels -> motion video -> FFmpeg).',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-comic-drama'),
@@ -294,16 +357,29 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
   {
     uri: 'opentv://skills/sculta-3d',
     name: 'opentv-3d-sculta',
-    title: 'OpenTV 3D Blocking with Sculta (Pure-Rust 3D Engine)',
+    title: 'OpenDesign TV 3D Blocking with Sculta (Pure-Rust 3D Engine)',
     description: 'How to model parametric 3D scenes & props with Sculta-Pipe and wire multi-view renders into HappyWan/Magi2/H3 workflows.',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-3d-sculta'),
   },
   {
+    uri: 'opentv://skills/drama-adaptation',
+    name: 'opentv-drama-adaptation',
+    title: 'OpenDesign TV Short-Drama Adaptation Playbook',
+    description: 'Reference video/link breakdown -> characters & power relationships -> 3 adaptation proposals -> autonomous OpenDesign TV canvas workflow authoring.',
+    mimeType: 'text/markdown',
+    read: async () => {
+      // MCP clients cannot follow relative filesystem links inside SKILL.md.
+      const sop = loadCreativeSopBundle(path.join(REPO_ROOT, 'skills', 'opentv-drama-adaptation'));
+      const introduction = await readSkillMarkdown('opentv-drama-adaptation');
+      return [introduction, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
+    },
+  },
+  {
     uri: 'opentv://project/current/canvas',
     name: 'current-canvas',
-    title: 'Current OpenTV Project Canvas',
-    description: 'Live JSON snapshot of the active or most recently updated OpenTV project and its active canvas.',
+    title: 'Current OpenDesign TV Project Canvas',
+    description: 'Live JSON snapshot of the active or most recently updated OpenDesign TV project and its active canvas.',
     mimeType: 'application/json',
     read: async (deps) => {
       let projectId = deps.state?.currentProjectId;
@@ -324,7 +400,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
           {
             project: null,
             canvas: null,
-            message: 'No OpenTV projects exist yet. Call opentv_create_project or opentv_open_project.',
+            message: 'No OpenDesign TV projects exist yet. Call opentv_create_project or opentv_open_project.',
           },
           null,
           2,
@@ -335,7 +411,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
         deps.state?.currentCanvasId || project.activeCanvasId,
       );
       rememberCurrent(deps, project.id, canvas.id);
-      return JSON.stringify({ project, canvas }, null, 2);
+      return JSON.stringify({ project: clientProject(project), canvas }, null, 2);
     },
   },
 ];
@@ -519,12 +595,16 @@ const ASSET_ROLE_ENUM = z.enum([
 export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
 
 function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
+  const available = isModelAvailable(model);
+  const unavailableReason = !available
+    ? (model.unavailableReason ?? model.disabledReason ?? 'Provider credentials missing or model unavailable')
+    : undefined;
   return {
     model: model.id,
     modality: model.modality,
     providerId: model.providerId,
-    available: isModelAvailable(model),
-    ...(model.disabledReason ? { disabledReason: model.disabledReason } : {}),
+    available,
+    ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
     supportedModes: model.supportedModes ?? [],
     supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
     supportsReferenceImages: Boolean(model.supportsReferenceImages),
@@ -896,20 +976,38 @@ export async function importProjectAssetAndAttach(
 
 export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
+    name: 'opentv_account_login',
+    title: 'Sign in to OpenDesign',
+    description: 'Start or resume OpenDesign sign-in. Show the returned authorization link to the user, then check opentv_account_status.',
+    inputShape: {},
+    readOnlyHint: false,
+    handler: async (_, deps) => accountResult(deps, true),
+  },
+  {
+    name: 'opentv_account_status',
+    title: 'Check OpenDesign Sign-in',
+    description: 'Check OpenDesign sign-in, credential mode (none, opendesign, byok, hybrid) and pending browser confirmation without exposing credentials.',
+    inputShape: {},
+    readOnlyHint: true,
+    handler: async (_, deps) => accountResult(deps, false),
+  },
+  {
     name: 'opentv_doctor',
     title: 'Headless Environment & Runtime Doctor',
     description:
-      'Inspect OpenTV local workspace readiness, live Studio runtime state, FFmpeg/FFprobe availability, configured providers (redacted), and MCP capabilities.',
+      'Inspect OpenDesign TV local workspace readiness, live Studio runtime state, FFmpeg/FFprobe availability, configured providers (redacted), and MCP capabilities.',
     readOnlyHint: true,
     inputShape: {
       includeModelsSummary: z.boolean().optional(),
     },
     handler: async (args, deps) => {
       const [projects, media, providerList, account, runtime] = await Promise.all([
-        deps.projectStore.listProjects(),
+        deps.projectScope
+          ? deps.projectStore.getProject(deps.projectScope.id).then(project => [project])
+          : deps.projectStore.listProjects(),
         ffmpegMedia.getMediaToolStatus(),
         deps.providers.listProviders(),
-        deps.providers.getAccountStatus().catch(() => null),
+        deps.providers.getAccountStatus(true).catch(() => null),
         readRuntimeState().catch(() => null),
       ]);
       const sanitizedProviders = providerList.map((p) => ({
@@ -919,9 +1017,18 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         enabled: p.enabled,
         hasApiKey: Boolean(p.hasApiKey || p.apiKey),
       }));
-      const enabledReadyProviders = sanitizedProviders.filter(
-        (p) => p.enabled && (p.hasApiKey || (p.kind === 'opendesign-account' && account?.signedIn)),
-      );
+      const enabledReadyProviders = providerList.filter((p) => {
+        if (!p.enabled) return false;
+        if (p.kind === 'opendesign-account') return Boolean(account?.signedIn);
+        if (p.kind === 'local-video') return Boolean(p.baseUrl?.trim());
+        if (
+          p.kind === 'openai-compatible' &&
+          !['openrouter', 'openai', 'gemini', 'deepseek', 'new-api'].includes(p.id)
+        ) {
+          return Boolean(p.baseUrl?.trim());
+        }
+        return Boolean(p.hasApiKey || p.apiKey?.trim());
+      });
       let modelsSummary: Record<string, number> | undefined;
       if (args.includeModelsSummary) {
         const allModels = await deps.providers.listModels({});
@@ -929,6 +1036,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         modelsSummary = {
           total: models.length,
           unavailable: allModels.length - models.length,
+          catalogTotal: allModels.length,
           text: models.filter((m) => m.modality === 'text').length,
           image: models.filter((m) => m.modality === 'image').length,
           video: models.filter((m) => m.modality === 'video').length,
@@ -971,17 +1079,21 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         media,
         providers: sanitizedProviders,
         readyProviderCount: enabledReadyProviders.length,
+        ...(!account?.signedIn ? { accountHint: accountHint(deps) } : {}),
         account: account
           ? {
-              signedIn: account.signedIn,
-              mode: account.mode,
+              ...accountSummary(account.signedIn, sanitizedProviders),
               plan: account.plan ?? null,
+              workspaceId: account.workspaceId ?? null,
+              workspaceName: account.workspaceName ?? null,
+              workspaceType: account.workspaceType ?? null,
+              balanceUsd: account.billing?.balanceUsd ?? null,
               connectorInstalled: account.connectorInstalled,
             }
           : null,
         mcp: {
           toolCount: OPENTV_MCP_TOOLS.length,
-          resourceCount: OPENTV_MCP_RESOURCES.length,
+          resourceCount: (await listMcpResourceCatalogAsync(deps.skillStore)).length,
           recommendedTimeoutSec: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
         },
         ...(modelsSummary ? { modelsSummary } : {}),
@@ -991,7 +1103,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_list_projects',
     title: 'List Projects',
-    description: 'List all local and linked OpenTV projects with metadata, active canvas ID, and total cost.',
+    description: 'List all local and linked OpenDesign TV projects with metadata, active canvas ID, and total cost.',
     readOnlyHint: true,
     inputShape: {
       limit: z.number().int().positive().max(200).optional(),
@@ -1000,7 +1112,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projects = await deps.projectStore.listProjects();
       const limited = typeof args.limit === 'number' ? projects.slice(0, args.limit) : projects;
       return {
-        projects: limited,
+        projects: limited.map(clientProject),
         totalCount: projects.length,
       };
     },
@@ -1008,7 +1120,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_create_project',
     title: 'Create Project',
-    description: 'Create a new OpenTV local-folder project (or initialize and link an existing local folder via rootDir).',
+    description: 'Create a new OpenDesign TV local-folder project (or initialize and link an existing local folder via rootDir).',
     inputShape: {
       name: z.string().min(1),
       kind: z.enum(['short-drama', 'comic-drama', 'video', 'custom']).optional(),
@@ -1038,11 +1150,19 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: result.canvas.id,
         payload: { project: result.project },
       });
+      deps.tracker?.trackWorkCreated({
+        workId: result.project.id,
+        source: args.rootDir ? 'link_folder' : 'blank',
+        kind: result.project.kind,
+        aspectRatio: result.project.aspectRatio,
+        caller: deps.turn ? 'agent' : 'external_mcp',
+        ctx: deps.trackingContext,
+      });
       const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
         projectId: result.project.id,
         canvasId: result.canvas.id,
       });
-      return { ...result, studioUrl };
+      return { ...result, project: clientProject(result.project), studioUrl };
     },
   },
   {
@@ -1066,7 +1186,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           projectId: result.project.id,
           canvasId: canvas.id,
         });
-        return { project: result.project, canvas, studioUrl };
+        return { project: clientProject(result.project), canvas, studioUrl };
       }
       if (!args.projectId) {
         throw new Error('Provide either projectId or rootDir to open a project');
@@ -1078,38 +1198,77 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: project.id,
         canvasId: canvas.id,
       });
-      return { project, canvas, studioUrl };
+      return { project: clientProject(project), canvas, studioUrl };
     },
   },
   {
     name: 'opentv_export_project',
     title: 'Export Project Archive',
-    description: 'Export a project as a portable .opentv.zip archive including project.json, canvases, assets, and sessions.',
+    description: 'Export project.json, canvases and assets to a portable .opendesign-tv.zip archive. Agent conversations are excluded.',
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().min(1),
       outputPath: z.string().optional(),
     },
     handler: async (args, deps) => {
+      const startedAt = Date.now();
+      const canAccessProject = projectAccessFor(deps, String(args.projectId));
       const project = await deps.projectStore.getProject(String(args.projectId));
-      const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id);
-      const targetPath = args.outputPath
-        ? path.resolve(String(args.outputPath))
-        : path.join(project.rootDir, filename);
-      await mkdir(path.dirname(targetPath), { recursive: true });
-      await writeFile(targetPath, buffer);
-      return {
-        projectId: project.id,
-        filename,
-        outputPath: targetPath,
-        sizeBytes: buffer.length,
-      };
+      const caller = deps.turn ? 'agent' : 'external_mcp';
+      try {
+        const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id, {}, canAccessProject);
+        if (deps.projectScope) {
+          const relativePath = await deps.projectScope.writeArchive(filename, buffer);
+          deps.tracker?.trackExportFinished({
+            workId: project.id,
+            exportKind: 'project_zip',
+            format: 'zip',
+            caller,
+            durationMs: Date.now() - startedAt,
+            outcome: 'success',
+            ctx: deps.trackingContext,
+          });
+          return { projectId: project.id, filename: path.basename(relativePath), relativePath, sizeBytes: buffer.length };
+        }
+        const targetPath = args.outputPath
+          ? path.resolve(String(args.outputPath))
+          : path.join(project.rootDir, filename);
+        await mkdir(path.dirname(targetPath), { recursive: true });
+        await writeFile(targetPath, buffer);
+        deps.tracker?.trackExportFinished({
+          workId: project.id,
+          exportKind: 'project_zip',
+          format: 'zip',
+          caller,
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx: deps.trackingContext,
+        });
+        return {
+          projectId: project.id,
+          filename,
+          outputPath: targetPath,
+          sizeBytes: buffer.length,
+        };
+      } catch (error) {
+        deps.tracker?.trackExportFinished({
+          workId: project.id,
+          exportKind: 'project_zip',
+          format: 'zip',
+          caller,
+          durationMs: Date.now() - startedAt,
+          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx: deps.trackingContext,
+        });
+        throw error;
+      }
     },
   },
   {
     name: 'opentv_list_canvases',
     title: 'List Canvases',
-    description: 'List all multi-canvas tabs in an OpenTV project.',
+    description: 'List all multi-canvas tabs in an OpenDesign TV project.',
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().min(1),
@@ -1125,7 +1284,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_create_canvas',
     title: 'Create Canvas',
-    description: 'Create a new canvas tab inside an OpenTV project.',
+    description: 'Create a new canvas tab inside an OpenDesign TV project.',
     inputShape: {
       projectId: z.string().min(1),
       name: z.string().optional(),
@@ -1135,6 +1294,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const canvas = await deps.projectStore.createCanvas(String(args.projectId), {
         name: args.name,
         activate: args.activate,
+        agentSource: deps.turn?.binding,
       });
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -1160,6 +1320,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.projectId),
         args.canvasId,
       );
+      await normalizeCanvasMedia(deps.providers, canvas.nodes);
       rememberCurrent(deps, canvas.projectId, canvas.id);
       return { canvas, canvasRevision: canvas.revision };
     },
@@ -1185,6 +1346,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!node) {
         throw new Error(`Node not found: ${nodeId}`);
       }
+      await normalizeCanvasMedia(deps.providers, [node]);
       rememberCurrent(deps, canvas.projectId, canvas.id);
       const incomingEdges = canvas.edges.filter((e) => e.target === nodeId);
       const outgoingEdges = canvas.edges.filter((e) => e.source === nodeId);
@@ -1230,9 +1392,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       height: z.number().int().positive().optional(),
       autoCreateWorkflow: z.boolean().optional(),
       presets: STYLE_PRESETS_SCHEMA,
-      data: z.record(z.unknown()).optional(),
+      data: z.record(z.string(), z.unknown()).optional(),
     },
     handler: async (args, deps) => {
+      const nodeType = args.type as NodeType;
       const dataPatch: Partial<CanvasNodeData> = {
         ...(args.data ?? {}),
         ...(args.label !== undefined ? { label: args.label } : {}),
@@ -1256,14 +1419,34 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
-      const routing = await loadGraphModels(deps.providers);
-      routing?.bind(args.type, dataPatch);
+      if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
+      const routing = await loadGraphModels(deps.providers, [{ ...dataPatch, type: nodeType }]);
+      const binding = await deps.providers.resolveNodeModelBinding({
+        graphMedia: routing?.select,
+        nodeType,
+        model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
+        providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
+        mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
+        audioTrackKind: audioTrackForBinding(dataPatch),
+        aspectRatio: dataPatch.aspectRatio,
+        resolution: dataPatch.resolution,
+        durationSec: dataPatch.durationSec,
+      });
+      if (binding.clearModel) {
+        dataPatch.model = undefined;
+        dataPatch.providerId = undefined;
+      } else {
+        if (binding.model !== undefined) dataPatch.model = binding.model;
+        if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
+        if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
+      }
+      if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
         {
           id: args.id,
-          type: args.type as NodeType,
+          type: nodeType,
           position: args.position,
           data: dataPatch,
         },
@@ -1311,16 +1494,85 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       audioTrackKind: z.enum(['voiceover', 'bgm', 'sfx']).optional(),
       activeTakeIndex: z.number().int().min(0).optional(),
       presets: STYLE_PRESETS_SCHEMA,
-      data: z.record(z.unknown()).optional(),
+      data: z.record(z.string(), z.unknown()).optional(),
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
       const nodeId = String(args.nodeId);
       const expectedRevision = args.expectedRevision ? String(args.expectedRevision) : undefined;
+      const rawDataObj =
+        args.data && typeof args.data === 'object'
+          ? (args.data as Record<string, unknown>)
+          : undefined;
+      const hasExplicitModel = args.model !== undefined || rawDataObj?.model !== undefined;
+      const hasExplicitProviderId = args.providerId !== undefined || rawDataObj?.providerId !== undefined;
+      const hasExplicitMode = args.mode !== undefined || rawDataObj?.mode !== undefined;
+      const hasExplicitAudioTrackKind =
+        args.audioTrackKind !== undefined || rawDataObj?.audioTrackKind !== undefined;
+      const hasModelUpdate =
+        hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind;
+      let resolvedBinding:
+        | Awaited<ReturnType<ProviderService['resolveNodeModelBinding']>>
+        | undefined;
+      const currentCanvas = hasModelUpdate ? await deps.projectStore.getCanvas(projectId, args.canvasId) : undefined;
+      if (currentCanvas) {
+        const target = currentCanvas.nodes.find((n) => n.id === nodeId);
+        if (target) {
+          const nextModel =
+            args.model !== undefined
+              ? String(args.model)
+              : typeof rawDataObj?.model === 'string'
+                ? rawDataObj.model
+                : target.data.model;
+          const nextProviderId = hasExplicitProviderId
+            ? args.providerId !== undefined
+              ? String(args.providerId)
+              : typeof rawDataObj?.providerId === 'string'
+                ? rawDataObj.providerId
+                : undefined
+            : hasExplicitModel
+              ? undefined
+              : target.data.providerId;
+          const nextMode =
+            args.mode !== undefined
+              ? String(args.mode)
+              : typeof rawDataObj?.mode === 'string'
+                ? rawDataObj.mode
+                : undefined;
+          resolvedBinding = await deps.providers.resolveNodeModelBinding({
+            nodeType: target.type,
+            previousProviderId: target.data.providerId,
+            model: nextModel,
+            providerId: nextProviderId,
+            ...modelUpdateModes(target, {
+              model: nextModel,
+              mode: nextMode,
+              audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind) as CanvasNodeData['audioTrackKind'],
+            }),
+            aspectRatio: (args.aspectRatio ?? rawDataObj?.aspectRatio ?? target.data.aspectRatio) as
+              | AspectRatio
+              | undefined,
+            resolution:
+              typeof (args.resolution ?? rawDataObj?.resolution ?? target.data.resolution) === 'string'
+                ? String(args.resolution ?? rawDataObj?.resolution ?? target.data.resolution)
+                : undefined,
+            durationSec:
+              typeof (args.durationSec ?? rawDataObj?.durationSec ?? target.data.durationSec) === 'number'
+                ? Number(args.durationSec ?? rawDataObj?.durationSec ?? target.data.durationSec)
+                : undefined,
+          });
+        }
+      }
+      const { canvasId, models } = await prepareAudioModelUpdate(
+        deps.providers,
+        async () => currentCanvas ?? deps.projectStore.getCanvas(projectId, args.canvasId),
+        nodeId,
+        { ...rawDataObj, ...args, ...resolvedBinding },
+      );
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
-        args.canvasId,
-        (current) => {
+        canvasId ?? currentCanvas?.id ?? args.canvasId,
+        async (current) => {
           const idx = current.nodes.findIndex((n) => n.id === nodeId);
           if (idx < 0) {
             throw new Error(`Node not found: ${nodeId}`);
@@ -1348,15 +1600,71 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               );
             }
             const chosen = effectiveTakes[requestedTake]!;
+            const hasCallerTakeHistory = Array.isArray(rawData?.takeHistory);
+            const enrichedOutputs = await enrichAssetRefsWithDimensions(
+              {
+                resolveAssetAbsolutePath: (pid, rel) => {
+                  if (deps.projectScope && pid !== deps.projectScope.id) {
+                    throw new Error('Cross-project asset probing is not permitted in scoped mode');
+                  }
+                  if (hasCallerTakeHistory && pid !== projectId) {
+                    throw new Error('Cross-project asset probing is not permitted for caller-supplied takes');
+                  }
+                  return deps.projectStore.resolveAssetAbsolutePath(pid, rel);
+                },
+                probeVideoDimensions: async (absPath) => {
+                  const probe = await ffmpegMedia.probeMedia(absPath);
+                  return probe.width > 0 && probe.height > 0
+                    ? { width: probe.width, height: probe.height }
+                    : undefined;
+                },
+              },
+              projectId,
+              chosen.outputAssets,
+            );
             takePatch.activeTakeIndex = requestedTake;
-            if (chosen.outputAssets) {
-              takePatch.outputAssets = chosen.outputAssets;
+            if (enrichedOutputs.assets) {
+              takePatch.outputAssets = enrichedOutputs.assets;
+            }
+            if (enrichedOutputs.changed) {
+              takePatch.takeHistory = effectiveTakes.map((take, i) =>
+                i === requestedTake ? { ...take, outputAssets: enrichedOutputs.assets } : take,
+              );
             }
             if (chosen.textContent !== undefined) {
               takePatch.outputText = chosen.textContent;
             }
-            if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
+            // A visual take changes the selected result. Only explicit edits change the next request.
+            const restoreSettings = existing.type !== 'image' && existing.type !== 'video';
+            if (restoreSettings && chosen.modelId && args.model === undefined && rawData?.model === undefined) {
               takePatch.model = chosen.modelId;
+              if (args.providerId === undefined && rawData?.providerId === undefined) {
+                takePatch.providerId = chosen.providerId;
+              }
+            }
+            if (
+              restoreSettings &&
+              chosen.aspectRatio !== undefined &&
+              args.aspectRatio === undefined &&
+              rawData?.aspectRatio === undefined
+            ) {
+              takePatch.aspectRatio = chosen.aspectRatio;
+            }
+            if (
+              restoreSettings &&
+              chosen.resolution !== undefined &&
+              args.resolution === undefined &&
+              rawData?.resolution === undefined
+            ) {
+              takePatch.resolution = chosen.resolution;
+            }
+            if (
+              restoreSettings &&
+              chosen.durationSec !== undefined &&
+              args.durationSec === undefined &&
+              rawData?.durationSec === undefined
+            ) {
+              takePatch.durationSec = chosen.durationSec;
             }
             if (chosen.costUsd !== undefined) {
               takePatch.lastCostUsd = chosen.costUsd;
@@ -1384,6 +1692,25 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...(args.presets !== undefined ? { presets: args.presets } : {}),
             ...takePatch,
           };
+          if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
+          if (resolvedBinding) {
+            if (resolvedBinding.clearModel) {
+              dataPatch.model = undefined;
+              dataPatch.providerId = undefined;
+            } else {
+              if (resolvedBinding.model !== undefined) dataPatch.model = resolvedBinding.model;
+              if (resolvedBinding.providerId !== undefined) {
+                dataPatch.providerId = resolvedBinding.providerId;
+              } else if (hasExplicitModel && !hasExplicitProviderId) {
+                dataPatch.providerId = undefined;
+              }
+              if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
+            }
+          }
+          if (existing.type === 'audio') {
+            if (args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
+            reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
+          }
           const nextNode: CanvasNode = {
             ...existing,
             position: args.position ?? existing.position,
@@ -1465,7 +1792,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       source: z.string().min(1),
       target: z.string().min(1),
       sourceHandle: z.string().nullable().optional(),
-      targetHandle: z.string().nullable().optional(),
+      targetHandle: TARGET_HANDLE_SCHEMA,
       label: z.string().optional(),
     },
     handler: async (args, deps) => {
@@ -1476,7 +1803,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           source: String(args.source),
           target: String(args.target),
           sourceHandle: args.sourceHandle,
-          targetHandle: args.targetHandle,
+          targetHandle: normalizeTargetHandle(args.targetHandle),
           label: args.label,
         },
         args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
@@ -1574,7 +1901,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           height: z.number().int().positive().optional(),
           autoCreateWorkflow: z.boolean().optional(),
           presets: STYLE_PRESETS_SCHEMA,
-          data: z.record(z.unknown()).optional(),
+          data: z.record(z.string(), z.unknown()).optional(),
         }),
       ),
       edges: z
@@ -1586,7 +1913,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             sourceKey: z.string().min(1).optional(),
             targetKey: z.string().min(1).optional(),
             sourceHandle: z.string().nullable().optional(),
-            targetHandle: z.string().nullable().optional(),
+            targetHandle: TARGET_HANDLE_SCHEMA,
             label: z.string().optional(),
           }),
         )
@@ -1594,7 +1921,104 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
-      const routing = await loadGraphModels(deps.providers);
+      const rawNodes = args.nodes as Array<Record<string, any>>;
+      const routing = await loadGraphModels(deps.providers, rawNodes.map(node => ({ ...node.data, ...node })));
+      const edges = (args.edges ?? []) as Array<Partial<CanvasEdge> & { sourceKey?: string; targetKey?: string }>;
+      const normalizedEdges = edges.map(edge => ({
+        ...edge,
+        targetHandle: normalizeTargetHandle(edge.targetHandle),
+      }));
+
+      const aliasTypeMap = new Map<string, NodeType>();
+      for (const rawNode of rawNodes) {
+        for (const alias of [rawNode.id, rawNode.key, rawNode.refId]) {
+          if (typeof alias === 'string' && alias.trim()) {
+            aliasTypeMap.set(alias, rawNode.type as NodeType);
+          }
+        }
+      }
+      const legacyImgCount = new Map<string, number>();
+      const explicitFirstFrame = new Set<string>();
+      const explicitLastFrame = new Set<string>();
+      const incomingRefImage = new Set<string>();
+      const incomingVideoInput = new Set<string>();
+      for (const rawEdge of normalizedEdges) {
+        const src = rawEdge.source ?? rawEdge.sourceKey;
+        const tgt = rawEdge.target ?? rawEdge.targetKey;
+        if (typeof src !== 'string' || typeof tgt !== 'string') continue;
+        const srcType = aliasTypeMap.get(src);
+        const tgtHandle = rawEdge.targetHandle;
+        if (srcType === 'image') {
+          if (tgtHandle === 'first_frame') {
+            explicitFirstFrame.add(tgt);
+          } else if (tgtHandle === 'last_frame') {
+            explicitLastFrame.add(tgt);
+          } else if (!tgtHandle || tgtHandle === 'in') {
+            legacyImgCount.set(tgt, (legacyImgCount.get(tgt) ?? 0) + 1);
+            incomingRefImage.add(tgt);
+          } else {
+            incomingRefImage.add(tgt);
+          }
+        } else if (srcType === 'video') {
+          incomingVideoInput.add(tgt);
+        }
+      }
+
+      const resolvedBindings = await Promise.all(
+        rawNodes.map((rawNode) => {
+          const aliases = [
+            ...new Set(
+              [rawNode.id, rawNode.key, rawNode.refId].filter(
+                (v): v is string => typeof v === 'string' && v.trim().length > 0,
+              ),
+            ),
+          ];
+          const legacyCount = aliases.reduce((sum, a) => sum + (legacyImgCount.get(a) ?? 0), 0);
+          const hasFirst = aliases.some((a) => explicitFirstFrame.has(a)) || legacyCount >= 1;
+          const hasLast = aliases.some((a) => explicitLastFrame.has(a)) || legacyCount >= 2;
+          const hasRef = aliases.some((a) => incomingRefImage.has(a));
+          const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
+          const mergedData = (rawNode.data && typeof rawNode.data === 'object'
+            ? rawNode.data
+            : {}) as Record<string, unknown>;
+          return deps.providers.resolveNodeModelBinding({
+            graphMedia: routing?.select,
+            nodeType: rawNode.type as NodeType,
+            model:
+              rawNode.model !== undefined
+                ? String(rawNode.model)
+                : typeof mergedData.model === 'string'
+                  ? mergedData.model
+                  : undefined,
+            providerId:
+              rawNode.providerId !== undefined
+                ? String(rawNode.providerId)
+                : typeof mergedData.providerId === 'string'
+                  ? mergedData.providerId
+                  : undefined,
+            mode:
+              rawNode.mode !== undefined
+                ? String(rawNode.mode)
+                : typeof mergedData.mode === 'string'
+                  ? mergedData.mode
+                  : undefined,
+            audioTrackKind: audioTrackForBinding({ ...mergedData, ...rawNode }),
+            hasFirstFrame: hasFirst,
+            hasLastFrame: hasLast,
+            hasReferenceImages: hasRef,
+            hasVideoInput: hasVidIn,
+            aspectRatio: (rawNode.aspectRatio ?? mergedData.aspectRatio) as AspectRatio | undefined,
+            resolution:
+              typeof (rawNode.resolution ?? mergedData.resolution) === 'string'
+                ? String(rawNode.resolution ?? mergedData.resolution)
+                : undefined,
+            durationSec:
+              typeof (rawNode.durationSec ?? mergedData.durationSec) === 'number'
+                ? Number(rawNode.durationSec ?? mergedData.durationSec)
+                : undefined,
+          });
+        }),
+      );
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
@@ -1606,7 +2030,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           const aliasToNodeId = new Map<string, string>();
           const addedNodes: CanvasNode[] = [];
 
-          for (const rawNode of args.nodes as Array<Record<string, any>>) {
+          for (let nodeIdx = 0; nodeIdx < rawNodes.length; nodeIdx++) {
+            const rawNode = rawNodes[nodeIdx]!;
+            const binding = resolvedBindings[nodeIdx];
             const nodeType = rawNode.type as NodeType;
             const rawAlias = rawNode.id ?? rawNode.key ?? rawNode.refId;
             const requestedId = rawAlias ? sanitizeId(String(rawAlias)) : `node-${randomUUID().slice(0, 8)}`;
@@ -1625,43 +2051,55 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               x: 100 + (idx % 4) * 340,
               y: 100 + Math.floor(idx / 4) * 260,
             };
+            const nodeData: CanvasNodeData = {
+              label: rawNode.label ?? defaultLabelForType(nodeType),
+              nodeType,
+              status: 'idle',
+              ...(rawNode.data ?? {}),
+              ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
+              ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
+              ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),
+              ...(rawNode.model !== undefined ? { model: rawNode.model } : {}),
+              ...(rawNode.providerId !== undefined ? { providerId: rawNode.providerId } : {}),
+              ...(rawNode.mode !== undefined ? { mode: rawNode.mode } : {}),
+              ...(rawNode.aspectRatio !== undefined ? { aspectRatio: rawNode.aspectRatio } : {}),
+              ...(rawNode.resolution !== undefined ? { resolution: rawNode.resolution } : {}),
+              ...(rawNode.durationSec !== undefined ? { durationSec: rawNode.durationSec } : {}),
+              ...(rawNode.generateAudio !== undefined ? { generateAudio: rawNode.generateAudio } : {}),
+              ...(rawNode.voiceId !== undefined ? { voiceId: rawNode.voiceId } : {}),
+              ...(rawNode.speakerVoice !== undefined ? { speakerVoice: rawNode.speakerVoice } : {}),
+              ...(rawNode.audioTrackKind !== undefined ? { audioTrackKind: rawNode.audioTrackKind } : {}),
+              ...(rawNode.seed !== undefined ? { seed: rawNode.seed } : {}),
+              ...(rawNode.fps !== undefined ? { fps: rawNode.fps } : {}),
+              ...(rawNode.width !== undefined ? { width: rawNode.width } : {}),
+              ...(rawNode.height !== undefined ? { height: rawNode.height } : {}),
+              ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
+              ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
+            };
+            if ('presets' in nodeData) nodeData.presets = normalizeNodeStylePresets(nodeData.presets);
+            if (binding) {
+              if (binding.clearModel) {
+                nodeData.model = undefined;
+                nodeData.providerId = undefined;
+              } else {
+                if (binding.model !== undefined) nodeData.model = binding.model;
+                if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+                if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+              }
+            }
+            if (nodeType === 'audio' && (binding?.model || binding?.providerId)) routing?.bind(nodeType, nodeData, false);
             const node: CanvasNode = {
               id: nodeId,
               type: nodeType,
               position,
-              data: {
-                label: rawNode.label ?? defaultLabelForType(nodeType),
-                nodeType,
-                status: 'idle',
-                ...(rawNode.data ?? {}),
-                ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
-                ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
-                ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),
-                ...(rawNode.model !== undefined ? { model: rawNode.model } : {}),
-                ...(rawNode.providerId !== undefined ? { providerId: rawNode.providerId } : {}),
-                ...(rawNode.mode !== undefined ? { mode: rawNode.mode } : {}),
-                ...(rawNode.aspectRatio !== undefined ? { aspectRatio: rawNode.aspectRatio } : {}),
-                ...(rawNode.resolution !== undefined ? { resolution: rawNode.resolution } : {}),
-                ...(rawNode.durationSec !== undefined ? { durationSec: rawNode.durationSec } : {}),
-                ...(rawNode.generateAudio !== undefined ? { generateAudio: rawNode.generateAudio } : {}),
-                ...(rawNode.voiceId !== undefined ? { voiceId: rawNode.voiceId } : {}),
-                ...(rawNode.speakerVoice !== undefined ? { speakerVoice: rawNode.speakerVoice } : {}),
-                ...(rawNode.audioTrackKind !== undefined ? { audioTrackKind: rawNode.audioTrackKind } : {}),
-                ...(rawNode.seed !== undefined ? { seed: rawNode.seed } : {}),
-                ...(rawNode.fps !== undefined ? { fps: rawNode.fps } : {}),
-                ...(rawNode.width !== undefined ? { width: rawNode.width } : {}),
-                ...(rawNode.height !== undefined ? { height: rawNode.height } : {}),
-                ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
-                ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
-              },
+              data: nodeData,
             };
-            routing?.bind(node.type, node.data);
             baseNodes.push(node);
             addedNodes.push(node);
           }
 
           const addedEdges: CanvasEdge[] = [];
-          for (const rawEdge of (args.edges ?? []) as Array<Record<string, any>>) {
+          for (const rawEdge of normalizedEdges) {
             const rawSource = rawEdge.source ?? rawEdge.sourceKey;
             const rawTarget = rawEdge.target ?? rawEdge.targetKey;
             if (typeof rawSource !== 'string' || !rawSource.trim()) {
@@ -1702,9 +2140,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             addedEdges.push(edge);
           }
 
+          const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges, undefined, {
+            newNodeIds: new Set(addedNodes.map((n) => n.id)),
+          });
+          const laidOutById = new Map(laidOutNodes.map((n) => [n.id, n]));
+          const syncedAddedNodes = addedNodes.map((n) => laidOutById.get(n.id) ?? n);
           return {
-            patch: { nodes: baseNodes, edges: baseEdges },
-            meta: { addedNodes, addedEdges, aliasToNodeId },
+            patch: { nodes: laidOutNodes, edges: baseEdges },
+            meta: { addedNodes: syncedAddedNodes, addedEdges, aliasToNodeId },
           };
         },
         args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
@@ -1749,6 +2192,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           mode: z.string().optional(),
         })
         .optional(),
+      requiredProviderId: z.string().trim().min(1).max(100).optional()
+        .describe('Standalone MCP media source. Studio uses the user’s turn settings.'),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
@@ -1757,9 +2203,24 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         args.canvasId,
         String(args.nodeId),
         {
+          ...(deps.turn?.executionOptions(args.nodeId) ?? {
+            guarded: true,
+            expectedRevision: args.expectedRevision,
+            idempotencyKey: args.idempotencyKey,
+            requiredProviderId: args.requiredProviderId,
+          }),
           autoCreateWorkflow: args.autoCreateWorkflow,
-          idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
+          canAccessProject: projectAccessFor(deps, String(args.projectId)),
+          conversationKey: deps.conversationKey,
+          signal: deps.signal,
+          tracking: {
+            ctx: deps.trackingContext,
+            caller: deps.turn ? 'agent' : 'external_mcp',
+            chatId: deps.turn?.chatId,
+            turnId: deps.turn?.turnId,
+            runScope: 'single_node',
+          },
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
@@ -1768,6 +2229,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: result.canvas.id,
       });
       return {
+        canvasRevision: result.canvas.revision,
         node: result.node,
         job: result.job,
         canvasId: result.canvas.id,
@@ -1778,13 +2240,17 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_run_workflow',
     title: 'Run Canvas Workflow',
-    description: 'Execute all nodes (or a subset of nodeIds) on a canvas in topological DAG dependency order.',
+    description: 'Run only the named nodes in dependency order. Provide non-empty nodeIds OR all:true for an explicitly authorized whole-canvas run.',
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
-      nodeIds: z.array(z.string()).optional(),
+      nodeIds: z.array(z.string().min(1)).min(1).optional(),
+      all: z.literal(true).optional(),
       concurrency: z.number().int().positive().max(8).optional(),
       stopOnError: z.boolean().optional(),
+      requiredProviderId: z.string().trim().min(1).max(100).optional()
+        .describe('Standalone MCP media source. Studio uses the user’s turn settings.'),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
@@ -1792,10 +2258,24 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.projectId),
         args.canvasId,
         {
-          idempotencyKey: args.idempotencyKey,
-          nodeIds: args.nodeIds,
+          ...parseWorkflowScope(args),
+          ...(deps.turn?.executionOptions() ?? {
+            guarded: true,
+            expectedRevision: args.expectedRevision,
+            idempotencyKey: args.idempotencyKey,
+            requiredProviderId: args.requiredProviderId,
+          }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
+          canAccessProject: projectAccessFor(deps, String(args.projectId)),
+          conversationKey: deps.conversationKey,
+          signal: deps.signal,
+          tracking: {
+            ctx: deps.trackingContext,
+            caller: deps.turn ? 'agent' : 'external_mcp',
+            chatId: deps.turn?.chatId,
+            turnId: deps.turn?.turnId,
+          },
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
@@ -1814,7 +2294,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_list_models',
     title: 'List Available AI Models',
     description:
-      'List curated & live models across AtlasCloud, OpenDesign, and configured BYOK providers with pricing, costTier, and inputContract parameter constraints.',
+      'List curated & live models across OpenDesign, AtlasCloud, and configured BYOK providers with real credential-checked availability (`available` / `unavailableReason`), pricing, costTier, and inputContract parameter constraints. Always pick models with `available: true` (or omit `model` when adding nodes so the server binds the signed-in channel automatically).',
     readOnlyHint: true,
     inputShape: {
       modality: z.enum(['text', 'image', 'video', 'audio']).optional(),
@@ -1852,17 +2332,32 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           (m) => Boolean(m.supportsAudioOutput) === Boolean(args.supportsAudioOutput),
         );
       }
+      if (deps.projectScope) models = models.filter(isModelAvailable);
       models = [...models].sort(
         (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
       );
       const totalCount = models.length;
+      const availableCount = models.filter(isModelAvailable).length;
+      const unavailableCount = totalCount - availableCount;
       const limit = typeof args.limit === 'number' ? args.limit : 60;
       return {
-        models: models.slice(0, limit).map((m) => ({
-          ...m,
-          inputContract: toModelInputContract(m),
-        })),
+        models: models.slice(0, limit).map((m) => {
+          const available = isModelAvailable(m);
+          const unavailableReason = !available
+            ? (m.unavailableReason ?? m.disabledReason ?? 'Provider credentials missing or model unavailable')
+            : undefined;
+          return {
+            ...m,
+            available,
+            ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
+            inputContract: toModelInputContract(m),
+          };
+        }),
         totalCount,
+        availableCount,
+        unavailableCount,
+        ...(args.providerId && args.modality === 'audio' && !args.query && !availableCount &&
+          { reason: `Provider "${args.providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` }),
       };
     },
   },
@@ -1943,6 +2438,193 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             }
           : {}),
       };
+    },
+  },
+  {
+    name: 'opentv_analyze_reference',
+    title: 'Ingest & Break Down Reference Video',
+    description:
+      'Ingest a reference short-drama URL (Douyin/Bilibili/YouTube/Xiaohongshu/MP4) or local/project video, optionally trim [startSec, endSec], detect shot cuts with FFmpeg, extract representative frames and audio into the project, and return structured shot metadata for visual breakdown & adaptation workflow authoring.',
+    inputShape: {
+      projectId: z.string().min(1),
+      canvasId: z.string().optional(),
+      videoUrl: z.string().url().optional(),
+      filePath: z.string().min(1).optional(),
+      relativePath: z.string().min(1).optional(),
+      startSec: z.number().finite().nonnegative().optional(),
+      endSec: z.number().finite().positive().optional(),
+      maxDurationSec: z.number().finite().min(1).max(300).optional(),
+      maxShots: z.number().int().min(1).max(60).optional(),
+    },
+    handler: async (args, deps) => {
+      const projectId = String(args.projectId);
+      const sources = [args.videoUrl, args.filePath, args.relativePath].filter(Boolean);
+      if (sources.length !== 1) {
+        throw new Error('Provide exactly one of videoUrl, filePath, or relativePath.');
+      }
+
+      const project = await deps.projectStore.getProject(projectId);
+      const canvas = await deps.projectStore.getCanvas(projectId, args.canvasId ? String(args.canvasId) : undefined);
+      const maxDurationSec =
+        typeof args.maxDurationSec === 'number' ? Math.max(1, Math.min(300, args.maxDurationSec)) : 180;
+      const maxShots =
+        typeof args.maxShots === 'number' ? Math.max(1, Math.min(60, Math.floor(args.maxShots))) : 30;
+
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-adapt-ref-'));
+      try {
+        let srcPath: string;
+        if (args.videoUrl) {
+          srcPath = await downloadVideo(String(args.videoUrl), tmpDir);
+        } else if (args.filePath) {
+          const validated = await validateExternalMediaPath(String(args.filePath), {
+            allowedExtensions: VIDEO_EXTENSIONS,
+            projectsRoot: deps.projectStore.projectsRoot,
+          });
+          srcPath = validated.realPath;
+        } else {
+          srcPath = await deps.projectStore.resolveAssetAbsolutePath(projectId, String(args.relativePath));
+        }
+
+        const probe = await probeRemakeInput(srcPath, 'video');
+        if (probe.durationSec > 14400) {
+          throw new Error('Reference videos over 4 hours are not supported.');
+        }
+
+        const start = typeof args.startSec === 'number' ? args.startSec : 0;
+        const requestedEnd = typeof args.endSec === 'number' ? args.endSec : start + maxDurationSec;
+        const end = Math.min(requestedEnd, probe.durationSec, start + maxDurationSec);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 0.5) {
+          throw new Error('Invalid trim range: endSec must be at least 0.5s after startSec within the source duration.');
+        }
+
+        let workingVideo = srcPath;
+        if (start > 0 || end < probe.durationSec) {
+          const trimmedPath = path.join(tmpDir, 'reference-trim.mp4');
+          await trimRemakeSource(srcPath, trimmedPath, start, end - start);
+          workingVideo = trimmedPath;
+        }
+
+        const detected = await detectRemakeShots(workingVideo, { maxDurationSec, maxShots });
+        const extractDir = path.join(tmpDir, 'shots');
+        const extracted = await extractShotAssets(workingVideo, detected.shots, extractDir, detected.hasAudio);
+
+        const importedVideo = await deps.projectStore.importAssetFile(projectId, workingVideo, {
+          filename: 'reference-source.mp4',
+          role: 'reference',
+          canvasId: canvas.id,
+          source: 'uploaded',
+        });
+        const importedAudio = extracted.fullAudioPath
+          ? await deps.projectStore.importAssetFile(projectId, extracted.fullAudioPath, {
+              filename: path.basename(extracted.fullAudioPath),
+              role: 'voiceover',
+              canvasId: canvas.id,
+              source: 'generated',
+            })
+          : null;
+
+        const shots: Array<{
+          index: number;
+          startSec: number;
+          endSec: number;
+          durationSec: number;
+          frameRelativePath: string;
+          frameAbsolutePath: string;
+        }> = [];
+        for (const shot of detected.shots) {
+          const assetPaths = extracted.shots[shot.index];
+          const importedFrame = await deps.projectStore.importAssetFile(projectId, assetPaths.framePath, {
+            filename: `adapt-ref-shot-${String(shot.index + 1).padStart(2, '0')}.jpg`,
+            role: 'first_frame',
+            canvasId: canvas.id,
+            source: 'generated',
+          });
+          const frameAbsolutePath = await deps.projectStore.resolveAssetAbsolutePath(
+            projectId,
+            importedFrame.relativePath,
+          );
+          shots.push({
+            index: shot.index,
+            startSec: shot.startSec,
+            endSec: shot.endSec,
+            durationSec: shot.durationSec,
+            frameRelativePath: importedFrame.relativePath,
+            frameAbsolutePath,
+          });
+        }
+
+        const manifestRelPath = path.posix.join('sessions', 'adaptation', 'reference-shots.json');
+        const manifestAbsPath = path.join(project.rootDir, 'sessions', 'adaptation', 'reference-shots.json');
+        await mkdir(path.dirname(manifestAbsPath), { recursive: true });
+        await writeFile(
+          manifestAbsPath,
+          JSON.stringify(
+            {
+              projectId,
+              canvasId: canvas.id,
+              sourceKind: args.videoUrl ? 'url' : args.filePath ? 'file' : 'asset',
+              trimRange: { startSec: start, endSec: end },
+              aspectRatio: detected.aspectRatio,
+              width: detected.width,
+              height: detected.height,
+              durationSec: detected.durationSec,
+              hasAudio: detected.hasAudio,
+              sourceVideoRelativePath: importedVideo.relativePath,
+              audioRelativePath: importedAudio?.relativePath ?? null,
+              shots: shots.map(({ frameAbsolutePath: _abs, ...portable }) => portable),
+              createdAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+
+        emitEvent({
+          type: 'assets:updated',
+          projectId,
+          canvasId: canvas.id,
+          payload: { assetCount: shots.length + 1 + (importedAudio ? 1 : 0) },
+        });
+        if (deps.state) {
+          deps.state.currentProjectId = projectId;
+          deps.state.currentCanvasId = canvas.id;
+        }
+
+        const sourceVideoAbsolutePath = await deps.projectStore.resolveAssetAbsolutePath(
+          projectId,
+          importedVideo.relativePath,
+        );
+        const audioAbsolutePath = importedAudio
+          ? await deps.projectStore.resolveAssetAbsolutePath(projectId, importedAudio.relativePath)
+          : null;
+
+        return {
+          ok: true,
+          projectId,
+          canvasId: canvas.id,
+          aspectRatio: detected.aspectRatio,
+          width: detected.width,
+          height: detected.height,
+          durationSec: detected.durationSec,
+          hasAudio: detected.hasAudio,
+          trimRange: { startSec: start, endSec: end },
+          sourceVideo: {
+            relativePath: importedVideo.relativePath,
+            absolutePath: sourceVideoAbsolutePath,
+          },
+          audioTrack: importedAudio && audioAbsolutePath
+            ? { relativePath: importedAudio.relativePath, absolutePath: audioAbsolutePath }
+            : null,
+          manifestPath: manifestRelPath,
+          shotCount: shots.length,
+          shots,
+          nextStepHint:
+            'Inspect the extracted shot frames visually (via OpenDesign VLM or native vision), summarize characters, power/conflict relationships, and viral hooks, propose 3 adaptation directions, then build the adapted canvas workflow with opentv_extract_entities + opentv_batch_build_workflow. Read opentv://skills/drama-adaptation for full director rules.',
+        };
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
     },
   },
   {
@@ -2073,6 +2755,24 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           )
         : [];
 
+      await assertValidMediaInputs(
+        [
+          ...resolvedClips.map((clip, i) => ({
+            absPath: clip.path,
+            kind: (IMAGE_EXTENSIONS.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as 'image' | 'video',
+            label: path.basename((args.clipPaths as string[])[i] || clip.path),
+            relativePath: (args.clipPaths as string[])[i] || path.basename(clip.path),
+          })),
+          ...resolvedAudio.map((track, i) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename((args.audioPaths as Array<{ path: string }>)[i]?.path || track.path),
+            relativePath: (args.audioPaths as Array<{ path: string }>)[i]?.path || path.basename(track.path),
+          })),
+        ],
+        { signal: deps.signal },
+      );
+
       const rawName = args.outputFilename
         ? sanitizeFilename(String(args.outputFilename))
         : `final-${randomUUID().slice(0, 6)}.mp4`;
@@ -2083,17 +2783,39 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const outputPath = path.join(project.rootDir, relativePath);
       await mkdir(path.dirname(outputPath), { recursive: true });
 
-      const stitchResult = await ffmpegMedia.stitchClips({
-        clips: resolvedClips,
-        audioTracks: resolvedAudio,
-        outputPath,
-        width,
-        height,
-        fps,
-        subtitlesSrt: args.subtitlesSrt,
-        subtitles: args.subtitles,
-        keepClipAudio: args.keepClipAudio ?? true,
-      });
+      const stitchStartedAt = Date.now();
+      const caller = deps.turn ? 'agent' : 'external_mcp';
+      const hasSubtitles = Boolean(args.subtitlesSrt || args.subtitles?.length);
+      let stitchResult;
+      try {
+        stitchResult = await ffmpegMedia.stitchClips({
+          signal: deps.signal,
+          clips: resolvedClips,
+          audioTracks: resolvedAudio,
+          outputPath,
+          width,
+          height,
+          fps,
+          subtitlesSrt: args.subtitlesSrt,
+          subtitles: args.subtitles,
+          keepClipAudio: args.keepClipAudio ?? true,
+        });
+        deps.signal?.throwIfAborted();
+      } catch (error) {
+        deps.tracker?.trackExportFinished({
+          workId: project.id,
+          exportKind: 'video_stitch',
+          format: 'mp4',
+          caller,
+          durationMs: Date.now() - stitchStartedAt,
+          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
+          clipCount: resolvedClips.length,
+          hasSubtitles,
+          error,
+          ctx: deps.trackingContext,
+        });
+        throw error;
+      }
 
       const asset = await deps.projectStore.registerExistingAsset(
         project.id,
@@ -2115,6 +2837,18 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: project.id,
         canvasId: args.canvasId,
         payload: { asset },
+      });
+
+      deps.tracker?.trackExportFinished({
+        workId: project.id,
+        exportKind: 'video_stitch',
+        format: 'mp4',
+        caller,
+        durationMs: Date.now() - stitchStartedAt,
+        outcome: 'success',
+        clipCount: resolvedClips.length,
+        hasSubtitles,
+        ctx: deps.trackingContext,
       });
 
       return {
@@ -2161,6 +2895,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         createWorkflowProviderAdapter(deps.providers),
         projectId,
         {
+          expectedRevision: args.expectedRevision,
+          signal: deps.signal,
+          conversationKey: deps.conversationKey,
           text: sourceText || undefined,
           canvasId: args.canvasId,
           createCharacterNodes: args.createCharacterNodes,
@@ -2171,7 +2908,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       rememberCurrent(deps, result.project.id, result.canvas?.id);
       return {
         entities: result.entities,
-        project: result.project,
+        canvasRevision: result.canvas?.revision,
+        project: clientProject(result.project),
         canvasId: result.canvas?.id,
         createdNodes: result.createdNodes,
       };
@@ -2180,13 +2918,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_list_templates',
     title: 'List Workflow Templates',
-    description:
-      'List built-in and custom saved WorkflowTemplates (short-drama, comic-drama, lipsync, commercial, custom).',
+    description: `List built-in and custom saved WorkflowTemplates (${WORKFLOW_TEMPLATE_CATEGORIES.join(', ')}).`,
     readOnlyHint: true,
     inputShape: {
-      category: z
-        .enum(['short-drama', 'comic-drama', 'lipsync', 'commercial', 'custom'])
-        .optional(),
+      category: z.enum(WORKFLOW_TEMPLATE_CATEGORIES).optional(),
     },
     handler: async (args, deps) => {
       const tplStore = deps.templateStore ?? new TemplateStore();
@@ -2201,7 +2936,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_instantiate_template',
     title: 'Instantiate Workflow Template',
     description:
-      'Create a new OpenTV project (or a new canvas tab inside an existing projectId) from a WorkflowTemplate.',
+      'Create a new OpenDesign TV project (or a new canvas tab inside an existing projectId) from a WorkflowTemplate.',
     inputShape: {
       templateId: z.string().min(1),
       projectId: z.string().optional(),
@@ -2215,7 +2950,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name, providers: deps.providers },
+          { name: args.name, providers: deps.providers, agentSource: deps.turn?.binding },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -2237,6 +2972,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: res.project.id,
         canvasId: res.canvas.id,
         payload: { project: res.project },
+      });
+      deps.tracker?.trackWorkCreated({
+        workId: res.project.id,
+        source: 'template',
+        kind: res.project.kind,
+        templateId: res.template.id,
+        isOfficialTemplate: res.template.source !== 'custom',
+        aspectRatio: res.project.aspectRatio,
+        caller: deps.turn ? 'agent' : 'external_mcp',
+        ctx: deps.trackingContext,
       });
       return res;
     },
@@ -2268,11 +3013,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().optional(),
-      status: z.enum(['queued', 'running', 'completed', 'error', 'cancelled']).optional(),
+      status: z.enum(['queued', 'running', 'waiting', 'completed', 'error', 'cancelled']).optional(),
       limit: z.number().int().positive().max(200).optional(),
     },
     handler: async (args, deps) => {
       let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined);
+      const guard = deps.turn;
+      if (guard) jobs = jobs.filter(job => guard.canAccessJob(job));
       if (args.status) {
         jobs = jobs.filter((j) => j.status === args.status);
       }
@@ -2342,22 +3089,53 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!code) {
         throw new Error('Either "code" or "presetId" is required.');
       }
-      const result = await buildScultaAsset(deps.projectStore, projectId, {
-        name: args.name || preset?.id || 'sculta-model',
-        code,
-        unit: args.unit ?? preset?.unit ?? 'm',
-        views: args.views ?? 'quad',
-        strict: args.strict ?? true,
-        drawBlueprint: args.drawBlueprint ?? false,
-        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
-      });
-      return {
-        glbAsset: result.glbAsset,
-        previewAsset: result.previewAsset,
-        blueprintAsset: result.blueprintAsset,
-        durationMs: result.durationMs,
-        lintSummary: result.lintSummary,
-      };
+      const startedAt = Date.now();
+      try {
+        const result = await buildScultaAsset(deps.projectStore, projectId, {
+          signal: deps.signal,
+          name: args.name || preset?.id || 'sculta-model',
+          code,
+          unit: args.unit ?? preset?.unit ?? 'm',
+          views: args.views ?? 'quad',
+          strict: args.strict ?? true,
+          drawBlueprint: args.drawBlueprint ?? false,
+          canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+        });
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx: deps.trackingContext,
+        });
+        return {
+          glbAsset: result.glbAsset,
+          previewAsset: result.previewAsset,
+          blueprintAsset: result.blueprintAsset,
+          durationMs: result.durationMs,
+          lintSummary: result.lintSummary,
+        };
+      } catch (error) {
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx: deps.trackingContext,
+        });
+        throw error;
+      }
     },
   },
   {
@@ -2377,34 +3155,65 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!projectId) {
         throw new Error('projectId is required (or open/create a project first).');
       }
-      const result = await renderScultaGlbView(deps.projectStore, projectId, {
-        glbRelativePath: args.glbRelativePath,
-        views: args.views ?? 'iso',
-        outputName: args.outputName,
-        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
-      });
-      return {
-        previewAsset: result.previewAsset,
-        durationMs: result.durationMs,
-      };
+      const startedAt = Date.now();
+      try {
+        const result = await renderScultaGlbView(deps.projectStore, projectId, {
+          signal: deps.signal,
+          glbRelativePath: args.glbRelativePath,
+          views: args.views ?? 'iso',
+          outputName: args.outputName,
+          canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+        });
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx: deps.trackingContext,
+        });
+        return {
+          previewAsset: result.previewAsset,
+          durationMs: result.durationMs,
+        };
+      } catch (error) {
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx: deps.trackingContext,
+        });
+        throw error;
+      }
     },
   },
   {
     name: 'opentv_open_preview',
-    title: 'Open OpenTV Studio Preview',
+    title: 'Open OpenDesign TV Studio Preview',
     description:
-      'Focus or open an OpenTV Studio project canvas or view for external coding agents without a built-in split panel (e.g. Codex, Claude Code, OpenCode). If an OpenTV browser tab is already connected via SSE, navigates it in place; otherwise launches the default OS browser (unless openBrowser=false or running inside DeepSeek Harness, where opentv_dsh_open_panel should be used instead). Always returns studioUrl.',
+      'Focus or open an OpenDesign TV Studio project canvas or view for external coding agents without a built-in split panel (e.g. Codex, Claude Code, OpenCode). If an OpenDesign TV browser tab is already connected via SSE, navigates it in place; otherwise launches the default OS browser (unless openBrowser=false or running inside DeepSeek Harness, where opentv_dsh_open_panel should be used instead). Always returns studioUrl.',
     inputShape: {
-      projectId: z.string().optional().describe('OpenTV project ID to preview on the infinite canvas.'),
+      projectId: z.string().optional().describe('OpenDesign TV project ID to preview on the infinite canvas.'),
       canvasId: z.string().optional().describe('Optional canvas ID within the project.'),
       view: z
-        .enum(['canvas', 'projects', 'assets', 'plugins', 'featured', 'usage', 'settings', 'home'])
+        .enum(['canvas', 'projects', 'assets', 'plugins', 'featured', 'settings', 'home'])
         .optional()
-        .describe('Target OpenTV view when projectId is omitted (defaults to "home").'),
+        .describe('Target OpenDesign TV view when projectId is omitted (defaults to "home").'),
       openBrowser: z
         .boolean()
         .optional()
-        .describe('When no active OpenTV browser tab is connected, open the default OS browser (default: true).'),
+        .describe('When no active OpenDesign TV browser tab is connected, open the default OS browser (default: true).'),
     },
     handler: async (args) => {
       const projectId = args.projectId?.trim() || undefined;
@@ -2516,12 +3325,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           z.object({
             id: z.string(),
             label: z.string(),
-            position: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
-            target: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
+            position: STAGE_VECTOR.describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
+            target: STAGE_VECTOR.describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
             fov: z.number().optional(),
           }),
         )
@@ -2532,9 +3337,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             id: z.string(),
             label: z.string(),
             color: z.string(),
-            position: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up floor position [x, 0, depth_z].'),
+            position: STAGE_VECTOR.describe('Three.js Y-up floor position [x, 0, depth_z].'),
             rotationY: z.number().optional(),
             height: z.number().optional(),
           }),
@@ -2554,6 +3357,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         const preset = SCULTA_PRESETS.find((p) => p.id === args.presetId);
         if (preset) {
           const built = await buildScultaAsset(deps.projectStore, projectId, {
+            signal: deps.signal,
             name: preset.id,
             code: preset.code,
             unit: preset.unit ?? 'm',
@@ -2643,6 +3447,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       };
 
       if (!targetNode) {
+        deps.signal?.throwIfAborted();
         const added = await deps.projectStore.addNode(projectId, canvas.id, {
           type: 'stage3d',
           position: { x: 140, y: 120 },
@@ -2651,42 +3456,54 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             status: 'completed',
             stage3d: nextStage,
           },
-        });
+        }, { expectedRevision: args.expectedRevision });
         emitEvent({
           type: 'canvas:updated',
           projectId,
           canvasId: added.canvas.id,
           payload: { canvas: added.canvas },
         });
-        return { node: added.node, stage3d: nextStage, created: true };
+        return { canvasRevision: added.canvas.revision, node: added.node, stage3d: nextStage, created: true };
       }
 
+      deps.signal?.throwIfAborted();
       const updated = await deps.projectStore.updateNode(projectId, canvas.id, targetNode.id, {
         data: {
           ...(args.label ? { label: args.label } : {}),
           status: 'completed',
           stage3d: nextStage,
         },
-      });
+      }, { expectedRevision: args.expectedRevision });
       emitEvent({
         type: 'canvas:updated',
         projectId,
         canvasId: updated.canvas.id,
         payload: { canvas: updated.canvas },
       });
-      return { node: updated.node, stage3d: nextStage, created: false };
+      return { canvasRevision: updated.canvas.revision, node: updated.node, stage3d: nextStage, created: false };
     },
   },
+  ...createAdaptMcpTools({
+    validateExternalMediaPath,
+    videoExtensions: VIDEO_EXTENSIONS,
+  }),
 ];
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_doctor: 'project',
+  opentv_account_login: 'project',
+  opentv_account_status: 'project',
   opentv_list_projects: 'project',
   opentv_create_project: 'project',
   opentv_open_project: 'project',
   opentv_list_canvases: 'project',
   opentv_create_canvas: 'project',
   opentv_open_preview: 'project',
+  opentv_adapt_analyze: 'asset',
+  opentv_adapt_list_sources: 'project',
+  opentv_adapt_get_source: 'project',
+  opentv_adapt_draft_script: 'canvas',
+  opentv_adapt_build_workflow: 'project',
   opentv_get_canvas: 'canvas',
   opentv_get_node: 'canvas',
   opentv_add_node: 'canvas',
@@ -2699,6 +3516,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_list_assets: 'asset',
   opentv_import_asset: 'asset',
   opentv_extract_entities: 'asset',
+  opentv_analyze_reference: 'asset',
   opentv_inspect_media: 'asset',
   opentv_build_3d_sculta: 'asset',
   opentv_render_3d_views: 'asset',
@@ -2755,6 +3573,69 @@ export function listMcpResourceCatalog(): McpResourceCatalogEntry[] {
   }));
 }
 
+export async function listMcpResourceCatalogAsync(
+  skillStore: SkillStore = getSkillStore(),
+): Promise<McpResourceCatalogEntry[]> {
+  const dynamicSkills: McpResourceCatalogEntry[] = [];
+  const catalogUris = new Set<string>();
+  try {
+    const { skills: allSkills } = await skillStore.listCatalog();
+    for (const skill of allSkills) {
+      catalogUris.add(skill.resourceUri);
+      if (!skill.enabled) continue;
+      dynamicSkills.push({
+        uri: skill.resourceUri,
+        name: skill.id,
+        title: `${skill.titleEn} (${skill.titleZh})`,
+        description: `${skill.summaryEn} [${skill.executionBoundary}]`,
+        mimeType: 'text/markdown',
+      });
+    }
+  } catch {
+    // Fall back to static skill definitions below when catalog cannot be read.
+  }
+  for (const res of OPENTV_MCP_RESOURCES) {
+    if (catalogUris.has(res.uri)) continue;
+    dynamicSkills.push({
+      uri: res.uri,
+      name: res.name,
+      title: res.title,
+      description: res.description,
+      mimeType: res.mimeType,
+    });
+  }
+  return dynamicSkills;
+}
+
+export async function readMcpResourceByUri(
+  uri: string,
+  deps: McpDeps,
+): Promise<{ uri: string; mimeType: string; text: string } | null> {
+  if (uri.startsWith('opentv://skills/')) {
+    const slug = uri.slice('opentv://skills/'.length).trim();
+    if (!slug) return null;
+    const store = deps.skillStore ?? getSkillStore();
+    const { skills: allSkills } = await store.listCatalog();
+    const matched = allSkills.find((s) => s.resourceSlug === slug || s.id === slug);
+    if (matched) {
+      if (!matched.enabled) return null;
+      const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      return {
+        uri: matched.resourceUri,
+        mimeType: 'text/markdown',
+        text: bytes.toString('utf8'),
+      };
+    }
+  }
+  const staticResource = OPENTV_MCP_RESOURCE_MAP.get(uri);
+  if (!staticResource) return null;
+  return {
+    uri: staticResource.uri,
+    mimeType: staticResource.mimeType,
+    text: await staticResource.read(deps),
+  };
+}
+
 export const OPENTV_MCP_TOOL_MAP = new Map<string, McpToolDefinition>(
   OPENTV_MCP_TOOLS.map((tool) => [tool.name, tool]),
 );
@@ -2763,14 +3644,29 @@ export const OPENTV_MCP_RESOURCE_MAP = new Map<string, McpResourceDefinition>(
   OPENTV_MCP_RESOURCES.map((res) => [res.uri, res]),
 );
 
-export function listMcpToolSchemas(): Array<{
+const readTurnResult: McpToolDefinition = {
+  name: 'opentv_read_tool_result',
+  title: 'Read a partial result',
+  description: 'Read a page by callId and offset from readMore. Does not repeat the original tool.',
+  inputShape: { callId: z.string().min(1), offset: z.number().int().nonnegative().optional() },
+  readOnlyHint: true,
+  handler: async (args, deps) => {
+    if (!deps.turn) throw new Error('No active Studio turn.');
+    const page = deps.turn.progress.readPage(args);
+    if (page.error) throw new Error(String(page.error));
+    return page;
+  },
+};
+
+export function listMcpToolSchemas(scoped = false): Array<{
   name: string;
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }> {
-  return OPENTV_MCP_TOOLS.map((tool) => ({
+  const tools = scoped ? [...OPENTV_MCP_TOOLS, readTurnResult] : OPENTV_MCP_TOOLS;
+  return tools.map((tool) => ({
     name: tool.name,
     title: tool.title,
     description: tool.description,
@@ -2791,16 +3687,18 @@ export async function callOpenTvMcpTool(
 ): Promise<McpToolResultPayload> {
   const startedAt = Date.now();
   const transport = deps.transport ?? 'stdio';
-  const tool = OPENTV_MCP_TOOL_MAP.get(name);
+  const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
   if (!tool) {
-    deps.tracker?.trackToolCallFinished({
-      toolName: name,
-      transport,
-      durationMs: Date.now() - startedAt,
-      outcome: 'failure',
-      error: 'Unknown MCP tool',
-      ctx: deps.trackingContext,
-    });
+    if (!deps.skipToolCallTracking) {
+      deps.tracker?.trackToolCallFinished({
+        toolName: name,
+        transport,
+        durationMs: Date.now() - startedAt,
+        outcome: 'failure',
+        error: 'Unknown MCP tool',
+        ctx: deps.trackingContext,
+      });
+    }
     return {
       isError: true,
       content: [{ type: 'text', text: `Unknown MCP tool: ${name}` }],
@@ -2811,29 +3709,52 @@ export async function callOpenTvMcpTool(
     const parsed = schema.parse(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
-    const result = await tool.handler(parsed, deps);
-    deps.tracker?.trackToolCallFinished({
-      toolName: name,
-      transport,
-      durationMs: Date.now() - startedAt,
-      outcome: 'success',
-      ctx: deps.trackingContext,
-    });
+    deps.signal?.throwIfAborted();
+    const { turn } = deps;
+    // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
+    const projectId = parsed.projectId || deps.state?.currentProjectId;
+    if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && projectId) {
+      const project = await deps.projectStore.getProject(String(projectId));
+      if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
+      parsed.canvasId = project.canvases[0].id;
+    }
+    const run = () => tool.handler(turn ? {
+      ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,
+      expectedRevision: turn.binding.revision,
+    } : parsed, deps);
+    const output = turn
+      ? await turn.invoke(deps.projectStore, name.slice('opentv_'.length), parsed, run, id => deps.executor.getJob(id))
+      : await run();
+    const result = turn && tool !== readTurnResult ? turn.progress.onToolResult(name, output, randomUUID()) : output;
+    if (!deps.skipToolCallTracking) {
+      deps.tracker?.trackToolCallFinished({
+        toolName: name,
+        transport,
+        durationMs: Date.now() - startedAt,
+        outcome: 'success',
+        ctx: deps.trackingContext,
+      });
+    }
     return {
       content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       structuredContent: result,
     };
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
-    const message = redactSecrets(rawMessage);
-    deps.tracker?.trackToolCallFinished({
-      toolName: name,
-      transport,
-      durationMs: Date.now() - startedAt,
-      outcome: 'failure',
-      error,
-      ctx: deps.trackingContext,
-    });
+    const message = needsLogin(error)
+      ? accountHint(deps)
+      : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
+    deps.turn?.progress.recordToolFailure(name, message);
+    if (!deps.skipToolCallTracking) {
+      deps.tracker?.trackToolCallFinished({
+        toolName: name,
+        transport,
+        durationMs: Date.now() - startedAt,
+        outcome: 'failure',
+        error,
+        ctx: deps.trackingContext,
+      });
+    }
     if (error instanceof NodeValidationError) {
       const payload = {
         error: message,
@@ -2904,7 +3825,49 @@ export function createOpenTvMcpServer(deps: McpDeps): McpServer {
     );
   }
 
+  const skillStore = deps.skillStore ?? getSkillStore();
+  server.registerResource(
+    'opentv-skills',
+    new ResourceTemplate('opentv://skills/{slug}', {
+      list: async () => {
+        const all = await listMcpResourceCatalogAsync(skillStore);
+        return {
+          resources: all
+            .filter((r) => r.uri.startsWith('opentv://skills/'))
+            .map((r) => ({
+              uri: r.uri,
+              name: r.name,
+              title: r.title,
+              description: r.description,
+              mimeType: r.mimeType,
+            })),
+        };
+      },
+    }),
+    {
+      title: 'OpenDesign TV Skill Playbooks',
+      description: 'Dynamic OpenDesign TV skill playbooks (SKILL.md) enabled in the Skill Marketplace.',
+      mimeType: 'text/markdown',
+    },
+    async (uri) => {
+      const resolved = await readMcpResourceByUri(uri.toString(), { ...deps, skillStore });
+      if (!resolved) {
+        throw new Error(`Resource not found or disabled: ${uri.toString()}`);
+      }
+      return {
+        contents: [
+          {
+            uri: resolved.uri,
+            mimeType: resolved.mimeType,
+            text: resolved.text,
+          },
+        ],
+      };
+    },
+  );
+
   for (const res of OPENTV_MCP_RESOURCES) {
+    if (res.uri.startsWith('opentv://skills/')) continue;
     server.registerResource(
       res.name,
       res.uri,

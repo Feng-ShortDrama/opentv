@@ -10,7 +10,9 @@ import type {
   LocalH3DoctorReport,
   ModelDescriptor,
   ProviderConfig,
+  ProviderTestResult,
 } from '../../shared/types.ts';
+import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -237,7 +239,7 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
 
 export async function testLocalVideoConnection(
   provider: ProviderConfig,
-): Promise<{ ok: boolean; message: string; modelCount?: number; latencyMs: number }> {
+): Promise<ProviderTestResult> {
   const startedAt = Date.now();
   const engine = detectLocalVideoEngine(provider);
   const modelCount = listLocalVideoModels(provider).length;
@@ -253,7 +255,7 @@ export async function testLocalVideoConnection(
         if (execErr?.code === 'ENOENT' || (!execErr?.stdout && !execErr?.stderr)) {
           return {
             ok: false,
-            message: `h3.c binary not runnable at "${bin}". Run setup-h3.sh --engine h3c first.`,
+            message: 'h3.c binary not runnable. Run setup-h3.sh --engine h3c first.',
             latencyMs: Date.now() - startedAt,
           };
         }
@@ -262,14 +264,16 @@ export async function testLocalVideoConnection(
       return {
         ok: true,
         message: weightsPresent
-          ? `h3.c ready (${bin}, weights: ${modelDir})`
-          : `h3.c binary ready (${bin}), model directory not found yet (${modelDir})`,
+          ? 'h3.c ready'
+          : 'h3.c binary ready, model directory not found yet.',
         modelCount,
         latencyMs: Date.now() - startedAt,
       };
     }
 
     const baseUrl = cleanHttpBaseUrl(provider.baseUrl);
+    const safeTarget = extractSafeEndpointTarget(baseUrl);
+    const targetSuffix = safeTarget ? ` (${safeTarget})` : '';
     if (engine === 'sglang') {
       const modelsUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
       const res = await fetch(modelsUrl, {
@@ -280,7 +284,7 @@ export async function testLocalVideoConnection(
       if (!res.ok) {
         return {
           ok: false,
-          message: `SGLang endpoint returned HTTP ${res.status} (${modelsUrl})`,
+          message: `SGLang endpoint returned HTTP ${res.status}${targetSuffix}`,
           latencyMs: Date.now() - startedAt,
         };
       }
@@ -306,7 +310,7 @@ export async function testLocalVideoConnection(
     if (!res.ok) {
       return {
         ok: false,
-        message: `${engine} endpoint returned HTTP ${res.status} (${baseUrl}/system_stats)`,
+        message: `${engine} endpoint returned HTTP ${res.status}${targetSuffix}`,
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -324,11 +328,12 @@ export async function testLocalVideoConnection(
       latencyMs: Date.now() - startedAt,
     };
   } catch (err) {
-    return {
-      ok: false,
-      message: err instanceof Error ? err.message : String(err),
+    return buildProviderConnectionFailure(err, {
+      providerKind: 'local-video',
+      baseUrl: cleanHttpBaseUrl(provider.baseUrl),
+      apiKey: provider.apiKey,
       latencyMs: Date.now() - startedAt,
-    };
+    });
   }
 }
 
@@ -923,11 +928,58 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   throw new Error(`SGLang video job ${jobId} timed out`);
 }
 
+const H3C_MAX_PIXELS = 768 * 1344;
+
+function computeH3cDimensions(
+  aspectRatio?: string,
+  resolution?: string,
+): { width: number; height: number } {
+  // h3.c requires width & height to be multiples of 32 and width*height <= 768*1344.
+  // Default to 480p-class dimensions (matches h3.c's own 864x480 default) unless 720p/1080p is requested.
+  const isHiRes = resolution === '720p' || resolution === '1080p';
+  const shortSide = isHiRes ? 704 : 480;
+  const round32 = (n: number) => Math.max(256, Math.round(n / 32) * 32);
+
+  let width: number;
+  let height: number;
+  switch (aspectRatio) {
+    case '9:16':
+      width = round32(shortSide);
+      height = round32((shortSide * 16) / 9);
+      break;
+    case '1:1':
+      width = round32(isHiRes ? 768 : 512);
+      height = width;
+      break;
+    case '4:3':
+      width = round32((shortSide * 4) / 3);
+      height = round32(shortSide);
+      break;
+    case '3:4':
+      width = round32(shortSide);
+      height = round32((shortSide * 4) / 3);
+      break;
+    case '16:9':
+    default:
+      width = round32((shortSide * 16) / 9);
+      height = round32(shortSide);
+      break;
+  }
+
+  while (width * height > H3C_MAX_PIXELS && width > 256 && height > 256) {
+    width = Math.max(256, width - 32);
+    height = Math.max(256, height - 32);
+  }
+  return { width, height };
+}
+
 async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const { bin, modelDir } = resolveH3cPaths(opts.baseUrl, opts.notes);
-  const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution);
+  const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
-  const frames = Math.max(24, Math.round((opts.duration ?? 5) * fps));
+  const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
+  const binDir = path.dirname(bin);
+  const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3c-'));
   try {
@@ -979,8 +1031,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);
 
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-      let stderrTail = '';
+      const child = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      let outputTail = '';
 
       const onAbort = () => {
         child.kill('SIGTERM');
@@ -994,14 +1046,18 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      child.stderr?.on('data', (chunk: Buffer) => {
+      const handleChunk = (chunk: Buffer) => {
         const text = chunk.toString('utf8');
-        stderrTail = (stderrTail + text).slice(-2000);
-        const lastLine = text.trim().split(/\r?\n/).pop();
+        outputTail = (outputTail + text).slice(-2000);
+        const lines = text.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+        const lastLine = lines.pop();
         if (lastLine) {
           void opts.onProgress?.(lastLine);
         }
-      });
+      };
+
+      child.stdout?.on('data', handleChunk);
+      child.stderr?.on('data', handleChunk);
 
       child.on('error', (err) => {
         opts.signal?.removeEventListener('abort', onAbort);
@@ -1013,7 +1069,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
         if (code === 0) {
           resolve();
         } else {
-          reject(new Error(`h3.c exited with code ${code}: ${stderrTail.trim() || 'no stderr'}`));
+          reject(new Error(`h3.c exited with code ${code}: ${outputTail.trim() || 'no output'}`));
         }
       });
     });
@@ -1213,10 +1269,18 @@ export async function runLocalH3Doctor(
   return report;
 }
 
+export async function verifyLocalH3Engine(report: LocalH3DoctorReport): Promise<boolean> {
+  const service = report.services.find((item) => item.engine === 'h3c' && item.running);
+  if (!service?.binaryPath || !service.endpoint) return false;
+  return execFileAsync(service.binaryPath, ['--info', '-d', service.endpoint.slice('h3c://'.length)], { timeout: 10_000 })
+    .then(() => true, () => false);
+}
+
 export interface LocalH3LaunchStatus {
   running: boolean;
   pid?: number;
   exitCode: number | null;
+  failureReason?: 'disk' | 'sdk' | 'build';
   command?: string;
   logPath: string;
   startedAt?: string;
@@ -1308,7 +1372,7 @@ function parseLogTail(
 export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
   const logPath = path.join(os.homedir(), '.opentv', 'logs', 'local-h3.log');
   let running = false;
-  let exitCode: number | null = activeH3Launch?.exitCode ?? null;
+  const exitCode = activeH3Launch?.exitCode ?? null;
 
   if (activeH3Launch?.running) {
     if (isPidAlive(activeH3Launch.pid)) {
@@ -1392,10 +1456,15 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     lastDiskProgressSample = null;
   }
 
+  const failureReason = exitCode === 20 ? 'disk'
+    : exitCode === 21 ? 'sdk'
+    : exitCode === 22 || (exitCode === 2 && lines.some((line) => line.includes('h3_metal.o'))) ? 'build'
+    : undefined;
   return {
     running,
     pid: activeH3Launch?.pid,
     exitCode: running ? null : exitCode,
+    failureReason: running ? undefined : failureReason,
     command: activeH3Launch?.command,
     logPath,
     startedAt: activeH3Launch?.startedAt,

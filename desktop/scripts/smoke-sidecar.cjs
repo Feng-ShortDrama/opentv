@@ -1,13 +1,14 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, existsSync, mkdtempSync, realpathSync, rmSync } = require('node:fs');
+const { cpSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { basename, isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 // Serialized below to run inside the packaged Electron, including on Windows.
 async function checkServer() {
   const { strictEqual } = await import('node:assert');
   const { execFileSync } = await import('node:child_process');
+  const { writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { startServer } = await import(process.argv[1]);
   const server = await startServer({
@@ -21,6 +22,23 @@ async function checkServer() {
     const ext = process.platform === 'win32' ? '.exe' : '';
     strictEqual(health.ffmpegPath, join(media, 'ffmpeg' + ext));
     strictEqual(health.ffprobePath, join(media, 'ffprobe' + ext));
+
+    const { samples } = await (await fetch(server.url + '/api/remake/samples')).json();
+    if (!samples.length) throw new Error('No built-in remake samples');
+    for (const sample of samples) {
+      const cover = await fetch(server.url + sample.coverUrl);
+      strictEqual(cover.status, 200, sample.coverUrl);
+      strictEqual(Buffer.from(await cover.arrayBuffer()).toString('hex', 0, 8), '89504e470d0a1a0a', sample.coverUrl);
+      const video = await fetch(server.url + sample.videoUrl);
+      strictEqual(video.status, 200, sample.videoUrl);
+      const file = join(process.cwd(), 'remake-sample.mp4');
+      await writeFile(file, new Uint8Array(await video.arrayBuffer()));
+      execFileSync(health.ffmpegPath, [
+        '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file,
+        '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-',
+      ]);
+    }
+    console.log('Packaged remake covers and first video frames OK');
 
     // A valid H.264 stream can still have horizontal bands after vertical scaling.
     // Exercise stitchClips through the real API, then inspect all three planes.
@@ -36,7 +54,7 @@ async function checkServer() {
     execFileSync(health.ffmpegPath, [
       '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=0.5', '-c:v', 'ffv1', clip,
     ]);
-    const { asset } = await post(`/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch`, {
+    const { asset } = await post(`/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch?wait=1`, {
       clipPaths: [clip],
     });
     const pixels = 1080 * 1920;
@@ -52,6 +70,45 @@ async function checkServer() {
       }
     }
     console.log('Packaged black-frame composition OK');
+
+    // The bundle decodes VP8 but has no VP8 encoder. Mux three black VP8 frames
+    // (397x219 at 24 fps, libvpx IVF) into WebM with the packaged binary.
+    const ivf = Buffer.from(
+      'REtJRgAAIABWUDgwjQHbABgAAAABAAAA/////wAAAAC1AAAAAAAAAAAAAADQFACdASqNAdsAAEcIhYWIhYSIAgIABhYE9waB' +
+      'ZJ9r25snOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsn' +
+      'OHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsn' +
+      'OHsigP7/q1CAHAAAAAEAAAAAAAAAEQMABRCsABgAGFgv9AAIgAQCB8b0TYTj/jgAABwAAAACAAAAAAAAABEDAAUQrAAYABhY' +
+      'L/QACIAEAgfG9E2E4/44AAA=',
+      'base64',
+    );
+    const webm = execFileSync(health.ffmpegPath, [
+      '-v', 'error', '-f', 'ivf', '-i', 'pipe:0', '-c:v', 'copy', '-f', 'webm', 'pipe:1',
+    ], { input: ivf });
+    const form = new FormData();
+    form.append('file', new Blob([webm], { type: 'video/webm' }), 'move.webm');
+    form.append('transcodeToMp4', '1');
+    const upload = await fetch(server.url + `/api/projects/${project.id}/assets?wait=1`, {
+      method: 'POST', body: form,
+    });
+    strictEqual(upload.status, 201);
+    const { asset: recording } = await upload.json();
+    strictEqual(recording.mimeType, 'video/mp4');
+    strictEqual(recording.relativePath.endsWith('.mp4'), true);
+    const mp4 = join(project.rootDir, recording.relativePath);
+    execFileSync(health.ffmpegPath, [
+      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', mp4,
+      '-map', '0:v:0', '-f', 'null', '-',
+    ]);
+    const probe = execFileSync(health.ffprobePath, [
+      '-v', 'error', '-show_entries', 'stream=codec_name,width,height,pix_fmt,r_frame_rate', '-of', 'json', mp4,
+    ]);
+    const [video] = JSON.parse(probe).streams;
+    strictEqual(video.codec_name, 'h264');
+    strictEqual(video.width, 1280);
+    strictEqual(video.height, 706);
+    strictEqual(video.pix_fmt, 'yuv420p');
+    strictEqual(video.r_frame_rate, '24/1');
+    console.log('Packaged WebM upload and MP4 decode OK (397x219 VP8 -> 1280x706 H.264, 24 fps)');
   } finally {
     await server.close();
   }
@@ -92,17 +149,31 @@ function smoke(executable, resources) {
 }
 
 function smokeMac(app) {
-  const product = basename(app, '.app');
   const root = join(app, 'Contents');
-  const helper = product + ' Helper';
+  // Also run the full sidecar and MCP smoke through the pre-upgrade command.
+  const helper = 'OpenTV Helper';
   const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
-  smoke(existsSync(binary) ? binary : join(root, 'MacOS', product), join(root, 'Resources'));
+  smoke(binary, join(root, 'Resources'));
 }
 
 // electron-builder afterPack, before signing.
-module.exports = ({ appOutDir, electronPlatformName, packager }) => {
+module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
+  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   const product = packager.appInfo.productFilename;
-  if (electronPlatformName === 'darwin') return smokeMac(join(appOutDir, product + '.app'));
+  if (electronPlatformName === 'darwin') {
+    const app = join(appOutDir, product + '.app');
+    await require('./mac-helpers.cjs')(app);
+    // Apple scans nested archives. Drop only the two prebuilt iOS test tools,
+    // keeping all OpenH264 build sources and notices for offline rebuilds.
+    const archive = join(app, 'Contents/Resources/app-server/media/sources/openh264-source.tar.gz');
+    const filtered = archive + '.filtered';
+    const ios = 'openh264-*/autotest/performanceTest/ios';
+    // macOS bsdtar reads @archive directly without extracting to disk.
+    execFileSync('tar', ['-czf', filtered, '--exclude', ios + '/fruitstrap',
+      '--exclude', ios + '/iFileTransfer', '@' + archive]);
+    renameSync(filtered, archive);
+    return smokeMac(app);
+  }
   const binary = electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
   smoke(join(appOutDir, binary), join(appOutDir, 'resources'));
 };

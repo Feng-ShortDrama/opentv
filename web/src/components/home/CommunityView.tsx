@@ -1,12 +1,27 @@
-import { useEffect, useState } from 'react';
-import { Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiLayoutMasonryLine from 'open-design-ui/icons/layout-masonry-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
+import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
-import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { HOME_TAB_PATHS, buildWorkspacePath } from '../../router/paths';
+import { getTranslations } from '../../i18n';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
+import academy1 from '../../assets/coming-soon/academy-1.webp';
+import academy2 from '../../assets/coming-soon/academy-2.webp';
+import academy3 from '../../assets/coming-soon/academy-3.webp';
+import challenge1 from '../../assets/coming-soon/challenge-1.webp';
+import challenge2 from '../../assets/coming-soon/challenge-2.webp';
+import challenge3 from '../../assets/coming-soon/challenge-3.webp';
 
 interface ShowcaseTemplate {
   id: string;
@@ -22,6 +37,17 @@ interface ShowcaseTemplate {
   buildGraph: (aspectRatio: AspectRatio) => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
 
+// Academy and Creator Challenge content is not ready for launch yet; both pages show a
+// "Coming soon" placeholder until this flag is flipped back on.
+const COMMUNITY_CONTENT_READY = false as boolean;
+
+// Unsplash License images (free for commercial use, no attribution required), bundled as
+// WebP so the mounted build shows them without a server route. Sources: assets/coming-soon/SOURCES.md.
+const COMING_SOON_IMAGES: Record<'academy' | 'challenge', string[]> = {
+  challenge: [challenge1, challenge2, challenge3],
+  academy: [academy1, academy2, academy3],
+};
+
 const TEMPLATES: ShowcaseTemplate[] = [
   {
     id: 'tpl-neon-rain',
@@ -29,8 +55,8 @@ const TEMPLATES: ShowcaseTemplate[] = [
     aspectRatio: '9:16',
     titleZh: '霓虹雨夜 · 9:16 赛博悬疑短剧',
     titleEn: 'Neon Rain · 9:16 Cyber Suspense Short Drama',
-    subtitleZh: '完整 3 镜短剧工作流：Nano Banana 3 关键帧 + MiniMax H3 ($0.015/s) + Gemini TTS + FFmpeg 合成',
-    subtitleEn: 'Complete 3-shot drama DAG: Nano Banana 3 frames + MiniMax H3 ($0.015/s) + Gemini TTS + FFmpeg',
+    subtitleZh: '完整 3 镜短剧工作流：Nano Banana 3 关键帧 + MiniMax H3 ($0.015/s) + Gemini TTS + 视频合成',
+    subtitleEn: 'Complete 3-shot drama DAG: Nano Banana 3 frames + MiniMax H3 ($0.015/s) + Gemini TTS + video editing',
     estCost: '$0.21 / 集',
     compareSavings: '节省 88%',
     tags: ['短剧', '9:16', 'H3 $0.015/s'],
@@ -39,7 +65,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-text-1',
           type: 'text',
-          position: { x: 60, y: 180 },
+          position: { x: 80, y: 240 },
           data: {
             label: '故事大纲 · 霓虹雨夜',
             nodeType: 'text',
@@ -52,7 +78,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-img-1',
           type: 'image',
-          position: { x: 410, y: 80 },
+          position: { x: 560, y: 80 },
           data: {
             label: '分镜1 · 雨夜回眸首帧',
             nodeType: 'image',
@@ -67,7 +93,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-vid-1',
           type: 'video',
-          position: { x: 760, y: 80 },
+          position: { x: 970, y: 80 },
           data: {
             label: '分镜1 · H3 推镜视频',
             nodeType: 'video',
@@ -82,7 +108,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-aud-1',
           type: 'audio',
-          position: { x: 760, y: 340 },
+          position: { x: 970, y: 700 },
           data: {
             label: '悬疑旁白 TTS',
             nodeType: 'audio',
@@ -95,9 +121,9 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-ed-1',
           type: 'editor',
-          position: { x: 1120, y: 200 },
+          position: { x: 1470, y: 240 },
           data: {
-            label: 'FFmpeg 成片剪辑器',
+            label: '成片剪辑器',
             nodeType: 'editor',
             status: 'idle',
             aspectRatio,
@@ -143,7 +169,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'comic-img-1',
           type: 'image',
-          position: { x: 440, y: 100 },
+          position: { x: 620, y: 80 },
           data: {
             label: '漫剧主视觉 · 飞檐剑客',
             nodeType: 'image',
@@ -158,7 +184,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'comic-vid-1',
           type: 'video',
-          position: { x: 780, y: 100 },
+          position: { x: 1030, y: 80 },
           data: {
             label: 'HappyWan 漫剧动效',
             nodeType: 'video',
@@ -173,7 +199,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'comic-ed-1',
           type: 'editor',
-          position: { x: 1120, y: 160 },
+          position: { x: 1440, y: 80 },
           data: {
             label: '漫剧成片合成',
             nodeType: 'editor',
@@ -207,14 +233,82 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
 
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
+  const refreshAttemptRef = useRef(0);
+  const mountedRef = useRef(true);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const lastRefreshToastRef = useRef<{ kind: 'success' | 'error'; message: string } | null>(null);
 
   const busy = openingId !== null || !projectsLoaded;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshAttemptRef.current += 1;
+      refreshingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (mode === 'featured') {
       void refreshTemplates();
+      return;
     }
+    refreshAttemptRef.current += 1;
+    refreshingRef.current = false;
+    setRefreshing(false);
   }, [mode, refreshTemplates]);
+
+  const dismissLastRefreshToast = () => {
+    const previous = lastRefreshToastRef.current;
+    if (!previous) return;
+    const { toasts, dismissToast } = useAppStore.getState();
+    for (const item of toasts) {
+      if (item.kind === previous.kind && item.message === previous.message) {
+        dismissToast(item.id);
+      }
+    }
+    lastRefreshToastRef.current = null;
+  };
+
+  const handleRefreshTemplates = async () => {
+    if (refreshingRef.current) return;
+    const attempt = ++refreshAttemptRef.current;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    dismissLastRefreshToast();
+    try {
+      const result = await refreshTemplates();
+      if (!mountedRef.current || modeRef.current !== 'featured' || attempt !== refreshAttemptRef.current) {
+        return;
+      }
+      if (result.stale || result.aborted) {
+        return;
+      }
+      dismissLastRefreshToast();
+      const liveCopy = getTranslations(useAppStore.getState().locale).community;
+      if (result.ok) {
+        lastRefreshToastRef.current = { kind: 'success', message: liveCopy.refreshSuccess };
+        pushToast(liveCopy.refreshSuccess, 'success');
+      } else {
+        const errorMsg = result.syncError
+          ? liveCopy.refreshSyncFailed
+          : liveCopy.refreshFailed;
+        lastRefreshToastRef.current = { kind: 'error', message: errorMsg };
+        pushToast(errorMsg, 'error');
+      }
+    } finally {
+      if (attempt === refreshAttemptRef.current) {
+        refreshingRef.current = false;
+        if (mountedRef.current) {
+          setRefreshing(false);
+        }
+      }
+    }
+  };
 
   const handleOpenTemplate = async (tpl: ShowcaseTemplate) => {
     if (busy) return;
@@ -227,10 +321,12 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         description: locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn,
       });
       const graph = tpl.buildGraph(tpl.aspectRatio);
-      setNodes(graph.nodes, false);
-      setEdges(graph.edges, true);
+      const { nodes: laidOutNodes } = ensureNonOverlappingLayout(graph.nodes, graph.edges);
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      markCanvasPendingTemplateLayout(created.id, cid);
+      setNodes(laidOutNodes, false);
+      setEdges(graph.edges, true);
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
         locale === 'zh-CN' ? '模板工作流已在画布中创建，可直接运行生成' : 'Template workflow ready in canvas',
@@ -248,6 +344,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       const created = await createProjectFromTemplate(tpl.id, tpl.name);
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      markCanvasPendingTemplateLayout(created.id, cid);
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
         locale === 'zh-CN' ? `已复用模板「${tpl.name}」并创建本地项目` : `Created project from template "${tpl.name}"`,
@@ -260,9 +357,58 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     }
   };
 
+  if (!COMMUNITY_CONTENT_READY && (mode === 'challenge' || mode === 'academy')) {
+    const copy = mode === 'challenge' ? t.community.comingSoon.challenge : t.community.comingSoon.academy;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid={`${mode}-view`}>
+        <h1 className="otv-page-title">
+          {mode === 'challenge' ? t.community.challengeTitle : t.community.academyTitle}
+        </h1>
+        <section className="otv-coming-soon" data-testid={`${mode}-coming-soon`}>
+          <div className="otv-coming-soon-preview" aria-hidden="true">
+            {COMING_SOON_IMAGES[mode].map((src) => (
+              <div key={src} className="otv-coming-soon-ghost">
+                <img className="otv-coming-soon-ghost-media" src={src} alt="" decoding="async" />
+              </div>
+            ))}
+          </div>
+          <div className="otv-coming-soon-body">
+            <span className="otv-coming-soon-pill">
+              <RiSparkling2Line size={12} aria-hidden="true" />
+              Coming soon
+            </span>
+            <h2 className="otv-coming-soon-title">{copy.title}</h2>
+            <p className="otv-coming-soon-desc">{copy.desc}</p>
+            <div className="otv-coming-soon-actions">
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                icon={<RiMagicLine size={14} aria-hidden="true" />}
+                onClick={() => void navigate(HOME_TAB_PATHS.home)}
+                data-testid={`${mode}-coming-soon-create`}
+              >
+                <span>{t.community.comingSoon.createCta}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                icon={<RiLayoutMasonryLine size={14} aria-hidden="true" />}
+                onClick={() => void navigate(HOME_TAB_PATHS.featured)}
+              >
+                <span>{t.community.comingSoon.templatesCta}</span>
+              </Button>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   if (mode === 'challenge') {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="challenge-view">
         <h1 className="otv-page-title">{t.community.challengeTitle}</h1>
         <div
           className="otv-card otv-card-pad"
@@ -270,19 +416,19 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         >
           <p className="otv-muted" style={{ margin: 0, maxWidth: 680 }}>
             {locale === 'zh-CN'
-              ? '使用 OpenTV + MiniMax H3 ($0.015/s) / HappyWan ($0.045/s) 制作 30 秒以上完整短剧或漫剧，单集成本控制在 $0.5 以内即可参赛。'
-              : 'Produce a 30s+ short drama or motion comic under $0.50 per episode using OpenTV and 1/10-cost video models.'}
+              ? '使用 OpenDesign TV + MiniMax H3 ($0.015/s) / HappyWan ($0.045/s) 制作 30 秒以上完整短剧或漫剧，单集成本控制在 $0.5 以内即可参赛。'
+              : 'Produce a 30s+ short drama or motion comic under $0.50 per episode using OpenDesign TV and 1/10-cost video models.'}
           </p>
         </div>
 
         <div className="otv-grid-2">
           {TEMPLATES.map((tpl) => (
-            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
+            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-12)' }}>
               <div className="otv-form-row">
                 <strong>{locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn}</strong>
                 <span className="otv-badge otv-badge-gold">{tpl.estCost}</span>
               </div>
-              <div className="otv-muted" style={{ fontSize: 12 }}>
+              <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
                 {locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn}
               </div>
               <Button
@@ -291,7 +437,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                 size="lg"
                 disabled={busy}
                 loading={openingId === tpl.id}
-                icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
+                icon={openingId === tpl.id ? undefined : <RiPlayLine size={13} aria-hidden="true" />}
                 onClick={() => void handleOpenTemplate(tpl)}
               >
                 <span>{t.community.oneClickUse}</span>
@@ -308,8 +454,8 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       {
         title: locale === 'zh-CN' ? '01 · 5 分钟搭建 9:16 短剧 DAG 工作流' : '01 · Build a 9:16 Short Drama DAG in 5 Minutes',
         body: locale === 'zh-CN'
-          ? '从文本节点输入剧本 -> AI 导演台自动拆解分镜 -> 首帧生图 -> H3 生视频 -> FFmpeg 一键拼接导出。'
-          : 'Text prompt -> AI Director shotlist -> Keyframe image -> H3 clip -> FFmpeg final stitch.',
+          ? '从文本节点输入剧本 -> AI 导演台自动拆解分镜 -> 首帧生图 -> H3 生视频 -> 一键拼接导出。'
+          : 'Text prompt -> AI Director shotlist -> Keyframe image -> H3 clip -> Final cut.',
       },
       {
         title: locale === 'zh-CN' ? '02 · 如何用 @model / @node / @asset 让 Agent 精准编排' : '02 · Precision Orchestration with @ Mentions',
@@ -320,19 +466,19 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       {
         title: locale === 'zh-CN' ? '03 · 接入 Codex / Antigravity / Claude Code MCP' : '03 · Connect Codex / Antigravity / Claude Code via MCP',
         body: locale === 'zh-CN'
-          ? '在「插件扩展」复制配置，外部 Coding Agent 即可通过内置 MCP 工具直接操控项目目录与画布。'
-          : 'Copy the MCP config in Plugins & MCP so external coding agents control your local canvas directly.',
+          ? '在「连接应用」复制配置，外部 Coding Agent 即可通过内置 MCP 工具直接操控项目目录与画布。'
+          : 'Copy the MCP config in Connect Apps so external coding agents control your local canvas directly.',
       },
     ];
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="academy-view">
         <h1 className="otv-page-title">{t.community.academyTitle}</h1>
         <div className="otv-grid-3">
           {lessons.map((l) => (
-            <div key={l.title} className="otv-card otv-card-pad" style={{ gap: 8 }}>
+            <div key={l.title} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-8)' }}>
               <strong>{l.title}</strong>
-              <p className="otv-muted" style={{ margin: 0, fontSize: 12 }}>{l.body}</p>
+              <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-sm)' }}>{l.body}</p>
             </div>
           ))}
         </div>
@@ -354,10 +500,13 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
             type="button"
             variant="secondary"
             size="lg"
-            icon={<RefreshCw size={14} aria-hidden="true" />}
-            onClick={() => void refreshTemplates()}
+            disabled={refreshing}
+            loading={refreshing}
+            icon={refreshing ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
+            onClick={() => void handleRefreshTemplates()}
+            data-testid="featured-refresh-btn"
           >
-            <span>{t.app.refresh}</span>
+            <span>{refreshing ? t.community.refreshing : t.app.refresh}</span>
           </Button>
         }
       />
@@ -375,7 +524,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
               <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-12)' }}>
                 <div className="otv-form-row">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', minWidth: 0 }}>
-                    <Sparkles size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
+                    <RiSparkling2Line size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
                     <strong
                       style={{
                         fontSize: 'var(--od-text-body)',
@@ -415,7 +564,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                     size="lg"
                     disabled={busy}
                     loading={openingId === tpl.id}
-                    icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
+                    icon={openingId === tpl.id ? undefined : <RiPlayLine size={13} aria-hidden="true" />}
                     onClick={() => void handleRemixServerTemplate(tpl)}
                     data-testid={`remix-template-${tpl.id}`}
                   >
@@ -428,7 +577,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                     onClick={() => void deleteTemplate(tpl.id)}
                     title={t.app.delete}
                     aria-label={t.app.delete}
-                    icon={<Trash2 size={14} aria-hidden="true" />}
+                    icon={<RiDeleteBinLine size={14} aria-hidden="true" />}
                   />
                 </div>
               </div>

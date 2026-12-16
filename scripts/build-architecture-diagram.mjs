@@ -986,7 +986,7 @@ function buildHtml(assets) {
           <div class="eyebrow">Local-First Code-to-Cinema Architecture</div>
         </div>
         <div class="title">
-          Your Coding Agent Directs. OpenTV Renders <span class="gold">10× Cheaper</span>, <span class="mint">100% Local</span>.
+          Your Coding Agent Directs. OpenDesign TV Renders <span class="gold">10× Cheaper</span>, <span class="mint">100% Local</span>.
         </div>
       </div>
       <div class="header-pills">
@@ -1106,7 +1106,7 @@ function buildHtml(assets) {
           <div class="stage-title-group">
             <div class="step-num step-2">02</div>
             <div>
-              <div class="stage-name">OpenTV Studio Canvas</div>
+              <div class="stage-name">OpenDesign TV Studio Canvas</div>
               <div class="stage-sub">8-node DAG · Rust Sculta 3D · Cast Lock</div>
             </div>
           </div>
@@ -1302,7 +1302,7 @@ function buildHtml(assets) {
               <div class="bar-track"><div class="bar-fill-saas"></div></div>
             </div>
             <div class="bar-item">
-              <div class="bar-meta win"><span>OpenTV (Local H3 + Cloud)</span><b>~$1.50 – $3.50</b></div>
+              <div class="bar-meta win"><span>OpenDesign TV (Local H3 + Cloud)</span><b>~$1.50 – $3.50</b></div>
               <div class="bar-track"><div class="bar-fill-opentv"></div></div>
             </div>
           </div>
@@ -1373,7 +1373,7 @@ function buildHtml(assets) {
         <span class="fam-pill">OpenDesign</span>
         <span class="fam-pill">OpenMotion</span>
         <span class="fam-pill">OpenGame</span>
-        <span class="fam-pill active">OpenTV · Video &amp; Dramas</span>
+        <span class="fam-pill active">OpenDesign TV · Video &amp; Dramas</span>
       </div>
     </div>
   </div>

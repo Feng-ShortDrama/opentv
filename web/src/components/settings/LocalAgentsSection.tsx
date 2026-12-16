@@ -1,32 +1,25 @@
 import { useMemo, useState } from 'react';
-import {
-  Check,
-  Cloud,
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
-  Filter,
-  FolderOpen,
-  Monitor,
-  Plus,
-  RefreshCw,
-  Search,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiComputerLine from 'open-design-ui/icons/computer-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
+import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
+import { resolveAgentBrandId } from '@shared/brand-icons';
 import { formatReasoningLabel, getAgentModelItems } from '@shared/agent-utils';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
-import type { AgentModelsStatus } from '../../../../server/agent-models/types';
+import type { AgentModelsStatus } from '@shared/agent-models';
+import { AgentAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { AgentModelsPanel } from './AgentModelsPanel';
-
-function getAgentBadge(agent: LocalAgentInfo): string {
-  const words = agent.label.split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return agent.label.slice(0, 2).toUpperCase();
-}
 
 export function LocalAgentsSection() {
   const locale = useAppStore((s) => s.locale);
@@ -225,7 +218,7 @@ export function LocalAgentsSection() {
         <div className="otv-sc-list-top">
           <div className="otv-sc-connected-row">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-              <Monitor size={14} />
+              <RiComputerLine size={14} />
               <span>{isZh ? '已连接电脑' : 'Connected Computers'}</span>
             </span>
             <span className="otv-sc-pill otv-sc-pill--success">1</span>
@@ -242,14 +235,14 @@ export function LocalAgentsSection() {
                 setSelectedId(null);
               }}
             >
-              <Cloud size={15} aria-hidden="true" />
+              <ProviderAvatar providerId="opendesign" size="sm" />
               <span className="otv-sc-list-item-name">OpenDesign GO</span>
             </Button>
           )}
 
           <div className="otv-sc-list-search-row">
             <div className="otv-sc-search-wrap">
-              <Search size={13} />
+              <RiSearchLine size={13} />
               <input
                 className="otv-sc-search-input"
                 value={agentQuery}
@@ -263,7 +256,7 @@ export function LocalAgentsSection() {
               size="sm"
               title={isZh ? '仅显示已安装' : 'Show installed only'}
               aria-label={isZh ? '仅显示已安装' : 'Show installed only'}
-              icon={<Filter size={13} aria-hidden="true" />}
+              icon={<RiFilter3Line size={13} aria-hidden="true" />}
               onClick={() => setOnlyInstalled((v) => !v)}
             />
           </div>
@@ -278,7 +271,7 @@ export function LocalAgentsSection() {
               size="xs"
               title={isZh ? '重新扫描' : 'Rescan'}
               aria-label={isZh ? '重新扫描' : 'Rescan'}
-              icon={<RefreshCw size={12} aria-hidden="true" />}
+              icon={<RiRefreshLine size={12} aria-hidden="true" />}
               onClick={() => void handleRefresh()}
             />
           </div>
@@ -301,7 +294,7 @@ export function LocalAgentsSection() {
                   setAddingModel(false);
                 }}
               >
-                <span className="otv-sc-list-badge">{getAgentBadge(agent)}</span>
+                <AgentAvatar agent={agent} size="sm" />
                 <span className="otv-sc-list-item-name">{agent.label}</span>
                 {agent.installed && <span className="otv-sc-dot" title={isZh ? '已安装' : 'Installed'} />}
               </Button>
@@ -315,7 +308,7 @@ export function LocalAgentsSection() {
             variant="secondary"
             size="sm"
             className="w-full"
-            icon={<Plus size={14} aria-hidden="true" />}
+            icon={<RiAddLine size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
           >
             <span>{isZh ? '添加自定义 Agent' : 'Add custom Agent'}</span>
@@ -340,8 +333,8 @@ export function LocalAgentsSection() {
                 <h2 className="otv-sc-page-title">{isZh ? '添加自定义本机 Agent' : 'Add custom Local Agent'}</h2>
                 <p className="otv-sc-page-desc">
                   {isZh
-                    ? '绑定本机任意支持命令行的 AI Agent，OpenTV 会通过本地进程和 MCP 与其协作。'
-                    : 'Register any CLI-based Agent installed on this computer to drive OpenTV canvases via MCP.'}
+                    ? '绑定本机任意支持命令行的 AI Agent，OpenDesign TV 会通过本地进程和 MCP 与其协作。'
+                    : 'Register any CLI-based Agent installed on this computer to drive OpenDesign TV canvases via MCP.'}
                 </p>
               </div>
               <div className="otv-sc-card">
@@ -405,9 +398,7 @@ export function LocalAgentsSection() {
               {/* Header */}
               <div className="otv-sc-detail-header">
                 <div className="otv-sc-detail-ident">
-                  <span className="otv-sc-list-badge otv-sc-list-badge--lg">
-                    {getAgentBadge(activeAgent)}
-                  </span>
+                  <AgentAvatar agent={activeAgent} size="lg" />
                   <div>
                     <div className="otv-sc-detail-title-row">
                       <h2 className="otv-sc-detail-title">{activeAgent.label}</h2>
@@ -453,7 +444,7 @@ export function LocalAgentsSection() {
                   <span className="otv-sc-card-title">
                     {isZh ? '1 · 安装 Agent' : '1 · Install Agent'}
                   </span>
-                  {installOpen ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                  {installOpen ? <RiArrowUpSLine size={15} aria-hidden="true" /> : <RiArrowDownSLine size={15} aria-hidden="true" />}
                 </Button>
                 {installOpen && (
                   <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
@@ -476,7 +467,7 @@ export function LocalAgentsSection() {
                           data-odui-component="button"
                           className={buttonClasses('secondary', buttonSizes.sm)}
                         >
-                          <ExternalLink size={13} aria-hidden="true" />
+                          <RiExternalLinkLine size={13} aria-hidden="true" />
                           <span>{isZh ? '官方指南' : 'Official guide'}</span>
                         </a>
                       )}
@@ -485,7 +476,7 @@ export function LocalAgentsSection() {
                         variant="secondary"
                         size="sm"
                         loading={refreshing}
-                        icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                        icon={refreshing ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                         onClick={() => void handleRefresh()}
                       >
                         <span>{isZh ? '重新检测' : 'Check again'}</span>
@@ -518,13 +509,13 @@ export function LocalAgentsSection() {
                   </div>
                   <div className="otv-sc-row-desc">
                     {isZh
-                      ? '在 Agent 自己的终端或客户端完成登录。OpenTV 不会复制或保存你的登录凭据。'
-                      : "Sign in inside the Agent's own terminal. OpenTV never copies your login credentials."}
+                      ? '在 Agent 自己的终端或客户端完成登录。OpenDesign TV 不会复制或保存你的登录凭据。'
+                      : "Sign in inside the Agent's own terminal. OpenDesign TV never copies your login credentials."}
                   </div>
                   {activeAgent.loginHint && (
                     <div className="otv-sc-row-actions">
                       <span className="otv-sc-kbd">
-                        <Terminal size={12} style={{ marginRight: 6 }} />
+                        <RiTerminalBoxLine size={12} style={{ marginRight: 'var(--od-space-6)' }} />
                         {activeAgent.loginHint}
                       </span>
                     </div>
@@ -545,7 +536,7 @@ export function LocalAgentsSection() {
                       size="sm"
                       loading={inspecting}
                       disabled={inspecting || !activeAgent.installed}
-                      icon={inspecting ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                      icon={inspecting ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                       onClick={() => void handleInspectActive()}
                     >
                       <span>{isZh ? '探测当前' : 'Inspect'}</span>
@@ -555,7 +546,7 @@ export function LocalAgentsSection() {
                       variant="secondary"
                       size="sm"
                       loading={refreshing}
-                      icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                      icon={refreshing ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >
                       <span>{isZh ? '扫描全部' : 'Rescan all'}</span>
@@ -566,7 +557,7 @@ export function LocalAgentsSection() {
                       size="sm"
                       title={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
                       aria-label={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
-                      icon={<Plus size={14} aria-hidden="true" />}
+                      icon={<RiAddLine size={14} aria-hidden="true" />}
                       onClick={() => setAddingModel((v) => !v)}
                     />
                   </div>
@@ -601,7 +592,7 @@ export function LocalAgentsSection() {
                 )}
 
                 <div className="otv-sc-search-wrap">
-                  <Search size={13} />
+                  <RiSearchLine size={13} />
                   <input
                     className="otv-sc-search-input"
                     value={modelQuery}
@@ -620,6 +611,7 @@ export function LocalAgentsSection() {
                       setSelectedModelByAgent((prev) => ({ ...prev, [activeAgent.id]: '' }))
                     }
                   >
+                    <AgentAvatar agent={activeAgent} size="md" />
                     <div className="otv-sc-model-main">
                       <div className="otv-sc-model-name">
                         {isZh ? '跟随 Agent 默认模型' : 'Follow Agent default'}
@@ -628,7 +620,7 @@ export function LocalAgentsSection() {
                         {isZh ? '使用该 Agent 自身配置的默认模型' : "Use the Agent's own default model"}
                       </div>
                     </div>
-                    {activeAgentSelectedModel === '' && <Check size={15} aria-hidden="true" />}
+                    {activeAgentSelectedModel === '' && <RiCheckLine size={15} aria-hidden="true" />}
                   </Button>
 
                   {filteredAgentModels.map((item) => {
@@ -645,6 +637,11 @@ export function LocalAgentsSection() {
                           setSelectedModelByAgent((prev) => ({ ...prev, [activeAgent.id]: modelId }))
                         }
                       >
+                        <ModelAvatar
+                          modelId={modelId}
+                          fallbackBrand={resolveAgentBrandId(activeAgent)}
+                          size="md"
+                        />
                         <div className="otv-sc-model-main">
                           <div className="otv-sc-model-name">{item.label}</div>
                           <div className="otv-sc-model-meta">
@@ -654,7 +651,7 @@ export function LocalAgentsSection() {
                               : ''}
                           </div>
                         </div>
-                        {chosen && <Check size={15} aria-hidden="true" />}
+                        {chosen && <RiCheckLine size={15} aria-hidden="true" />}
                       </Button>
                     );
                   })}
@@ -706,7 +703,7 @@ export function LocalAgentsSection() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    icon={<FolderOpen size={13} aria-hidden="true" />}
+                    icon={<RiFolderOpenLine size={13} aria-hidden="true" />}
                     disabled={!activeAgent.installed || activeAgent.isCustom}
                     onClick={() => void handleUseInProject()}
                   >
@@ -719,7 +716,7 @@ export function LocalAgentsSection() {
                     type="button"
                     variant="danger"
                     size="sm"
-                    icon={<Trash2 size={13} aria-hidden="true" />}
+                    icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                     onClick={async () => {
                       await deleteCustomAgent(activeAgent.id);
                       setSelectedId(localAgents.find((a) => a.id !== activeAgent.id)?.id ?? 'agy');

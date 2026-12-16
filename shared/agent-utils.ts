@@ -1,4 +1,5 @@
 import type {
+  AgentApproval,
   AgentChoiceCard,
   AgentChoiceGroup,
   AgentChoiceOption,
@@ -8,7 +9,13 @@ import type {
   AgentToolCategory,
   AgentToolEvent,
 } from './agent-types.ts';
-import type { AgentMessage, AgentSession, AgentTaskSummary, LocalAgentInfo } from './types.ts';
+import type { AgentMessage, LocalAgentInfo } from './types.ts';
+export {
+  isSessionSnapshotStale,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+  summarizeAgentSession,
+} from './agent-session-utils.ts';
 
 export const DEFAULT_CHOICE_CARD_ACTION_LABEL = 'Start with defaults';
 export const MAX_CHOICE_CARD_GROUPS = 3;
@@ -28,8 +35,8 @@ export function isBinaryFilePath(filePath: string): boolean {
 export function normalizeOpenTvToolName(toolName: string): string {
   return (toolName || '')
     .trim()
-    .replace(/^mcp_+opentv_+/, '')
-    .replace(/^(?:mcp[_.:/-]+)?opentv(?:_+|[.:/-]+)(?=opentv_)/, '');
+    .replace(/^mcp_+opentv(?:_session)?_+/, '')
+    .replace(/^(?:mcp[_.:/-]+)?opentv(?:_session)?(?:_+|[.:/-]+)(?=opentv_)/, '');
 }
 
 export function countUnifiedDiffStats(unifiedDiff: string): { addedLines: number; removedLines: number } {
@@ -350,7 +357,7 @@ export function classifyAgentTool(
     case 'opentv_run_node':
       return {
         category: 'media',
-        label: 'Generated node output',
+        label: 'Generate node output',
         readOnly: false,
         healKey: `opentv:run_node:${opentvNodeId ?? 'node'}`,
         summary: opentvNodeId,
@@ -359,7 +366,7 @@ export function classifyAgentTool(
     case 'opentv_run_workflow':
       return {
         category: 'media',
-        label: 'Executed canvas workflow',
+        label: 'Run canvas workflow',
         readOnly: false,
         healKey: 'opentv:run_workflow',
         summary: Array.isArray(args.nodeIds) ? `${args.nodeIds.length} nodes` : undefined,
@@ -368,7 +375,7 @@ export function classifyAgentTool(
     case 'opentv_stitch_video_clips':
       return {
         category: 'media',
-        label: 'Stitched final video with FFmpeg',
+        label: 'Stitched final video',
         readOnly: false,
         healKey: 'opentv:stitch_video',
         summary: firstString(args.outputFilename, args.outputTitle, args.aspectRatio),
@@ -397,6 +404,16 @@ export function classifyAgentTool(
         healKey: 'opentv:cancel_job',
         summary: firstString(args.jobId),
       };
+    case 'opentv_write_canvas_file': {
+      const relPath = firstString(args.relativePath, args.path, args.filePath);
+      return {
+        category: 'file_write',
+        label: relPath ? `Wrote ${shortTargetName(relPath)}` : 'Wrote canvas file',
+        readOnly: false,
+        healKey: `opentv:write_canvas_file:${relPath ?? 'file'}`,
+        summary: relPath,
+      };
+    }
     default:
       break;
   }
@@ -881,29 +898,6 @@ export function summarizeChoiceCardSelections(
 
 // ==================== Session Summaries, Error Classification & Agent Selection ====================
 
-export function summarizeAgentSession(session: AgentSession, projectName?: string): AgentTaskSummary {
-  const visibleMessages = session.messages.filter((m) => m.role !== 'tool' && m.role !== 'reasoning');
-  const lastTurnId = visibleMessages.filter((m) => m.role === 'user').at(-1)?.id ?? visibleMessages.at(-1)?.id;
-  return {
-    id: session.id,
-    projectId: session.projectId,
-    ...(projectName ? { projectName } : {}),
-    ...(session.canvasId ? { canvasId: session.canvasId } : {}),
-    title: session.title,
-    ...(session.pinned ? { pinned: true } : {}),
-    agentId: session.agentId,
-    modelId: session.modelId,
-    ...(session.reasoning ? { reasoning: session.reasoning } : {}),
-    state: session.state ?? 'idle',
-    messageCount: visibleMessages.length,
-    ...(session.queuedMessages?.length ? { queuedCount: session.queuedMessages.length } : {}),
-    ...(lastTurnId ? { lastTurnId } : {}),
-    ...(session.turnActivity?.label ? { activeLabel: session.turnActivity.label } : {}),
-    updatedAt: session.updatedAt,
-    createdAt: session.createdAt,
-  };
-}
-
 export function classifyAgentErrorCode(rawError: string): AgentErrorCode {
   const msg = rawError || '';
   if (
@@ -970,6 +964,7 @@ export function formatReasoningLabel(level: string, isZh = false): string {
     xhigh: '极高',
     extra: '极高',
     max: '最高',
+    ultra: '极致',
   };
   const mapEn: Record<string, string> = {
     default: 'Default',
@@ -982,6 +977,7 @@ export function formatReasoningLabel(level: string, isZh = false): string {
     xhigh: 'Extra',
     extra: 'Extra',
     max: 'Max',
+    ultra: 'Ultra',
   };
   return (isZh ? mapZh[norm] : mapEn[norm]) ?? (level.charAt(0).toUpperCase() + level.slice(1));
 }
@@ -1001,8 +997,12 @@ export function matchSupportedReasoning(
   const lower = candidate.toLowerCase();
   const ci = levels.find((item) => item.toLowerCase() === lower);
   if (ci) return ci;
+  if (lower === 'ultra') {
+    const alias = levels.find((item) => ['ultra', 'max', 'xhigh', 'extra'].includes(item.toLowerCase()));
+    if (alias) return alias;
+  }
   if (lower === 'xhigh' || lower === 'extra') {
-    const alias = levels.find((item) => ['xhigh', 'extra', 'max'].includes(item.toLowerCase()));
+    const alias = levels.find((item) => ['xhigh', 'extra', 'max', 'ultra'].includes(item.toLowerCase()));
     if (alias) return alias;
   }
   if (lower === 'none' || lower === 'off') {
@@ -1017,4 +1017,588 @@ export function isReadOnlyAgentTool(event?: AgentToolEvent): boolean {
   if (event.status === 'running' || event.status === 'failed') return false;
   if (event.readOnly === true) return true;
   return event.category === 'file_read' || event.category === 'search';
+}
+
+export function resolveReasoningForModel(
+  nextModel: AgentModelOption | undefined,
+  currentReasoning: string | undefined,
+  rememberedReasoning?: string,
+): string {
+  const levels = nextModel?.reasoning;
+  if (!levels?.length) return 'default';
+  const fromCurrent = matchSupportedReasoning(levels, currentReasoning);
+  if (fromCurrent) return fromCurrent;
+  const fromMemory = matchSupportedReasoning(levels, rememberedReasoning);
+  if (fromMemory) return fromMemory;
+  return 'default';
+}
+
+export function findChoiceCardOriginTurn<T extends { role: string; choiceCard?: { id: string } }>(
+  messages: readonly T[],
+  cardId: string,
+): { cardMessage?: T; originUser?: T; isLatestTurn?: boolean } {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const candidate = messages[i];
+    if (candidate?.role === 'assistant' && candidate.choiceCard?.id === cardId) {
+      const isLatestTurn = !messages.slice(i + 1).some((msg) => msg?.role === 'user');
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (messages[j]?.role === 'user') {
+          return { cardMessage: candidate, originUser: messages[j], isLatestTurn };
+        }
+      }
+      return { cardMessage: candidate, isLatestTurn };
+    }
+  }
+  return {};
+}
+
+export interface AgentApprovalDisplay {
+  heading: string;
+  summary: string;
+  target?: string;
+  technicalDetail?: string;
+}
+
+function tryParseApprovalJson(raw: string): Record<string, unknown> | null {
+  if (!raw || !raw.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function clipApprovalText(text: string, maxLen = 140): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLen) return normalized;
+  return `${normalized.slice(0, maxLen - 1)}…`;
+}
+
+function basenameOfApprovalPath(rawPath: string): string {
+  const clean = rawPath.trim().replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || clean;
+}
+
+const INTERNAL_TOOL_NAME_RE =
+  /^(?:(?:mcp[_.:/-]+)?opentv(?:_session)?[_.:/-][a-z0-9_]+|batch_build_workflow|create_canvas_node|add_node|update_node|delete_node|connect_nodes|disconnect_nodes|import_asset|stage_update|create_canvas|instantiate_template|run_workflow|run_node|stitch_video|stitch_video_clips|write_canvas_file|extract_entities|create_story_entity|update_plan|export_project|cancel_job|build_3d_sculta|render_3d_views)$/i;
+
+export function isInternalAgentToolName(value?: string): boolean {
+  const trimmed = value?.trim();
+  return Boolean(trimmed && INTERNAL_TOOL_NAME_RE.test(trimmed));
+}
+
+function extractNodeNameFromText(text?: string): string | undefined {
+  if (!text) return undefined;
+  const m = /^Node\s+([^\s·:：,，;；()（）]+)/i.exec(text.trim());
+  return m?.[1]?.trim() || undefined;
+}
+
+function isEnglishSchemaDescription(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || /[\u4e00-\u9fff]/.test(trimmed)) return false;
+  return (
+    /^(?:Save|Abort|Compile|Render|Export|Cancel|Delete|Remove|Run|Build|Update|Create|Write|Read|List|Stitch|Import|Connect|Disconnect|Generate|Execute)\s+\S+/i.test(
+      trimmed,
+    ) ||
+    /\(text\/director\/image\/video\/audio\/editor\)/i.test(trimmed) ||
+    /^Node\s+\S+\s*·\s*(?:Execute|Run|Render|Build|Export|Cancel|Save|Abort|Compile)\s+/i.test(trimmed)
+  );
+}
+
+function buildApprovalTechnicalDetail(rawTool: string | undefined, rawDetail: string): string | undefined {
+  const toolPart = rawTool && isInternalAgentToolName(rawTool) ? rawTool.trim() : '';
+  if (toolPart && rawDetail) {
+    return rawDetail.includes(toolPart) ? rawDetail : `${toolPart}\n${rawDetail}`;
+  }
+  return rawDetail || toolPart || undefined;
+}
+
+/**
+ * Produces a concise, plain-language summary and collapsible technical detail
+ * for any OpenTV Agent approval request (both structured tool calls and raw CLI JSON).
+ */
+export function describeAgentApproval(
+  approval: Pick<AgentApproval, 'kind' | 'title' | 'detail' | 'summary' | 'target' | 'tool'>,
+  isZh = true,
+): AgentApprovalDisplay {
+  const rawDetail = typeof approval.detail === 'string' ? approval.detail.trim() : '';
+  const parsed = tryParseApprovalJson(rawDetail);
+  const rawToolName = approval.tool || (isInternalAgentToolName(approval.target) ? approval.target : undefined);
+  const normTool = rawToolName ? normalizeOpenTvToolName(rawToolName) : '';
+  const friendlyTarget = approval.target && !isInternalAgentToolName(approval.target) ? approval.target : undefined;
+  const technicalDetail = buildApprovalTechnicalDetail(rawToolName, rawDetail);
+
+  const nodeTitle = firstString(
+    parsed?.title,
+    parsed?.label,
+    parsed?.name,
+    friendlyTarget,
+    extractNodeNameFromText(rawDetail),
+    extractNodeNameFromText(approval.summary),
+  );
+  const nodeId = firstString(parsed?.nodeId, /^Node (.+?) · /.exec(rawDetail)?.[1]);
+  const filePath = firstString(parsed?.relativePath, parsed?.path, parsed?.filePath, parsed?.file_path, parsed?.TargetFile);
+  const promptPreview = firstString(parsed?.prompt, parsed?.dialogueText);
+
+  if (normTool === 'batch_build_workflow' || normTool === 'opentv_batch_build_workflow') {
+    const nodes = Array.isArray(parsed?.nodes) ? parsed.nodes.length : 0;
+    const edges = Array.isArray(parsed?.edges) ? parsed.edges.length : 0;
+    return {
+      heading: isZh ? '搭建画布工作流' : 'Build canvas workflow',
+      summary: isZh
+        ? nodes > 0
+          ? `将在当前画布创建 ${nodes} 个节点并建立 ${edges} 条连线。`
+          : '将在当前画布批量创建工作流节点并建立连接。'
+        : nodes > 0
+          ? `Create ${nodes} nodes and ${edges} connections on the active canvas.`
+          : 'Create and connect workflow nodes on the active canvas.',
+      target: nodes > 0 ? (isZh ? `${nodes} 个节点` : `${nodes} nodes`) : friendlyTarget,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'create_canvas_node' || normTool === 'add_node' || normTool === 'opentv_add_node') {
+    const type = firstString(parsed?.type) || 'canvas';
+    const typeLabelZh: Record<string, string> = {
+      text: '文本节点',
+      script: '剧本节点',
+      director: '导演节点',
+      image: '生图节点',
+      video: '视频节点',
+      audio: '音频节点',
+      editor: '剪辑节点',
+    };
+    const friendlyType = isZh ? (typeLabelZh[type] ?? `${type} 节点`) : `${type} node`;
+    return {
+      heading: isZh ? `添加${friendlyType}` : `Add ${friendlyType}`,
+      summary: promptPreview
+        ? clipApprovalText(promptPreview, 130)
+        : isZh
+          ? `将在画布上创建「${nodeTitle || friendlyType}」。`
+          : `Create "${nodeTitle || friendlyType}" on the canvas.`,
+      target: nodeTitle || friendlyType,
+      technicalDetail,
+    };
+  }
+
+  if (['opentv_create_canvas', 'create_canvas', 'opentv_instantiate_template', 'instantiate_template'].includes(normTool)) {
+    const fromTemplate = normTool.endsWith('instantiate_template');
+    return {
+      heading: isZh ? '新建画布' : 'Create canvas',
+      summary: fromTemplate
+        ? (isZh ? '将在当前项目中从模板新建画布。' : 'Create a canvas from a template in the current project.')
+        : (isZh ? '将在当前项目中新建空画布。' : 'Create a blank canvas in the current project.'),
+      target: firstString(parsed?.name, parsed?.templateId),
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_update_node' || normTool === 'update_node') {
+    return {
+      heading: isZh ? '更新画布节点' : 'Update canvas node',
+      summary: isZh ? '将修改节点的位置或设置。' : 'Change the node’s position or settings.',
+      target: nodeId,
+      technicalDetail,
+    };
+  }
+
+  if (['opentv_connect_nodes', 'connect_nodes', 'opentv_disconnect_nodes', 'disconnect_nodes'].includes(normTool)) {
+    const disconnect = normTool.endsWith('disconnect_nodes');
+    const pair = parsed?.source && parsed?.target ? `${parsed.source} → ${parsed.target}` : undefined;
+    return {
+      heading: disconnect ? (isZh ? '断开节点连线' : 'Disconnect nodes') : (isZh ? '连接画布节点' : 'Connect nodes'),
+      summary: disconnect
+        ? (isZh ? '将移除连线，保留两端的节点。' : 'Remove the connection and keep both nodes.')
+        : (isZh ? '将在两个节点之间添加连线。' : 'Add a connection between the two nodes.'),
+      target: firstString(parsed?.edgeId, pair),
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_import_asset' || normTool === 'import_asset') {
+    const source = firstString(parsed?.sourcePath, parsed?.assetRelativePath, parsed?.filename);
+    return {
+      heading: isZh ? '导入项目素材' : 'Import project asset',
+      summary: parsed?.createNode
+        ? (isZh ? '将导入素材并创建画布节点。' : 'Import the asset and create a canvas node.')
+        : (isZh ? '将素材导入当前项目。' : 'Import the asset into the current project.'),
+      target: source ? basenameOfApprovalPath(source) : undefined,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_stage_update' || normTool === 'stage_update') {
+    return {
+      heading: isZh ? '编辑 3D 场景' : 'Edit 3D stage',
+      summary: nodeId
+        ? (isZh ? '将修改场景节点的设置。' : 'Update the stage settings.')
+        : (isZh ? '将在画布上创建或更新场景节点。' : 'Create or update a stage node on the canvas.'),
+      target: nodeId,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'delete_node' || normTool === 'opentv_delete_node') {
+    return {
+      heading: isZh ? '移除画布节点' : 'Remove canvas node',
+      summary: isZh
+        ? `将从当前画布移除节点 ${nodeId || ''} 及其相连的连线。`.trim()
+        : `Remove node ${nodeId || ''} and its edges from the canvas.`.trim(),
+      target: nodeId || friendlyTarget,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'run_workflow' || normTool === 'opentv_run_workflow') {
+    const count = Array.isArray(parsed?.nodeIds) ? parsed.nodeIds.length : 0;
+    return {
+      heading: isZh ? '运行画布工作流' : 'Run canvas workflow',
+      summary: isZh
+        ? count > 0
+          ? `将按依赖顺序运行指定的 ${count} 个节点。`
+          : parsed?.all === true ? '将运行当前画布的全部节点。' : '将运行当前画布的工作流。'
+        : count > 0
+          ? `Run ${count} workflow nodes in dependency order.`
+          : parsed?.all === true ? 'Run all nodes on the current canvas.' : 'Run the workflow on the current canvas.',
+      target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : friendlyTarget,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'stitch_video' || normTool === 'stitch_video_clips' || normTool === 'opentv_stitch_video') {
+    const clipCount = Array.isArray(parsed?.clipUrlsOrPaths)
+      ? parsed.clipUrlsOrPaths.length
+      : Array.isArray(parsed?.clipPaths)
+        ? parsed.clipPaths.length
+        : 0;
+    return {
+      heading: isZh ? '合成视频' : 'Stitch final video',
+      summary: isZh
+        ? clipCount > 0
+          ? `将拼接 ${clipCount} 段视频与音轨并导出最终成片。`
+          : '将拼接项目视频片段与音轨并导出成片。'
+        : clipCount > 0
+          ? `Concatenate ${clipCount} clips and audio tracks into a final MP4.`
+          : 'Stitch project video clips and audio into a final MP4.',
+      target: firstString(parsed?.outputTitle, parsed?.outputFilename, friendlyTarget),
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'run_node' || normTool === 'opentv_run_node' || approval.kind === 'generation') {
+    const model = firstString(parsed?.model);
+    const displayNode = nodeTitle || nodeId;
+    return {
+      heading: isZh ? '生成节点素材' : 'Generate node output',
+      summary: promptPreview
+        ? clipApprovalText(promptPreview, 130)
+        : isZh
+          ? displayNode
+            ? `即将运行节点「${displayNode}」生成实际媒体内容。`
+            : '即将运行画布节点生成实际媒体内容。'
+          : displayNode
+            ? `Run node "${displayNode}" to generate media output.`
+            : 'Run canvas node to generate media output.',
+      target: model || displayNode || friendlyTarget,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_export_project' || normTool === 'export_project') {
+    const output = firstString(parsed?.outputPath, parsed?.filename, parsed?.format, friendlyTarget);
+    return {
+      heading: isZh ? '导出项目文件' : 'Export project',
+      summary: isZh
+        ? '将把当前项目打包导出为可分享或归档的文件。'
+        : 'Export the current project into a packaged archive.',
+      target: output ? basenameOfApprovalPath(output) : undefined,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_cancel_job' || normTool === 'cancel_job') {
+    const jobId = firstString(parsed?.jobId, parsed?.id, friendlyTarget);
+    return {
+      heading: isZh ? '取消运行任务' : 'Cancel running job',
+      summary: isZh
+        ? jobId
+          ? `将中止正在执行的任务「${jobId}」。`
+          : '将中止当前正在执行的后台任务。'
+        : jobId
+          ? `Cancel the running job "${jobId}".`
+          : 'Cancel the currently running background job.',
+      target: jobId,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_build_3d_sculta' || normTool === 'build_3d_sculta') {
+    const targetName = firstString(parsed?.name, parsed?.title, parsed?.stageId, nodeId, friendlyTarget);
+    return {
+      heading: isZh ? '构建 3D 场景模型' : 'Build 3D scene',
+      summary: isZh
+        ? '将根据当前脚本与布局构建 3D 场景模型。'
+        : 'Compile and build the 3D scene model from the current layout.',
+      target: targetName,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_render_3d_views' || normTool === 'render_3d_views') {
+    const targetName = firstString(parsed?.name, parsed?.stageId, nodeId, friendlyTarget);
+    return {
+      heading: isZh ? '渲染 3D 视角图' : 'Render 3D views',
+      summary: isZh
+        ? '将从 3D 场景渲染多角度参考画面并保存到项目。'
+        : 'Render camera views from the 3D scene and save them to the project.',
+      target: targetName,
+      technicalDetail,
+    };
+  }
+
+  if (approval.kind === 'file' || normTool === 'write_canvas_file' || normTool === 'opentv_write_canvas_file') {
+    const plainDetailPath =
+      !filePath && !friendlyTarget && rawDetail && !rawDetail.startsWith('{') && !rawDetail.startsWith('[')
+        ? rawDetail
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find(Boolean)
+        : undefined;
+    const base = filePath
+      ? basenameOfApprovalPath(filePath)
+      : friendlyTarget || (plainDetailPath ? basenameOfApprovalPath(plainDetailPath) : undefined);
+    return {
+      heading: isZh ? '写入项目文件' : 'Edit project file',
+      summary: isZh
+        ? base
+          ? `即将保存更改到「${base}」。`
+          : '即将向当前项目工作区写入文件更改。'
+        : base
+          ? `Apply proposed changes to "${base}".`
+          : 'Apply proposed file changes in the project workspace.',
+      target: base,
+      technicalDetail,
+    };
+  }
+
+  if (approval.kind === 'command') {
+    const cmdText = firstString(parsed?.command, parsed?.CommandLine, parsed?.cmd) || rawDetail;
+    const singleLine = cmdText.replace(/\s+/g, ' ').trim();
+    const firstToken = singleLine ? basenameOfApprovalPath(singleLine.split(' ')[0] || '') : undefined;
+    return {
+      heading: isZh ? '执行本地命令' : 'Run command',
+      summary: singleLine
+        ? clipApprovalText(singleLine, 110)
+        : isZh
+          ? '将在当前项目目录运行终端命令。'
+          : 'Run a command in the project workspace.',
+      target: friendlyTarget || firstToken,
+      technicalDetail: cmdText || technicalDetail,
+    };
+  }
+
+  const rawSummary = approval.summary?.trim();
+  const safeSummary =
+    rawSummary && !rawSummary.startsWith('{') && !rawSummary.startsWith('[') && !(isZh && isEnglishSchemaDescription(rawSummary))
+      ? rawSummary
+      : undefined;
+  const fallbackSummary =
+    safeSummary ||
+    (isZh ? '确认后将执行这一步操作，完成后继续下一步。' : 'Approve this step to proceed.');
+  return {
+    heading: approval.title?.trim() && !isInternalAgentToolName(approval.title) ? approval.title.trim() : (isZh ? '确认执行操作' : 'Confirm action'),
+    summary: clipApprovalText(fallbackSummary, 140),
+    target: friendlyTarget || nodeTitle || (filePath ? basenameOfApprovalPath(filePath) : undefined),
+    technicalDetail,
+  };
+}
+
+export function formatConsumerAgentError(
+  rawError: string,
+  isZh = true,
+): { summary: string; detail?: string } {
+  const trimmed = (rawError || '').trim();
+  if (/thread\s+[0-9a-f-]+\s+already has an active writer/i.test(trimmed)) {
+    return {
+      summary: isZh
+        ? '上一步仍在后台收尾，请稍等片刻后点击「继续执行」。'
+        : 'The previous step is still wrapping up in the background. Click Continue in a moment to resume.',
+      detail: trimmed,
+    };
+  }
+  if (/ECONNREFUSED|Failed to fetch|NetworkError/i.test(trimmed)) {
+    return {
+      summary: isZh
+        ? '与本地 Agent 服务的连接已中断，请检查服务状态后点击「继续执行」。'
+        : 'Connection to the local Agent service was interrupted. Check Agent status and click Continue.',
+      detail: trimmed,
+    };
+  }
+  if (/MissingProviderCredentialsError|API key is missing|No enabled provider/i.test(trimmed)) {
+    return {
+      summary: isZh
+        ? '当前模型提供商尚未配置凭证，请先在设置中登录 OpenDesign 或填写 API Key。'
+        : 'No model provider credentials configured. Sign in to OpenDesign or add an API key in Settings.',
+      detail: trimmed,
+    };
+  }
+  return { summary: trimmed };
+}
+
+export const CANVAS_EDIT_DECLINED = 'Canvas edit was not approved. Retry and click “Approve”.';
+
+const TOOL_LABELS_ZH: Record<string, string> = {
+  [CANVAS_EDIT_DECLINED]: '画布修改未获批准。请重试并点击「确认执行」。',
+  'Inspected canvas workflow': '检查画布工作流',
+  'Updated execution plan': '更新执行计划',
+  'Checked available AI models': '查看可用 AI 模型',
+  'Listed project assets': '列出项目素材',
+  'Listed studio projects': '查看项目列表',
+  'Listed project canvases': '查看画布列表',
+  'Browsed workflow templates': '浏览工作流模板',
+  'Created project': '创建项目',
+  'Inspected project details': '读取项目信息',
+  'Exported project archive': '导出项目包',
+  'Created canvas': '新建画布',
+  'Updated canvas node': '更新画布节点',
+  'Removed canvas node': '移除画布节点',
+  'Connected workflow nodes': '连接画布节点',
+  'Disconnected workflow nodes': '断开节点连线',
+  'Built canvas workflow': '搭建画布工作流',
+  'Generated node output': '生成节点素材',
+  'Run canvas workflow': '运行画布工作流',
+  'Generate node output': '生成节点输出',
+  'Executed canvas workflow': '执行画布工作流',
+  'Stitched final video': '合成最终视频',
+  'Extracted characters & story entities': '提取角色与场景设定',
+  'Applied workflow template': '应用工作流模板',
+  'Cancelled background job': '取消后台任务',
+  'Executed command': '执行本地命令',
+  'Created file': '新建文件',
+  'Updated project files': '修改项目文件',
+  'Deleted file': '删除文件',
+  'Listed directory': '列出目录文件',
+  'Read file': '读取文件',
+  'Searched workspace': '搜索工作区',
+  'Web tool': '联网查询',
+  'Wrote canvas file': '写入画布脚本',
+  'opentv write canvas file': '写入画布脚本',
+};
+
+export function localizeAgentToolLabel(label: string, isZh: boolean): string {
+  if (label === 'Stitched final video with FFmpeg') label = 'Stitched final video';
+  if (!isZh || !label) return label;
+  const exact = TOOL_LABELS_ZH[label];
+  if (exact) return exact;
+  if (label.startsWith('Added node: ')) return `添加节点：${label.slice('Added node: '.length)}`;
+  if (label.startsWith('Updated node: ')) return `更新节点：${label.slice('Updated node: '.length)}`;
+  if (label.startsWith('Created project: ')) return `创建项目：${label.slice('Created project: '.length)}`;
+  if (label.startsWith('Created canvas: ')) return `新建画布：${label.slice('Created canvas: '.length)}`;
+  const builtMatch = /^Built workflow \((\d+) nodes\)$/.exec(label);
+  if (builtMatch) return `搭建工作流（${builtMatch[1]} 个节点）`;
+  if (label.startsWith('Wrote ')) return `写入 ${label.slice('Wrote '.length)}`;
+  if (label.startsWith('Created ')) return `新建 ${label.slice('Created '.length)}`;
+  if (label.startsWith('Edited ')) return `编辑 ${label.slice('Edited '.length)}`;
+  if (label.startsWith('Deleted ')) return `删除 ${label.slice('Deleted '.length)}`;
+  if (label.startsWith('Read ')) return `读取 ${label.slice('Read '.length)}`;
+  if (label.startsWith('Listed ')) return `列出 ${label.slice('Listed '.length)}`;
+  if (label.startsWith('Searched web: ')) return `联网搜索：${label.slice('Searched web: '.length)}`;
+  if (label.startsWith('Searched ')) return `搜索 ${label.slice('Searched '.length)}`;
+  if (label.startsWith('Fetched ')) return `抓取 ${label.slice('Fetched '.length)}`;
+  return label;
+}
+
+function summarizeParsedToolJson(
+  obj: Record<string, unknown>,
+  normTool: string,
+  isZh: boolean,
+): string | undefined {
+  const filePath = firstString(obj.relativePath, obj.path, obj.filePath, obj.file_path);
+  if (filePath) return filePath.length <= 48 ? filePath : shortTargetName(filePath);
+
+  const canvasObj = obj.canvas && typeof obj.canvas === 'object' && !Array.isArray(obj.canvas)
+    ? (obj.canvas as Record<string, unknown>)
+    : undefined;
+  const nodesArr = Array.isArray(canvasObj?.nodes) ? canvasObj.nodes : Array.isArray(obj.nodes) ? obj.nodes : undefined;
+  const edgesArr = Array.isArray(canvasObj?.edges) ? canvasObj.edges : Array.isArray(obj.edges) ? obj.edges : undefined;
+  if (nodesArr) {
+    const n = nodesArr.length;
+    const e = edgesArr?.length ?? 0;
+    if (e > 0) return isZh ? `${n} 个节点 · ${e} 条连线` : `${n} nodes · ${e} edges`;
+    return isZh ? `${n} 个节点` : `${n} nodes`;
+  }
+
+  if (Array.isArray(obj.entities) && obj.entities.length > 0) {
+    return isZh ? `${obj.entities.length} 个角色/设定` : `${obj.entities.length} entities`;
+  }
+  const entityObj = obj.entity && typeof obj.entity === 'object' && !Array.isArray(obj.entity)
+    ? (obj.entity as Record<string, unknown>)
+    : undefined;
+  const entityName = firstString(entityObj?.name, obj.name, obj.title, obj.label);
+  if (entityName) return clipApprovalText(entityName, 60);
+
+  const nodeObj = obj.node && typeof obj.node === 'object' && !Array.isArray(obj.node)
+    ? (obj.node as Record<string, unknown>)
+    : undefined;
+  const nodeName = firstString(nodeObj?.label, nodeObj?.title, nodeObj?.name, nodeObj?.id, obj.nodeId);
+  if (nodeName) return clipApprovalText(nodeName, 60);
+
+  if (typeof obj.count === 'number' && Number.isFinite(obj.count)) {
+    if (normTool === 'opentv_update_plan' || normTool === 'update_plan') {
+      return isZh ? `${obj.count} 项计划` : `${obj.count} steps`;
+    }
+    return isZh ? `${obj.count} 项` : `${obj.count} items`;
+  }
+
+  return undefined;
+}
+
+/**
+ * Formats an AgentToolEvent summary for single-line timeline display so raw JSON
+ * payloads (including server-truncated JSON) never leak into user-facing rows.
+ */
+export function formatAgentToolSummary(
+  ev: Pick<AgentToolEvent, 'tool' | 'summary' | 'outputPreview'>,
+  isZh = true,
+): string | undefined {
+  const raw = ev.summary?.trim();
+  if (!raw) return undefined;
+  if (raw === CANVAS_EDIT_DECLINED) return localizeAgentToolLabel(raw, isZh);
+
+  if (!raw.startsWith('{') && !raw.startsWith('[')) {
+    return raw;
+  }
+
+  const normTool = ev.tool ? normalizeOpenTvToolName(ev.tool) : '';
+  const parsed = tryParseApprovalJson(raw) ?? tryParseApprovalJson(ev.outputPreview?.trim() ?? '');
+  if (parsed) {
+    return summarizeParsedToolJson(parsed, normTool, isZh);
+  }
+
+  // Fallback extraction for truncated JSON strings (only accept complete quoted values)
+  const pathMatch = /"(?:relativePath|path|filePath|file_path)"\s*:\s*"([^"\\]{1,120})"/.exec(raw);
+  if (pathMatch?.[1]) {
+    return pathMatch[1].length <= 48 ? pathMatch[1] : shortTargetName(pathMatch[1]);
+  }
+  const nameMatch = /"(?:name|title|label)"\s*:\s*"([^"\\]{1,60})"/.exec(raw);
+  if (nameMatch?.[1]) {
+    return clipApprovalText(nameMatch[1], 60);
+  }
+  const countMatch = /"count"\s*:\s*(\d+)/.exec(raw);
+  if (countMatch?.[1]) {
+    if (normTool === 'opentv_update_plan' || normTool === 'update_plan') {
+      return isZh ? `${countMatch[1]} 项计划` : `${countMatch[1]} steps`;
+    }
+    return isZh ? `${countMatch[1]} 项` : `${countMatch[1]} items`;
+  }
+  const nodeIdMatch = /"nodeId"\s*:\s*"([^"\\]{1,60})"/.exec(raw);
+  if (nodeIdMatch?.[1]) {
+    return clipApprovalText(nodeIdMatch[1], 60);
+  }
+
+  return undefined;
 }

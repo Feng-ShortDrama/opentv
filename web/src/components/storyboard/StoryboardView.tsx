@@ -1,57 +1,62 @@
-import React, { useMemo, useState } from 'react';
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  Captions,
-  Check,
-  Download,
-  Film,
-  Image as ImageIcon,
-  Lock,
-  Music,
-  Play,
-  Scissors,
-  Sparkles,
-  Unlock,
-  Users,
-} from 'lucide-react';
-import { Badge } from 'open-design-ui/badge';
+import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatUserError } from '@/utils/errorDisplay';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiArrowUpDownLine from 'open-design-ui/icons/arrow-up-down-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiChatNewLine from 'open-design-ui/icons/chat-new-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCrosshair2Line from 'open-design-ui/icons/crosshair-2-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
+import { ASSET_UPLOAD_ACCEPT, inferAspectRatioFromDimensions } from '@shared/asset-drop';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
+import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
-import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { useNavigate } from 'react-router';
-import { OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
-import type { AssetItem, AssetRef, CanvasNode, ScriptShot } from '@shared/types';
+import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
+import { useLocation, useNavigate } from 'react-router';
 import { api } from '@/api/client';
-import { buildWorkspacePath } from '@/router/paths';
+import { MediaLightbox } from '@/components/canvas/MediaLightbox';
+import { NodeParamDock } from '@/components/canvas/NodeParamDock';
+import { buildWorkspacePath, storyboardAdaptReturnPath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
-import { SelectDropdown } from '../common/SelectDropdown';
-import '../canvas/workspace-panels.css';
-
-interface StoryboardRow {
-  id: string;
-  index: number;
-  title: string;
-  scene: string;
-  camera?: string;
-  dialogue?: string;
-  durationSec: number;
-  sourceScriptNodeId?: string;
-  imageNode?: CanvasNode;
-  videoNode?: CanvasNode;
-  audioNode?: CanvasNode;
-  imageAsset?: AssetRef;
-  videoAsset?: AssetRef;
-  audioAsset?: AssetRef;
-}
-
-type AssetTab = 'image' | 'video' | 'audio';
-type ImageSubFilter = 'all' | 'character' | 'scene' | 'item';
-type VideoSubFilter = 'all' | 'clip' | 'final';
-
-const SPEAKER_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'] as const;
+import { trackUiClick } from '@/tracking/tracert';
+import { formatShortModelName, openMediaLightbox } from '@/utils/nodeVisuals';
+import { AudioPreviewStage } from './AudioPreviewStage';
+import {
+  buildMediaBrowserItems,
+  filterAndSortMediaItems,
+  formatAudioClock,
+  formatVideoDuration,
+  type ImageCategoryFilter,
+  type MediaBrowserItem,
+  type MediaSortMode,
+  type VideoCategoryFilter,
+} from './storyboardItems';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import storyboardCss from './storyboard-browser.css?inline';
 
 export const StoryboardView: React.FC = () => {
   const navigate = useNavigate();
@@ -59,10 +64,148 @@ export const StoryboardView: React.FC = () => {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const project = useAppStore((s) => s.getActiveProject());
+  const { search } = useLocation();
+  const adaptPath = storyboardAdaptReturnPath(search, activeCanvasId, project?.adaptationMeta);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const projectAssets = useAppStore((s) => s.projectAssets);
-  const userPresets = useAppStore((s) => s.userPresets);
+  const models = useAppStore((s) => s.models);
+
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
+  const uploadAsset = useAppStore((s) => s.uploadAsset);
+  const addNode = useAppStore((s) => s.addNode);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const deleteNode = useAppStore((s) => s.deleteNode);
+  const duplicateNode = useAppStore((s) => s.duplicateNode);
+  const branchNode = useAppStore((s) => s.branchNode);
+  const selectNode = useAppStore((s) => s.selectNode);
+  const selectNodeTake = useAppStore((s) => s.selectNodeTake);
+  const stitchCanvas = useAppStore((s) => s.stitchCanvas);
+  const queueAgentMention = useAppStore((s) => s.queueAgentMention);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const isZh = locale === 'zh-CN';
+  const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
+  const nodes = canvas?.nodes ?? [];
+  const entities = project?.entities ?? [];
+
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [history, setHistory] = useState<Array<string | null>>([null]);
+  const [historyIdx, setHistoryIdx] = useState(0);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<MediaSortMode>('order');
+  const [imageFilter, setImageFilter] = useState<ImageCategoryFilter>('all');
+  const [videoFilter, setVideoFilter] = useState<VideoCategoryFilter>('all');
+
+  const [audioExpanded, setAudioExpanded] = useState(true);
+  const [imagesExpanded, setImagesExpanded] = useState(true);
+  const [videosExpanded, setVideosExpanded] = useState(true);
+
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [stitching, setStitching] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  const [titleDraft, setTitleDraft] = useState('');
+  const [takesOverflow, setTakesOverflow] = useState({ left: false, right: false });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const takesRowRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (activeProjectId) {
+      void refreshProjectAssets(activeProjectId);
+    }
+  }, [activeProjectId, refreshProjectAssets]);
+
+  useEffect(() => {
+    setSelectedItemId(null);
+    setHistory([null]);
+    setHistoryIdx(0);
+    setMoreMenuOpen(false);
+  }, [activeProjectId, activeCanvasId]);
+
+  const allItems = useMemo(
+    () => buildMediaBrowserItems({ nodes, assets, entities }),
+    [nodes, assets, entities],
+  );
+
+  const { audio, images, videos, totalAudio, totalImages, totalVideos } = useMemo(
+    () =>
+      filterAndSortMediaItems(allItems, {
+        query: searchQuery,
+        sortBy,
+        imageFilter,
+        videoFilter,
+      }),
+    [allItems, searchQuery, sortBy, imageFilter, videoFilter],
+  );
+
+  const selectedItem = useMemo(
+    () => (selectedItemId ? allItems.find((item) => item.id === selectedItemId) ?? null : null),
+    [allItems, selectedItemId],
+  );
+
+  useEffect(() => {
+    setTitleDraft(selectedItem?.title ?? '');
+    setMoreMenuOpen(false);
+  }, [selectedItem?.id, selectedItem?.title]);
+
+  useEffect(() => {
+    if (!selectedItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.otv-lightbox-backdrop, .otv-modal-backdrop, .otv-od-positioner')) {
+        return;
+      }
+      e.preventDefault();
+      closeDetail();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const navigateSelection = (nextId: string | null) => {
+    if (nextId === selectedItemId) return;
+    const nextHistory = history.slice(0, historyIdx + 1);
+    nextHistory.push(nextId);
+    setHistory(nextHistory);
+    setHistoryIdx(nextHistory.length - 1);
+    setSelectedItemId(nextId);
+  };
+
+  const closeDetail = () => {
+    navigateSelection(null);
+  };
+
+  const canGoBack = historyIdx > 0;
+  const canGoForward = historyIdx < history.length - 1;
+
+  const goBack = () => {
+    if (!canGoBack) return;
+    const nextIdx = historyIdx - 1;
+    setHistoryIdx(nextIdx);
+    setSelectedItemId(history[nextIdx] ?? null);
+  };
+
+  const goForward = () => {
+    if (!canGoForward) return;
+    const nextIdx = historyIdx + 1;
+    setHistoryIdx(nextIdx);
+    setSelectedItemId(history[nextIdx] ?? null);
+  };
 
   const returnToCanvas = () => {
     setViewMode('canvas');
@@ -70,878 +213,1166 @@ export const StoryboardView: React.FC = () => {
       void navigate(buildWorkspacePath(activeProjectId, 'canvas', activeCanvasId));
     }
   };
-  const updateNode = useAppStore((s) => s.updateNode);
-  const runNode = useAppStore((s) => s.runNode);
-  const selectNodeTake = useAppStore((s) => s.selectNodeTake);
-  const stitchCanvas = useAppStore((s) => s.stitchCanvas);
-  const selectNode = useAppStore((s) => s.selectNode);
-  const extractEntities = useAppStore((s) => s.extractEntities);
-  const updateCanvasConsistencyLock = useAppStore((s) => s.updateCanvasConsistencyLock);
-  const pushToast = useAppStore((s) => s.pushToast);
 
-  const [assetTab, setAssetTab] = useState<AssetTab>('image');
-  const [imgSub, setImgSub] = useState<ImageSubFilter>('all');
-  const [vidSub, setVidSub] = useState<VideoSubFilter>('all');
-  const [stitching, setStitching] = useState(false);
-  const [extracting, setExtracting] = useState(false);
-  const [generateSrt, setGenerateSrt] = useState(true);
+  const locateNodeOnCanvas = (nodeId: string) => {
+    selectNode(nodeId);
+    setViewMode('canvas');
+    if (activeProjectId) {
+      void navigate(buildWorkspacePath(activeProjectId, 'canvas', activeCanvasId));
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('opentv:focus-node', { detail: { nodeId } }));
+      }, 120);
+    }
+  };
 
-  const isZh = locale === 'zh-CN';
-  const assets: AssetItem[] = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
-  const nodes = canvas?.nodes ?? [];
-  const edges = canvas?.edges ?? [];
-  const entities = project?.entities ?? [];
-  const consistencyLock = canvas?.consistencyLock;
+  const resolveUrl = (item: MediaBrowserItem): string => {
+    if (!item.asset) return '';
+    return api.getAssetFileUrl(activeProjectId, item.asset);
+  };
 
-  const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
-  const stylePresets = useMemo(() => allPresets.filter((p) => p.category === 'style'), [allPresets]);
-  const palettePresets = useMemo(() => allPresets.filter((p) => p.category === 'palette'), [allPresets]);
-
-  const filteredAssets = useMemo(() => {
-    return assets.filter((a) => {
-      if (a.kind !== assetTab) return false;
-      if (assetTab === 'image' && imgSub !== 'all') {
-        if (imgSub === 'character') return a.category === 'character' || a.role === 'character';
-        if (imgSub === 'scene') return a.category === 'scene' || a.role === 'scene';
-        if (imgSub === 'item') return a.category === 'item';
-      }
-      if (assetTab === 'video' && vidSub !== 'all') {
-        if (vidSub === 'final') return a.category === 'final' || a.role === 'final';
-        if (vidSub === 'clip') return a.category !== 'final' && a.role !== 'final';
-      }
-      return true;
-    });
-  }, [assets, assetTab, imgSub, vidSub]);
-
-  const audioBgmNodes = useMemo(
-    () =>
-      nodes.filter(
-        (n) =>
-          n.type === 'audio' &&
-          (n.data.audioTrackKind === 'bgm' ||
-            n.data.audioTrackKind === 'sfx' ||
-            n.data.mode === 'text-to-music' ||
-            n.data.mode === 'text-to-sfx'),
-      ),
-    [nodes],
-  );
-
-  // Derive shot-by-shot rows from script/director ScriptShot[] or connected canvas chains
-  const shots: StoryboardRow[] = useMemo(() => {
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-    const videoNodes = nodes.filter((n) => n.type === 'video');
-    const imageNodes = nodes.filter((n) => n.type === 'image');
-    const voiceNodes = nodes.filter(
-      (n) =>
-        n.type === 'audio' &&
-        n.data.audioTrackKind !== 'bgm' &&
-        n.data.audioTrackKind !== 'sfx' &&
-        n.data.mode !== 'text-to-music' &&
-        n.data.mode !== 'text-to-sfx',
-    );
-    const scriptContainers = nodes.filter((n) => (n.type === 'script' || n.type === 'director') && (n.data.scriptShots?.length ?? 0) > 0);
-    const scriptShots: Array<{ shot: ScriptShot; ownerNodeId: string }> = scriptContainers.flatMap((n) =>
-      (n.data.scriptShots ?? []).map((shot) => ({ shot, ownerNodeId: n.id })),
-    );
-
-    if (scriptShots.length > 0) {
-      return scriptShots.map(({ shot: s, ownerNodeId }, idx) => {
-        const imageNode = (s.imageNodeId ? nodeById.get(s.imageNodeId) : undefined) ?? imageNodes[idx];
-        const videoNode = (s.videoNodeId ? nodeById.get(s.videoNodeId) : undefined) ?? videoNodes[idx];
-        const audioNode = (s.audioNodeId ? nodeById.get(s.audioNodeId) : undefined) ?? voiceNodes[idx];
-        return {
-          id: s.id,
-          index: s.index,
-          title: s.title,
-          scene: s.visualPrompt || s.scene,
-          camera: s.camera,
-          dialogue: s.dialogue ?? audioNode?.data.dialogueText ?? audioNode?.data.prompt,
-          durationSec: s.durationSec,
-          sourceScriptNodeId: ownerNodeId,
-          imageNode,
-          videoNode,
-          audioNode,
-          imageAsset: imageNode?.data.outputAssets?.[0],
-          videoAsset: videoNode?.data.outputAssets?.[0],
-          audioAsset: audioNode?.data.outputAssets?.[0],
-        };
+  const handleQuoteItem = (item: MediaBrowserItem) => {
+    if (item.node) {
+      queueAgentMention({
+        kind: 'node',
+        id: item.node.id,
+        label: item.title,
+        sublabel: item.node.type,
+        value: `@node:${item.node.id}`,
+        nodeType: item.node.type,
+      });
+      return;
+    }
+    if (item.asset) {
+      queueAgentMention({
+        kind: 'file',
+        id: item.asset.relativePath || item.asset.id,
+        label: item.asset.name || item.title,
+        sublabel: item.asset.relativePath,
+        value: item.asset.relativePath || item.title,
+        relativePath: item.asset.relativePath,
       });
     }
-
-    if (videoNodes.length > 0) {
-      return videoNodes.map((vn, idx) => {
-        const upstreamImgId = edges.find((e) => e.target === vn.id && nodeById.get(e.source)?.type === 'image')?.source;
-        const imgNode = upstreamImgId ? nodeById.get(upstreamImgId) : imageNodes[idx];
-        const audNode = voiceNodes[idx];
-        return {
-          id: vn.id,
-          index: idx + 1,
-          title: vn.data.label,
-          scene: vn.data.prompt || imgNode?.data.prompt || '',
-          dialogue: audNode?.data.dialogueText || audNode?.data.prompt,
-          durationSec: vn.data.durationSec ?? 5,
-          imageNode: imgNode,
-          videoNode: vn,
-          audioNode: audNode,
-          imageAsset: imgNode?.data.outputAssets?.[0],
-          videoAsset: vn.data.outputAssets?.[0],
-          audioAsset: audNode?.data.outputAssets?.[0],
-        };
-      });
-    }
-
-    return imageNodes.map((inNode, idx) => ({
-      id: inNode.id,
-      index: idx + 1,
-      title: inNode.data.label,
-      scene: inNode.data.prompt || '',
-      durationSec: 5,
-      imageNode: inNode,
-      audioNode: voiceNodes[idx],
-      imageAsset: inNode.data.outputAssets?.[0],
-      audioAsset: voiceNodes[idx]?.data.outputAssets?.[0],
-    }));
-  }, [nodes, edges]);
-
-  const editorOutput = useMemo(() => {
-    const editorNodes = nodes.filter((n) => n.type === 'editor');
-    for (const ed of editorNodes) {
-      const out = ed.data.outputAssets?.[0];
-      if (out) return out;
-    }
-    return assets.find((a) => a.category === 'final' || a.role === 'final');
-  }, [nodes, assets]);
-
-  const resolveUrl = (ref?: AssetRef) => {
-    if (!ref) return '';
-    return api.getAssetFileUrl(activeProjectId, ref);
   };
 
-  const updateShotField = (row: StoryboardRow, patch: { scene?: string; dialogue?: string }) => {
-    if (row.sourceScriptNodeId) {
-      const owner = nodes.find((n) => n.id === row.sourceScriptNodeId);
-      if (owner?.data.scriptShots) {
-        const nextShots = owner.data.scriptShots.map((s) =>
-          s.id === row.id
-            ? {
-                ...s,
-                ...(patch.scene !== undefined ? { visualPrompt: patch.scene, scene: patch.scene } : {}),
-                ...(patch.dialogue !== undefined ? { dialogue: patch.dialogue } : {}),
-              }
-            : s,
-        );
-        updateNode(owner.id, { scriptShots: nextShots });
-      }
-    }
-    if (patch.scene !== undefined) {
-      if (row.imageNode) updateNode(row.imageNode.id, { prompt: patch.scene });
-      if (row.videoNode) updateNode(row.videoNode.id, { prompt: patch.scene });
-    }
-    if (patch.dialogue !== undefined && row.audioNode) {
-      updateNode(row.audioNode.id, { dialogueText: patch.dialogue, prompt: patch.dialogue });
-    }
-  };
-
-  const moveShot = (row: StoryboardRow, dir: -1 | 1) => {
-    if (!row.sourceScriptNodeId) return;
-    const owner = nodes.find((n) => n.id === row.sourceScriptNodeId);
-    const list = owner?.data.scriptShots;
-    if (!owner || !list) return;
-    const idx = list.findIndex((s) => s.id === row.id);
-    const targetIdx = idx + dir;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
-    const copy = [...list];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(targetIdx, 0, item);
-    const reindexed = copy.map((s, i) => ({ ...s, index: i + 1 }));
-    updateNode(owner.id, { scriptShots: reindexed });
-  };
-
-  const handleToggleEntityLock = (entityId: string) => {
-    const prevIds = consistencyLock?.characterIds ?? [];
-    const nextIds = prevIds.includes(entityId)
-      ? prevIds.filter((id) => id !== entityId)
-      : [...prevIds, entityId];
-    void updateCanvasConsistencyLock({ characterIds: nextIds });
-  };
-
-  const handleToggleLock = () => {
-    const nextLocked = !(consistencyLock?.locked ?? false);
-    const defaultChars =
-      (consistencyLock?.characterIds?.length ?? 0) > 0
-        ? consistencyLock!.characterIds
-        : entities.filter((e) => e.kind === 'character').map((e) => e.id);
-    const selectedStyle = stylePresets.find((s) => s.id === consistencyLock?.styleId);
-    const selectedPalette = palettePresets.find((p) => p.id === consistencyLock?.paletteId);
-    const stylePrompt = [selectedStyle?.promptSnippet, selectedPalette?.promptSnippet].filter(Boolean).join(', ');
-    void updateCanvasConsistencyLock({
-      locked: nextLocked,
-      characterIds: defaultChars,
-      stylePrompt: stylePrompt || consistencyLock?.stylePrompt,
-    });
-  };
-
-  const handleExtractFromCanvas = async () => {
-    const text =
-      shots.map((s) => `${s.title}: ${s.scene} ${s.dialogue ?? ''}`).join('\n') ||
-      nodes.map((n) => n.data.prompt ?? '').filter(Boolean).join('\n');
-    if (!text.trim() || extracting) return;
-    setExtracting(true);
+  const handleUploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !activeProjectId) return;
+    setUploading(true);
     try {
-      await extractEntities({ text, createCharacterNodes: true });
+      let lastAsset = null;
+      for (const file of Array.from(files)) {
+        lastAsset = await uploadAsset(activeProjectId, file);
+      }
+      pushToast(isZh ? `已上传 ${files.length} 个项目素材` : `Uploaded ${files.length} media file(s)`, 'success');
+      if (lastAsset && (lastAsset.kind === 'audio' || lastAsset.kind === 'image' || lastAsset.kind === 'video')) {
+        navigateSelection(`asset:${lastAsset.relativePath || lastAsset.id}`);
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
     } finally {
-      setExtracting(false);
+      setUploading(false);
+    }
+  };
+
+  const handleCreateMediaNode = (kind: 'image' | 'video' | 'audio') => {
+    setAddMenuOpen(false);
+    const created = addNode(kind, {
+      data: {
+        label:
+          kind === 'image'
+            ? isZh
+              ? '新建图片节点'
+              : 'New Image'
+            : kind === 'video'
+              ? isZh
+                ? '新建视频节点'
+                : 'New Video'
+              : isZh
+                ? '新建音频节点'
+                : 'New Audio',
+      },
+    });
+    if (created) {
+      selectNode(created.id);
+      navigateSelection(`node:${created.id}`);
+    }
+  };
+
+  const handleConvertAssetToNode = (item: MediaBrowserItem, asVideoFirstFrame = false) => {
+    if (!item.asset) return;
+    const asset = item.asset;
+    const inferredAr = inferAspectRatioFromDimensions(asset.width, asset.height);
+    if (asVideoFirstFrame && item.kind === 'image') {
+      const created = addNode('video', {
+        data: {
+          label: `${item.title} · ${isZh ? '视频' : 'Video'}`,
+          mode: 'image-to-video',
+          inputAssets: [{ ...asset, role: 'first_frame' }],
+          ...(inferredAr ? { aspectRatio: inferredAr } : {}),
+        },
+      });
+      if (created) {
+        selectNode(created.id);
+        navigateSelection(`node:${created.id}`);
+      }
+      return;
+    }
+
+    const nodeType = item.kind;
+    const created = addNode(nodeType, {
+      data: {
+        label: item.title,
+        status: 'completed',
+        outputAssets: [asset],
+        ...(inferredAr ? { aspectRatio: inferredAr } : {}),
+        ...(asset.durationSec ? { durationSec: asset.durationSec } : {}),
+        ...(item.prompt ? { prompt: item.prompt } : {}),
+      },
+    });
+    if (created) {
+      selectNode(created.id);
+      navigateSelection(`node:${created.id}`);
+      pushToast(isZh ? `已转为画布节点「${created.data.label}」` : `Converted "${created.data.label}" to node`, 'success');
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (!selectedItem || !activeProjectId) return;
+    setMoreMenuOpen(false);
+    if (selectedItem.node) {
+      deleteNode(selectedItem.node.id);
+      closeDetail();
+      pushToast(isZh ? `已删除节点「${selectedItem.title}」` : `Deleted node "${selectedItem.title}"`, 'info');
+      return;
+    }
+    if (selectedItem.asset?.relativePath) {
+      try {
+        await api.deleteAsset(activeProjectId, selectedItem.asset.relativePath);
+        await refreshProjectAssets(activeProjectId);
+        closeDetail();
+        pushToast(isZh ? `已删除本地素材「${selectedItem.title}」` : `Deleted asset "${selectedItem.title}"`, 'info');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Delete failed', 'error');
+      }
     }
   };
 
   const handleStitchAll = async () => {
-    const clipPaths = shots
-      .map((s) => s.videoAsset?.relativePath)
+    setAddMenuOpen(false);
+    const clipPaths = nodes
+      .filter((n) => n.type === 'video')
+      .map((n) => n.data.outputAssets?.[0]?.relativePath)
       .filter((p): p is string => Boolean(p));
-    const voicePaths = shots
-      .map((s) => s.audioAsset?.relativePath)
-      .filter((p): p is string => Boolean(p));
-    const bgmPaths = audioBgmNodes
+    const audioPaths = nodes
+      .filter((n) => n.type === 'audio')
       .flatMap((n) => n.data.outputAssets ?? [])
-      .map((a) => a.relativePath);
-    const audioPaths = [...voicePaths, ...bgmPaths];
+      .map((a) => a.relativePath)
+      .filter(Boolean);
 
     if (clipPaths.length === 0) {
-      pushToast(isZh ? '暂无已生成的分镜视频片段，请先运行视频节点' : 'No video clips ready to stitch', 'warning');
+      pushToast(isZh ? '暂无已生成的视频片段，请先运行视频节点' : 'No generated video clips ready to stitch', 'warning');
       return;
     }
 
-    let cursor = 0;
-    const subtitles = generateSrt
-      ? shots
-          .map((s) => {
-            const dur = s.durationSec || 5;
-            const entry = {
-              startSec: cursor,
-              endSec: cursor + dur,
-              text: (s.dialogue ?? '').trim(),
-            };
-            cursor += dur;
-            return entry;
-          })
-          .filter((sub) => sub.text.length > 0)
-      : undefined;
-
     setStitching(true);
     try {
-      await stitchCanvas({
+      const stitched = await stitchCanvas({
         clipPaths,
         audioPaths,
         aspectRatio: project?.aspectRatio ?? '9:16',
-        generateSrt,
-        subtitles,
+        generateSrt: true,
       });
+      if (stitched) {
+        navigateSelection(`asset:${stitched.relativePath || stitched.id}`);
+      }
     } finally {
       setStitching(false);
     }
   };
 
-  const totalDuration = shots.reduce((acc, s) => acc + (s.durationSec || 5), 0);
-  const finalUrl = resolveUrl(editorOutput);
+  const commitTitle = () => {
+    if (!selectedItem?.node) return;
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== selectedItem.node.data.label) {
+      updateNode(selectedItem.node.id, { label: trimmed });
+    } else {
+      setTitleDraft(selectedItem.node.data.label);
+    }
+  };
 
-  return (
-    <div className="otv-storyboard">
-      {/* Left Project Materials Panel */}
-      <aside className="otv-storyboard-sidebar">
-        <div className="otv-drawer-header">
-          <h3 className="otv-drawer-title">{isZh ? '项目素材' : 'Project Media'}</h3>
-          <Badge count={assets.length} showZero variant="neutral" size="sm" />
+  const renderAudioIcon = (role?: MediaBrowserItem['audioRole']) => {
+    if (role === 'bgm') return <RiMusic2Line size={13} className="otv-subtle" aria-hidden="true" />;
+    if (role === 'sfx') return <RiRhythmLine size={13} className="otv-subtle" aria-hidden="true" />;
+    if (role === 'voiceover') return <RiMicLine size={13} className="otv-subtle" aria-hidden="true" />;
+    return <RiMusic2Line size={13} className="otv-subtle" aria-hidden="true" />;
+  };
+
+  const renderAudioSection = (compact: boolean) => (
+    <section className="otv-sb-section" aria-label={isZh ? '音频' : 'Audio'}>
+      <div className="otv-sb-section-head">
+        <div className="otv-sb-section-left">
+          <span className="otv-sb-section-title">
+            <span>{isZh ? '音频' : 'Audio'}</span>
+            <span className="otv-sb-section-count">{totalAudio}</span>
+          </span>
         </div>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-expanded={audioExpanded}
+          aria-label={audioExpanded ? (isZh ? '收起音频' : 'Collapse audio') : isZh ? '展开音频' : 'Expand audio'}
+          icon={audioExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
+          onClick={() => setAudioExpanded((v) => !v)}
+        />
+      </div>
 
-        <div className="otv-drawer-body">
-          <Tabs
-            variant="pill"
-            size="sm"
-            value={assetTab}
-            onValueChange={(value) => setAssetTab(value as 'image' | 'video' | 'audio')}
-          >
-            <TabsList className="w-full" aria-label={isZh ? '项目素材分类' : 'Project media categories'}>
-              <TabsIndicator />
-              {(
-                [
-                  { id: 'image', label: isZh ? '图片' : 'Images' },
-                  { id: 'video', label: isZh ? '视频' : 'Videos' },
-                  { id: 'audio', label: isZh ? '音频' : 'Audio' },
-                ] as const
-              ).map((t) => (
-                <TabsTrigger key={t.id} value={t.id} className="flex-1">
-                  {t.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-
-          {assetTab === 'image' && (
-            <div className="otv-chip-rail">
-              {(
-                [
-                  { id: 'all', label: isZh ? '全部' : 'All' },
-                  { id: 'character', label: isZh ? '角色' : 'Character' },
-                  { id: 'scene', label: isZh ? '场景' : 'Scene' },
-                  { id: 'item', label: isZh ? '物品' : 'Item' },
-                ] as const
-              ).map((s) => (
-                <Button
-                  key={s.id}
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-chip', imgSub === s.id && 'active')}
-                  onClick={() => setImgSub(s.id)}
-                >
-                  {s.label}
-                </Button>
-              ))}
-            </div>
-          )}
-
-          {assetTab === 'video' && (
-            <div className="otv-chip-rail">
-              {(
-                [
-                  { id: 'all', label: isZh ? '全部' : 'All' },
-                  { id: 'clip', label: isZh ? '视频片段' : 'Clips' },
-                  { id: 'final', label: isZh ? '成片' : 'Final' },
-                ] as const
-              ).map((s) => (
-                <Button
-                  key={s.id}
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-chip', vidSub === s.id && 'active')}
-                  onClick={() => setVidSub(s.id)}
-                >
-                  {s.label}
-                </Button>
-              ))}
-            </div>
-          )}
-
-          {filteredAssets.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 12, textAlign: 'center', padding: '16px 4px' }}>
-              {isZh ? '该分类暂无本地素材' : 'No media in this category'}
-            </div>
-          ) : (
-            <div className="otv-asset-grid-2">
-              {filteredAssets.map((a) => {
-                const src = resolveUrl(a);
-                return (
-                  <div key={a.relativePath} className="otv-asset-tile">
-                    <div className="otv-asset-thumb">
-                      {a.kind === 'image' && <img src={src} alt={a.name} />}
-                      {a.kind === 'video' && <video src={src} muted preload="metadata" />}
-                      {a.kind === 'audio' && <Music size={20} className="otv-subtle" />}
-                    </div>
-                    <div style={{ padding: '6px 8px', fontSize: 11, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {a.name}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div style={{ padding: '12px', borderTop: '1px solid var(--otv-border-subtle)' }}>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="w-full"
-            icon={<ArrowLeft size={14} aria-hidden="true" />}
-            onClick={returnToCanvas}
-          >
-            <span>{isZh ? '返回节点画布' : 'Back to Node Canvas'}</span>
-          </Button>
-        </div>
-      </aside>
-
-      {/* Right Main Storyboard Area */}
-      <main className="otv-storyboard-main">
-        {/* Top Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-              {isZh ? '分镜故事板' : 'Storyboard'} · {canvas?.name ?? project?.name ?? 'Canvas'}
-            </h2>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="otv-badge">{shots.length} {isZh ? '个镜头' : 'shots'}</span>
-              <span className="otv-badge">{totalDuration}s</span>
-              <span className="otv-badge otv-badge-accent">{project?.aspectRatio ?? '9:16'}</span>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-chip', generateSrt && 'active')}
-              onClick={() => setGenerateSrt((v) => !v)}
-              title={isZh ? '合成时自动生成并封装 SRT 字幕轨' : 'Generate & mux SRT subtitles'}
-            >
-              <Captions size={13} aria-hidden="true" />
-              <span>{isZh ? '生成并内嵌 SRT 字幕' : 'Embed SRT Subtitles'}</span>
-              {generateSrt && <Check size={12} aria-hidden="true" />}
-            </Button>
-
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              loading={stitching}
-              icon={stitching ? undefined : <Scissors size={14} aria-hidden="true" />}
-              onClick={() => void handleStitchAll()}
-            >
-              <span>{isZh ? '一键合成成片 (FFmpeg)' : 'Stitch Final MP4 (FFmpeg)'}</span>
-            </Button>
-          </div>
-        </div>
-
-        {/* Character & Style Consistency Lock Strip */}
-        <div className="otv-consistency-strip">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                {isZh ? '角色与画风一致性锁定' : 'Character & Style Consistency Lock'}
-              </span>
-              <span className={`otv-badge ${consistencyLock?.locked ? 'otv-badge-success' : ''}`}>
-                {consistencyLock?.locked ? (isZh ? '已锁定注入下游节点' : 'Locked') : isZh ? '未锁定' : 'Unlocked'}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <SelectDropdown
-                size="sm"
-                style={{ minWidth: 148, maxWidth: 200 }}
-                value={consistencyLock?.styleId ?? ''}
-                ariaLabel={isZh ? '锁定画风' : 'Lock Style'}
-                onValueChange={(val) => {
-                  const styleId = val || undefined;
-                  const styleObj = stylePresets.find((s) => s.id === styleId);
-                  const palObj = palettePresets.find((p) => p.id === consistencyLock?.paletteId);
-                  void updateCanvasConsistencyLock({
-                    styleId,
-                    stylePrompt: [styleObj?.promptSnippet, palObj?.promptSnippet].filter(Boolean).join(', '),
-                  });
-                }}
-                options={[
-                  { value: '', label: isZh ? '选择锁定画风...' : 'Lock Style...' },
-                  ...stylePresets.map((s) => ({
-                    value: s.id,
-                    label: isZh ? s.name : s.nameEn,
-                  })),
-                ]}
-              />
-
-              <SelectDropdown
-                size="sm"
-                style={{ minWidth: 148, maxWidth: 200 }}
-                value={consistencyLock?.paletteId ?? ''}
-                ariaLabel={isZh ? '锁定配色' : 'Lock Palette'}
-                onValueChange={(val) => {
-                  const paletteId = val || undefined;
-                  const styleObj = stylePresets.find((s) => s.id === consistencyLock?.styleId);
-                  const palObj = palettePresets.find((p) => p.id === paletteId);
-                  void updateCanvasConsistencyLock({
-                    paletteId,
-                    stylePrompt: [styleObj?.promptSnippet, palObj?.promptSnippet].filter(Boolean).join(', '),
-                  });
-                }}
-                options={[
-                  { value: '', label: isZh ? '选择锁定配色...' : 'Lock Palette...' },
-                  ...palettePresets.map((p) => ({
-                    value: p.id,
-                    label: isZh ? p.name : p.nameEn,
-                  })),
-                ]}
-              />
-
-              {entities.length === 0 && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  loading={extracting}
-                  icon={extracting ? undefined : <Users size={13} aria-hidden="true" />}
-                  onClick={() => void handleExtractFromCanvas()}
-                >
-                  <span>{isZh ? '提取角色与场景' : 'Extract Entities'}</span>
-                </Button>
-              )}
-
-              <Button
-                type="button"
-                variant={consistencyLock?.locked ? 'primary' : 'secondary'}
-                size="sm"
-                icon={
-                  consistencyLock?.locked ? (
-                    <Lock size={13} aria-hidden="true" />
-                  ) : (
-                    <Unlock size={13} aria-hidden="true" />
-                  )
-                }
-                onClick={handleToggleLock}
-              >
-                <span>{isZh ? '锁定一致性' : 'Lock Consistency'}</span>
-              </Button>
-            </div>
-          </div>
-
-          {entities.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              {entities.map((ent) => {
-                const active = consistencyLock?.characterIds?.includes(ent.id) ?? false;
-                return (
-                  <Button
-                    key={ent.id}
-                    type="button"
-                    variant="plain"
-                    className={cn('otv-chip', active && 'active')}
-                    onClick={() => handleToggleEntityLock(ent.id)}
-                    title={ent.visualPrompt || ent.description}
-                  >
-                    <span>{ent.name}</span>
-                    <span className="otv-subtle" style={{ fontSize: 10 }}>
-                      {ent.kind === 'character' ? (ent.voiceId ?? '角色') : ent.kind === 'scene' ? '场景' : '道具'}
-                    </span>
-                    {active && <Check size={11} aria-hidden="true" />}
-                  </Button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Visual Multi-Track Timeline Bar */}
-        {shots.length > 0 && (
-          <div className="otv-timeline-panel">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 12, fontWeight: 600 }}>
-                {isZh ? '多轨时间线预览' : 'Multi-Track Timeline'}
-              </span>
-              <span className="otv-subtle" style={{ fontSize: 11 }}>
-                {totalDuration}s {isZh ? '总时长' : 'total'}
-              </span>
-            </div>
-
-            <div className="otv-timeline-track">
-              <span className="otv-subtle" style={{ fontSize: 11 }}>{isZh ? '视频片段' : 'Video Clips'}</span>
-              <div className="otv-timeline-lane">
-                {shots.map((s) => (
-                  <div
-                    key={`v-${s.id}`}
-                    className="otv-timeline-clip"
-                    style={{ flex: `${Math.max(1, s.durationSec)} 1 0` }}
-                    title={s.title}
-                  >
-                    <span>#{s.index} {s.title}</span>
-                    <span>{s.durationSec}s</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="otv-timeline-track">
-              <span className="otv-subtle" style={{ fontSize: 11 }}>{isZh ? '对白 TTS' : 'Dialogue'}</span>
-              <div className="otv-timeline-lane">
-                {shots.map((s) => (
-                  <div
-                    key={`a-${s.id}`}
-                    className="otv-timeline-clip audio"
-                    style={{ flex: `${Math.max(1, s.durationSec)} 1 0`, opacity: s.dialogue || s.audioAsset ? 1 : 0.35 }}
-                    title={s.dialogue || s.title}
-                  >
-                    <span>{s.audioNode?.data.voiceId ?? s.audioNode?.data.speakerVoice ?? 'TTS'}</span>
-                    <span>{s.dialogue ? s.dialogue.slice(0, 12) : '—'}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="otv-timeline-track">
-              <span className="otv-subtle" style={{ fontSize: 11 }}>BGM / SFX</span>
-              <div className="otv-timeline-lane">
-                {audioBgmNodes.length === 0 ? (
-                  <span className="otv-subtle" style={{ fontSize: 11, padding: '0 6px' }}>
-                    {isZh ? '暂无独立 BGM/SFX 节点（可在画布添加音频节点并设为 BGM/SFX）' : 'No BGM/SFX nodes'}
-                  </span>
-                ) : (
-                  audioBgmNodes.map((n) => (
-                    <div key={n.id} className="otv-timeline-clip bgm" style={{ flex: '1 1 0' }}>
-                      <span>{n.data.label}</span>
-                      <span>{(n.data.audioTrackKind ?? 'bgm').toUpperCase()}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Final Stitched MP4 Player */}
-        {finalUrl && (
-          <div className="otv-card otv-card-pad" style={{ gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="otv-badge otv-badge-success">{isZh ? '成片已导出' : 'Final Ready'}</span>
-                <span style={{ fontWeight: 600 }}>{editorOutput?.name ?? 'final.mp4'}</span>
-              </div>
-              <a
-                href={finalUrl}
-                download={editorOutput?.name ?? 'final.mp4'}
-                data-odui-component="button"
-                className={buttonClasses('secondary', buttonSizes.sm)}
-              >
-                <Download size={13} aria-hidden="true" />
-                <span>{isZh ? '下载 MP4' : 'Download MP4'}</span>
-              </a>
-            </div>
-            <video
-              src={finalUrl}
-              controls
-              playsInline
-              style={{ width: '100%', maxHeight: 340, borderRadius: 'var(--otv-radius-sm)', background: 'var(--otv-inset)' }}
-            />
-          </div>
-        )}
-
-        {/* Shot List */}
-        {shots.length === 0 ? (
-          <div className="otv-card otv-card-pad" style={{ alignItems: 'center', textAlign: 'center', padding: 36, gap: 12 }}>
-            <Sparkles size={28} className="otv-subtle" />
-            <div style={{ fontSize: 14, fontWeight: 600 }}>
-              {isZh ? '当前画布暂无分镜镜头' : 'No storyboard shots yet'}
-            </div>
-            <div className="otv-muted" style={{ fontSize: 12.5, maxWidth: 420 }}>
-              {isZh
-                ? '返回节点画布，使用「导演台」或「短剧/漫剧一键成片」创建镜头节点后，此处将自动呈现分镜卡片与成片剪辑线。'
-                : 'Return to Node Canvas and add Director, Image, or Video nodes to populate this storyboard.'}
-            </div>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              icon={<ArrowLeft size={14} aria-hidden="true" />}
-              onClick={returnToCanvas}
-            >
-              <span>{isZh ? '返回节点画布' : 'Return to Node Canvas'}</span>
-            </Button>
+      {audioExpanded && (
+        audio.length === 0 ? (
+          <div className="otv-sb-empty-section">
+            {searchQuery.trim()
+              ? isZh
+                ? '没有匹配的音频'
+                : 'No matching audio'
+              : isZh
+                ? '暂无音频素材'
+                : 'No audio yet'}
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {shots.map((shot, idx) => {
-              const imgUrl = resolveUrl(shot.imageAsset);
-              const vidUrl = resolveUrl(shot.videoAsset);
-              const audUrl = resolveUrl(shot.audioAsset);
-              const imgTakes = shot.imageNode?.data.takeHistory ?? [];
-              const vidTakes = shot.videoNode?.data.takeHistory ?? [];
+          <div className="otv-sb-audio-list">
+            {audio.map((item) => {
+              const isSelected = selectedItem?.id === item.id;
+              const isBusy = item.status === 'running' || item.status === 'queued';
               return (
-                <div key={shot.id} className="otv-shot-card">
-                  {/* Keyframe Preview */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div className="otv-shot-frame">
-                      {imgUrl ? (
-                        <img src={imgUrl} alt={shot.title} />
+                <div key={item.id} className={cn('otv-sb-audio-row', !compact && 'has-chat-action', isSelected && 'active')}>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-sb-audio-row-hit"
+                    onClick={() => navigateSelection(item.id)}
+                  >
+                    <span className="otv-sb-audio-row-main">
+                      {isBusy ? (
+                        <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
                       ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-                          <ImageIcon size={20} className="otv-subtle" />
-                          <span className="otv-subtle" style={{ fontSize: 11 }}>{isZh ? '待生成关键帧' : 'No keyframe'}</span>
-                        </div>
+                        renderAudioIcon(item.audioRole)
                       )}
-                    </div>
-                    {shot.imageNode && imgTakes.length > 1 && (
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {imgTakes.map((tk, tIdx) => (
-                          <Button
-                            key={tk.id}
-                            type="button"
-                            variant="plain"
-                            className={cn(
-                              'otv-badge',
-                              (shot.imageNode!.data.activeTakeIndex ?? imgTakes.length - 1) === tIdx && 'otv-badge-accent',
-                            )}
-                            style={{ cursor: 'pointer', height: 20, fontSize: 10 }}
-                            onClick={() => void selectNodeTake(shot.imageNode!.id, tIdx)}
-                          >
-                            Img v{tIdx + 1}
-                          </Button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Generated Video Clip */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div className="otv-shot-frame">
-                      {vidUrl ? (
-                        <video src={vidUrl} controls playsInline preload="metadata" />
-                      ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-                          <Film size={20} className="otv-subtle" />
-                          <span className="otv-subtle" style={{ fontSize: 11 }}>{isZh ? '待生成视频片段' : 'No video clip'}</span>
-                        </div>
-                      )}
-                    </div>
-                    {shot.videoNode && vidTakes.length > 1 && (
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {vidTakes.map((tk, tIdx) => (
-                          <Button
-                            key={tk.id}
-                            type="button"
-                            variant="plain"
-                            className={cn(
-                              'otv-badge',
-                              (shot.videoNode!.data.activeTakeIndex ?? vidTakes.length - 1) === tIdx && 'otv-badge-accent',
-                            )}
-                            style={{ cursor: 'pointer', height: 20, fontSize: 10 }}
-                            onClick={() => void selectNodeTake(shot.videoNode!.id, tIdx)}
-                          >
-                            Vid v{tIdx + 1}
-                          </Button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Details + Inline Edit + Audio + Actions */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-                    <div className="otv-shot-head">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 160px' }}>
-                        <span className="otv-badge otv-badge-accent">#{shot.index}</span>
-                        <span style={{ fontSize: 13.5, fontWeight: 600, minWidth: 0, wordBreak: 'break-word' }}>
-                          {shot.title}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                        <span className="otv-badge">{shot.durationSec}s</span>
-                        {shot.sourceScriptNodeId && (
-                          <>
-                            <IconButton
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={idx === 0}
-                              title={isZh ? '上移镜头' : 'Move Up'}
-                              aria-label={isZh ? '上移镜头' : 'Move Up'}
-                              icon={<ArrowUp size={13} aria-hidden="true" />}
-                              onClick={() => moveShot(shot, -1)}
-                            />
-                            <IconButton
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={idx === shots.length - 1}
-                              title={isZh ? '下移镜头' : 'Move Down'}
-                              aria-label={isZh ? '下移镜头' : 'Move Down'}
-                              icon={<ArrowDown size={13} aria-hidden="true" />}
-                              onClick={() => moveShot(shot, 1)}
-                            />
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {shot.camera && (
-                      <div className="otv-shot-camera">
-                        {isZh ? '运镜：' : 'Camera: '}
-                        {shot.camera}
-                      </div>
-                    )}
-
-                    <textarea
-                      className="otv-textarea"
-                      rows={2}
-                      value={shot.scene}
-                      onChange={(e) => updateShotField(shot, { scene: e.target.value })}
-                      placeholder={isZh ? '编辑镜头画面提示词...' : 'Edit shot visual prompt...'}
-                      style={{ fontSize: 12, padding: '6px 9px', minHeight: 46 }}
-                    />
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <input
-                        type="text"
-                        className="otv-input"
-                        style={{ flex: '1 1 200px' }}
-                        value={shot.dialogue ?? ''}
-                        onChange={(e) => updateShotField(shot, { dialogue: e.target.value })}
-                        placeholder={isZh ? '台词 / 旁白（自动生成 TTS & SRT 字幕）...' : 'Dialogue / voiceover...'}
-                      />
-                      {shot.audioNode && (
-                        <SelectDropdown
-                          size="sm"
-                          placement="bottom-end"
-                          style={{ minWidth: 112 }}
-                          value={shot.audioNode.data.voiceId ?? shot.audioNode.data.speakerVoice ?? 'Zephyr'}
-                          onValueChange={(val) =>
-                            updateNode(shot.audioNode!.id, { voiceId: val, speakerVoice: val })
-                          }
-                          ariaLabel={isZh ? '选择音色' : 'Speaker Voice'}
-                          options={SPEAKER_VOICES.map((v) => ({ value: v, label: v }))}
-                        />
-                      )}
-                    </div>
-
-                    {audUrl && <audio src={audUrl} controls preload="metadata" style={{ width: '100%', height: 32 }} />}
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      {shot.imageNode && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          icon={<Play size={12} aria-hidden="true" />}
-                          onClick={() => void runNode(shot.imageNode!.id)}
-                        >
-                          <span>{isZh ? '重新生成分镜图' : 'Regen Frame'}</span>
-                        </Button>
-                      )}
-                      {shot.videoNode && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          icon={<Play size={12} aria-hidden="true" />}
-                          onClick={() => void runNode(shot.videoNode!.id)}
-                        >
-                          <span>{isZh ? '重新生成视频' : 'Regen Video'}</span>
-                        </Button>
-                      )}
-                      {shot.audioNode && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          icon={<Play size={12} aria-hidden="true" />}
-                          onClick={() => void runNode(shot.audioNode!.id)}
-                        >
-                          <span>{isZh ? '重新生成配音' : 'Regen Audio'}</span>
-                        </Button>
-                      )}
-                      {(shot.videoNode || shot.imageNode) && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            selectNode((shot.videoNode ?? shot.imageNode)!.id);
-                            returnToCanvas();
-                          }}
-                        >
-                          <span>{isZh ? '定位节点' : 'Locate'}</span>
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+                      <span className="otv-sb-audio-row-title" title={item.title}>{item.title}</span>
+                    </span>
+                    <span className="otv-sb-audio-row-dur">{formatAudioClock(item.durationSec)}</span>
+                  </Button>
+                  {!compact && (
+                    <Button
+                      type="button"
+                      variant="plain"
+                      className="otv-sb-row-chat-btn"
+                      onClick={() => handleQuoteItem(item)}
+                      title={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
+                    >
+                      {isZh ? '对话' : 'Chat'}
+                    </Button>
+                  )}
                 </div>
               );
             })}
           </div>
-        )}
-      </main>
+        )
+      )}
+    </section>
+  );
+
+  const renderImagesSection = (compact: boolean) => (
+    <section className="otv-sb-section" aria-label={isZh ? '图片' : 'Images'}>
+      <div className="otv-sb-section-head">
+        <div className="otv-sb-section-left">
+          <span className="otv-sb-section-title">
+            <span>{isZh ? '图片' : 'Images'}</span>
+            <span className="otv-sb-section-count">{totalImages}</span>
+          </span>
+          <div className="otv-sb-filter-pills" role="group" aria-label={isZh ? '图片筛选' : 'Image filters'}>
+            {(
+              [
+                { id: 'all', label: isZh ? '全部' : 'All' },
+                { id: 'character', label: isZh ? '角色' : 'Character' },
+                { id: 'scene', label: isZh ? '场景' : 'Scene' },
+                { id: 'item', label: isZh ? '物品' : 'Item' },
+                { id: 'other', label: isZh ? '其他' : 'Other' },
+              ] as const
+            ).map((f) => (
+              <Button
+                key={f.id}
+                type="button"
+                variant="plain"
+                className={cn('otv-sb-filter-pill', imageFilter === f.id && 'active')}
+                onClick={() => setImageFilter(f.id)}
+              >
+                {f.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-expanded={imagesExpanded}
+          aria-label={imagesExpanded ? (isZh ? '收起图片' : 'Collapse images') : isZh ? '展开图片' : 'Expand images'}
+          icon={imagesExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
+          onClick={() => setImagesExpanded((v) => !v)}
+        />
+      </div>
+
+      {imagesExpanded && (
+        images.length === 0 ? (
+          <div className="otv-sb-empty-section">
+            {searchQuery.trim() || imageFilter !== 'all'
+              ? isZh
+                ? '没有符合条件的图片'
+                : 'No matching images'
+              : isZh
+                ? '暂无图片素材'
+                : 'No images yet'}
+          </div>
+        ) : (
+          <div className={cn('otv-sb-image-grid', compact && 'compact')}>
+            {images.map((item) => {
+              const url = resolveUrl(item);
+              const isSelected = selectedItem?.id === item.id;
+              const isBusy = item.status === 'running' || item.status === 'queued';
+              return (
+                <div key={item.id} className={cn('otv-sb-tile', isSelected && 'active')}>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-sb-tile-hit"
+                    onClick={() => navigateSelection(item.id)}
+                  >
+                    <div className="otv-sb-thumb-box">
+                      {url ? (
+                        <img src={url} alt={item.title} loading="lazy" />
+                      ) : isBusy ? (
+                        <RiLoader4Line size={18} className="otv-spin" aria-hidden="true" />
+                      ) : (
+                        <RiImageLine size={18} className="otv-subtle" aria-hidden="true" />
+                      )}
+                      {isBusy && url && (
+                        <span className="otv-sb-media-pill-tl">
+                          <RiLoader4Line size={11} className="otv-spin" aria-hidden="true" />
+                        </span>
+                      )}
+                    </div>
+                    <span className="otv-sb-tile-title" title={item.title}>{item.title}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-sb-card-chat-pill"
+                    onClick={() => handleQuoteItem(item)}
+                  >
+                    {isZh ? '对话' : 'Chat'}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+    </section>
+  );
+
+  const renderVideosSection = (compact: boolean) => (
+    <section className="otv-sb-section" aria-label={isZh ? '视频' : 'Videos'}>
+      <div className="otv-sb-section-head">
+        <div className="otv-sb-section-left">
+          <span className="otv-sb-section-title">
+            <span>{isZh ? '视频' : 'Videos'}</span>
+            <span className="otv-sb-section-count">{totalVideos}</span>
+          </span>
+          <div className="otv-sb-filter-pills" role="group" aria-label={isZh ? '视频筛选' : 'Video filters'}>
+            {(
+              [
+                { id: 'all', label: isZh ? '全部' : 'All' },
+                { id: 'clip', label: isZh ? '视频片段' : 'Clips' },
+                { id: 'final', label: isZh ? '成片' : 'Final' },
+              ] as const
+            ).map((f) => (
+              <Button
+                key={f.id}
+                type="button"
+                variant="plain"
+                className={cn('otv-sb-filter-pill', videoFilter === f.id && 'active')}
+                onClick={() => setVideoFilter(f.id)}
+              >
+                {f.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-expanded={videosExpanded}
+          aria-label={videosExpanded ? (isZh ? '收起视频' : 'Collapse videos') : isZh ? '展开视频' : 'Expand videos'}
+          icon={videosExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
+          onClick={() => setVideosExpanded((v) => !v)}
+        />
+      </div>
+
+      {videosExpanded && (
+        videos.length === 0 ? (
+          <div className="otv-sb-empty-section">
+            {searchQuery.trim() || videoFilter !== 'all'
+              ? isZh
+                ? '没有符合条件的视频'
+                : 'No matching videos'
+              : isZh
+                ? '暂无视频片段'
+                : 'No videos yet'}
+          </div>
+        ) : (
+          <div className={cn('otv-sb-video-grid', compact && 'compact')}>
+            {videos.map((item) => {
+              const url = resolveUrl(item);
+              const isSelected = selectedItem?.id === item.id;
+              const isBusy = item.status === 'running' || item.status === 'queued';
+              const durLabel = formatVideoDuration(item.durationSec, isZh);
+              const resLabel = item.width && item.height ? `${item.width} × ${item.height}` : '';
+              return (
+                <div key={item.id} className={cn('otv-sb-video-card', isSelected && 'active')}>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-sb-tile-hit"
+                    onClick={() => navigateSelection(item.id)}
+                  >
+                    <div className="otv-sb-video-thumb-box">
+                      {url ? (
+                        <>
+                          <video src={url} muted preload="metadata" playsInline />
+                          <span className="otv-sb-play-badge" aria-hidden="true">
+                            <RiPlayLine size={14} />
+                          </span>
+                        </>
+                      ) : isBusy ? (
+                        <RiLoader4Line size={20} className="otv-spin" aria-hidden="true" />
+                      ) : (
+                        <RiFilmLine size={20} className="otv-subtle" aria-hidden="true" />
+                      )}
+                      {item.videoCategory === 'final' && (
+                        <span className="otv-sb-media-pill-tl">{isZh ? '成片' : 'Final'}</span>
+                      )}
+                      {durLabel && <span className="otv-sb-media-pill-tr">{durLabel}</span>}
+                      {resLabel && !compact && <span className="otv-sb-media-pill-bl">{resLabel}</span>}
+                    </div>
+                    <span className="otv-sb-tile-title" title={item.title}>{item.title}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-sb-card-chat-pill"
+                    onClick={() => handleQuoteItem(item)}
+                  >
+                    {isZh ? '对话' : 'Chat'}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+    </section>
+  );
+
+  const selectedUrl = selectedItem ? resolveUrl(selectedItem) : '';
+  const selectedTakes = selectedItem?.node?.data.takeHistory ?? [];
+  const selectedTakeIndex =
+    selectedItem?.node?.data.activeTakeIndex ?? Math.max(0, selectedTakes.length - 1);
+  const selectedIsBusy =
+    selectedItem?.status === 'running' || selectedItem?.status === 'queued';
+  const selectedTake = selectedItem?.node && activeVisualTake(selectedItem.node.data);
+  const selectedSubtitle = selectedItem && selectedItem.kind !== 'audio' ? [
+    formatShortModelName(selectedTake?.modelId, models),
+    measuredSpecs(selectedItem.kind, isZh, selectedItem.width, selectedItem.height, selectedItem.durationSec),
+  ].filter(Boolean).join(' · ') : '';
+
+  const updateTakesOverflow = () => {
+    const el = takesRowRef.current;
+    if (!el) {
+      setTakesOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setTakesOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  };
+
+  useEffect(() => {
+    const el = takesRowRef.current;
+    if (!el) {
+      setTakesOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const activePill = el.querySelector<HTMLElement>('.otv-sb-take-pill.active');
+    activePill?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    updateTakesOverflow();
+    const frame = window.requestAnimationFrame(updateTakesOverflow);
+    const ro = new ResizeObserver(updateTakesOverflow);
+    ro.observe(el);
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        el.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      ro.disconnect();
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [selectedItem?.id, selectedTakes.length, selectedTakeIndex]);
+
+  const backToCanvasButton = (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      className="otv-sb-back-pill gap-1"
+      icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
+      onClick={returnToCanvas}
+    >
+      <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
+    </Button>
+  );
+
+  return (
+    <div ref={setRootEl} className="otv-storyboard" data-testid="storyboard-browser">
+      <LazyStyle id="storyboard" css={storyboardCss} />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={ASSET_UPLOAD_ACCEPT}
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadFiles(e.target.files);
+          e.currentTarget.value = '';
+        }}
+      />
+
+      {/* Top Bar */}
+      <header className="otv-sb-topbar">
+        <div className="otv-sb-topbar-left">
+          {adaptPath && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="storyboard-back-to-adapt"
+              icon={<RiArrowLeftLine size={14} aria-hidden="true" />}
+              onClick={() => void navigate(adaptPath)}
+            >
+              {isZh ? '返回改编' : 'Back to Adaptation'}
+            </Button>
+          )}
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={!canGoBack}
+            onClick={goBack}
+            title={isZh ? '后退' : 'Back'}
+            aria-label={isZh ? '后退' : 'Back'}
+            icon={<RiArrowLeftSLine size={15} aria-hidden="true" />}
+          />
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={!canGoForward}
+            onClick={goForward}
+            title={isZh ? '前进' : 'Forward'}
+            aria-label={isZh ? '前进' : 'Forward'}
+            icon={<RiArrowRightSLine size={15} aria-hidden="true" />}
+          />
+          <h2 className="otv-sb-topbar-title">{isZh ? '项目素材' : 'Project Media'}</h2>
+        </div>
+
+        <div className="otv-sb-topbar-right">
+          {searchOpen || searchQuery ? (
+            <div className="otv-sb-search-box">
+              <RiSearchLine size={13} className="otv-subtle" aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="otv-sb-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSearchQuery('');
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder={isZh ? '搜索素材或节点…' : 'Search media or nodes…'}
+                aria-label={isZh ? '搜索项目素材' : 'Search project media'}
+              />
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label={isZh ? '清除搜索' : 'Clear search'}
+                icon={<RiCloseLine size={12} aria-hidden="true" />}
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchOpen(false);
+                }}
+              />
+            </div>
+          ) : (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              title={isZh ? '搜索素材' : 'Search media'}
+              aria-label={isZh ? '搜索素材' : 'Search media'}
+              icon={<RiSearchLine size={14} aria-hidden="true" />}
+              onClick={() => {
+                setSearchOpen(true);
+                window.setTimeout(() => searchInputRef.current?.focus(), 20);
+              }}
+            />
+          )}
+
+          <Popover open={addMenuOpen} onOpenChange={setAddMenuOpen}>
+            <PopoverTrigger
+              render={
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={uploading || stitching}
+                  title={isZh ? '新建节点或上传素材' : 'Create node or upload'}
+                  aria-label={isZh ? '新建节点或上传素材' : 'Create node or upload'}
+                  icon={
+                    uploading || stitching ? (
+                      <RiLoader4Line size={15} className="otv-spin" aria-hidden="true" />
+                    ) : (
+                      <RiAddLine size={15} aria-hidden="true" />
+                    )
+                  }
+                />
+              }
+            />
+            <PopoverContent
+              placement="bottom-end"
+              arrow={false}
+              sideOffset={6}
+              container={rootEl}
+              positionerClassName="otv-od-positioner"
+              className="otv-popover otv-sb-popover-menu"
+            >
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-sb-menu-item"
+                onClick={() => {
+                  setAddMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+              >
+                <span className="otv-sb-menu-item-main">
+                  <RiUpload2Line size={13} aria-hidden="true" />
+                  <span>{isZh ? '上传本地音视频/图片' : 'Upload local media'}</span>
+                </span>
+              </Button>
+              <Divider hairline="subtle" className="my-1" />
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-sb-menu-item"
+                onClick={() => handleCreateMediaNode('image')}
+              >
+                <span className="otv-sb-menu-item-main">
+                  <RiImageLine size={13} aria-hidden="true" />
+                  <span>{isZh ? '新建图片节点' : 'New Image Node'}</span>
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-sb-menu-item"
+                onClick={() => handleCreateMediaNode('video')}
+              >
+                <span className="otv-sb-menu-item-main">
+                  <RiVidiconLine size={13} aria-hidden="true" />
+                  <span>{isZh ? '新建视频节点' : 'New Video Node'}</span>
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-sb-menu-item"
+                onClick={() => handleCreateMediaNode('audio')}
+              >
+                <span className="otv-sb-menu-item-main">
+                  <RiMicLine size={13} aria-hidden="true" />
+                  <span>{isZh ? '新建音频节点' : 'New Audio Node'}</span>
+                </span>
+              </Button>
+              <Divider hairline="subtle" className="my-1" />
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-sb-menu-item"
+                disabled={stitching}
+                onClick={() => {
+                  const pid = useAppStore.getState().activeProjectId;
+                  trackUiClick('storyboard', 'stitch_all', { ...(pid ? { work_id: pid } : {}) });
+                  void handleStitchAll();
+                }}
+              >
+                <span className="otv-sb-menu-item-main">
+                  <RiScissorsCutLine size={13} aria-hidden="true" />
+                  <span>{isZh ? '一键合成' : 'Stitch Final MP4'}</span>
+                </span>
+              </Button>
+            </PopoverContent>
+          </Popover>
+
+          <Popover open={sortMenuOpen} onOpenChange={setSortMenuOpen}>
+            <PopoverTrigger
+              render={
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  title={isZh ? '排序方式' : 'Sort media'}
+                  aria-label={isZh ? '排序方式' : 'Sort media'}
+                  icon={<RiArrowUpDownLine size={14} aria-hidden="true" />}
+                />
+              }
+            />
+            <PopoverContent
+              placement="bottom-end"
+              arrow={false}
+              sideOffset={6}
+              container={rootEl}
+              positionerClassName="otv-od-positioner"
+              className="otv-popover otv-sb-popover-menu"
+            >
+              {(
+                [
+                  { id: 'order', label: isZh ? '画布默认顺序' : 'Canvas Order' },
+                  { id: 'newest', label: isZh ? '最新生成优先' : 'Newest First' },
+                  { id: 'name', label: isZh ? '按名称排序' : 'By Name' },
+                ] as const
+              ).map((opt) => (
+                <Button
+                  key={opt.id}
+                  type="button"
+                  variant="plain"
+                  className="otv-sb-menu-item"
+                  onClick={() => {
+                    setSortBy(opt.id);
+                    setSortMenuOpen(false);
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  {sortBy === opt.id && <RiCheckLine size={13} aria-hidden="true" />}
+                </Button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        </div>
+      </header>
+
+      {/* Main Content: Overview Mode vs Master-Detail Mode */}
+      {selectedItem === null ? (
+        <div className="otv-sb-overview">
+          <aside className="otv-sb-overview-audio">{renderAudioSection(false)}</aside>
+          <main className="otv-sb-overview-media">
+            {renderImagesSection(false)}
+            {renderVideosSection(false)}
+          </main>
+          <div className="otv-sb-overview-footer">{backToCanvasButton}</div>
+        </div>
+      ) : (
+        <div className="otv-sb-split">
+          <aside className="otv-sb-rail">
+            <div className="otv-sb-rail-scroll">
+              {renderAudioSection(true)}
+              {renderImagesSection(true)}
+              {renderVideosSection(true)}
+            </div>
+            <div className="otv-sb-rail-footer">{backToCanvasButton}</div>
+          </aside>
+
+          <main className="otv-sb-detail">
+            {/* Detail Header */}
+            <div className="otv-sb-detail-header">
+              <div className="otv-sb-detail-title-wrap">
+                {selectedItem.node ? (
+                  <input
+                    type="text"
+                    className="otv-sb-detail-title-input"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={commitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                    }}
+                    aria-label={isZh ? '节点名称' : 'Node title'}
+                  />
+                ) : (
+                  <span className="otv-sb-detail-title-text" title={selectedItem.title}>{selectedItem.title}</span>
+                )}
+
+                {selectedItem.node && selectedTakes.length > 1 && (
+                  <div
+                    className="otv-sb-takes-scroll-wrap"
+                    data-overflow-left={takesOverflow.left ? 'true' : undefined}
+                    data-overflow-right={takesOverflow.right ? 'true' : undefined}
+                  >
+                    <div
+                      ref={takesRowRef}
+                      className="otv-sb-takes-row"
+                      role="group"
+                      aria-label={isZh ? '生成版本' : 'Takes'}
+                      onScroll={updateTakesOverflow}
+                    >
+                      {selectedTakes.map((tk, idx) => (
+                        <Button
+                          key={tk.id}
+                          type="button"
+                          variant="plain"
+                          className={cn('otv-sb-take-pill', selectedTakeIndex === idx && 'active')}
+                          disabled={selectedIsBusy}
+                          onClick={() => void selectNodeTake(selectedItem.node!.id, idx)}
+                        >
+                          v{idx + 1}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="otv-sb-detail-actions">
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  title={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
+                  aria-label={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
+                  icon={<RiChatNewLine size={15} aria-hidden="true" />}
+                  onClick={() => handleQuoteItem(selectedItem)}
+                />
+
+                {selectedUrl && selectedItem.kind !== 'audio' && (
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    title={isZh ? '放大预览' : 'Expand preview'}
+                    aria-label={isZh ? '放大预览' : 'Expand preview'}
+                    icon={<RiExpandDiagonalLine size={14} aria-hidden="true" />}
+                    onClick={() =>
+                      openMediaLightbox({
+                        kind: selectedItem.kind === 'video' ? 'video' : 'image',
+                        url: selectedUrl,
+                        title: selectedItem.title,
+                        subtitle: selectedSubtitle || undefined,
+                      })
+                    }
+                  />
+                )}
+
+                {selectedUrl && (
+                  <a
+                    href={selectedUrl}
+                    download={selectedItem.asset?.name ?? selectedItem.title}
+                    data-odui-component="button"
+                    className={buttonClasses('ghost', buttonSizes.xs)}
+                    title={isZh ? '下载素材' : 'Download'}
+                    aria-label={isZh ? '下载素材' : 'Download'}
+                  >
+                    <RiDownload2Line size={14} aria-hidden="true" />
+                  </a>
+                )}
+
+                <Popover open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+                  <PopoverTrigger
+                    render={
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        title={isZh ? '更多操作' : 'More actions'}
+                        aria-label={isZh ? '更多操作' : 'More actions'}
+                        icon={<RiMoreLine size={15} aria-hidden="true" />}
+                      />
+                    }
+                  />
+                  <PopoverContent
+                    placement="bottom-end"
+                    arrow={false}
+                    sideOffset={6}
+                    container={rootEl}
+                    positionerClassName="otv-od-positioner"
+                    className="otv-popover otv-sb-popover-menu"
+                  >
+                    {selectedItem.node ? (
+                      <>
+                        <Button
+                          type="button"
+                          variant="plain"
+                          className="otv-sb-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            locateNodeOnCanvas(selectedItem.node!.id);
+                          }}
+                        >
+                          <span className="otv-sb-menu-item-main">
+                            <RiCrosshair2Line size={13} aria-hidden="true" />
+                            <span>{isZh ? '在画布中定位节点' : 'Locate on Canvas'}</span>
+                          </span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="plain"
+                          className="otv-sb-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            const dup = duplicateNode(selectedItem.node!.id);
+                            if (dup) {
+                              selectNode(dup.id);
+                              navigateSelection(`node:${dup.id}`);
+                            }
+                          }}
+                        >
+                          <span className="otv-sb-menu-item-main">
+                            <RiFileCopyLine size={13} aria-hidden="true" />
+                            <span>{isZh ? '复制节点' : 'Duplicate Node'}</span>
+                          </span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="plain"
+                          className="otv-sb-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            const branched = branchNode(selectedItem.node!.id);
+                            if (branched) {
+                              selectNode(branched.id);
+                              navigateSelection(`node:${branched.id}`);
+                            }
+                          }}
+                        >
+                          <span className="otv-sb-menu-item-main">
+                            <RiGitBranchLine size={13} aria-hidden="true" />
+                            <span>{isZh ? 'A/B 分支对比' : 'Branch A/B'}</span>
+                          </span>
+                        </Button>
+                        <Divider hairline="subtle" className="my-1" />
+                        <Button
+                          type="button"
+                          variant="plain"
+                          className="otv-sb-menu-item danger"
+                          onClick={() => void handleDeleteSelected()}
+                        >
+                          <span className="otv-sb-menu-item-main">
+                            <RiDeleteBinLine size={13} aria-hidden="true" />
+                            <span>{isZh ? '删除节点' : 'Delete Node'}</span>
+                          </span>
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          variant="plain"
+                          className="otv-sb-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            handleConvertAssetToNode(selectedItem, false);
+                          }}
+                        >
+                          <span className="otv-sb-menu-item-main">
+                            <RiSparkling2Line size={13} aria-hidden="true" />
+                            <span>{isZh ? '转为可编辑节点' : 'Convert to Node'}</span>
+                          </span>
+                        </Button>
+                        <Divider hairline="subtle" className="my-1" />
+                        <Button
+                          type="button"
+                          variant="plain"
+                          className="otv-sb-menu-item danger"
+                          onClick={() => void handleDeleteSelected()}
+                        >
+                          <span className="otv-sb-menu-item-main">
+                            <RiDeleteBinLine size={13} aria-hidden="true" />
+                            <span>{isZh ? '删除本地素材' : 'Delete Asset'}</span>
+                          </span>
+                        </Button>
+                      </>
+                    )}
+                  </PopoverContent>
+                </Popover>
+
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  title={isZh ? '关闭预览' : 'Close preview'}
+                  aria-label={isZh ? '关闭预览' : 'Close preview'}
+                  icon={<RiCloseLine size={15} aria-hidden="true" />}
+                  onClick={closeDetail}
+                />
+              </div>
+            </div>
+
+            {/* Detail Body: Preview Stage + Embedded Single-Node Composer */}
+            <div className="otv-sb-detail-body">
+              <div className="otv-sb-preview-stage">
+                {selectedItem.kind === 'audio' ? (
+                  <AudioPreviewStage
+                    audioUrl={selectedUrl}
+                    title={selectedItem.title}
+                    durationHint={selectedItem.durationSec}
+                    status={selectedItem.status}
+                    audioRole={selectedItem.audioRole}
+                    isZh={isZh}
+                  />
+                ) : (
+                  <div className="otv-sb-visual-stage">
+                    {selectedItem.kind === 'video' ? (
+                      selectedUrl ? (
+                        <video
+                          key={selectedUrl}
+                          src={selectedUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className="otv-sb-visual-video"
+                        />
+                      ) : (
+                        <div className="otv-sb-visual-empty">
+                          {selectedIsBusy ? (
+                            <RiLoader4Line size={24} className="otv-spin" aria-hidden="true" />
+                          ) : (
+                            <RiFilmLine size={24} className="otv-subtle" aria-hidden="true" />
+                          )}
+                          <span>
+                            {selectedIsBusy
+                              ? isZh
+                                ? '正在生成视频片段…'
+                                : 'Generating video clip…'
+                              : isZh
+                                ? '暂无视频画面，可在下方输入提示词或参考素材后生成'
+                                : 'No video output yet — configure prompt below and click Generate'}
+                          </span>
+                        </div>
+                      )
+                    ) : selectedUrl ? (
+                      <img
+                        src={selectedUrl}
+                        alt={selectedItem.title}
+                        className="otv-sb-visual-img"
+                        onClick={() =>
+                          openMediaLightbox({
+                            kind: 'image',
+                            url: selectedUrl,
+                            title: selectedItem.title,
+                            subtitle: selectedSubtitle || undefined,
+                          })
+                        }
+                      />
+                    ) : (
+                      <div className="otv-sb-visual-empty">
+                        {selectedIsBusy ? (
+                          <RiLoader4Line size={24} className="otv-spin" aria-hidden="true" />
+                        ) : (
+                          <RiImageLine size={24} className="otv-subtle" aria-hidden="true" />
+                        )}
+                        <span>
+                          {selectedIsBusy
+                            ? isZh
+                              ? '正在生成图片…'
+                              : 'Generating image…'
+                            : isZh
+                              ? '暂无图片画面，可在下方输入提示词后生成'
+                              : 'No image output yet — enter a prompt below and click Generate'}
+                        </span>
+                      </div>
+                    )}
+
+                    {selectedIsBusy && selectedUrl && (
+                      <div className="otv-sb-generating-overlay" role="status">
+                        <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
+                        <span>{isZh ? '生成中…' : 'Generating…'}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {selectedItem.node?.data.status === 'error' && selectedItem.node.data.errorMessage && (
+                <div className="otv-sb-status-banner" role="alert">
+                  {formatUserError(selectedItem.node.data.errorMessage, isZh ? 'zh-CN' : 'en-US', {
+                    errorCode: selectedItem.node.data.errorCode,
+                    context: 'node',
+                  })}
+                </div>
+              )}
+
+              <div className="otv-sb-composer-wrap">
+                {selectedItem.node ? (
+                  <NodeParamDock key={selectedItem.node.id} node={selectedItem.node} embedded />
+                ) : (
+                  <div className="otv-sb-asset-convert-card">
+                    <div className="otv-sb-asset-convert-copy">
+                      <span className="otv-sb-asset-convert-title">
+                        {isZh ? '将该本地素材加入画布以继续编辑生成' : 'Add to Canvas to Edit & Regenerate'}
+                      </span>
+                      <span className="otv-sb-asset-convert-desc">
+                        {isZh
+                          ? '转为画布节点后，可直接修改提示词、更换模型参数并保留历史版本。'
+                          : 'Convert this file into an editable node to tweak prompts, models, and keep takes.'}
+                      </span>
+                    </div>
+                    <div className="otv-sb-asset-convert-actions">
+                      {selectedItem.kind === 'image' && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          icon={<RiVidiconLine size={13} aria-hidden="true" />}
+                          onClick={() => handleConvertAssetToNode(selectedItem, true)}
+                        >
+                          <span>{isZh ? '作为首帧新建视频节点' : 'Use as Video First Frame'}</span>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        icon={<RiSparkling2Line size={13} aria-hidden="true" />}
+                        onClick={() => handleConvertAssetToNode(selectedItem, false)}
+                      >
+                        <span>{isZh ? '转为可编辑节点并继续生成' : 'Convert to Editable Node'}</span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </main>
+        </div>
+      )}
+
+      <MediaLightbox />
     </div>
   );
 };

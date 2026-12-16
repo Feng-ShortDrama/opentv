@@ -1,27 +1,36 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import {
+  type FileHandle,
   copyFile,
+  link,
+  open,
   lstat,
   mkdir,
   readdir,
   readFile,
   realpath,
-  rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
+import lockfile from 'proper-lockfile';
+import { renameWithRetry } from '../rename-with-retry.ts';
+import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
+import { canvasPortMode } from '../../shared/canvas-ports.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
+import { lipsyncConflictIssue, NodeValidationError } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
   AssetCategory,
   AssetItem,
   AssetKind,
   AssetRole,
+  AssetRecoveryStatus,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
@@ -31,9 +40,16 @@ import type {
   MaterialCategory,
   MaterialPreset,
   NodeType,
+  VideoOrder,
+  ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
+import {
+  probeImageBufferDimensions,
+  probeImageFileDimensions,
+} from '../media/image-dimensions.ts';
+import { takeKey, takeUsage } from './analytics.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -44,6 +60,39 @@ import {
 
 export { buildAssetUrl };
 
+function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: CanvasEdge[] = []) {
+  const nodes = new Map(next.nodes.map(node => [node.id, node]));
+  const existing = new Map(previousEdges.map(edge => [edge.id, edge]));
+  const inputs = new Map<string, { source: string; added: boolean }>();
+  for (const edge of next.edges) {
+    const target = nodes.get(edge.target);
+    const source = nodes.get(edge.source);
+    if (target?.type !== 'video' || !source) continue;
+    const channel = source.type === 'editor' ? 'video' : source.type;
+    if (channel !== 'video' && channel !== 'audio') continue;
+    if (canvasPortMode(target) !== 'lipsync') continue;
+    const original = existing.get(edge.id);
+    const added = original?.source !== edge.source || original.target !== edge.target;
+    const key = `${target.id}:${channel}`;
+    const prior = inputs.get(key);
+    if (prior && prior.source !== edge.source && (added || prior.added)) {
+      const issue = lipsyncConflictIssue(target);
+      throw new NodeValidationError(issue.message, issue.code);
+    }
+    inputs.set(key, { source: edge.source, added: added || Boolean(prior?.added) });
+  }
+}
+
+function isPreviewMedia(kind: AssetKind) {
+  return kind === 'image' || kind === 'audio' || kind === 'video';
+}
+
+async function hashFile(filename: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filename)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 const ASSET_SUBDIRS = [
   'characters',
   'images',
@@ -51,6 +100,7 @@ const ASSET_SUBDIRS = [
   'audio',
   'scripts',
   '3d',
+  'files',
 ] as const;
 
 const MIME_MAP: Record<string, string> = {
@@ -61,11 +111,13 @@ const MIME_MAP: Record<string, string> = {
   '.gif': 'image/gif',
   '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
   '.m4v': 'video/x-m4v',
   '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
@@ -75,9 +127,38 @@ const MIME_MAP: Record<string, string> = {
   '.flac': 'audio/flac',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
+  '.markdown': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.fountain': 'text/plain; charset=utf-8',
   '.srt': 'application/x-subrip; charset=utf-8',
   '.vtt': 'text/vtt; charset=utf-8',
+  '.lrc': 'text/plain; charset=utf-8',
+  '.ass': 'text/plain; charset=utf-8',
+  '.ssa': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.yaml': 'application/yaml; charset=utf-8',
+  '.yml': 'application/yaml; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.toml': 'text/plain; charset=utf-8',
+  '.ts': 'text/typescript; charset=utf-8',
+  '.tsx': 'text/typescript; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.jsx': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.cjs': 'text/javascript; charset=utf-8',
+  '.py': 'text/x-python; charset=utf-8',
+  '.sh': 'text/x-shellscript; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.scss': 'text/css; charset=utf-8',
+  '.sql': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
   '.obj': 'text/plain; charset=utf-8',
@@ -94,16 +175,42 @@ export function mimeTypeFromFilename(filename: string): string {
 
 export function inferAssetKindFromFilename(filename: string): AssetKind {
   const ext = path.extname(filename).toLowerCase();
-  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg'].includes(ext)) {
+  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg', '.bmp'].includes(ext)) {
     return 'image';
   }
-  if (['.mp4', '.mov', '.webm', '.m4v', '.mkv'].includes(ext)) {
+  if (['.mp4', '.mov', '.webm', '.m4v', '.mkv', '.avi'].includes(ext)) {
     return 'video';
   }
   if (['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac'].includes(ext)) {
     return 'audio';
   }
-  if (['.txt', '.md', '.srt', '.vtt', '.json'].includes(ext)) {
+  if (isSubtitlePath(filename)) return 'script';
+  if (
+    [
+      '.txt',
+      '.md',
+      '.markdown',
+      '.csv',
+      '.fountain',
+      '.json',
+      '.yaml',
+      '.yml',
+      '.xml',
+      '.toml',
+      '.ts',
+      '.tsx',
+      '.js',
+      '.jsx',
+      '.mjs',
+      '.cjs',
+      '.py',
+      '.sh',
+      '.html',
+      '.css',
+      '.scss',
+      '.sql',
+    ].includes(ext)
+  ) {
     return 'script';
   }
   if (['.glb', '.gltf', '.obj', '.stl', '.3mf'].includes(ext)) {
@@ -122,7 +229,7 @@ export function defaultSubdirForAsset(
   if (kind === 'video') return 'videos';
   if (kind === 'audio') return 'audio';
   if (kind === 'script') return 'scripts';
-  return 'images';
+  return 'files';
 }
 
 export async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
@@ -130,7 +237,7 @@ export async function writeJsonAtomic(filePath: string, data: unknown): Promise<
   const tmpPath = `${filePath}.tmp-${randomUUID()}`;
   try {
     await writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    await rename(tmpPath, filePath);
+    await renameWithRetry(tmpPath, filePath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }
@@ -147,6 +254,11 @@ export function sanitizeId(raw: string): string {
     throw new Error(`Invalid identifier: ${raw}`);
   }
   return cleaned;
+}
+
+// Check untrusted IDs before authorization. resolveProjectRoot normalizes aliases with sanitizeId.
+export function isCanonicalProjectId(id: unknown): id is string {
+  return typeof id === 'string' && !!id.trim() && sanitizeId(id) === id;
 }
 
 export function sanitizeFilename(raw: string): string {
@@ -187,6 +299,7 @@ export interface CreateProjectInput {
   kind?: ProjectMetadata['kind'];
   aspectRatio?: AspectRatio;
   tags?: string[];
+  adaptationMeta?: ProjectAdaptationMeta;
   initialCanvasName?: string;
   initialNodes?: CanvasNode[];
   initialEdges?: CanvasEdge[];
@@ -259,6 +372,7 @@ export class CanvasRevisionConflictError extends Error {
 
 export interface CanvasWriteOptions {
   expectedRevision?: string;
+  preserveLipsyncConflicts?: boolean;
 }
 
 // Hash the same relative references on read, save and optimistic revision checks.
@@ -291,6 +405,16 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd }) =>
+      ({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd })),
+  };
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -304,10 +428,44 @@ export class ProjectStore {
     );
   }
 
+  // The server and standalone MCP share files but have independent queues.
+  private async withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+    let lost: Error | undefined;
+    const release = await lockfile.lock(file, {
+      realpath: false, // Both metadata files can be created or atomically replaced.
+      stale: 15_000,
+      retries: { retries: 90, minTimeout: 20, maxTimeout: 250, randomize: true },
+      onCompromised: error => { lost = error; },
+    });
+    try {
+      const result = await fn();
+      if (lost) throw lost;
+      return result;
+    } finally {
+      if (!lost) await release();
+    }
+  }
+
+  // A canvas mutator may register assets and set a cover while already holding
+  // project.json. Serialize those nested writes without reacquiring the file lock.
+  private readonly canvasWrites = new AsyncLocalStorage<{
+    id: string; active: boolean; tail: Promise<void>;
+  }>();
+
+  private async withMetadataWrite<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const scope = this.canvasWrites.getStore();
+    if (!scope?.active || scope.id !== projectId) return this.withProjectLock(projectId, fn);
+    const next = scope.tail.then(fn);
+    scope.tail = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
   private async withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
     const key = sanitizeId(projectId);
     const prev = this.projectLocks.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(fn);
+    const next = prev.catch(() => undefined).then(async () =>
+      this.withFileLock(path.join(await this.resolveProjectRoot(key), 'project.json'), fn),
+    );
     const tracked = next.then(
       () => undefined,
       () => undefined,
@@ -359,9 +517,36 @@ export class ProjectStore {
     }
   }
 
-  private async writeLinkedRecords(records: LinkedProjectRecord[]): Promise<void> {
+  // Always acquire the registry after the project, including when unlinking.
+  private async updateLinkedRecords(id: string, rootDir?: string): Promise<void> {
     await this.ensureRoot();
-    await writeJsonAtomic(this.linkedRegistryPath, records);
+    await this.withFileLock(this.linkedRegistryPath, async () => {
+      const linked = await this.readLinkedRecords();
+      const records = linked.filter(item => item.id !== id && (!rootDir || item.rootDir !== rootDir));
+      if (rootDir) records.push({ id, rootDir });
+      else if (records.length === linked.length) return;
+      await writeJsonAtomic(this.linkedRegistryPath, records);
+    });
+  }
+
+  async reserveImportRoot(archiveId: string): Promise<{ id: string; rootDir: string }> {
+    await this.ensureRoot();
+    // A disconnected external folder still owns its registered ID.
+    const linkedIds = new Set((await this.readLinkedRecords()).map(record => record.id));
+    let id = archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
+    for (;;) {
+      if (id && !linkedIds.has(id)) {
+        const rootDir = path.join(this.projectsRoot, id);
+        try {
+          // Claim the directory exclusively, including for concurrent imports of the same ZIP.
+          await mkdir(rootDir);
+          return { id, rootDir };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      id = `proj-${randomUUID().slice(0, 8)}`;
+    }
   }
 
   async resolveProjectRoot(projectId: string): Promise<string> {
@@ -469,7 +654,7 @@ export class ProjectStore {
       kind: input.kind ?? 'short-drama',
       rootDir,
       linkedExternal: false,
-      aspectRatio: input.aspectRatio ?? '9:16',
+      aspectRatio: input.aspectRatio ?? '16:9',
       activeCanvasId: canvasId,
       canvases: [
         {
@@ -483,6 +668,7 @@ export class ProjectStore {
       ],
       totalCostUsd: 0,
       tags: input.tags ?? [],
+      ...(input.adaptationMeta ? { adaptationMeta: { ...input.adaptationMeta, canvasId: canvas.id } } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -504,49 +690,69 @@ export class ProjectStore {
         | 'aspectRatio'
         | 'activeCanvasId'
         | 'coverAssetPath'
-        | 'totalCostUsd'
         | 'entities'
         | 'tags'
         | 'sourceTemplateId'
       >
     >,
   ): Promise<ProjectMetadata> {
-    const project = await this.getProject(projectId);
-    const updated: ProjectMetadata = {
-      ...project,
-      ...patch,
-      schemaVersion: PROJECT_SCHEMA_VERSION,
-      id: project.id,
-      rootDir: project.rootDir,
-      updatedAt: new Date().toISOString(),
-    };
-    this.notifyWrite(project.id);
-    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), updated);
-    return updated;
+    return this.withMetadataWrite(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const updated: ProjectMetadata = {
+        ...project,
+        ...patch,
+        archivedTakeUsage: project.archivedTakeUsage,
+        totalCostUsd: project.totalCostUsd,
+        videoOrders: project.videoOrders,
+        schemaVersion: PROJECT_SCHEMA_VERSION,
+        id: project.id,
+        rootDir: project.rootDir,
+        updatedAt: new Date().toISOString(),
+      };
+      this.notifyWrite(project.id);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), updated);
+      return updated;
+    });
   }
 
-  async addProjectCost(projectId: string, deltaUsd: number): Promise<ProjectMetadata> {
-    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
-      return this.getProject(projectId);
-    }
-    const project = await this.getProject(projectId);
-    const nextCost = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(5));
-    return this.updateProject(projectId, { totalCostUsd: nextCost });
+  // Keep the receipt and its first settlement in one atomic project write.
+  async addProjectCost(projectId: string, deltaUsd: number, order?: VideoOrder): Promise<ProjectMetadata> {
+    if (!order && (!Number.isFinite(deltaUsd) || deltaUsd <= 0)) return this.getProject(projectId);
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      if (order) {
+        const orders = (project.videoOrders ??= []);
+        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
+          && o.workspaceId === order.workspaceId);
+        const previous = orders[index];
+        if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
+        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
+        if (previous) orders[index] = order;
+        else orders.push(order);
+      }
+      project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
+      project.updatedAt = new Date().toISOString();
+      this.notifyWrite(project.id);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
+      return project;
+    });
   }
 
   async deleteProject(
     projectId: string,
     opts: { deleteFiles?: boolean } = {},
   ): Promise<void> {
-    const project = await this.getProject(projectId);
-    const linked = await this.readLinkedRecords();
-    const isLinked = linked.some((item) => item.id === project.id);
-    if (isLinked) {
-      await this.writeLinkedRecords(linked.filter((item) => item.id !== project.id));
-    }
-    if (!project.linkedExternal || opts.deleteFiles) {
-      await rm(project.rootDir, { recursive: true, force: true });
-    }
+    await this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      await this.updateLinkedRecords(project.id);
+      if (!project.linkedExternal || opts.deleteFiles) {
+        // Make the project unresolvable before recursive removal reaches the
+        // lock directory. proper-lockfile tolerates an already removed lock.
+        await rm(path.join(project.rootDir, 'project.json'), { force: true });
+        await rm(project.rootDir, { recursive: true, force: true });
+      }
+    });
   }
 
   async linkFolder(
@@ -567,6 +773,13 @@ export class ProjectStore {
       throw new Error(`Path is not a directory: ${resolvedDir}`);
     }
 
+    return this.withFileLock(path.join(resolvedDir, 'project.json'), () => this.linkFolderUnlocked(resolvedDir, opts));
+  }
+
+  private async linkFolderUnlocked(
+    resolvedDir: string,
+    opts: { name?: string; kind?: ProjectMetadata['kind']; aspectRatio?: AspectRatio },
+  ) {
     await this.readAssetIndex(resolvedDir);
     const metaPath = path.join(resolvedDir, 'project.json');
     const now = new Date().toISOString();
@@ -658,7 +871,7 @@ export class ProjectStore {
         kind: opts.kind ?? 'short-drama',
         rootDir: resolvedDir,
         linkedExternal: true,
-        aspectRatio: opts.aspectRatio ?? '9:16',
+        aspectRatio: opts.aspectRatio ?? '16:9',
         activeCanvasId: canvasId,
         canvases: [
           {
@@ -682,12 +895,7 @@ export class ProjectStore {
     await this.ensureProjectLayout(resolvedDir);
     if (newCanvasPath) await writeNewCanvas(newCanvasPath, canvas);
     await writeJsonAtomic(metaPath, project);
-    const linked = await this.readLinkedRecords();
-    const filtered = linked.filter(
-      (item) => item.id !== project.id && item.rootDir !== resolvedDir,
-    );
-    filtered.push({ id: project.id, rootDir: resolvedDir });
-    await this.writeLinkedRecords(filtered);
+    await this.updateLinkedRecords(project.id, resolvedDir);
 
     return { project, canvas: attachCanvasRevision(canvas) };
   }
@@ -721,51 +929,68 @@ export class ProjectStore {
       edges?: CanvasEdge[];
       viewport?: CanvasViewport;
       activate?: boolean;
+      agentSource?: { canvasId: string; revision: string };
+      preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
-    const project = await this.getProject(projectId);
-    const nextOrder =
-      project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
-    const id = input.id
-      ? sanitizeId(input.id)
-      : `canvas-${nextOrder + 1}-${randomUUID().slice(0, 4)}`;
-    const name = input.name?.trim() || `画布 ${nextOrder + 1}`;
-    const file = `canvases/${id}.canvas.json`;
-    const now = new Date().toISOString();
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      if (input.agentSource) {
+        const source = await this.getCanvas(projectId, input.agentSource.canvasId);
+        if (source.revision !== input.agentSource.revision) {
+          throw new CanvasRevisionConflictError(input.agentSource.revision, source.revision ?? '');
+        }
+      }
+      const nextOrder =
+        project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
+      const id = input.id
+        ? sanitizeId(input.id)
+        : `canvas-${nextOrder + 1}-${randomUUID().slice(0, 4)}`;
+      const existingNames = new Set(project.canvases.map((c) => c.name));
+      let nextNum = nextOrder + 1;
+      while (existingNames.has(`画布 ${nextNum}`)) {
+        nextNum += 1;
+      }
+      const name = input.name?.trim() || `画布 ${nextNum}`;
+      const file = `canvases/${id}.canvas.json`;
+      const now = new Date().toISOString();
 
-    const doc: CanvasDocument = attachCanvasRevision({
-      schemaVersion: PROJECT_SCHEMA_VERSION,
-      id,
-      projectId: project.id,
-      name,
-      nodes: input.nodes ?? [],
-      edges: input.edges ?? [],
-      viewport: input.viewport ?? { x: 0, y: 0, zoom: 1 },
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    const nextCanvases: CanvasRef[] = [
-      ...project.canvases,
-      {
+      const doc: CanvasDocument = attachCanvasRevision({
+        schemaVersion: PROJECT_SCHEMA_VERSION,
         id,
+        projectId: project.id,
         name,
-        file,
-        order: nextOrder,
-        nodeCount: doc.nodes.length,
+        nodes: input.nodes ?? [],
+        edges: input.edges ?? [],
+        viewport: input.viewport ?? { x: 0, y: 0, zoom: 1 },
+        createdAt: now,
         updatedAt: now,
-      },
-    ];
+      });
 
-    this.notifyWrite(project.id);
-    await writeNewCanvas(path.join(project.rootDir, file), doc);
-    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
-      ...project,
-      activeCanvasId: input.activate === false ? project.activeCanvasId : id,
-      canvases: nextCanvases,
-      updatedAt: now,
+      if (!input.preserveLipsyncConflicts) validateNewLipsyncConnections(doc);
+      const nextCanvases: CanvasRef[] = [
+        ...project.canvases,
+        {
+          id,
+          name,
+          file,
+          order: nextOrder,
+          nodeCount: doc.nodes.length,
+          ...(input.agentSource ? { agentSourceCanvasId: input.agentSource.canvasId } : {}),
+          updatedAt: now,
+        },
+      ];
+
+      this.notifyWrite(project.id);
+      await writeNewCanvas(path.join(project.rootDir, file), doc);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
+        ...project,
+        activeCanvasId: input.agentSource || input.activate === false ? project.activeCanvasId : id,
+        canvases: nextCanvases,
+        updatedAt: now,
+      });
+      return doc;
     });
-    return doc;
   }
 
   async updateCanvas(
@@ -779,6 +1004,29 @@ export class ProjectStore {
     return this.withProjectLock(projectId, () =>
       this.updateCanvasUnlocked(projectId, canvasId, patch, options),
     );
+  }
+
+  // Runs under the project lock. Save only accounting fields before discarding
+  // history, so a failed canvas write or an undo can safely replay the same takes.
+  private async archiveRemovedTakes(project: ProjectMetadata, before: CanvasNode[], after: CanvasNode[]) {
+    const retained = new Set<string>();
+    for (const node of after) {
+      for (const take of node.data.takeHistory ?? []) retained.add(takeKey(take));
+    }
+    for (const take of project.archivedTakeUsage ?? []) retained.add(takeKey(take));
+    const removed = [];
+    for (const node of before) {
+      if (node.type === 'editor') continue;
+      for (const take of node.data.takeHistory ?? []) {
+        const key = takeKey(take);
+        if (retained.has(key)) continue;
+        retained.add(key);
+        removed.push(takeUsage(node, take));
+      }
+    }
+    if (!removed.length) return;
+    (project.archivedTakeUsage ??= []).push(...removed);
+    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
   }
 
   private async updateCanvasUnlocked(
@@ -815,6 +1063,7 @@ export class ProjectStore {
       projectId: project.id,
       updatedAt: now,
     });
+    if (patch.edges && !options?.preserveLipsyncConflicts) validateNewLipsyncConnections(updated, existing.edges);
 
     const nextCanvases = project.canvases.map((item) =>
       item.id === canvasId
@@ -828,6 +1077,7 @@ export class ProjectStore {
     );
 
     this.notifyWrite(project.id);
+    if (patch.nodes) await this.archiveRemovedTakes(project, existing.nodes, updated.nodes);
     await writeJsonAtomic(absPath, updated);
     await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
       ...project,
@@ -858,7 +1108,16 @@ export class ProjectStore {
           throw new CanvasRevisionConflictError(options.expectedRevision, currentRevision);
         }
       }
-      const { patch, meta } = await mutator(canvas);
+      const scope = { id: projectId, active: true, tail: Promise.resolve() };
+      const { patch, meta } = await this.canvasWrites.run(scope, async () => {
+        try {
+          return await mutator(canvas);
+        } finally {
+          // Detached callbacks must acquire their own lock after this scope closes.
+          scope.active = false;
+          await scope.tail;
+        }
+      });
       const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options);
       return { canvas: updated, meta };
     });
@@ -868,34 +1127,39 @@ export class ProjectStore {
     projectId: string,
     canvasId: string,
   ): Promise<{ activeCanvasId: string }> {
-    const project = await this.getProject(projectId);
-    if (project.canvases.length <= 1) {
-      throw new Error('Cannot delete the only remaining canvas in a project');
-    }
-    const ref = project.canvases.find((c) => c.id === canvasId);
-    if (!ref) {
-      throw new Error(`Canvas not found: ${canvasId}`);
-    }
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const ref = project.canvases.find((c) => c.id === canvasId);
+      if (!ref) {
+        throw new Error(`Canvas not found: ${canvasId}`);
+      }
+      if (project.canvases.length <= 1) {
+        throw new Error('Cannot delete the only remaining canvas in a project');
+      }
 
-    const remaining = project.canvases
-      .filter((c) => c.id !== canvasId)
-      .map((c, idx) => ({ ...c, order: idx }));
+      const remaining = project.canvases
+        .filter((c) => c.id !== canvasId)
+        .map((c, idx) => ({ ...c, order: idx }));
 
-    const nextActiveId =
-      project.activeCanvasId === canvasId ? remaining[0].id : project.activeCanvasId;
+      const nextActiveId =
+        project.activeCanvasId === canvasId ? remaining[0].id : project.activeCanvasId;
 
-    this.notifyWrite(project.id);
-    const canvasPath = path.join(project.rootDir, ref.file);
-    if (existsSync(canvasPath)) await readProjectFile('canvas', canvasPath);
-    await rm(canvasPath, { force: true });
-    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
-      ...project,
-      activeCanvasId: nextActiveId,
-      canvases: remaining,
-      updatedAt: new Date().toISOString(),
+      this.notifyWrite(project.id);
+      const canvasPath = path.join(project.rootDir, ref.file);
+      if (existsSync(canvasPath)) {
+        const canvas = await readProjectFile('canvas', canvasPath);
+        await this.archiveRemovedTakes(project, canvas.nodes, []);
+      }
+      await rm(canvasPath, { force: true });
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
+        ...project,
+        activeCanvasId: nextActiveId,
+        canvases: remaining,
+        updatedAt: new Date().toISOString(),
+      });
+
+      return { activeCanvasId: nextActiveId };
     });
-
-    return { activeCanvasId: nextActiveId };
   }
 
   async duplicateCanvas(
@@ -910,6 +1174,7 @@ export class ProjectStore {
       edges: structuredClone(source.edges),
       viewport: source.viewport ? { ...source.viewport } : undefined,
       activate: true,
+      preserveLipsyncConflicts: true,
     });
   }
 
@@ -1013,6 +1278,7 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
+      if (!canvas.nodes.some(node => node.id === nodeId)) throw new Error(`Node not found: ${nodeId}`);
       return this.updateCanvasUnlocked(
         projectId,
         canvas.id,
@@ -1094,13 +1360,13 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
-      const nextEdges = canvas.edges.filter((e) => {
-        if (opts.edgeId && e.id === opts.edgeId) return false;
-        if (opts.source && opts.target && e.source === opts.source && e.target === opts.target) {
-          return false;
-        }
-        return true;
+      // A supplied ID and endpoints must describe the same edge. Never remove their union.
+      const nextEdges = canvas.edges.filter(e => {
+        if (opts.edgeId) return e.id !== opts.edgeId || (opts.source !== undefined && opts.source !== e.source) ||
+          (opts.target !== undefined && opts.target !== e.target);
+        return !opts.source || !opts.target || e.source !== opts.source || e.target !== opts.target;
       });
+      if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);
     });
   }
@@ -1115,14 +1381,20 @@ export class ProjectStore {
     return readProjectFile('assets', indexPath);
   }
 
-  private async writeAssetIndex(
-    projectRoot: string,
-    index: Record<string, AssetItem>,
+  /** Serialize index edits for one project. Return false to skip an unchanged write. */
+  async updateAssetIndex(
+    project: ProjectMetadata,
+    mutate: (index: Record<string, AssetItem>) => boolean | void | Promise<boolean | void>,
   ): Promise<void> {
-    await writeJsonAtomic(
-      path.join(projectRoot, 'assets-index.json'),
-      assetIndexDocument(storedAssetIndex(index)),
-    );
+    // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
+    await this.withMetadataWrite(project.id, async () => {
+      const index = await this.readAssetIndex(project.rootDir);
+      if (await mutate(index) === false) return;
+      await writeJsonAtomic(
+        path.join(project.rootDir, 'assets-index.json'),
+        assetIndexDocument(storedAssetIndex(index)),
+      );
+    });
   }
 
   private async walkAssetFiles(
@@ -1140,6 +1412,7 @@ export class ProjectStore {
       if (entry.isDirectory()) {
         await this.walkAssetFiles(full, projectRoot, out);
       } else if (entry.isFile()) {
+        if (/^readme(\.(md|markdown|txt))?$/i.test(entry.name)) continue;
         const info = await stat(full);
         const relativePath = path.relative(projectRoot, full).split(path.sep).join('/');
         out.push({
@@ -1164,13 +1437,14 @@ export class ProjectStore {
     const items: AssetItem[] = [];
     for (const file of diskFiles) {
       const indexed = index[file.relativePath];
-      const kind = indexed?.kind ?? inferAssetKindFromFilename(file.relativePath);
+      const subtitle = isSubtitlePath(file.relativePath);
+      const kind = subtitle ? 'script' : indexed?.kind ?? inferAssetKindFromFilename(file.relativePath);
       const subdir = file.relativePath.split('/')[1];
       const inferredCategory: AssetCategory =
-        indexed?.category ??
+        (subtitle ? 'script' : indexed?.category) ??
         (subdir === 'characters'
           ? 'character'
-          : subdir === 'videos' && path.basename(file.relativePath).startsWith('final-')
+          : kind === 'video' && subdir === 'videos' && path.basename(file.relativePath).startsWith('final-')
             ? 'final'
             : kind === 'image'
               ? 'image'
@@ -1186,15 +1460,15 @@ export class ProjectStore {
       if (filter.category && inferredCategory !== filter.category) continue;
 
       items.push({
-        id: indexed?.id ?? `asset-${Buffer.from(file.relativePath).toString('base64url').slice(0, 12)}`,
+        id: indexed?.id ?? `asset-${createHash('sha256').update(file.relativePath).digest('hex').slice(0, 24)}`,
         projectId: project.id,
         projectName: project.name,
         relativePath: file.relativePath,
         url: isExternalAssetUrl(indexed?.url) ? indexed.url : buildAssetUrl(project.id, file.relativePath),
         kind,
         category: inferredCategory,
-        role: indexed?.role,
-        mimeType: indexed?.mimeType ?? mimeTypeFromFilename(file.relativePath),
+        role: subtitle && indexed?.role === 'final' ? undefined : indexed?.role,
+        mimeType: (subtitle ? undefined : indexed?.mimeType) ?? mimeTypeFromFilename(file.relativePath),
         name: indexed?.name ?? path.basename(file.relativePath),
         width: indexed?.width,
         height: indexed?.height,
@@ -1214,6 +1488,73 @@ export class ProjectStore {
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
     return items;
+  }
+
+  async listProjectFiles(projectId: string): Promise<
+    Array<{
+      relativePath: string;
+      name: string;
+      kind: AssetKind;
+      mimeType: string;
+      sizeBytes?: number;
+      url?: string;
+    }>
+  > {
+    const project = await this.getProject(projectId);
+    const results: Array<{
+      relativePath: string;
+      name: string;
+      kind: AssetKind;
+      mimeType: string;
+      sizeBytes?: number;
+      url?: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    const projectJsonPath = path.join(project.rootDir, 'project.json');
+    if (existsSync(projectJsonPath)) {
+      const info = await stat(projectJsonPath).catch(() => null);
+      seen.add('project.json');
+      results.push({
+        relativePath: 'project.json',
+        name: 'project.json',
+        kind: 'script',
+        mimeType: 'application/json; charset=utf-8',
+        sizeBytes: info?.size,
+      });
+    }
+
+    for (const c of project.canvases ?? []) {
+      const rel = c.file;
+      if (!rel || seen.has(rel)) continue;
+      const abs = path.join(project.rootDir, rel);
+      const info = await stat(abs).catch(() => null);
+      if (!info?.isFile()) continue;
+      seen.add(rel);
+      results.push({
+        relativePath: rel,
+        name: c.name ? `${c.name} (${path.basename(rel)})` : path.basename(rel),
+        kind: 'script',
+        mimeType: 'application/json; charset=utf-8',
+        sizeBytes: info.size,
+      });
+    }
+
+    const assets = await this.listProjectAssets(projectId);
+    for (const asset of assets) {
+      if (seen.has(asset.relativePath)) continue;
+      seen.add(asset.relativePath);
+      results.push({
+        relativePath: asset.relativePath,
+        name: asset.name,
+        kind: asset.kind,
+        mimeType: asset.mimeType ?? mimeTypeFromFilename(asset.relativePath),
+        sizeBytes: asset.sizeBytes,
+        url: asset.url,
+      });
+    }
+
+    return results;
   }
 
   async listAssets(
@@ -1259,6 +1600,18 @@ export class ProjectStore {
     this.notifyWrite(project.id);
     await writeFile(absPath, opts.buffer);
 
+    const hasExplicitDims =
+      typeof opts.width === 'number' &&
+      Number.isFinite(opts.width) &&
+      opts.width > 0 &&
+      typeof opts.height === 'number' &&
+      Number.isFinite(opts.height) &&
+      opts.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? probeImageBufferDimensions(opts.buffer)
+        : undefined;
+
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1278,14 +1631,17 @@ export class ProjectStore {
                 ? 'audio'
                 : kind === 'script'
                   ? 'script'
-                  : 'other'),
+                  : kind === 'model3d'
+                    ? 'model3d'
+                    : 'other'),
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
-      width: opts.width,
-      height: opts.height,
+      width: hasExplicitDims ? opts.width : probedDims?.width,
+      height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: opts.buffer.length,
+      sha256: isPreviewMedia(kind) ? createHash('sha256').update(opts.buffer).digest('hex') : undefined,
       canvasId: opts.canvasId,
       nodeId: opts.nodeId,
       model: opts.model,
@@ -1294,10 +1650,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1336,9 +1691,10 @@ export class ProjectStore {
     projectId: string,
     sourceAbsPath: string,
     opts: Omit<SaveAssetBufferOptions, 'buffer'>,
+    opened?: { handle: FileHandle; signal: AbortSignal },
   ): Promise<AssetItem> {
     const project = await this.getProject(projectId);
-    const info = await stat(sourceAbsPath);
+    const info = opened ? await opened.handle.stat() : await stat(sourceAbsPath);
     if (!info.isFile()) {
       throw new Error(`Source path is not a regular file: ${sourceAbsPath}`);
     }
@@ -1354,7 +1710,34 @@ export class ProjectStore {
     await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
     this.notifyWrite(project.id);
-    await copyFile(sourceAbsPath, absPath);
+    if (opened) {
+      const destination = path.dirname(absPath);
+      const root = await realpath(project.rootDir);
+      if (path.relative(root, await realpath(destination)) !== path.join('assets', subdir)) {
+        throw new Error('Invalid asset destination');
+      }
+      const output = createWriteStream(absPath, { flags: 'wx' });
+      try {
+        await pipeline(opened.handle.createReadStream({ autoClose: false }), output, { signal: opened.signal });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await rm(absPath, { force: true });
+        throw error;
+      }
+    } else {
+      await copyFile(sourceAbsPath, absPath);
+    }
+
+    const hasExplicitDims =
+      typeof opts.width === 'number' &&
+      Number.isFinite(opts.width) &&
+      opts.width > 0 &&
+      typeof opts.height === 'number' &&
+      Number.isFinite(opts.height) &&
+      opts.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? await probeImageFileDimensions(absPath)
+        : undefined;
 
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
@@ -1375,14 +1758,17 @@ export class ProjectStore {
                 ? 'audio'
                 : kind === 'script'
                   ? 'script'
-                  : 'other'),
+                  : kind === 'model3d'
+                    ? 'model3d'
+                    : 'other'),
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
-      width: opts.width,
-      height: opts.height,
+      width: hasExplicitDims ? opts.width : probedDims?.width,
+      height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: info.size,
+      sha256: isPreviewMedia(kind) ? await hashFile(absPath) : undefined,
       canvasId: opts.canvasId,
       nodeId: opts.nodeId,
       model: opts.model,
@@ -1391,10 +1777,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1415,6 +1800,18 @@ export class ProjectStore {
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
     const kind = meta.kind ?? inferAssetKindFromFilename(normalizedRel);
 
+    const hasExplicitDims =
+      typeof meta.width === 'number' &&
+      Number.isFinite(meta.width) &&
+      meta.width > 0 &&
+      typeof meta.height === 'number' &&
+      Number.isFinite(meta.height) &&
+      meta.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? await probeImageFileDimensions(absPath)
+        : undefined;
+
     const item: AssetItem = {
       id: meta.id ?? `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1426,10 +1823,11 @@ export class ProjectStore {
       role: meta.role,
       mimeType: meta.mimeType ?? mimeTypeFromFilename(normalizedRel),
       name: meta.name ?? path.basename(normalizedRel),
-      width: meta.width,
-      height: meta.height,
+      width: hasExplicitDims ? meta.width : probedDims?.width,
+      height: hasExplicitDims ? meta.height : probedDims?.height,
       durationSec: meta.durationSec,
       sizeBytes: info.size,
+      sha256: isPreviewMedia(kind) ? await hashFile(absPath) : undefined,
       canvasId: meta.canvasId,
       nodeId: meta.nodeId,
       model: meta.model,
@@ -1438,22 +1836,113 @@ export class ProjectStore {
       createdAt: meta.createdAt ?? new Date().toISOString(),
     };
 
-    const index = await this.readAssetIndex(project.rootDir);
-    index[normalizedRel] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
     await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
+  }
+
+  /** Only the index for this project and version can identify a lost original.
+   * A file chosen elsewhere is restored to the vacant managed path, so no take,
+   * timeline, or other canvas has to be rewritten. Never replace an existing file.
+   */
+  async recoverAsset(
+    projectId: string,
+    relativePath: string,
+    assetId: string,
+    candidate?: ReadableStream<Uint8Array>,
+  ): Promise<AssetRecoveryStatus> {
+    const project = await this.getProject(projectId);
+    const destination = await this.resolveAssetAbsolutePath(projectId, relativePath);
+    const entry = (await this.readAssetIndex(project.rootDir))[relativePath];
+    const matchesVersion = (item?: AssetItem) =>
+      item?.id === assetId && item.projectId === project.id && item.relativePath === relativePath &&
+      isPreviewMedia(item.kind) && /^[0-9a-f]{64}$/.test(item.sha256 ?? '');
+    if (entry && entry.id !== assetId) return 'changed';
+    if (existsSync(destination)) {
+      if (candidate || !(await stat(destination)).isFile()) return 'changed';
+      if (!matchesVersion(entry)) return 'unverified';
+      return await hashFile(destination) === entry.sha256 ? 'ready' : 'mismatch';
+    }
+    if (!matchesVersion(entry)) return 'unverified-missing';
+    if (!candidate) return 'missing';
+
+    // Stream to a private sibling first. Keep large transfers outside the project lock.
+    const parent = path.dirname(destination);
+    // Compare native relative paths. Asset index keys use "/" on every platform.
+    const expectedParent = path.relative(project.rootDir, parent);
+    const root = await realpath(project.rootDir);
+    if (!existsSync(parent)) {
+      // Recursive mkdir could follow a symlink and create folders outside the indexed path.
+      let directory = root;
+      for (const segment of relativePath.split('/').slice(0, -1)) {
+        directory = path.join(directory, segment);
+        try {
+          await mkdir(directory);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!(await lstat(directory)).isDirectory()) return 'changed';
+        }
+      }
+    }
+    if (path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
+    const staging = path.join(parent, '.recover-' + randomUUID());
+    const file = await open(staging, 'wx', 0o600);
+    try {
+      const hash = createHash('sha256');
+      const reader = candidate.getReader();
+      let received = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          received += value.byteLength;
+          if (entry.sizeBytes != null && received > entry.sizeBytes) {
+            await reader.cancel().catch(() => {});
+            return 'mismatch';
+          }
+          hash.update(value);
+          await file.writeFile(value);
+        }
+      } finally {
+        reader.releaseLock();
+        await file.close();
+      }
+      if (hash.digest('hex') !== entry.sha256) return 'mismatch';
+      return await this.withProjectLock(project.id, async (): Promise<AssetRecoveryStatus> => {
+        const current = (await this.readAssetIndex(project.rootDir))[relativePath];
+        if (!matchesVersion(current) || current.sha256 !== entry.sha256 ||
+            path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
+        try {
+          // Exclusive publication also protects a file restored manually during the upload.
+          await link(staging, destination);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return 'changed';
+          // A direct copy can expose partial bytes and rename can replace a concurrent restore.
+          if (code && ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) {
+            return 'manual-restore';
+          }
+          throw error;
+        }
+        this.notifyWrite(project.id);
+        return 'ready';
+      });
+    } finally {
+      await rm(staging, { force: true });
+    }
   }
 
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {
     const project = await this.getProject(projectId);
     const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
-    const index = await this.readAssetIndex(project.rootDir);
-    this.notifyWrite(project.id);
-    await rm(absPath, { force: true });
-    delete index[normalizedRel];
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, async (index) => {
+      this.notifyWrite(project.id);
+      await rm(absPath, { force: true });
+      delete index[normalizedRel];
+    });
   }
 
   async resolveAssetAbsolutePath(
@@ -1484,6 +1973,10 @@ export class ProjectStore {
 
     if (existsSync(assetsRoot)) {
       const realAssetsRoot = await realpath(assetsRoot);
+      const realProjectRoot = await realpath(project.rootDir);
+      if (!realAssetsRoot.startsWith(realProjectRoot + path.sep)) {
+        throw new Error('Unsafe assets directory outside project root');
+      }
       if (existsSync(resolved)) {
         const lInfo = await lstat(resolved);
         if (lInfo.isSymbolicLink()) {

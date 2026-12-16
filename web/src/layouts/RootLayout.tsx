@@ -1,18 +1,29 @@
-import { BillingProvider, pricingEnabled } from '../components/billing/Billing';
-import { useEffect } from 'react';
-import { AlertTriangle, LogIn } from 'lucide-react';
+import { PortalContainer } from '../productRoot';
+import { use, useCallback, useEffect, useRef, useState } from 'react';
+import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
+import { useElementViewed } from '../tracking/useElementViewed';
+import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiArchiveLine from 'open-design-ui/icons/archive-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import { isZipArchiveFile } from '@shared/asset-drop';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
+import { abortJobRequests } from '../api/job-poll';
 import { subscribeEvents } from '../api/sse';
-import { ProjectActionsProvider } from '../components/chrome/ProjectSwitcher';
+import { BillingProvider } from '../components/billing/Billing';
+import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
-import { useAppStore, type HomeTab } from '../store/useAppStore';
+import { BillingNotice } from '../components/common/BillingNotice';
+import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplateAutoLayout';
+import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -25,11 +36,11 @@ const HOST_HOME_VIEWS = new Set<HomeTab>([
   'featured',
   'challenge',
   'usage',
-  ...(pricingEnabled ? ['pricing' as const] : []),
 ]);
 
 export function RootLayout() {
   useDocumentMeta();
+  useCanvasLeaveGuard();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -38,10 +49,28 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
+  const canLogin = useAppStore(s => s.canLogin);
+  const t = useI18n();
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
-  const handleReturnFromCheckout = useAppStore((s) => s.handleReturnFromCheckout);
+  const [expiredEntryId, setExpiredEntryId] = useState<string | null>(null);
+  useEffect(() => {
+    setExpiredEntryId(sessionExpired ? createTrackingEntryId() : null);
+  }, [sessionExpired]);
+  useElementViewed(
+    Boolean(sessionExpired && expiredEntryId),
+    sessionExpired && expiredEntryId ? `session_expired_bar:${expiredEntryId}` : null,
+    'session_expired_bar',
+    'banner',
+    expiredEntryId
+      ? {
+          hook_id: 'session_expired_401',
+          entry_id: expiredEntryId,
+        }
+      : undefined,
+  );
+  const syncAccountOnReturn = useAppStore((s) => s.syncAccountOnReturn);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
@@ -55,8 +84,65 @@ export function RootLayout() {
   const closeModal = useAppStore((s) => s.closeModal);
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
+  const importProjectZip = useAppStore((s) => s.importProjectZip);
+  const pushToast = useAppStore((s) => s.pushToast);
 
-  const hostChrome = isHostChromeMode();
+  const [isBundleDragOver, setIsBundleDragOver] = useState(false);
+  const bundleDragDepthRef = useRef(0);
+
+  const hosted = Boolean(use(PortalContainer));
+  const hostChrome = !hosted && isHostChromeMode();
+
+  useEffect(() => abortJobRequests, []);
+  const openOrCreateDefaultCanvas = useCallback(async (targetProjectId?: string, targetCanvasId?: string) => {
+    if (targetProjectId) {
+      const res = await openProject(targetProjectId).catch(() => null);
+      if (res?.stale) return;
+      void navigate(
+        buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
+        { replace: true },
+      );
+      return;
+    }
+    const state = useAppStore.getState();
+    if (state.activeProjectId) {
+      void navigate(
+        buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
+        { replace: true },
+      );
+    } else if (state.projects.length > 0) {
+      const first = state.projects[0];
+      void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
+    } else {
+      const created = await createProject({
+        name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+      }).catch(() => null);
+      if (created) {
+        void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
+          replace: true,
+        });
+      }
+    }
+  }, [openProject, navigate, createProject]);
+
+  // The remake studio polls its own workflow, including on background tabs.
+  const pauseWhenHidden = !hosted && !hostChrome && pathToHomeTab(location.pathname) === 'remake';
+  useEffect(() => subscribeEvents((evt) => {
+      handleAppEvent(evt);
+      if (evt.type === 'studio:open') {
+        const targetView =
+          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
+        if (evt.projectId) {
+          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
+        } else if (targetView === 'settings') {
+          openSettings('providers');
+        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
+          void navigate(homeTabToPath(targetView as HomeTab));
+        }
+      }
+    }, activeProjectId, { pauseWhenHidden }), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings, pauseWhenHidden]);
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -64,46 +150,16 @@ export function RootLayout() {
   }, [navigate]);
 
   useEffect(() => {
+    let disposed = false;
     const initialParams =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      !hosted && typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialTheme = initialParams?.get('theme');
     if (initialTheme === 'dark' || initialTheme === 'light') {
-      setTheme(initialTheme);
+      setTheme(initialTheme, { persist: false });
     }
 
-    const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
-      if (targetProjectId) {
-        const res = await openProject(targetProjectId).catch(() => null);
-        void navigate(
-          buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
-          { replace: true },
-        );
-        return;
-      }
-      const state = useAppStore.getState();
-      if (state.activeProjectId) {
-        void navigate(
-          buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
-          { replace: true },
-        );
-      } else if (state.projects.length > 0) {
-        const first = state.projects[0];
-        void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
-      } else {
-        const created = await createProject({
-          name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
-          kind: 'short-drama',
-          aspectRatio: '9:16',
-        }).catch(() => null);
-        if (created) {
-          void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
-            replace: true,
-          });
-        }
-      }
-    };
-
     void bootstrap().then(async () => {
+      if (disposed) return;
       const pid = initialParams?.get('projectId');
       const cid = initialParams?.get('canvasId') ?? undefined;
       const tplId = initialParams?.get('templateId');
@@ -113,6 +169,7 @@ export function RootLayout() {
       } else if (tplId && initialParams?.get('clone') === '1') {
         const cloned = await createProjectFromTemplate(tplId).catch(() => null);
         if (cloned) {
+          markCanvasPendingTemplateLayout(cloned.id, cloned.activeCanvasId ?? cloned.canvases?.[0]?.id);
           void navigate(buildWorkspacePath(cloned.id, 'canvas', cloned.activeCanvasId), {
             replace: true,
           });
@@ -131,22 +188,7 @@ export function RootLayout() {
       }
     });
 
-    const unsub = subscribeEvents((evt) => {
-      handleAppEvent(evt);
-      if (evt.type === 'studio:open') {
-        const targetView =
-          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
-        if (evt.projectId) {
-          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
-        } else if (targetView === 'settings') {
-          openSettings('providers');
-        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
-          void navigate(homeTabToPath(targetView as HomeTab));
-        }
-      }
-    });
-
-    const onHostMessage = (event: MessageEvent) => {
+    const onHostMessage = async (event: MessageEvent) => {
       const data = event.data as {
         type?: string;
         theme?: string;
@@ -157,7 +199,7 @@ export function RootLayout() {
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
-        setTheme(data.theme);
+        setTheme(data.theme, { persist: false });
         return;
       }
       if (data.type === 'opentv:navigate') {
@@ -165,6 +207,7 @@ export function RootLayout() {
         if (nextView === 'canvas') {
           void openOrCreateDefaultCanvas(data.projectId, data.canvasId);
         } else if (nextView === 'new-project') {
+          if (!await confirmCanvasLeave()) return;
           const state = useAppStore.getState();
           void createProject({
             name:
@@ -187,17 +230,18 @@ export function RootLayout() {
         }
       }
     };
-    window.addEventListener('message', onHostMessage);
+    if (!hosted) window.addEventListener('message', onHostMessage);
     return () => {
-      unsub();
+      disposed = true;
       window.removeEventListener('message', onHostMessage);
     };
   }, [
+    openOrCreateDefaultCanvas,
     bootstrap,
     createProject,
     createProjectFromTemplate,
-    handleAppEvent,
     hostChrome,
+    hosted,
     navigate,
     openModal,
     openProject,
@@ -272,77 +316,181 @@ export function RootLayout() {
   }, [route, modal, openSettings, closeSettings, closeModal, undo, redo]);
 
   useEffect(() => {
+    let scheduled: number | undefined;
     const onFocusOrVisible = () => {
+      window.clearTimeout(scheduled);
       if (document.visibilityState === 'hidden') return;
-      void handleReturnFromCheckout();
+      scheduled = window.setTimeout(() => void syncAccountOnReturn(), 30);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== ACCOUNT_CHANGE_KEY) return;
+      window.clearTimeout(scheduled);
+      void syncAccountOnReturn(true);
     };
     window.addEventListener('focus', onFocusOrVisible);
+    if (!hosted) window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
+      window.clearTimeout(scheduled);
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [handleReturnFromCheckout]);
+  }, [hosted, syncAccountOnReturn]);
+
+  const isZipFileDrag = (dt: DataTransfer | null): boolean => {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    if (!types.includes('Files')) return false;
+    const items = Array.from(dt.items ?? []);
+    if (items.length === 0) return false;
+    return items.some(
+      (item) =>
+        item.kind === 'file' &&
+        (item.type === 'application/zip' ||
+          item.type === 'application/x-zip-compressed' ||
+          item.type === 'application/x-zip'),
+    );
+  };
 
   return (
-    <div className="otv-app">
-      <ProjectActionsProvider>
-      <BillingProvider>
-        {!hostChrome && <ProjectTabBar />}
-
-        {sessionExpired && (
-          <div
-            role="status"
-            data-testid="session-expired-bar"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 'var(--od-space-12)',
-              padding: 'var(--od-space-8) var(--od-space-16)',
-              background: 'var(--otv-surface-2)',
-              borderBottom: '1px solid var(--otv-border-subtle)',
-              fontSize: 'var(--od-text-xs)',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-              <AlertTriangle size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
-              <span>
-                {locale === 'zh-CN'
-                  ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
-                  : 'Your OpenDesign session expired. Your canvas and prompts are safely preserved.'}
-              </span>
-            </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                icon={<LogIn size={12} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
-              >
-                <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={clearSessionExpired}
-              >
-                <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
-              </Button>
-            </div>
+    <div
+      className="otv-app"
+      onDragEnter={(e) => {
+        if (e.defaultPrevented) return;
+        if (!isZipFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        bundleDragDepthRef.current += 1;
+        setIsBundleDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (e.defaultPrevented) return;
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        e.preventDefault();
+        if (isZipFileDrag(e.dataTransfer)) {
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isBundleDragOver) setIsBundleDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!isBundleDragOver) return;
+        if (bundleDragDepthRef.current > 0) {
+          bundleDragDepthRef.current -= 1;
+        }
+        if (bundleDragDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+          bundleDragDepthRef.current = 0;
+          setIsBundleDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        bundleDragDepthRef.current = 0;
+        setIsBundleDragOver(false);
+        if (e.defaultPrevented) return;
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        if (files.length === 1 && isZipArchiveFile(files[0].name)) {
+          e.preventDefault();
+          void (async () => {
+            try {
+              if (route === 'workspace' && !await confirmCanvasLeave()) return;
+              const imported = await importProjectZip(files[0]);
+              const cid =
+                useAppStore.getState().activeCanvasId ??
+                imported.activeCanvasId ??
+                imported.canvases?.[0]?.id;
+              void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
+            } catch (err) {
+              pushToast(
+                err instanceof Error
+                  ? err.message
+                  : locale === 'zh-CN'
+                    ? '项目包导入失败'
+                    : 'Bundle import failed',
+                'error',
+              );
+            }
+          })();
+        }
+      }}
+    >
+      {isBundleDragOver && (
+        <div className="otv-bundle-drop-overlay" aria-hidden="true">
+          <div className="otv-bundle-drop-pill">
+            <RiArchiveLine size={16} aria-hidden="true" />
+            <span>{locale === 'zh-CN' ? '松开以导入 .opendesign-tv.zip 项目包' : 'Drop .opendesign-tv.zip bundle to import'}</span>
           </div>
-        )}
+        </div>
+      )}
+      <ProjectActionsProvider>
+        <BillingProvider>
+          {!hostChrome && <ProjectTabBar />}
 
-        <LazyBoundary
-          variant="page"
-          resetKey={location.pathname}
-          onGoHome={() => void navigate('/')}
-        >
-          <Outlet />
-        </LazyBoundary>
-      </BillingProvider>
+          {sessionExpired && (
+            <div
+              role="status"
+              data-testid="session-expired-bar"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 'var(--od-space-12)',
+                padding: 'var(--od-space-8) var(--od-space-16)',
+                background: 'var(--otv-surface-2)',
+                borderBottom: '1px solid var(--otv-border-subtle)',
+                fontSize: 'var(--od-text-xs)',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+                <RiAlertLine size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
+                <span>
+                  {locale === 'zh-CN'
+                    ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
+                    : 'Your OpenDesign session expired. Your canvas and prompts are safely preserved.'}
+                </span>
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={!canLogin}
+                  title={canLogin ? undefined : t.app.hostSignInUnavailable}
+                  icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
+                  onClick={() =>
+                    void loginOpenDesign({
+                      hookId: 'session_expired_401',
+                      ...(expiredEntryId ? { entryId: expiredEntryId } : {}),
+                    })
+                  }
+                >
+                  <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    trackUiClick('session_expired_bar', 'dismiss', {
+                      hook_id: 'session_expired_401',
+                      ...(expiredEntryId ? { entry_id: expiredEntryId } : {}),
+                    });
+                    clearSessionExpired();
+                  }}
+                >
+                  <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <LazyBoundary
+            variant={location.pathname.startsWith('/projects/') ? 'workspace' : 'page'}
+            stageMode={location.pathname.includes('/storyboard') ? 'storyboard' : 'canvas'}
+            resetKey={location.pathname}
+            onGoHome={() => void navigate('/')}
+          >
+            <Outlet />
+          </LazyBoundary>
+        </BillingProvider>
       </ProjectActionsProvider>
 
       <LazyModalHost />
@@ -356,8 +504,12 @@ export function RootLayout() {
           {toasts.map((toast) => (
             <Alert
               key={toast.id}
+              className="otv-toast"
+              compact
               variant={toast.kind}
-              description={toast.message}
+              description={toast.billing
+                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} surface="toast" />
+                : toast.message}
               closable
               closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}
               onClose={() => dismissToast(toast.id)}

@@ -9,6 +9,23 @@ function read(file) {
 
 function licenseText(dir, pkg) {
   // These tarballs omit standalone license files.
+  // The pi monorepo publishes its MIT text only at the v1.10.0 tag's root.
+  if (pkg.name.startsWith('@earendil-works/pi-') && pkg.version === '1.10.0' && pkg.license === 'MIT') {
+    return read(join(import.meta.dirname, 'pi.LICENSE'));
+  }
+  if (pkg.name === 'data-uri-to-buffer' && pkg.version === '4.0.1' && pkg.license === 'MIT') {
+    const text = read(join(dir, 'README.md'));
+    if (!text.includes('(The MIT License)')) throw new Error('Missing data-uri-to-buffer README license');
+    return text.slice(text.indexOf('(The MIT License)')).replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+  }
+  if (pkg.name === 'proxy-agent-negotiate' && pkg.version === '1.1.0' && pkg.license === 'MIT') {
+    return read(join(import.meta.dirname, 'lazy-val.LICENSE')).replace('Vladimir Krivosheev', 'Nathan Rajlich');
+  }
+  if (['@aws-sdk/credential-provider-http', '@aws-sdk/credential-provider-login', '@aws-sdk/nested-clients']
+    .includes(pkg.name) && pkg.license === 'Apache-2.0') {
+    return read(join(dir, '../core/LICENSE'));
+  }
+  if (pkg.name === 'ignore' && pkg.license === 'MIT') return read(join(dir, 'LICENSE-MIT'));
   if (pkg.name === 'isarray') {
     const text = read(join(dir, 'README.md')).split('## License')[1]?.trim();
     if (!text) throw new Error('Missing isarray README license');
@@ -17,6 +34,15 @@ function licenseText(dir, pkg) {
   if (pkg.name === 'lazy-val' && pkg.version === '1.0.5' && pkg.license === 'MIT') {
     // Standard MIT text with the author credited in the published package.json.
     return read(join(import.meta.dirname, 'lazy-val.LICENSE'));
+  }
+
+  if (pkg.name === 'lightningcss-wasm' && pkg.version === '1.33.0' && pkg.license === 'MPL-2.0') {
+    // https://github.com/parcel-bundler/lightningcss/blob/v1.33.0/LICENSE
+    return read(join(import.meta.dirname, 'lightningcss-wasm.LICENSE'));
+  }
+  if (pkg.name === 'napi-wasm' && pkg.version === '1.1.3' && pkg.license === 'MIT') {
+    // Bundled by lightningcss-wasm. Credit the author from the published package.json.
+    return read(join(import.meta.dirname, 'napi-wasm.LICENSE'));
   }
 
   // Include separately licensed assets (e.g. bundled fonts and icons), but
@@ -56,6 +82,11 @@ export function generateLicenses(desktop) {
       }
       const id = `${pkg.name}@${pkg.version}`;
       if (pkg.license === 'UNLICENSED') {
+        // Prism has no public license. Keep its notice separate from Vela's permission statement.
+        if (id === '@powerformer/prism-client@1.0.1') {
+          licenses.set(id, `${id} (UNLICENSED)\n\nProprietary. No public license is granted.`);
+          continue;
+        }
         if (!['@powerformer/vela-cli', `@powerformer/vela-cli-${process.platform}-${process.arch}`].includes(pkg.name)) {
           throw new Error(`Unrecognized private dependency: ${id}`);
         }
@@ -67,7 +98,7 @@ export function generateLicenses(desktop) {
   }
   if (!licenses.size) throw new Error('No production licenses found');
   const sections = [
-    'OpenTV desktop — third-party npm licenses',
+    'OpenDesign TV desktop — third-party npm licenses',
     'Proprietary, redistributed with permission (专有，经授权再分发)\n' + [...proprietary].sort().join('\n'),
     ...[...licenses.values()].sort(),
   ];

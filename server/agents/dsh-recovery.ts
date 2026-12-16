@@ -11,6 +11,7 @@ export interface ParsedDshToolCall {
 export interface ParsedDshOutputLine {
   kind: 'delta' | 'tool' | 'error' | 'ignore';
   text?: string;
+  snapshot?: boolean;
   toolCall?: ParsedDshToolCall;
 }
 
@@ -26,7 +27,6 @@ export interface BuildDshHeadlessArgsOptions {
 }
 
 const ANSI_ESCAPE_RE =
-  // eslint-disable-next-line no-control-regex
   /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -711,7 +711,7 @@ export function parseDshOutputLine(line: string): ParsedDshOutputLine {
           (typeof ev.result === 'string' ? ev.result : '');
 
         if (text) {
-          return { kind: 'delta', text };
+          return evType === 'final' ? { kind: 'delta', text, snapshot: true } : { kind: 'delta', text };
         }
         return { kind: 'ignore' };
       }
@@ -723,6 +723,9 @@ export function parseDshOutputLine(line: string): ParsedDshOutputLine {
         return { kind: 'error', text: message.trim() };
       }
 
+      // Headless DSH can print the answer itself as a single JSON line.
+      // Preserve its spelling and line boundary, but keep unknown events out of chat.
+      if (!evType) return { kind: 'delta', text: `${cleaned}\n`, snapshot: true };
       return { kind: 'ignore' };
     }
   }
@@ -787,7 +790,7 @@ export function buildDshHeadlessArgs(opts: BuildDshHeadlessArgsOptions): string[
 
   const prompt = opts.prompt.trim();
   const taskText =
-    directives.length > 0 ? `[OpenTV Context: ${directives.join(' | ')}]\n${prompt}` : prompt;
+    directives.length > 0 ? `[OpenDesign TV Context: ${directives.join(' | ')}]\n${prompt}` : prompt;
 
   args.push(taskText);
   return args;

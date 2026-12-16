@@ -1,4 +1,6 @@
-import { Compass, FolderKanban, Home } from 'lucide-react';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
+import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
+import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import { buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Link, useLocation } from 'react-router';
 import { useAppStore } from '../store/useAppStore';
@@ -14,7 +16,7 @@ export function NotFoundPage() {
       style={{ alignItems: 'center', textAlign: 'center', padding: '44px 24px', gap: 14 }}
       data-testid="not-found-page"
     >
-      <Compass size={32} className="otv-subtle" />
+      <RiCompass3Line size={32} className="otv-subtle" />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 460 }}>
         <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
           {isZh ? '页面不存在 (404)' : 'Page Not Found (404)'}
@@ -32,7 +34,7 @@ export function NotFoundPage() {
           className={buttonClasses('primary', buttonSizes.lg)}
           data-testid="not-found-home-link"
         >
-          <Home size={14} aria-hidden="true" />
+          <RiHome4Line size={14} aria-hidden="true" />
           <span>{isZh ? '返回首页' : 'Back to Home'}</span>
         </Link>
         <Link
@@ -40,7 +42,7 @@ export function NotFoundPage() {
           data-odui-component="button"
           className={buttonClasses('secondary', buttonSizes.lg)}
         >
-          <FolderKanban size={14} aria-hidden="true" />
+          <RiKanbanView size={14} aria-hidden="true" />
           <span>{isZh ? '全部项目' : 'All Projects'}</span>
         </Link>
       </div>

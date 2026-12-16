@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
+import { createServer } from '../server/index.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
-import type { AccountStatus, CanvasNode, ProviderConfig } from '../shared/types.ts';
+import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import {
   hasConfiguredRemoteProvider,
   needsProviderSetupForAgent,
@@ -124,7 +131,7 @@ function assertGate(node: CanvasNode, providers: ProviderConfig[], expected: boo
 }
 
 test('enabled compatible endpoints can run keyless except for built-in cloud presets', () => {
-  const node = makeNode('text', 'text');
+  const node = makeNode('text', 'text', { mode: 'llm' });
   const endpoint: ProviderConfig = {
     id: 'openai-compatible', name: 'Custom', kind: 'openai-compatible',
     enabled: true, baseUrl: 'http://127.0.0.1:11434/v1',
@@ -160,13 +167,104 @@ test('local image and video models match enabled providers, including custom IDs
     }
   }
   assertGate(makeNode('remote', 'image', { model: 'google/nano-banana-3/text-to-image' }), providers, true);
-  assertGate(makeNode('text', 'text', { providerId: 'studio' }), providers, true);
+  assertGate(makeNode('text', 'text', { mode: 'llm', providerId: 'studio' }), providers, true);
+  assertGate(makeNode('passive-text', 'text', { prompt: 'Static story seed' }), providers, false);
 });
 
 test('either missing bootstrap result leaves node and workflow execution available', () => {
   const node = makeNode('image', 'image');
   assertGate(node, UNCONFIGURED_PROVIDERS, false, null);
   assertGate(node, [], false);
+});
+
+test('OPEND-7131: text-only openai-compatible BYOK blocks video nodes and media-only fal blocks text nodes', () => {
+  const textByokOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    {
+      id: 'text-byok',
+      kind: 'openai-compatible',
+      name: 'Text BYOK',
+      enabled: true,
+      baseUrl: 'https://api.example.invalid/v1',
+      hasApiKey: true,
+    },
+  ];
+  const textNode = makeNode('txt-1', 'text', { mode: 'llm' });
+  const passiveTextNode = makeNode('txt-passive', 'text', { prompt: 'Passthrough prompt' });
+  const videoNode = makeNode('vid-1', 'video', { model: 'minimax/h3-developer/text-to-video' });
+  assertGate(textNode, textByokOnly, false);
+  assertGate(videoNode, textByokOnly, true);
+
+  const falOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: true, hasApiKey: true },
+  ];
+  assertGate(videoNode, falOnly, false);
+  assertGate(textNode, falOnly, true);
+  assertGate(passiveTextNode, falOnly, false);
+
+  // Disabled OpenDesign provider does not count as ready even if signedIn === true
+  const disabledOd: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+  ];
+  assertGate(videoNode, disabledOd, true, SIGNED_IN);
+
+  // Ark Seedance via openai-compatible provider remains video-ready when keyed (OPEND-7156),
+  // while keyless Ark and non-Ark text-only compatible endpoints stay blocked.
+  const arkReady: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    {
+      id: 'volcengine-ark',
+      kind: 'openai-compatible',
+      name: 'Volcengine Ark',
+      enabled: true,
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      hasApiKey: true,
+    },
+  ];
+  const arkKeyless: ProviderConfig[] = arkReady.map((p) =>
+    p.id === 'volcengine-ark' ? { ...p, hasApiKey: false } : p,
+  );
+  const seedanceVideoNode = makeNode('vid-ark', 'video', {
+    model: 'doubao-seedance-2-5-flash-261115',
+    providerId: 'volcengine-ark',
+  });
+  const modelLessVideoNode = makeNode('vid-ark-default', 'video', { prompt: 'Ocean sunset' });
+  const arkCatalog: ModelDescriptor[] = [
+    {
+      id: 'doubao-seedance-2-5-260628',
+      name: 'Doubao Seedance 2.5',
+      displayName: 'Doubao Seedance 2.5',
+      providerId: 'volcengine-ark',
+      providerKind: 'openai-compatible',
+      modality: 'video',
+      categories: ['IMAGE-TO-VIDEO'],
+      costTier: 'standard',
+      available: true,
+    },
+  ];
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkReady, true), false);
+  assert.equal(needsProviderSetupForWorkflow([seedanceVideoNode], undefined, SIGNED_OUT, arkReady, true), false);
+  assert.equal(needsProviderSetupForNode(modelLessVideoNode, SIGNED_OUT, arkReady, true, arkCatalog), false);
+  assert.equal(needsProviderSetupForWorkflow([modelLessVideoNode], undefined, SIGNED_OUT, arkReady, true, arkCatalog), false);
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkKeyless, true, arkCatalog), true);
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, textByokOnly, true), true);
+  const bare = makeNode('bare', 'video', { model: seedanceVideoNode.data.model });
+  const accountModel: ModelDescriptor = { ...arkCatalog[0], id: `opendesign:${bare.data.model}`,
+    providerId: 'opendesign-account', providerKind: 'opendesign-account' };
+  const hybrid = UNCONFIGURED_PROVIDERS.map(provider => ({ ...provider, hasApiKey: provider.kind === 'atlascloud' }));
+  assert.equal(needsProviderSetupForWorkflow([bare], undefined, SIGNED_IN, hybrid, true, [accountModel]), true);
+  assert.equal(needsProviderSetupForNode(bare, SIGNED_IN, UNCONFIGURED_PROVIDERS, true, [accountModel]), false);
+  for (const node of [makeNode('ark', 'video', { model: seedanceVideoNode.data.model }),
+    makeNode('image', 'image', { model: 'doubao-seedream-5-0-flash-260915' })]) {
+    assertGate(node, textByokOnly, true);
+    assertGate(node, [...textByokOnly, ...falOnly], true);
+    assertGate(node, arkReady, false);
+  }
 });
 
 test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {
@@ -181,5 +279,159 @@ test('needsProviderSetupForAgent gates unconfigured built-in agent and never blo
     { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
   ];
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, withByok, true), false);
+  assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, withByok, true), false);
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, false), false);
+
+  // Media-only fal BYOK does not satisfy built-in agent text/LLM requirement (OPEND-7131 / TV-95)
+  const falOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: true, hasApiKey: true },
+  ];
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, falOnly, true), true);
+  assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, falOnly, true), true);
+});
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+
+function resolveChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((v): v is string => Boolean(v));
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+test('ProviderSetupModal blocks Escape and Cmd/Ctrl+, while home-launch resume is in flight', async (t) => {
+  const chrome = resolveChromeBinary();
+  if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+    t.skip('Requires npm run build and Chrome binary');
+    return;
+  }
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-provider-setup-modal-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    webDistDir: WEB_DIST_DIR,
+    enableWatcher: false,
+    tracking: { spmA: null },
+  });
+  const addr = await handle.listen(0);
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const browser = await puppeteer.launch({
+    executablePath: chrome,
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+  });
+  t.after(async () => {
+    await browser.close().catch(() => undefined);
+    await handle.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  let signedIn = false;
+  let createStartedResolve: (() => void) | undefined;
+  const createStarted = new Promise<void>((resolve) => {
+    createStartedResolve = resolve;
+  });
+  let releaseCreateResolve: (() => void) | undefined;
+  const releaseCreate = new Promise<void>((resolve) => {
+    releaseCreateResolve = resolve;
+  });
+  t.after(() => releaseCreateResolve?.());
+
+  await page.setRequestInterception(true);
+  page.on('request', async (request) => {
+    const target = new URL(request.url());
+    if (target.origin !== baseUrl) return request.abort();
+    if (target.pathname === '/api/account/status') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ account: signedIn ? SIGNED_IN : SIGNED_OUT }),
+      });
+    }
+    if (target.pathname === '/api/account/login' && request.method() === 'POST') {
+      signedIn = true;
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ account: SIGNED_IN }),
+      });
+    }
+    if (target.pathname === '/api/providers' && request.method() === 'GET') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ providers: UNCONFIGURED_PROVIDERS }),
+      });
+    }
+    if (target.pathname === '/api/models') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ models: signedIn ? [{
+          id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
+          providerId: 'opendesign-account', providerKind: 'opendesign-account', available: true, categories: [],
+        }] : [] }),
+      });
+    }
+    if (target.pathname === '/api/projects' && request.method() === 'POST') {
+      createStartedResolve?.();
+      await releaseCreate;
+      return request.respond({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Simulated createProject failure' }),
+      });
+    }
+    return request.continue();
+  });
+
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="home-composer-input"]', { visible: true });
+  await page.type('[data-testid="home-composer-input"]', 'Neon rain short drama');
+  await page.keyboard.press('Enter');
+
+  await page.waitForSelector('[data-testid="provider-setup-signin-btn"]', { visible: true });
+  await page.click('[data-testid="provider-setup-signin-btn"]');
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:enabled', { visible: true });
+
+  await page.click('[data-testid="provider-setup-continue-btn"]');
+  await createStarted;
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:disabled');
+
+  // Global shortcuts must not dismiss or replace the modal while resuming is in flight.
+  await page.keyboard.press('Escape');
+  await page.keyboard.down('Control');
+  await page.keyboard.press(',');
+  await page.keyboard.up('Control');
+  await page.evaluate(() => {
+    const target = document.activeElement ?? document.body;
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true, cancelable: true }));
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  assert.ok(
+    await page.$('[data-testid="provider-setup-modal"]'),
+    'ProviderSetupModal should stay mounted while home-launch createProject is in flight',
+  );
+  assert.equal(
+    await page.evaluate(() => window.location.pathname),
+    '/',
+    'Cmd/Ctrl+, should not navigate to Settings while resuming',
+  );
+
+  // Once createProject fails, modal remains open for retry and Escape works again.
+  releaseCreateResolve?.();
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:not(:disabled)');
+  assert.ok(await page.$('[data-testid="provider-setup-modal"]'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
 });

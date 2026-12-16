@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { RefreshCw, Undo2 } from 'lucide-react';
+import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {
@@ -8,9 +9,10 @@ import type {
   AgentStatus,
   PreviewResult,
   RestoreResult,
-} from '../../../../server/agent-models/types';
+} from '@shared/agent-models';
 import { api, ApiError, type AgentModel } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { AgentAvatar, ProviderAvatar } from '../common/BrandIcons';
 
 function canRestore(agent: AgentStatus) {
   return agent.state === 'switched' || agent.state === 'drifted';
@@ -42,7 +44,7 @@ function describeError(code: string | undefined, zh: boolean) {
     case 'conflict': return zh ? '配置已变动，请刷新后重试。' : 'Configuration changed. Refresh and try again.';
     case 'preview_expired': return zh ? '预览已过期，请重新预览。' : 'Preview expired. Preview the changes again.';
     case 'link_failed': return zh ? '拉取 GO 模型失败，请检查网络后重试。' : 'Could not load GO models. Check your connection and try again.';
-    case 'forbidden': return zh ? '仅允许从本机 OpenTV 页面操作。' : 'Use the OpenTV page on this computer to make changes.';
+    case 'forbidden': return zh ? '仅允许从本机 OpenDesign TV 页面操作。' : 'Use the OpenDesign TV page on this computer to make changes.';
     case 'invalid_request': return zh ? '请求无效，请刷新页面后重试。' : 'Invalid request. Refresh the page and try again.';
     case 'invalid_state': return zh ? '切换记录已损坏或版本不受支持。' : 'The saved switching data is damaged or uses an unsupported version.';
     case 'recovery_failed': return zh ? '部分配置文件恢复失败，请检查备份后重试。' : 'Some configuration files could not be recovered. Check the backups and try again.';
@@ -160,7 +162,10 @@ export function AgentModelsPanel({ status, setStatus }: {
         {feedback}
         {saved.map(agent => (
           <div className="otv-sc-row" key={agent.id} data-agent={agent.id}>
-            <strong className="otv-sc-row-label">{agent.displayName}</strong>
+            <div className="otv-sc-detail-title-row">
+              <AgentAvatar agentId={agent.id} size="sm" />
+              <strong className="otv-sc-row-label">{agent.displayName}</strong>
+            </div>
             <Button variant="secondary" disabled={writing} onClick={() => void restore(agent.id)}>
               {zh ? '恢复原配置' : 'Restore original'}
             </Button>
@@ -174,12 +179,15 @@ export function AgentModelsPanel({ status, setStatus }: {
   const refreshLabel = zh ? '刷新状态' : 'Refresh status';
   return (
     <>
-      <div className="otv-sc-page-header">
-        <h1 className="otv-sc-page-title">OpenDesign GO</h1>
-        <p className="otv-sc-page-desc">
-          {zh ? '为本机 Agent 切换默认模型。终端中也会生效，可随时恢复原配置。'
-            : 'Change default models on this computer, including in the terminal. Restore your original settings anytime.'}
-        </p>
+      <div className="otv-sc-page-header otv-sc-page-header--with-icon">
+        <ProviderAvatar providerId="opendesign" size="lg" />
+        <div>
+          <h1 className="otv-sc-page-title">OpenDesign GO</h1>
+          <p className="otv-sc-page-desc">
+            {zh ? '为本机 Agent 切换默认模型。终端中也会生效，可随时恢复原配置。'
+              : 'Change default models on this computer, including in the terminal. Restore your original settings anytime.'}
+          </p>
+        </div>
       </div>
       {status && authError && (
         <div className="otv-sc-section-bar otv-go-notice">
@@ -195,9 +203,9 @@ export function AgentModelsPanel({ status, setStatus }: {
           <div className="otv-sc-row-actions">
             <h2 className="otv-sc-card-title">{zh ? '本机 Agent' : 'Local Agents'}</h2>
             <IconButton variant="ghost" size="sm" title={refreshLabel} aria-label={refreshLabel}
-              icon={<RefreshCw size={13} />} disabled={busy} onClick={() => setRefresh((n) => n + 1)} />
+              icon={<RiRefreshLine size={13} />} disabled={busy} onClick={() => setRefresh((n) => n + 1)} />
           </div>
-          <Button variant="secondary" icon={<Undo2 size={13} />}
+          <Button variant="secondary" icon={<RiArrowGoBackLine size={13} />}
             disabled={writing || !status?.agents.some(canRestore)} onClick={() => void restore('all')}>
             {zh ? '全部恢复' : 'Restore all'}
           </Button>
@@ -211,6 +219,7 @@ export function AgentModelsPanel({ status, setStatus }: {
           <div key={agent.id} className="otv-sc-row" data-agent={agent.id}>
             <div className="otv-sc-row-info">
               <div className="otv-sc-detail-title-row">
+                <AgentAvatar agentId={agent.id} size="sm" />
                 <strong className="otv-sc-row-label">{agent.displayName}</strong>
                 {agent.installed ? (
                   <span className="otv-sc-pill otv-sc-pill--success">{zh ? '已安装' : 'Installed'}</span>

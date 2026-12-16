@@ -1,3 +1,4 @@
+import { stubAgentReply } from './agents/loopback.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -14,6 +15,44 @@ import { ProjectStore } from '../server/projects/store.ts';
 const external = ['http://example.org/a', 'https://example.org/b', 'blob:example', 'data:image/png;base64,YQ=='];
 const relativePath = 'assets/images/片段 + 100%.png';
 const legacyUrl = `/api/projects/old/assets/file?path=${encodeURIComponent(relativePath)}`;
+
+test('OPEND-7326: unindexed siblings retain distinct, stable identities across filtered reads', async context => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-asset-ids-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project } = await store.createProject({ name: 'Siblings' });
+  const names = ['final-01.srt', 'final-02.srt', 'final-01.mp4'];
+  for (const name of names) await writeFile(path.join(project.rootDir, 'assets/videos', name), name);
+  const assets = await store.listProjectAssets(project.id);
+  assert.equal(new Set(assets.map(asset => asset.id)).size, names.length);
+  const scripts = await new ProjectStore(root).listAssets(undefined, { kind: 'script' });
+  assert.equal(scripts.length, 2);
+  for (const script of scripts) {
+    assert.equal(script.id, assets.find(asset => asset.relativePath === script.relativePath)?.id);
+  }
+});
+
+test('OPEND-7326: final video sidecars belong to scripts even with a stale index', async context => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-sidecars-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project } = await store.createProject({ name: 'Subtitles' });
+  for (const name of ['final-01.mp4', 'final-01.srt', 'final-02.SRT', 'final-03.vtt']) {
+    await writeFile(path.join(project.rootDir, 'assets/videos', name), name);
+  }
+  const indexed = await store.registerExistingAsset(project.id, 'assets/videos/final-02.SRT', {
+    kind: 'image', category: 'final', role: 'final', mimeType: 'image/png', width: 1, height: 1,
+  });
+  const finals = await store.listProjectAssets(project.id, { category: 'final' });
+  assert.deepEqual(finals.map(asset => asset.name), ['final-01.mp4']);
+  const scripts = await store.listProjectAssets(project.id, { kind: 'script', category: 'script' });
+  assert.deepEqual(scripts.map(asset => asset.name).sort(), ['final-01.srt', 'final-02.SRT', 'final-03.vtt']);
+  const corrected = scripts.find(asset => asset.id === indexed.id);
+  assert.ok(corrected);
+  assert.equal(corrected.role, undefined);
+  assert.match(corrected.mimeType ?? '', /subrip/);
+  assert.deepEqual(await store.listProjectAssets(project.id, { kind: 'image' }), []);
+});
 
 test('asset URLs use the current project and API base exactly once', () => {
   const expected = `/api/opentv/projects/new%20id/assets/file?path=${encodeURIComponent(relativePath)}`;
@@ -157,7 +196,7 @@ test('legacy references keep their owner while new project copies survive source
   assert.equal(legacy.sourceProjectId, source.id);
   assert.equal(await (await app.request(buildAssetUrl(project.id, legacy))).text(), 'pixels');
 
-  const response = await app.request(`/api/projects/${project.id}/assets/copy`, {
+  const response = await app.request(`/api/projects/${project.id}/assets/copy?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sourceProjectId: source.id, relativePath: asset.relativePath }),
   });
@@ -205,35 +244,79 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
-  t.mock.method(handle.providers, 'listModels', async () => []);
-  t.mock.method(handle.providers, 'generateText', async () => ({ content: 'Offline reply', toolCalls: [] }));
-  const session = await agentRuntime.createSession(project.id, {});
+  await t.test('legacy tool previews omit the deployment prefix', async t => {
+    const previous = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+    t.after(() => {
+      if (previous === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previous;
+    });
+    // Tool output previews are truncated JSON persisted in the session and sent over SSE.
+    const native = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
+    t.mock.method(handle.providers, 'listModels', async () => []);
+    const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
+    const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
+    generate.mock.mockImplementationOnce(async () => ({
+      ...model, content: '',
+      toolCalls: [{
+        id: 'import', type: 'function' as const,
+        function: { name: 'import_asset', arguments: JSON.stringify({ assetRelativePath: asset.relativePath }) },
+      }],
+    }));
+    const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
+    const tool = turn.messages.at(-1)?.toolCalls?.[0];
+    assert.equal(tool?.status, 'completed');
+    const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
+    assert.ok(preview && preview.includes(asset.relativePath));
+    assert.doesNotMatch(preview, /\/api\//);
+    assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
+    const callsBeforeAttachment = generate.mock.callCount();
+    const legacy = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
+    await agentRuntime.sendMessage(project.id, legacy.id, { content: 'Attachment', attachments: [asset] });
+    assert.equal(generate.mock.callCount(), callsBeforeAttachment + 1);
+  });
+  await stubAgentReply(t, 'Offline reply');
+  const session = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
-  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
+  const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });
+  assert.equal(response.status, 200);
   const savedSession = JSON.parse(await readFile(runtimeFile, 'utf8'));
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
   savedSession.messages[0].attachments = attachments;
+  savedSession.billing = { code: 'insufficient_balance', rechargeUrl: 'https://billing.open-design.ai/plans?ref=private' };
+  savedSession.turnError = { code: 'insufficient_balance', details: savedSession.billing };
   savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
   await writeFile(runtimeFile, raw);
-  const { buffer } = await exportProjectZip(store, project.id);
+  const missing = JSON.stringify({ id: 'missing', projectId: project.id, billing: savedSession.billing });
+  await writeFile(path.join(project.rootDir, 'sessions/missing.json'), missing);
+  await writeFile(path.join(project.rootDir, 'sessions/invalid.json'), '[]');
+  const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions');
   const zip = await JSZip.loadAsync(buffer);
+  assert.equal(zip.file('example/sessions/invalid.json'), null);
+  assert.equal(JSON.parse(await zip.file('example/sessions/missing.json')!.async('string')).billing, undefined);
   const archived = await zip.file('example/' + file)!.async('string');
   assert.doesNotMatch(archived, /\/api\//);
+  assert.equal(JSON.parse(archived).billing, undefined);
+  assert.equal(JSON.parse(archived).turnError, undefined);
   const message = JSON.parse(archived).messages[0];
   assert.equal(message.toolCalls[0].arguments.filePath, '[local]');
   assert.equal(message.attachments[0].relativePath, asset.relativePath);
   assert.equal(message.attachments[1].url, external[1]);
   assert.equal(await readFile(runtimeFile, 'utf8'), raw);
   zip.file('example/' + file, raw);
+  zip.file('example/sessions/missing.json', missing);
   for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
     const imported = await importProjectZip(store, archive);
+    const restored = JSON.parse(await readFile(path.join(imported.project.rootDir, 'sessions/missing.json'), 'utf8'));
+    assert.equal(restored.billing, undefined);
+    assert.equal(restored.projectId, imported.project.id);
     const next = await agentRuntime.getSession(imported.project.id, session.id);
     assert.equal(next?.projectId, imported.project.id);
     const refs = next!.messages[0].attachments!;
@@ -241,4 +324,53 @@ test('session attachments, camera captures and templates store paths through leg
     assert.equal(buildAssetUrl(imported.project.id, refs[0]), buildAssetUrl(imported.project.id, asset.relativePath));
     assert.equal(refs[1].url, external[1]);
   }
+});
+
+test('OPEND-7232: video recovery stays local and project responses omit private receipt fields', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-video-orders-'));
+  const studio = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(async () => {
+    await studio.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { store, app } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Example' });
+  const order = {
+    id: 'job-example', taskId: 'remote-video', taskUrl: 'https://example.test/private-task', workspaceId: 'ws_original', canvasId: canvas.id,
+    nodeId: 'clip', status: 'pending' as const, accountHash: 'private-account', completionDigest: 'private-operation',
+    take: { id: 'original-take', createdAt: project.createdAt, prompt: 'order prompt' },
+  };
+  await store.addNode(project.id, canvas.id, {
+    id: order.nodeId, type: 'video', data: { label: 'Clip', status: 'waiting', lastJobId: order.id },
+  });
+  await store.addProjectCost(project.id, 0, order);
+  for (const route of ['/api/projects', '/api/projects/' + project.id]) {
+    const response = await app.request(route);
+    assert.equal(response.status, 200);
+    const data = await response.text();
+    assert.doesNotMatch(data, /accountHash|completionDigest|taskUrl|private-task|private-account|private-operation|order prompt/);
+    const body = JSON.parse(data);
+    const [visible] = (body.project ?? body.projects[0]).videoOrders;
+    assert.equal(visible.taskId, order.taskId);
+    assert.equal(visible.workspaceId, order.workspaceId);
+  }
+
+  const { buffer } = await exportProjectZip(store, project.id);
+  const zip = await JSZip.loadAsync(buffer);
+  const metadata = JSON.parse(await zip.file('example/project.json')!.async('string'));
+  assert.ok(!('videoOrders' in metadata));
+  // Also exercise an older or external bundle that still has the original receipts.
+  zip.file('example/project.json', JSON.stringify({ ...metadata, videoOrders: [order] }));
+  for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
+    const imported = await importProjectZip(store, archive);
+    assert.ok(!('videoOrders' in imported.project));
+    const clip = imported.canvas!.nodes.find(node => node.id === order.nodeId)!;
+    assert.equal(clip.data.status, 'idle');
+    assert.equal(clip.data.lastJobId, undefined);
+    assert.ok(!('videoOrders' in await store.getProject(imported.project.id)));
+  }
+  assert.deepEqual((await store.getProject(project.id)).videoOrders, [order]);
 });

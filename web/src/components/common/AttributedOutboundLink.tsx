@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import {
+  Button,
   buttonClasses,
   buttonSizes,
   type ButtonSize,
   type ButtonVariant,
 } from 'open-design-ui/button';
-import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
-import { useAppStore } from '../../store/useAppStore';
+import { safeRechargeUrl } from '@shared/link-billing';
+import { isBillingDashboard, type OpenTvHookId, type OutboundConversionTarget } from '@shared/tracking-config';
+import type { UiClickArea, UiClickElement } from '@shared/tracking-registry';
+import { getTranslations } from '../../i18n';
+import { planCheckout } from '../../store/checkout-refresh';
+import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
   buildAttributedOutboundUrl,
@@ -16,11 +21,17 @@ import {
   trackOutboundClick,
 } from '../../tracking/tracert';
 
-export interface AttributedOutboundLinkProps {
+export interface AttributedOutboundLinkProps<A extends UiClickArea = UiClickArea> {
+  readonly billingUrl?: string;
+  readonly onOpenExternal?: (url: string) => void;
   readonly targetKind: OutboundConversionTarget;
   readonly hookId: OpenTvHookId;
-  readonly area: string;
-  readonly element: string;
+  readonly entryId?: string;
+  readonly onEntryIdRotated?: (nextEntryId: string) => void;
+  readonly workId?: string;
+  readonly area: A;
+  readonly element: UiClickElement<A>;
+  readonly nodeType?: string;
   readonly medium?: string;
   readonly campaign?: string;
   readonly placementId?: string;
@@ -34,11 +45,17 @@ export interface AttributedOutboundLinkProps {
   readonly children: ReactNode;
 }
 
-export function AttributedOutboundLink({
-  targetKind,
+export function AttributedOutboundLink<A extends UiClickArea>({
+  targetKind: requestedTarget,
+  billingUrl,
+  onOpenExternal,
   hookId,
+  entryId: controlledEntryId,
+  onEntryIdRotated,
+  workId,
   area,
   element,
+  nodeType,
   medium,
   campaign,
   placementId,
@@ -50,8 +67,17 @@ export function AttributedOutboundLink({
   testId,
   icon,
   children,
-}: AttributedOutboundLinkProps) {
+}: AttributedOutboundLinkProps<A>) {
   const locale = useAppStore((s) => s.locale);
+  const guest = useAppStore(s => s.standalone && s.accountStatus?.signedIn === false && !s.accountStatus.reauthRequired && !s.sessionExpired);
+  const dashboard = (requestedTarget === 'billing_plan' || requestedTarget === 'billing_recharge') &&
+    (!billingUrl || isBillingDashboard(new URL(safeRechargeUrl(billingUrl))));
+  const targetKind = guest && dashboard ? 'pricing' : requestedTarget;
+  const billingAccount = useAppStore(s =>
+    s.accountStatus?.signedIn && !s.sessionExpired && !s.accountStatus.workspaceConfirmationRequired
+      ? s.accountStatus : undefined,
+  );
+  const billingWorkspaceId = billingAccount?.activeWorkspace?.workspaceId;
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const projects = useAppStore((s) => s.projects);
   const markCheckoutOutbound = useAppStore((s) => s.markCheckoutOutbound);
@@ -67,7 +93,9 @@ export function AttributedOutboundLink({
     getTrackingRuntimeStatus,
     getTrackingRuntimeStatus,
   );
-  const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
+  const [localEntryId, setLocalEntryId] = useState<string>(() => createTrackingEntryId());
+  const effectiveEntryId = controlledEntryId || localEntryId;
+  const effectiveWorkId = workId ?? activeProjectId ?? undefined;
   const rotateTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -82,8 +110,10 @@ export function AttributedOutboundLink({
     () =>
       buildAttributedOutboundUrl({
         target: targetKind,
+        billingUrl,
+        billingWorkspaceId,
         hookId,
-        entryId,
+        entryId: effectiveEntryId,
         locale,
         medium,
         campaign,
@@ -93,8 +123,10 @@ export function AttributedOutboundLink({
     // trackingStatus.active ensures href flips reactively when telemetry consent or DNT changes.
     [
       targetKind,
+      billingUrl,
+      billingWorkspaceId,
       hookId,
-      entryId,
+      effectiveEntryId,
       locale,
       medium,
       campaign,
@@ -105,11 +137,13 @@ export function AttributedOutboundLink({
   );
 
   const handleActivate = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (targetKind !== 'go') markCheckoutOutbound();
+    if (targetKind !== 'go') markCheckoutOutbound(targetKind === 'billing_plan' ? planCheckout : undefined);
     const freshLink = buildAttributedOutboundUrl({
       target: targetKind,
+      billingUrl,
+      billingWorkspaceId,
       hookId,
-      entryId,
+      entryId: effectiveEntryId,
       locale,
       medium,
       campaign,
@@ -119,22 +153,62 @@ export function AttributedOutboundLink({
     });
     // Guarantee the navigated URL and element_clicked carry the exact same entry_id and entry_at.
     event.currentTarget.href = freshLink.url;
+    if (onOpenExternal) {
+      event.preventDefault();
+      onOpenExternal(freshLink.url);
+    }
     if (!freshLink.attributed) return;
     trackOutboundClick({
       area,
       element,
       target: targetKind,
       link: freshLink,
+      workId: effectiveWorkId,
+      ...(nodeType ? { nodeType } : {}),
     });
     if (rotateTimerRef.current !== null) {
       window.clearTimeout(rotateTimerRef.current);
     }
     rotateTimerRef.current = window.setTimeout(() => {
       rotateTimerRef.current = null;
-      setEntryId(createTrackingEntryId());
+      const nextId = createTrackingEntryId();
+      if (controlledEntryId) {
+        onEntryIdRotated?.(nextId);
+      } else {
+        setLocalEntryId(nextId);
+      }
     }, 0);
   };
 
+  const standalone = useAppStore(s => s.standalone);
+  const canCheckout = useAppStore(showPricing);
+  const openModal = useAppStore(s => s.openModal);
+  if (!standalone && targetKind !== 'go') {
+    return (
+      <Button
+        type="button"
+        variant={variant}
+        disabled={!canCheckout}
+        title={canCheckout ? undefined : getTranslations(locale).app.hostBillingUnavailable}
+        size={size}
+        data-hook-id={hookId}
+        data-testid={testId}
+        className={className}
+        style={style}
+        onClick={() => openModal('pricing', undefined, hookId)}
+      >
+        {icon}
+        {children}
+      </Button>
+    );
+  }
+  if (!guest && dashboard && !billingWorkspaceId && !billingAccount?.personalWithoutWorkspace) {
+    return (
+      <Button type="button" disabled variant={variant} size={size} data-testid={testId} className={className} style={style}>
+        {getTranslations(locale).app.confirmBillingWorkspace}
+      </Button>
+    );
+  }
   return (
     <a
       href={renderedLink.url}

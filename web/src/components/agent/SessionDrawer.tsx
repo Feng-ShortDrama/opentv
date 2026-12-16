@@ -1,20 +1,22 @@
-import React, { useMemo, useState } from 'react';
-import {
-  Check,
-  Download,
-  Loader2,
-  Minimize2,
-  Pencil,
-  Pin,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPencilLine from 'open-design-ui/icons/pencil-line';
+import RiPushpinLine from 'open-design-ui/icons/pushpin-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import type { AgentSession, AgentTaskSummary } from '@shared/types';
 
 const EMPTY_SESSIONS: AgentSession[] = [];
-import { summarizeAgentSession } from '@shared/agent-utils';
+import {
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+  summarizeAgentSession,
+} from '@shared/agent-utils';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
@@ -23,6 +25,7 @@ export interface SessionDrawerProps {
   open: boolean;
   onClose: () => void;
   activeProjectId: string;
+  activeCanvasId: string | null;
   activeSessionId: string;
   isZh: boolean;
   isUnread: (task: Pick<AgentTaskSummary, 'id' | 'state' | 'lastTurnId'>) => boolean;
@@ -32,6 +35,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   open,
   onClose,
   activeProjectId,
+  activeCanvasId,
   activeSessionId,
   isZh,
   isUnread,
@@ -39,6 +43,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   const sessions = useAppStore((s) => s.sessions[activeProjectId] ?? EMPTY_SESSIONS);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const projects = useAppStore((s) => s.projects);
+  const loadSessions = useAppStore((s) => s.loadSessions);
   const createSession = useAppStore((s) => s.createSession);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
   const updateAgentSession = useAppStore((s) => s.updateAgentSession);
@@ -47,31 +52,84 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const userSettings = useAppStore((s) => s.userSettings);
 
-  const [scope, setScope] = useState<'project' | 'all'>('project');
+  const [scope, setScope] = useState<'canvas' | 'project' | 'all'>('canvas');
   const [query, setQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
+  useEffect(() => {
+    if (open && scope === 'project' && activeProjectId) {
+      void loadSessions(activeProjectId);
+    }
+  }, [open, scope, activeProjectId, loadSessions]);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) ?? null,
+    [projects, activeProjectId],
+  );
+  const legacyCanvasId = useMemo(
+    () => resolveLegacyCanvasId(activeProject?.canvases),
+    [activeProject?.canvases],
+  );
+
+  const resolveCanvasName = useMemo(() => {
+    return (task: Pick<AgentTaskSummary, 'projectId' | 'canvasId'>): string | undefined => {
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj) return undefined;
+      const effectiveCid = task.canvasId?.trim() || resolveLegacyCanvasId(proj.canvases);
+      if (!effectiveCid) return undefined;
+      return proj.canvases.find((c) => c.id === effectiveCid)?.name;
+    };
+  }, [projects]);
+
   const items = useMemo(() => {
-    const projectName = projects.find((p) => p.id === activeProjectId)?.name;
-    const baseList: AgentTaskSummary[] =
-      scope === 'project'
-        ? sessions.map((s) => summarizeAgentSession(s, projectName))
-        : agentTasks;
+    const projectName = activeProject?.name;
+    let baseList: AgentTaskSummary[];
+    if (scope === 'canvas') {
+      baseList = activeCanvasId
+        ? sessions
+            .filter((s) => sessionBelongsToCanvas(s, activeCanvasId, legacyCanvasId))
+            .map((s) => summarizeAgentSession(s, projectName))
+        : [];
+    } else if (scope === 'project') {
+      const merged = new Map<string, AgentTaskSummary>();
+      for (const t of agentTasks) {
+        if (t.projectId === activeProjectId) merged.set(t.id, t);
+      }
+      for (const s of sessions) {
+        merged.set(s.id, summarizeAgentSession(s, projectName));
+      }
+      baseList = Array.from(merged.values());
+    } else {
+      baseList = agentTasks;
+    }
     const q = query.trim().toLowerCase();
     const filtered = q
-      ? baseList.filter(
-          (t) =>
+      ? baseList.filter((t) => {
+          const canvasName = resolveCanvasName(t) || '';
+          return (
             t.title.toLowerCase().includes(q) ||
             (t.projectName || '').toLowerCase().includes(q) ||
-            t.agentId.toLowerCase().includes(q),
-        )
+            canvasName.toLowerCase().includes(q) ||
+            t.agentId.toLowerCase().includes(q)
+          );
+        })
       : baseList;
     return [...filtered].sort((a, b) => {
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [scope, sessions, agentTasks, projects, activeProjectId, query]);
+  }, [
+    scope,
+    sessions,
+    agentTasks,
+    activeProject,
+    activeProjectId,
+    activeCanvasId,
+    legacyCanvasId,
+    query,
+    resolveCanvasName,
+  ]);
 
   if (!open) return null;
 
@@ -82,6 +140,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
       modelId: defAgent?.modelId,
       reasoning: defAgent?.reasoning,
       mode: 'auto',
+      canvasId: activeCanvasId ?? undefined,
     });
     onClose();
   };
@@ -94,22 +153,38 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
   };
 
   return (
-    <div className="otv-session-drawer">
+    <div className="otv-session-drawer" data-testid="agent-session-drawer">
       <div className="otv-session-drawer-head">
-        <div className="otv-session-scope-tabs">
+        <div className="otv-session-scope-tabs" role="tablist">
           <Button variant="plain"
             type="button"
-            className={`otv-scope-tab ${scope === 'project' ? 'is-active' : ''}`}
-            onClick={() => setScope('project')}
+            role="tab"
+            aria-selected={scope === 'canvas'}
+            data-testid="session-scope-canvas"
+            className={`otv-scope-tab ${scope === 'canvas' ? 'is-active' : ''}`}
+            onClick={() => setScope('canvas')}
           >
-            {isZh ? '当前项目' : 'This Project'}
+            {isZh ? '本画布' : 'Canvas'}
           </Button>
           <Button variant="plain"
             type="button"
+            role="tab"
+            aria-selected={scope === 'project'}
+            data-testid="session-scope-project"
+            className={`otv-scope-tab ${scope === 'project' ? 'is-active' : ''}`}
+            onClick={() => setScope('project')}
+          >
+            {isZh ? '本项目' : 'Project'}
+          </Button>
+          <Button variant="plain"
+            type="button"
+            role="tab"
+            aria-selected={scope === 'all'}
+            data-testid="session-scope-all"
             className={`otv-scope-tab ${scope === 'all' ? 'is-active' : ''}`}
             onClick={() => setScope('all')}
           >
-            {isZh ? `全部任务 (${agentTasks.length})` : `All Tasks (${agentTasks.length})`}
+            {isZh ? `全部 (${agentTasks.length})` : `All (${agentTasks.length})`}
           </Button>
         </div>
         <div className="otv-session-head-btns">
@@ -119,7 +194,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
             onClick={handleNewSession}
             title={isZh ? '新建会话' : 'New session'}
           >
-            <Plus size={14} />
+            <RiAddLine size={14} />
           </Button>
           <Button variant="plain"
             type="button"
@@ -127,13 +202,13 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
             onClick={onClose}
             title={isZh ? '关闭' : 'Close'}
           >
-            <X size={14} />
+            <RiCloseLine size={14} />
           </Button>
         </div>
       </div>
 
       <div className="otv-session-search-wrap">
-        <Search size={12} />
+        <RiSearchLine size={12} />
         <input
           type="text"
           data-panel-search-input
@@ -145,14 +220,25 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
 
       <div className="otv-session-list">
         {items.length === 0 ? (
-          <div className="otv-session-empty">
-            {isZh ? '暂无匹配会话' : 'No sessions found'}
+          <div className="otv-session-empty" data-testid="session-drawer-empty">
+            {!query.trim() && scope === 'canvas'
+              ? isZh ? '当前画布暂无会话' : 'No sessions on this canvas'
+              : isZh ? '暂无匹配会话' : 'No sessions found'}
           </div>
         ) : (
           items.map((task) => {
-            const isCurrent = task.projectId === activeProjectId && task.id === activeSessionId;
+            const isSameCanvas =
+              task.projectId === activeProjectId &&
+              sessionBelongsToCanvas(task, activeCanvasId, legacyCanvasId);
+            const isCurrent = isSameCanvas && task.id === activeSessionId;
             const unread = isUnread(task);
             const isEditing = renamingId === task.id;
+            const canvasName = scope === 'canvas' ? undefined : resolveCanvasName(task);
+            const missingCanvasLabel =
+              scope !== 'canvas' && !canvasName
+                ? isZh ? '画布已删' : 'Canvas deleted'
+                : undefined;
+            const canvasTag = canvasName || missingCanvasLabel;
             return (
               <div
                 key={`${task.projectId}:${task.id}`}
@@ -177,7 +263,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       className="otv-icon-action"
                       onClick={() => void commitRename(task)}
                     >
-                      <Check size={12} />
+                      <RiCheckLine size={12} />
                     </Button>
                   </div>
                 ) : (
@@ -185,8 +271,8 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                     type="button"
                     className="otv-session-select-btn"
                     onClick={async () => {
-                      if (task.projectId === activeProjectId) {
-                        setActiveSession(task.projectId, task.id);
+                      if (isSameCanvas) {
+                        setActiveSession(task.projectId, task.id, activeCanvasId ?? undefined);
                       } else {
                         await openAgentTask(task.projectId, task.id);
                       }
@@ -195,7 +281,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                   >
                     <span className="otv-session-status-col">
                       {task.state === 'running' ? (
-                        <Loader2 size={12} className="otv-spin otv-tool-icon-running" />
+                        <RiLoader4Line size={12} className="otv-spin otv-tool-icon-running" />
                       ) : unread ? (
                         <span className="otv-unread-dot" />
                       ) : (
@@ -206,6 +292,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       <span className="otv-session-title otv-truncate">{task.title}</span>
                       <span className="otv-session-meta otv-truncate">
                         {scope === 'all' && task.projectName ? `${task.projectName} · ` : ''}
+                        {canvasTag ? `${canvasTag} · ` : ''}
                         {task.agentId} · {task.messageCount} {isZh ? '条' : 'msgs'}
                       </span>
                     </span>
@@ -222,7 +309,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       }
                       title={isZh ? '置顶' : 'Pin'}
                     >
-                      <Pin size={11} />
+                      <RiPushpinLine size={11} />
                     </Button>
                     <Button variant="plain"
                       type="button"
@@ -233,7 +320,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       }}
                       title={isZh ? '重命名' : 'Rename'}
                     >
-                      <Pencil size={11} />
+                      <RiPencilLine size={11} />
                     </Button>
                     <Button variant="plain"
                       type="button"
@@ -241,7 +328,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       onClick={() => void compactAgentSession(task.projectId, task.id)}
                       title={isZh ? '压缩上下文' : 'Compact context'}
                     >
-                      <Minimize2 size={11} />
+                      <RiCollapseDiagonalLine size={11} />
                     </Button>
                     <a
                       className="otv-icon-action"
@@ -249,7 +336,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       download={`session-${task.id}.md`}
                       title={isZh ? '导出 Markdown' : 'Export Markdown'}
                     >
-                      <Download size={11} />
+                      <RiDownload2Line size={11} />
                     </a>
                     <Button variant="plain"
                       type="button"
@@ -257,7 +344,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       onClick={() => void deleteAgentSession(task.projectId, task.id)}
                       title={isZh ? '删除' : 'Delete'}
                     >
-                      <Trash2 size={11} />
+                      <RiDeleteBinLine size={11} />
                     </Button>
                   </div>
                 )}

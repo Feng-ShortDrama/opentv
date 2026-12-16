@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+import { BUILD_VERSION } from '../shared/app-version.ts';
 import type { LocalAgentInfo, WorkflowJob } from '../shared/types.ts';
 import { BUILTIN_LOCAL_AGENTS } from './agents/discovery.ts';
 import type { MediaToolStatus } from './media/ffmpeg.ts';
@@ -25,6 +26,14 @@ function allowed(value: unknown, choices: string[]) {
   return choices.find(choice => choice === value);
 }
 
+// The desktop sidecar receives app.getVersion() from Electron. Keep the
+// standalone web version independent of desktop environment overrides.
+export function healthVersion(env: NodeJS.ProcessEnv = process.env): string {
+  const version = env.OPENTV_APP_VERSION?.trim();
+  if (env.OPENTV_DESKTOP_APP === '1' && version) return version;
+  return BUILD_VERSION;
+}
+
 export async function createDiagnosticsZip(
   providers: ProviderService,
   media: MediaToolStatus,
@@ -40,9 +49,11 @@ export async function createDiagnosticsZip(
   function add(name: string, data: unknown) {
     zip.file(name, JSON.stringify(data, null, 2));
   }
+  const version = healthVersion();
   add('health.json', {
     ok: true,
-    version: '0.1.0',
+    // Exclude free-form build labels from shareable diagnostics.
+    version: /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version) ? version : 'unknown',
     generatedAt: new Date().toISOString(),
     platform: process.platform,
     arch: process.arch,
@@ -73,8 +84,11 @@ export async function createDiagnosticsZip(
     connectorInstalled: account?.connectorInstalled === true,
   });
   add('jobs.json', (Array.isArray(jobs) ? jobs.slice(0, 50) : []).filter(Boolean).map(job => ({
-    kind: allowed(job.kind, ['node', 'workflow', 'stitch', 'director']),
-    status: allowed(job.status, ['queued', 'running', 'completed', 'error', 'cancelled']),
+    kind: allowed(job.kind, [
+      'node', 'workflow', 'stitch', 'director', 'extract-entities', 'export', 'template-canvas',
+      'asset-copy', 'asset-upload', 'sculta-build', 'sculta-render', 'agent-compact', 'agent-message',
+    ]),
+    status: allowed(job.status, ['queued', 'running', 'waiting', 'completed', 'error', 'cancelled']),
   })));
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

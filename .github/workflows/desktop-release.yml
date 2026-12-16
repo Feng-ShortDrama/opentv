@@ -1,0 +1,86 @@
+name: Draft or replace desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful Desktop candidates run ID (enable include_mac_x64)
+        type: string
+        required: true
+      tag:
+        description: Release tag matching the candidate version (e.g. v0.1.1)
+        type: string
+        required: true
+      prerelease:
+        description: Draft a prerelease for the test channel (requires api_env=test)
+        type: boolean
+        default: false
+      notes_path:
+        description: Optional release notes file in the workflow revision
+        type: string
+      replace_existing:
+        description: Replace the published Latest release in place (force-moves the tag and deletes old assets)
+        type: boolean
+        default: false
+      dry_run:
+        description: Validate and preview without changing tags or releases
+        type: boolean
+        default: true
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: desktop-release-${{ inputs.tag }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      NOTES_PATH: ${{ inputs.notes_path }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Verify run and assemble release assets
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node scripts/release/prepare-draft.ts
+
+      - name: Preview or replace the published Latest release
+        if: inputs.replace_existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node scripts/release/replace.ts
+
+      - name: Create draft with all assets for manual publication
+        if: inputs.dry_run == false && inputs.replace_existing == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+        run: |
+          # GitHub ignores --target for existing tags. Never silently reuse one.
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG")
+          if jq -e --arg tag "refs/tags/$RELEASE_TAG" 'any(.[]; .ref == $tag)' <<< "$refs"; then
+            echo "::error::Tag $RELEASE_TAG already exists"
+            exit 1
+          fi
+          notes=()
+          if [[ -n "$NOTES_PATH" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
+            --repo "$GITHUB_REPOSITORY" --draft --target "$CANDIDATE_SHA" \
+            --title "OpenDesign TV $RELEASE_TAG" --prerelease="$PRERELEASE" "${notes[@]}"

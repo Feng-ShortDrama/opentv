@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
+import { reconcileEdgesForNodeMode, resolveConnectionPlan } from '../shared/canvas-ports.ts';
+import { findCuratedModel } from '../shared/model-presets.ts';
 import {
   applyNodeOverrides,
+  audioEditorPrompt,
+  audioGenerationPrompt,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
@@ -13,6 +17,7 @@ import {
   validateCanvasWorkflowInputs,
 } from '../shared/node-validation.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
+import { isArkVideoModel } from '../shared/compatible-provider.ts';
 import type {
   AccountStatus,
   AssetRef,
@@ -22,9 +27,11 @@ import type {
   UsageAnalyticsSummary,
 } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
+import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { computeUsageAnalytics } from '../server/projects/analytics.ts';
 import { ProjectStore } from '../server/projects/store.ts';
+import { createWorkflowProviderAdapter, ModelUnavailableError, ProviderService } from '../server/providers/store.ts';
 import {
   NodeValidationError,
   WorkflowExecutor,
@@ -85,7 +92,206 @@ function makeAssetRef(
   };
 }
 
+describe('OPEND-7213: voiceover input selection', () => {
+  it('shows raw editable dialogue when present and ignores stale dialogue outside TTS', () => {
+    const voice = makeNode('voice', 'audio', { prompt: '', dialogueText: ' 列车即将进站 ' });
+    assert.equal(audioEditorPrompt(voice.data), ' 列车即将进站 ');
+    assert.equal(audioGenerationPrompt(voice), '列车即将进站');
+    voice.data.prompt = 'rain';
+    assert.equal(audioEditorPrompt(voice.data), voice.data.dialogueText);
+    assert.equal(audioEditorPrompt({ ...voice.data, dialogueText: '  ' }), 'rain');
+    assert.equal(audioEditorPrompt({ ...voice.data, mode: 'text-to-sfx' }), 'rain');
+    assert.equal(audioEditorPrompt({ ...voice.data, audioTrackKind: 'bgm' }), 'rain');
+  });
+
+  it('does not let saved dialogue shadow a run override or leak into a cleared run', () => {
+    const voice = makeNode('voice', 'audio', { prompt: 'saved', dialogueText: 'original' });
+    const run = (overrides: Record<string, unknown>) => audioGenerationPrompt(applyNodeOverrides(voice, overrides));
+    assert.equal(run({ prompt: 'new', dialogueText: undefined }), 'new');
+    assert.equal(run({ prompt: 'new', dialogueText: 'explicit' }), 'explicit');
+    assert.equal(run({ prompt: undefined }), 'original');
+    assert.equal(run({ dialogueText: '  ' }), '');
+    assert.equal(validateCanvasNodeInputs(undefined, voice, { overrides: { prompt: '' } })?.code, 'audio_tts_missing_text');
+    assert.equal(run({ mode: 'text-to-sfx', prompt: 'rain' }), 'rain');
+    assert.equal(voice.data.dialogueText, 'original');
+    assert.equal(voice.data.prompt, 'saved');
+  });
+
+  it('uses a connected prompt when the output is blank, without duplicating the source', () => {
+    const voice = makeNode('voice', 'audio');
+    const source = makeNode('source', 'text', { outputText: ' \n ', prompt: '  列车即将进站  ' });
+    const canvas = makeCanvas([source, voice], ['first', 'second'].map(id => ({ id, source: source.id, target: voice.id })));
+    assert.equal(audioGenerationPrompt(voice, canvas), '列车即将进站');
+    assert.equal(validateCanvasNodeInputs(canvas, voice), null);
+    assert.equal(audioGenerationPrompt(applyNodeOverrides(voice, { prompt: '提示' }), canvas), '提示\n\n列车即将进站');
+    source.data.prompt = ' ';
+    assert.equal(validateCanvasNodeInputs(canvas, voice)?.code, 'audio_tts_missing_text');
+  });
+});
+
+describe('OPEND-7202: lipsync input binding', () => {
+  const video = makeAssetRef('clip', 'video', 'assets/videos/clip.mp4');
+  const audio = makeAssetRef('voice', 'audio', 'assets/audio/voice.mp3');
+  const clip = makeNode('clip', 'video', { outputAssets: [video] });
+  const voice = makeNode('voice', 'audio', { inputAssets: [audio] });
+  const second = makeNode('second', 'editor');
+  const lip = makeNode('lip', 'video', { mode: 'lipsync', model: 'veed/lipsync' });
+  const nodes = [clip, voice, second, lip];
+  const edges = [
+    { id: 'video', source: clip.id, target: lip.id },
+    { id: 'audio', source: voice.id, target: lip.id, targetHandle: 'in' },
+  ];
+  const extra = { id: 'second-video', source: second.id, target: lip.id, targetHandle: 'video' };
+  const reason = 'video_lipsync_input_conflict';
+
+  it('keeps conflicts blocked when a historical take restores a different model', () => {
+    for (const model of ['atlascloud/video-upscaler', 'minimax/h3-developer/text-to-video', 'h3-dev']) {
+      const restored = makeNode(lip.id, 'video', { mode: 'lipsync', model });
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, [...edges, extra]), restored)?.code, reason);
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, edges), restored)?.code, 'video_lipsync_model_conflict');
+    }
+    for (const model of [undefined, 'lipsync-v3']) {
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, edges), makeNode(lip.id, 'video', { mode: 'lipsync', model })), null);
+    }
+  });
+
+  it('rejects providers and resolved models that cannot use the selected lip-sync audio', async context => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7202-channel-'));
+    context.after(() => rm(root, { recursive: true, force: true }));
+    const service = new ProviderService(path.join(root, 'config.json'));
+    const provider: ProviderConfig = { id: 'opendesign-account', name: 'OpenDesign', kind: 'opendesign-account', enabled: true };
+    const model = { ...findCuratedModel('sync/lipsync-v3')!, providerId: provider.id, providerKind: provider.kind, id: 'opendesign:lipsync-v3' };
+    context.mock.method(service, 'listProviders', async () => [provider]);
+    context.mock.method(service, 'resolveModel', async () => ({ provider, model }));
+    const target = makeNode(lip.id, 'video', { mode: 'lipsync', model: model.id });
+    const adapter = createWorkflowProviderAdapter(service);
+    const inputs = new Map([[lip.id, { mode: 'lipsync', hasVideoInput: true, hasAudioInput: true }]]);
+    await assert.rejects(adapter.validateMediaBindings([target], undefined, inputs), ModelUnavailableError);
+    await assert.rejects(service.generateVideo({
+      mode: 'lipsync', model: model.id, prompt: '', video: video.relativePath, audio: audio.relativePath,
+    }), ModelUnavailableError);
+    const atlas = { id: 'atlascloud', name: 'AtlasCloud', kind: 'atlascloud', enabled: true } as const;
+    const incompatible = findCuratedModel('minimax/h3-developer/text-to-video')!;
+    context.mock.method(service, 'resolveModel', async () => ({ provider: atlas, model: incompatible }));
+    await assert.rejects(adapter.validateMediaBindings([target], undefined, inputs), ModelUnavailableError);
+    await assert.rejects(service.generateVideo({
+      mode: 'lipsync', model: incompatible.id, prompt: '', video: video.relativePath, audio: audio.relativePath,
+    }), ModelUnavailableError);
+  });
+
+  it('preserves conflicting edges on model changes and counts a planned editor as one output', () => {
+    const oldEdges = [...edges, extra];
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    for (const mode of ['lip_sync', 'image-to-video']) {
+      const target = makeNode(lip.id, 'video', { mode, model: 'sync/lipsync-v3' });
+      const result = reconcileEdgesForNodeMode(target, oldEdges, byId);
+      assert.deepEqual(result.edges.map(edge => edge.id), oldEdges.map(edge => edge.id));
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, result.edges), target)?.code, reason);
+    }
+    const edit = makeNode('second', 'editor', { inputAssets: [video, makeAssetRef('b', 'video', 'b.mp4')] });
+    const canvas = makeCanvas([edit, voice, lip], [extra, edges[1]]);
+    assert.equal(validateCanvasNodeInputs(canvas, lip)?.code, reason);
+    assert.equal(validateCanvasWorkflowInputs(canvas, [edit.id, lip.id]), null);
+  });
+
+  it('ignores layout and blocks extra sources, empty connections, local assets and multi-output nodes', () => {
+    const canvas = makeCanvas(nodes, edges);
+    assert.equal(validateCanvasNodeInputs(canvas, lip), null);
+    const replacement = resolveConnectionPlan(edges, second, lip, 'out_video', 'video', new Map(nodes.map(node => [node.id, node])));
+    assert.equal(replacement.status, 'connect');
+    assert.deepEqual(replacement.replaceEdgeIds, ['video']);
+    for (const height of [-500, 500]) {
+      const moved = { ...second, position: { x: 0, y: height } };
+      const old = makeCanvas([clip, voice, moved, lip], [...edges, extra]);
+      assert.equal(validateCanvasNodeInputs(old, lip)?.code, reason);
+      assert.equal(validateCanvasWorkflowInputs(old, [lip.id])?.code, reason);
+      assert.equal(validateCanvasNodeInputs(old, lip, { plannedUpstreamNodeIds: new Set([second.id]) })?.code, reason);
+    }
+    for (const asset of [video, audio]) {
+      const stale = makeNode('lip', 'video', { mode: 'image-to-video', model: 'sync/lipsync-v3', inputAssets: [asset] });
+      assert.equal(validateCanvasNodeInputs(canvas, stale)?.code, reason);
+    }
+    const multi = makeNode('voice', 'audio', { outputAssets: [audio, makeAssetRef('other', 'audio', 'other.mp3')] });
+    assert.equal(validateCanvasNodeInputs(makeCanvas([clip, multi, lip], edges), lip)?.code, reason);
+    assert.equal(validateCanvasNodeInputs(canvas, makeNode('lip', 'editor')), null);
+  });
+
+  it('rejects new conflicting graphs atomically and preserves legacy edges until explicitly repaired', async (context) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7202-'));
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), enableWatcher: false,
+    });
+    context.after(async () => {
+      await handle.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'OPEND-7202' });
+    const ids = { projectId: project.id, canvasId: canvas.id };
+    const api = `/api/projects/${project.id}/canvases/${canvas.id}`;
+    const put = (patch: Partial<CanvasDocument> & { preserveLipsyncConflicts?: boolean }) => handle.app.request(api, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
+    });
+    const call = (tool: string, args: object) => callOpenTvMcpTool(tool, { ...ids, ...args }, {
+      projectStore: handle.store, providers: handle.providers, executor: handle.executor, templateStore: handle.templateStore,
+    });
+    const saved = await handle.store.updateCanvas(project.id, canvas.id, { nodes, edges });
+    const mismatch = await call('opentv_run_node', { nodeId: lip.id, overrides: { model: 'atlascloud/video-upscaler' } });
+    assert.equal(mismatch.structuredContent?.reason, 'video_lipsync_model_conflict');
+    const conflict = [...edges, extra];
+    for (const result of [
+      await call('opentv_connect_nodes', extra),
+      await call('opentv_batch_build_workflow', { nodes: [], edges: [extra] }),
+    ]) {
+      assert.equal(result.isError, true);
+      assert.equal(result.structuredContent?.reason, reason);
+    }
+    assert.equal((await put({ edges: conflict })).status, 400);
+    const create = await handle.app.request(`/api/projects/${project.id}/canvases`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodes, edges: conflict }),
+    });
+    assert.equal(create.status, 400);
+    assert.equal((await handle.store.getCanvas(project.id, canvas.id)).revision, saved.revision);
+
+    await writeFile(path.join(project.rootDir, project.canvases[0].file), JSON.stringify({ ...saved, edges: conflict }));
+    const moved = nodes.map(node => ({ ...node, position: { x: 0, y: node.id === clip.id ? 420 : 0 } }));
+    assert.equal((await put({ nodes: moved, edges: conflict })).status, 200);
+    assert.deepEqual((await handle.store.getCanvas(project.id, canvas.id)).edges, conflict);
+    const blocked = await handle.app.request(`${api}/nodes/lip/run?wait=1`, { method: 'POST' });
+    assert.equal(blocked.status, 400);
+    assert.equal((await blocked.json() as { reason: string }).reason, reason);
+    assert.equal((await call('opentv_run_node', { nodeId: lip.id })).structuredContent?.reason, reason);
+    await assert.rejects(handle.executor.runWorkflow(project.id, canvas.id, { nodeIds: [lip.id] }), { code: reason });
+    assert.equal(handle.executor.listJobs(project.id).length, 0);
+    assert.equal((await put({ edges })).status, 200);
+    assert.deepEqual((await handle.store.getCanvas(project.id, canvas.id)).edges, edges);
+    const undo = await put({ ...saved, edges: conflict, preserveLipsyncConflicts: true });
+    assert.equal(undo.status, 200);
+    assert.deepEqual((await handle.store.getCanvas(project.id, canvas.id)).edges, conflict);
+    assert.equal((await call('opentv_run_node', { nodeId: lip.id })).structuredContent?.reason, reason);
+  });
+});
+
 describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
+  it('requires the connected image for legacy Seedance IDs without changing the provider or explicit mode', () => {
+    const source = makeNode('frame', 'image');
+    for (const model of [
+      'opendesign:doubao-seedance-2-5-flash-261115',
+      'bytedance/seedance-2.5',
+      'bytedance/seedance-2.5/image-to-video',
+    ]) {
+      const node = makeNode('video', 'video', { model, prompt: 'pan right' });
+      const canvas = makeCanvas([source, node], [{ id: 'legacy', source: source.id, target: node.id }]);
+      assert.equal(validateCanvasNodeInputs(canvas, node)?.code, 'video_i2v_missing_first_frame', model);
+      assert.equal(isArkVideoModel('volcengine-ark', '', model), false, model);
+      assert.equal(validateCanvasNodeInputs(canvas, node, { overrides: { mode: 'text-to-video' } }), null);
+    }
+    const other = makeNode('video', 'video', { model: 'demo/not-seedance-2.5', prompt: 'pan right' });
+    assert.equal(validateCanvasNodeInputs(makeCanvas([source, other], [
+      { id: 'legacy', source: source.id, target: other.id },
+    ]), other), null);
+  });
+
   it('normalizes image/video/audio modes from explicit mode, aliases, and model IDs', () => {
     assert.equal(normalizeImageMode('text-to-image'), 'text-to-image');
     assert.equal(normalizeImageMode('image-to-image'), 'image-to-image');
@@ -396,27 +602,27 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     const { project, canvas } = await store.createProject({ name: 'TV-60 Executor Matrix' });
 
     const imgAssetA = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-png-a'),
+      buffer: makeValidPng(10, 20, 30),
       filename: 'frame-a.png',
       kind: 'image',
       category: 'image',
       role: 'first_frame',
     });
     const imgAssetB = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-png-b'),
+      buffer: makeValidPng(40, 50, 60),
       filename: 'frame-b.png',
       kind: 'image',
       category: 'image',
       role: 'end_frame',
     });
     const vidAsset = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-mp4'),
+      buffer: VALID_MP4_BUFFER,
       filename: 'clip-a.mp4',
       kind: 'video',
       category: 'video',
     });
     const audAsset = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-mp3'),
+      buffer: VALID_MP3_BUFFER,
       filename: 'voice-a.mp3',
       kind: 'audio',
       category: 'audio',
@@ -458,7 +664,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'image', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-img'), mimeType: 'image/png', filename: 'out.png' }],
+          outputs: [{ buffer: makeValidPng(70, 80, 90), mimeType: 'image/png', filename: 'out.png' }],
           model: input.model || 'mock/image',
           costUsd: 0.017,
         };
@@ -467,7 +673,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'video', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-vid'), mimeType: 'video/mp4', filename: 'out.mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4', filename: 'out.mp4' }],
           model: input.model || 'mock/video',
           costUsd: 0.075,
         };
@@ -476,7 +682,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'audio', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-aud'), mimeType: 'audio/mpeg', filename: 'out.mp3' }],
+          outputs: [{ buffer: VALID_MP3_BUFFER, mimeType: 'audio/mpeg', filename: 'out.mp3' }],
           model: input.model || 'mock/audio',
           costUsd: 0.004,
         };
@@ -563,7 +769,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       {
         name: 'image image-to-image referencing deleted file on disk',
         node: makeNode('case-img-deleted', 'image', { mode: 'image-to-image', inputAssets: [deletedRef] }),
-        expectedCode: 'image_i2i_missing_source',
+        expectedCode: 'media_input_missing',
       },
       {
         name: 'image upscale missing source',
@@ -574,6 +780,13 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         name: 'video text-to-video whitespace prompt',
         node: makeNode('case-vid-t2v', 'video', { mode: 'text-to-video', prompt: '   ' }),
         expectedCode: 'video_t2v_missing_prompt',
+      },
+      {
+        name: 'legacy OpenDesign Seedance cannot fall back to text generation on an empty image connection',
+        node: makeNode('legacy-video', 'video', { model: 'opendesign:doubao-seedance-2-5-flash-261115', prompt: 'pan right' }),
+        extraNodes: [emptyUpstreamImg],
+        edges: [{ id: 'legacy', source: emptyUpstreamImg.id, target: 'legacy-video' }],
+        expectedCode: 'video_i2v_missing_first_frame',
       },
       {
         name: 'video image-to-video missing first frame (even with consistencyLock)',
@@ -773,7 +986,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       edges: [{ id: 'e-wf-1', source: wfImg.id, target: wfFlf.id }],
     });
     await assert.rejects(
-      () => executor.runWorkflow(project.id, canvas.id),
+      () => executor.runWorkflow(project.id, canvas.id, { all: true }),
       (err: unknown) => err instanceof NodeValidationError && err.code === 'video_flf_missing_last_frame',
     );
     assert.equal(providerCalls, 0, 'broken workflow must fail before calling upstream nodes');
@@ -1091,17 +1304,17 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       consistencyLock: { locked: true, characterIds: ['actor-lock'] },
     });
     const beforeMixed = providerCalls;
-    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id), /HappyWan.*参考图/);
+    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id, { all: true }), /HappyWan.*参考图/);
     const localFrame = makeNode('local-frame', 'video', { ...happy.data, inputAssets: [imgAssetA] });
     await store.updateCanvas(project.id, canvas.id, { nodes: [actor, localFrame], edges: [] });
-    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id, { concurrency: 1 }), /HappyWan.*参考图/);
+    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1 }), /HappyWan.*参考图/);
     assert.equal(providerCalls, beforeMixed);
     await store.updateCanvas(project.id, canvas.id, {
       nodes: [actor, happy],
       edges: [{ id: 'first', source: actor.id, target: happy.id }],
     });
     for (const run of ['initial run', 'rerun with historical images']) {
-      const result = await executor.runWorkflow(project.id, canvas.id);
+      const result = await executor.runWorkflow(project.id, canvas.id, { all: true });
       assert.equal(result.job.status, 'completed', run);
     }
 
@@ -1117,7 +1330,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       ],
     });
     const beforeWf: number = providerCalls;
-    const wfResult = await executor.runWorkflow(project.id, canvas.id);
+    const wfResult = await executor.runWorkflow(project.id, canvas.id, { all: true });
     assert.equal(wfResult.job.status, 'completed');
     assert.equal(providerCalls - beforeWf, 2); // text (no model passthrough) + image + video
 
@@ -1129,7 +1342,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       edges: [],
     });
     const beforePartial: number = providerCalls;
-    const partialRes = await executor.runWorkflow(project.id, canvas.id, { stopOnError: false });
+    const partialRes = await executor.runWorkflow(project.id, canvas.id, { all: true, stopOnError: false });
     assert.equal(providerCalls - beforePartial, 1);
     assert.equal(partialRes.canvas.nodes.find((n) => n.id === 'sib-ok')?.data.status, 'completed');
     assert.equal(partialRes.canvas.nodes.find((n) => n.id === 'sib-bad')?.data.status, 'idle');
@@ -1147,7 +1360,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       edges: [{ id: 'e-stale', source: staleImg.id, target: downstreamI2V.id }],
     });
     const beforeStaleWf: number = providerCalls;
-    const staleWfRes = await executor.runWorkflow(project.id, canvas.id);
+    const staleWfRes = await executor.runWorkflow(project.id, canvas.id, { all: true });
     assert.equal(staleWfRes.job.status, 'completed');
     assert.equal(providerCalls - beforeStaleWf, 2);
 
@@ -1172,7 +1385,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       ],
     });
     const beforeDupWf: number = providerCalls;
-    const dupWfRes = await executor.runWorkflow(project.id, canvas.id);
+    const dupWfRes = await executor.runWorkflow(project.id, canvas.id, { all: true });
     assert.equal(dupWfRes.job.status, 'completed');
     assert.equal(providerCalls - beforeDupWf, 3);
   });
@@ -1192,7 +1405,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
     const { project, canvas } = await handle.store.createProject({ name: 'TV-60 HTTP & MCP Probe' });
     const imgAssetA = await handle.store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('img-a'),
+      buffer: makeValidPng(12, 34, 56),
       filename: 'only-first.png',
       kind: 'image',
       role: 'first_frame',
@@ -1250,7 +1463,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         for (const { node, expectedReason } of probeCases) {
           // 1. HTTP runNode endpoint
           const httpRes = await handle.app.request(
-            `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
+            `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run?wait=1`,
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
           );
           assert.equal(httpRes.status, 400, `[${envLabel}] HTTP ${node.id} must return 400`);
@@ -1283,7 +1496,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
         // 3. HTTP runWorkflow + MCP opentv_run_workflow on invalid subset
         const wfHttpRes = await handle.app.request(
-          `/api/projects/${project.id}/canvases/${canvas.id}/run`,
+          `/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1340,7 +1553,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       edges: [...latest.edges, { id: 'e-valid-text', source: srcText.id, target: 'TextEmpty' }],
     });
     const okRes = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/TextEmpty/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/TextEmpty/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(okRes.status, 200);
@@ -1350,10 +1563,84 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
     // Overrides with whitespace prompt on an otherwise valid standalone node must be blocked
     const overrideBlockRes = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ValidTextSrc/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ValidTextSrc/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: '   ' }) },
     );
     assert.equal(overrideBlockRes.status, 400);
     assert.equal(((await overrideBlockRes.json()) as { reason?: string }).reason, 'text_missing_input');
+  });
+});
+
+it('TV-60 rejects a source image on a text-only image endpoint before any upstream work', () => {
+  const first = makeNode('first', 'image', { prompt: 'portrait' });
+  const source = makeAssetRef('src', 'image', 'assets/images/src.png');
+  for (const mode of ['text-to-image', 'image-to-image']) {
+    const target = makeNode('ref', 'image', {
+      model: 'google/nano-banana-3/text-to-image', providerId: 'atlascloud',
+      mode, prompt: 'red coat', inputAssets: [source],
+    });
+    const canvas = makeCanvas([first, target]);
+    assert.equal(validateCanvasNodeInputs(canvas, target)?.code, 'image_reference_model_conflict');
+    assert.equal(validateCanvasWorkflowInputs(canvas)?.nodeId, 'ref');
+    assert.equal(validateCanvasNodeInputs(canvas, target, {
+      overrides: { model: 'google/nano-banana-3/edit', mode: 'image-to-image' },
+    }), null);
+    assert.equal(target.data.model, 'google/nano-banana-3/text-to-image');
+  }
+});
+
+describe('#223 AtlasCloud reference routing', () => {
+  const preset = 'google/nano-banana-3/text-to-image';
+  const edit = 'google/nano-banana-3/edit';
+  async function setup(t: TestContext) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-refs-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'Locked character' });
+    const png = makeValidPng(10, 20, 30);
+    const source = await store.saveAssetBuffer(project.id, { buffer: png, filename: 'hero.png', kind: 'image' });
+    const service = new ProviderService(path.join(root, 'config.json'));
+    await service.upsertProvider({ id: 'atlascloud', enabled: true, apiKey: 'offline', baseUrl: 'https://atlas.invalid' });
+    const submissions: Record<string, unknown>[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return Response.json({ data: [preset, edit].map(model => ({ model, type: 'image' })) });
+      if (String(url).includes('/schema/')) return new Response(null, { status: 503 });
+      assert.ok(String(url).endsWith('/generateImage'));
+      submissions.push(JSON.parse(String(init?.body)));
+      return Response.json({ data: { id: 'test', status: 'completed', outputs: ['data:image/png;base64,' + png.toString('base64')] } });
+    });
+    const adapter = createWorkflowProviderAdapter(service);
+    return { store, project, canvas, source, submissions, executor: new WorkflowExecutor(store, adapter) };
+  }
+
+  it('keeps locked prompts on text-only images and sends the locked image to an edit endpoint', async t => {
+    const { store, project, canvas, source, submissions, executor } = await setup(t);
+    await store.updateProject(project.id, { entities: [
+      { id: 'hero', kind: 'character', name: 'Hero', description: 'Lead', visualPrompt: 'blue coat', refAssetPath: source.relativePath },
+    ] });
+    const target = makeNode('target', 'image', { model: preset, prompt: 'snow', providerId: 'atlascloud' });
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [target], edges: [], consistencyLock: { locked: true, characterIds: ['hero'], stylePrompt: 'ink' },
+    });
+    await executor.runNode(project.id, canvas.id, target.id);
+    assert.match(String(submissions[0].prompt), /blue coat/);
+    assert.match(String(submissions[0].prompt), /ink/);
+    assert.equal(submissions[0].reference_images, undefined);
+    const direct = await store.saveAssetBuffer(project.id, { buffer: makeValidPng(60, 70, 80), filename: 'scene.png', kind: 'image' });
+    await store.updateNode(project.id, canvas.id, target.id, { data: { model: edit, mode: 'image-to-image', inputAssets: [direct] } });
+    await executor.runNode(project.id, canvas.id, target.id);
+    assert.equal((submissions[1].reference_images as string[]).length, 2);
+  });
+
+  it('preflights the default endpoint before submitting a planned upstream image', async t => {
+    const { store, project, canvas, submissions, executor } = await setup(t);
+    const first = makeNode('first', 'image', { model: preset, prompt: 'hero' });
+    const target = makeNode('target', 'image', { providerId: 'atlascloud', mode: 'text-to-image', prompt: 'snow' });
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [first, target], edges: [{ id: 'edge', source: first.id, target: target.id }],
+    });
+    await assert.rejects(executor.runWorkflow(project.id, canvas.id, { all: true }), { code: 'image_reference_model_conflict' });
+    assert.equal(submissions.length, 0);
+    assert.equal(executor.listJobs(project.id).length, 0);
   });
 });

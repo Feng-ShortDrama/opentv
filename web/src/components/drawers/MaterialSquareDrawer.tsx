@@ -1,12 +1,23 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, UserPlus, X } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import { Button } from 'open-design-ui/button';
-import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
-import type { MaterialCategory, MaterialPreset, NodeStylePresets } from '@shared/types';
+import {
+  addNodeStylePreset,
+  appendPresetPromptSnippet,
+  getAllSelectedPresetIds,
+  supportsVisualPresets,
+} from '@shared/node-presets';
+import type { MaterialCategory, MaterialPreset } from '@shared/types';
+import { MaterialVisualPreview } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
+import { OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
+import { FloatingDrawerShell } from './FloatingDrawerShell';
 
 export const MaterialSquareDrawer: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
@@ -17,7 +28,6 @@ export const MaterialSquareDrawer: React.FC = () => {
   const updateNode = useAppStore((s) => s.updateNode);
   const addUserPreset = useAppStore((s) => s.addUserPreset);
   const deleteUserPreset = useAppStore((s) => s.deleteUserPreset);
-  const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [category, setCategory] = useState<MaterialCategory>('character');
@@ -31,7 +41,10 @@ export const MaterialSquareDrawer: React.FC = () => {
   const [newVoice, setNewVoice] = useState('');
 
   const isZh = locale === 'zh-CN';
+  const translations = useI18n();
   const selectedNode = canvas?.nodes.find((n) => n.id === selectedNodeId);
+  const presetTargetNode =
+    selectedNode && supportsVisualPresets(selectedNode.type) ? selectedNode : undefined;
 
   const presets = useMemo(() => {
     const base = sourceFilter === 'official' ? OFFICIAL_MATERIAL_PRESETS : userPresets;
@@ -39,53 +52,53 @@ export const MaterialSquareDrawer: React.FC = () => {
   }, [sourceFilter, userPresets, category]);
 
   const applyPreset = (preset: MaterialPreset) => {
-    if (selectedNode) {
-      const currentPresets: NodeStylePresets = { ...(selectedNode.data.presets ?? {}) };
-      if (preset.category === 'style') currentPresets.styleId = preset.id;
-      else if (preset.category === 'palette') currentPresets.paletteId = preset.id;
-      else if (preset.category === 'composition') currentPresets.compositionId = preset.id;
-      else if (preset.category === 'rhythm') currentPresets.rhythmId = preset.id;
-      else if (preset.category === 'camera') currentPresets.cameraId = preset.id;
-      else if (preset.category === 'character') {
-        const ids = currentPresets.characterIds ?? [];
-        if (!ids.includes(preset.id)) currentPresets.characterIds = [...ids, preset.id];
-      }
+    if (presetTargetNode) {
+      const { presets: nextPresets, added } = addNodeStylePreset(
+        presetTargetNode.data.presets,
+        preset.category,
+        preset.id,
+      );
+      const allPresets = [...OFFICIAL_MATERIAL_PRESETS, ...userPresets];
+      const presetById = new Map(allPresets.map((p) => [p.id, p]));
+      const protectedSnippets = getAllSelectedPresetIds(presetTargetNode.data.presets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter(
+          (s): s is string =>
+            typeof s === 'string' && s.length > 0 && s !== preset.promptSnippet.trim(),
+        );
+      const nextPrompt = appendPresetPromptSnippet(
+        presetTargetNode.data.prompt,
+        preset.promptSnippet,
+        protectedSnippets,
+      );
 
-      const prevPrompt = (selectedNode.data.prompt ?? '').trim();
-      const nextPrompt = prevPrompt
-        ? prevPrompt.includes(preset.promptSnippet)
-          ? prevPrompt
-          : `${prevPrompt}, ${preset.promptSnippet}`
-        : preset.promptSnippet;
-
-      updateNode(selectedNode.id, {
-        presets: currentPresets,
-        prompt: nextPrompt,
-        ...(preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
-      });
+      updateNode(
+        presetTargetNode.id,
+        {
+          presets: nextPresets,
+          prompt: nextPrompt,
+          ...(added && preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
+        },
+        true,
+        true,
+      );
       pushToast(
         isZh
-          ? `已将「${preset.name}」应用到 ${selectedNode.data.label}`
-          : `Applied "${preset.nameEn}" to ${selectedNode.data.label}`,
+          ? `已将「${preset.name}」应用到 ${presetTargetNode.data.label}`
+          : `Applied "${preset.nameEn}" to ${presetTargetNode.data.label}`,
         'success',
       );
       return;
     }
 
     const targetType = preset.category === 'character' ? 'image' : 'text';
+    const { presets: initialPresets } = addNodeStylePreset(undefined, preset.category, preset.id);
     addNode(targetType, {
       data: {
         label: preset.category === 'character' ? `${isZh ? '角色' : 'Character'}: ${preset.name}` : preset.name,
         prompt: preset.promptSnippet,
         aspectRatio: preset.aspectHint ?? '9:16',
-        presets: {
-          ...(preset.category === 'character' ? { characterIds: [preset.id] } : {}),
-          ...(preset.category === 'style' ? { styleId: preset.id } : {}),
-          ...(preset.category === 'palette' ? { paletteId: preset.id } : {}),
-          ...(preset.category === 'composition' ? { compositionId: preset.id } : {}),
-          ...(preset.category === 'rhythm' ? { rhythmId: preset.id } : {}),
-          ...(preset.category === 'camera' ? { cameraId: preset.id } : {}),
-        },
+        presets: initialPresets,
       },
     });
     pushToast(
@@ -127,194 +140,192 @@ export const MaterialSquareDrawer: React.FC = () => {
   };
 
   return (
-    <aside className="otv-drawer" aria-label={isZh ? '素材广场' : 'Material Square'}>
-      <div className="otv-drawer-header">
-        <h3 className="otv-drawer-title">{isZh ? '素材广场' : 'Material Square'}</h3>
-        <IconButton
+    <FloatingDrawerShell
+      ariaLabel={isZh ? '素材广场' : 'Material Square'}
+      title={isZh ? '素材广场' : 'Material Square'}
+      expandable
+    >
+      <Tabs
+        variant="line"
+        size="sm"
+        className="otv-od-tabs-scroll"
+        value={category}
+        onValueChange={(value) => setCategory(value as MaterialCategory)}
+      >
+        <TabsList aria-label={isZh ? '素材分类' : 'Material categories'}>
+          <TabsIndicator />
+          {MATERIAL_CATEGORY_TABS.map((tab) => (
+            <TabsTrigger key={tab.id} value={tab.id} className="px-2">
+              {isZh ? tab.label : tab.labelEn}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+
+      <div className="otv-drawer-row-between">
+        <Tabs
+          variant="pill"
+          size="sm"
+          value={sourceFilter}
+          onValueChange={(value) => setSourceFilter(value as 'user' | 'official')}
+          className="flex-1 min-w-0"
+        >
+          <TabsList className="w-full" aria-label={isZh ? '预设来源' : 'Preset source'}>
+            <TabsIndicator />
+            <TabsTrigger value="user" className="flex-1">
+              {isZh ? '我的' : 'Mine'} ({userPresets.filter((p) => p.category === category).length})
+            </TabsTrigger>
+            <TabsTrigger value="official" className="flex-1">
+              {isZh ? '官方预设' : 'Official'}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <Button
           type="button"
-          variant="ghost"
-          size="xs"
-          aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
-          icon={<X size={15} aria-hidden="true" />}
-          onClick={() => setActiveDrawer(null)}
-        />
+          variant="primary"
+          size="sm"
+          className="gap-1 px-2.5"
+          icon={
+            category === 'character' ? (
+              <RiUserAddLine size={13} aria-hidden="true" />
+            ) : (
+              <RiAddLine size={13} aria-hidden="true" />
+            )
+          }
+          onClick={() => setCreatingChar((v) => !v)}
+        >
+          <span>{category === 'character' ? (isZh ? '创建角色' : 'New Role') : isZh ? '新建' : 'New'}</span>
+        </Button>
       </div>
 
-      <div className="otv-drawer-body">
-        <div className="otv-chip-rail">
-          {MATERIAL_CATEGORY_TABS.map((tab) => (
-            <Button
-              key={tab.id}
-              type="button"
-              variant="plain"
-              className={cn('otv-chip', category === tab.id && 'active')}
-              onClick={() => setCategory(tab.id)}
-            >
-              {isZh ? tab.label : tab.labelEn}
-            </Button>
-          ))}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <Tabs
-            variant="pill"
-            size="sm"
-            value={sourceFilter}
-            onValueChange={(value) => setSourceFilter(value as 'user' | 'official')}
-            style={{ flex: '1 1 auto' }}
-          >
-            <TabsList className="w-full" aria-label={isZh ? '预设来源' : 'Preset source'}>
-              <TabsIndicator />
-              <TabsTrigger value="user" className="flex-1">
-                {isZh ? '我的' : 'Mine'} ({userPresets.filter((p) => p.category === category).length})
-              </TabsTrigger>
-              <TabsTrigger value="official" className="flex-1">
-                {isZh ? '官方预设' : 'Official'}
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            icon={category === 'character' ? <UserPlus size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
-            onClick={() => setCreatingChar((v) => !v)}
-          >
-            <span>{category === 'character' ? (isZh ? '创建角色' : 'New Role') : isZh ? '新建' : 'New'}</span>
-          </Button>
-        </div>
-
-        {creatingChar && (
-          <form
-            onSubmit={handleCreatePreset}
-            className="otv-card otv-card-pad"
-            style={{ background: 'var(--otv-inset)', gap: 8 }}
-          >
-            <div style={{ fontSize: 12, fontWeight: 600 }}>
-              {category === 'character'
-                ? isZh
-                  ? '新建角色设定卡'
-                  : 'Create Character Sheet'
-                : isZh
-                  ? '新建自定义预设'
-                  : 'Create Custom Preset'}
-            </div>
-            <input
-              className="otv-input"
-              placeholder={isZh ? '名称（如：沈清 · 赛博剑客）' : 'Preset name'}
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              required
-            />
-            {category === 'character' && (
-              <>
-                <input
-                  className="otv-input"
-                  placeholder={isZh ? '外貌特征（英文/中文提示词）' : 'Appearance prompt'}
-                  value={newAppearance}
-                  onChange={(e) => setNewAppearance(e.target.value)}
-                />
-                <input
-                  className="otv-input"
-                  placeholder={isZh ? '服装道具（如：玄黑金纹风衣）' : 'Wardrobe details'}
-                  value={newWardrobe}
-                  onChange={(e) => setNewWardrobe(e.target.value)}
-                />
-                <input
-                  className="otv-input"
-                  placeholder={isZh ? '音色风格（可选）' : 'Voice style (optional)'}
-                  value={newVoice}
-                  onChange={(e) => setNewVoice(e.target.value)}
-                />
-              </>
-            )}
-            <textarea
-              className="otv-textarea"
-              rows={2}
-              placeholder={isZh ? '描述与补充提示词...' : 'Description & prompt snippet...'}
-              value={newDesc}
-              onChange={(e) => setNewDesc(e.target.value)}
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-              <Button type="button" variant="ghost" size="xs" onClick={() => setCreatingChar(false)}>
-                {isZh ? '取消' : 'Cancel'}
-              </Button>
-              <Button type="submit" variant="primary" size="xs">
-                {isZh ? '保存' : 'Save'}
-              </Button>
-            </div>
-          </form>
-        )}
-
-        <div className="otv-subtle" style={{ fontSize: 11 }}>
-          {selectedNode
-            ? isZh
-              ? `点击卡片将直接应用到当前选中节点：${selectedNode.data.label}`
-              : `Click any card to apply to selected node: ${selectedNode.data.label}`
-            : isZh
-              ? '未选中节点时，点击卡片将在画布新建参考节点'
-              : 'No node selected: clicking a card creates a new reference node'}
-        </div>
-
-        {presets.length === 0 ? (
-          <div className="otv-muted" style={{ fontSize: 12, padding: '18px 8px', textAlign: 'center' }}>
-            {isZh ? '该分类暂无自定义预设，点击上方按钮创建一个。' : 'No custom presets here yet.'}
+      {creatingChar && (
+        <form onSubmit={handleCreatePreset} className="otv-card otv-card-pad otv-material-form">
+          <div className="otv-material-form-title">
+            {category === 'character'
+              ? isZh
+                ? '新建角色设定卡'
+                : 'Create Character Sheet'
+              : isZh
+                ? '新建自定义预设'
+                : 'Create Custom Preset'}
           </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {presets.map((preset) => (
-              <div key={preset.id} className="otv-preset-card" onClick={() => applyPreset(preset)}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    {isZh ? preset.name : preset.nameEn}
-                  </span>
-                  {preset.source === 'user' && (
+          <input
+            className="otv-input"
+            placeholder={isZh ? '名称（如：沈清 · 赛博剑客）' : 'Preset name'}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            required
+          />
+          {category === 'character' && (
+            <>
+              <input
+                className="otv-input"
+                placeholder={isZh ? '外貌特征（英文/中文提示词）' : 'Appearance prompt'}
+                value={newAppearance}
+                onChange={(e) => setNewAppearance(e.target.value)}
+              />
+              <input
+                className="otv-input"
+                placeholder={isZh ? '服装道具（如：玄黑金纹风衣）' : 'Wardrobe details'}
+                value={newWardrobe}
+                onChange={(e) => setNewWardrobe(e.target.value)}
+              />
+              <input
+                className="otv-input"
+                placeholder={isZh ? '音色风格（可选）' : 'Voice style (optional)'}
+                value={newVoice}
+                onChange={(e) => setNewVoice(e.target.value)}
+              />
+            </>
+          )}
+          <textarea
+            className="otv-textarea"
+            rows={2}
+            placeholder={isZh ? '描述与补充提示词...' : 'Description & prompt snippet...'}
+            value={newDesc}
+            onChange={(e) => setNewDesc(e.target.value)}
+          />
+          <div className="otv-drawer-row-end">
+            <Button type="button" variant="ghost" size="xs" onClick={() => setCreatingChar(false)}>
+              {isZh ? '取消' : 'Cancel'}
+            </Button>
+            <Button type="submit" variant="primary" size="xs">
+              {isZh ? '保存' : 'Save'}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      <div className="otv-subtle otv-drawer-hint">
+        {presetTargetNode
+          ? translations.workspace.materialApplyToNode.replace('{label}', presetTargetNode.data.label)
+          : translations.workspace.materialCreateReferenceNode}
+      </div>
+
+      {presets.length === 0 ? (
+        <div className="otv-muted otv-drawer-empty">
+          {isZh ? '该分类暂无自定义预设，点击上方按钮创建一个。' : 'No custom presets here yet.'}
+        </div>
+      ) : (
+        <div className="otv-material-grid">
+          {presets.map((preset) => (
+            <div
+              key={preset.id}
+              className="otv-material-card"
+              role="button"
+              tabIndex={0}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(OPENTV_PRESET_MIME, JSON.stringify(preset));
+                e.dataTransfer.effectAllowed = 'copy';
+              }}
+              onClick={() => applyPreset(preset)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  applyPreset(preset);
+                }
+              }}
+            >
+              <div className="otv-material-card-visual">
+                <MaterialVisualPreview preset={preset} category={category} variant="card" />
+                {preset.source === 'user' && (
+                  <div className="otv-material-card-actions">
                     <IconButton
                       type="button"
-                      variant="ghost"
+                      variant="secondary"
                       size="xs"
                       aria-label={isZh ? '删除预设' : 'Delete preset'}
-                      icon={<Trash2 size={12} aria-hidden="true" />}
+                      icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                       onClick={(e) => {
                         e.stopPropagation();
                         deleteUserPreset(preset.id);
                       }}
                     />
-                  )}
-                </div>
-
-                {preset.swatchColors && preset.swatchColors.length > 0 && (
-                  <div className="otv-swatch-row">
-                    {preset.swatchColors.map((hex) => (
-                      <span key={hex} className="otv-swatch-bar" style={{ backgroundColor: hex }} />
-                    ))}
                   </div>
                 )}
+              </div>
 
-                <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
-                  {preset.description}
-                </div>
-
-                {preset.characterSheet && (
-                  <div className="otv-subtle" style={{ fontSize: 11 }}>
-                    {preset.characterSheet.wardrobe}
-                    {preset.characterSheet.voiceStyle ? ` · ${preset.characterSheet.voiceStyle}` : ''}
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                  {preset.tags.map((tag) => (
-                    <span key={tag} className="otv-badge">
+              <div className="otv-material-card-body">
+                <span className="otv-material-card-title" title={isZh ? preset.name : preset.nameEn}>
+                  {isZh ? preset.name : preset.nameEn}
+                </span>
+                <span className="otv-material-card-desc">
+                  {preset.characterSheet ? preset.characterSheet.wardrobe : preset.description}
+                </span>
+                <div className="otv-material-card-tags">
+                  {preset.tags.slice(0, 2).map((tag) => (
+                    <span key={tag} className="otv-badge otv-drawer-badge-sm">
                       {tag}
                     </span>
                   ))}
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </aside>
+            </div>
+          ))}
+        </div>
+      )}
+    </FloatingDrawerShell>
   );
 };

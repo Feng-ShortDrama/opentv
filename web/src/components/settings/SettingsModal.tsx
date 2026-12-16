@@ -1,19 +1,20 @@
 import { useEffect } from 'react';
 import { normalizeSettingsSection, useAppStore } from '../../store/useAppStore';
-import { SettingsCenter } from './SettingsCenter';
 
 /**
- * Compatibility wrapper for callers that still import SettingsModal.
- * Settings now renders as a full-page OpenGame-style Settings Center.
+ * Compatibility redirect wrapper for legacy callers that open `modal: { kind: 'settings' }`.
+ * Immediately transitions to the full-page `/settings/:section` route so Settings never
+ * renders as a half-screen split below the active workspace outlet.
  */
 export function SettingsModal({ initialSection }: { initialSection?: string }) {
-  const setSettingsSection = useAppStore((s) => s.setSettingsSection);
+  const closeModal = useAppStore((s) => s.closeModal);
+  const openSettings = useAppStore((s) => s.openSettings);
 
   useEffect(() => {
-    if (initialSection) {
-      setSettingsSection(normalizeSettingsSection(initialSection));
-    }
-  }, [initialSection, setSettingsSection]);
+    const targetSection = normalizeSettingsSection(initialSection ?? 'account');
+    closeModal();
+    openSettings(targetSection);
+  }, [initialSection, closeModal, openSettings]);
 
-  return <SettingsCenter />;
+  return null;
 }

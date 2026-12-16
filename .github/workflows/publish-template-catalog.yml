@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   publish-bundles:
-    if: github.repository == 'nexu-io/opentv' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
+    if: github.repository == 'nexu-io/opendesign-tv' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
     runs-on: ubuntu-latest
     environment: ${{ vars.OPENTV_TEMPLATE_ENVIRONMENT }}
     steps:

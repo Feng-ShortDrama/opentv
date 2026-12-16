@@ -1,15 +1,20 @@
 ---
 name: opentv-comic-drama
-description: End-to-end AI motion comic (漫剧 / 动态漫画) production playbook for OpenTV: novel/script -> entity extraction & consistency lock -> stylized panels (Nano Banana 3 / GPT Image 2.6 / Seedream 5.0) -> motion/ref2v/extend/upscale video -> multi-speaker voiceover -> FFmpeg + SRT final.mp4.
+description: End-to-end AI motion comic (漫剧 / 动态漫画) production playbook for OpenDesign TV: novel/script -> entity extraction & consistency lock -> stylized panels (Nano Banana 3 / GPT Image 2.6 / Seedream 5.0) -> motion/ref2v/extend/upscale video -> multi-speaker voiceover -> FFmpeg + SRT final.mp4.
 ---
 
-# OpenTV Motion Comic (漫剧) Playbook
+# OpenDesign TV Motion Comic (漫剧) Playbook
 
 Use this playbook when producing stylized anime, guofeng cyber, or webtoon motion comics (`kind: 'comic-drama'`, `9:16` vertical or `16:9` horizontal).
 
-## 1. Recommended Model Stack for Motion Comics
+## 1. Channel-First Model Selection (OpenDesign vs BYOK)
 
-| Stage | Recommended Model | Alternative | Why |
+**Always call `opentv_list_models` first and pick ONLY models with `available: true`.**
+
+- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenDesign TV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+- **AtlasCloud BYOK (configured, `available: true`)**: use the motion-comic model stack below:
+
+| Stage | Recommended BYOK Model | Alternative | Why |
 | --- | --- | --- | --- |
 | Story & Entity Extraction (`text` / `director`) | `deepseek-ai/deepseek-v4.1-flash` or `xiaomi/mimo-v2.6-pro` | `openai/gpt-6.3-astra-codex` | Crisp Chinese novel adaptation & `StoryEntity` character/prop extraction |
 | Panel Prototyping (`image`) | `openai/gpt-image-2.5-flare/text-to-image` ($0.003/img) | `qwen-image-3.0/text-to-image` ($0.015/img) | Ultra-low-cost layout & composition drafts |
@@ -17,7 +22,7 @@ Use this playbook when producing stylized anime, guofeng cyber, or webtoon motio
 | Panel Upscale (`image` `mode: 'upscale'`) | `atlascloud/image-upscaler` ($0.01/img) | — | Crisp linework & 2x resolution before motion |
 | Panel-to-Motion & Ref2V (`video`) | `minimax/h3/image-to-video` ($0.038/s), `minimax/h3-fast/reference-to-video` ($0.044/s), `alibaba/happywan/image-to-video` ($0.045/s) | `sand-ai/magi-2/image-to-video` ($0.08/s), `black-forest-labs/flux-3/first-last-frame-to-video` ($0.17) | Preserves illustration linework while animating hair, cape, particles, and camera pan |
 | Video Extend & Upscale (`video`) | `alibaba/happywan/video-extend` ($0.045/s), `atlascloud/video-upscaler` ($0.018) | `alibaba/wan-2.5/video-extend` ($0.052/s) | Extend dramatic action beats & sharpen final export |
-| Multi-Speaker Narration & Voices (`audio`) | `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) or `google/gemini-2.5-flash-tts` | `elevenlabs/v4-turbo/text-to-speech` | Distinct narrator (`Fenrir`/`Zephyr`) vs hero (`Puck`) & heroine (`Kore`) voices |
+| Multi-Speaker Narration & Voices (`audio`) | `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) or `google/gemini-2.5-flash-tts` | `elevenlabs/v4-turbo/text-to-speech` | Choose distinct narrator and character voices from the selected model's `inputContract.capabilities.voices` or omit for its default. Use `Fenrir` and `Kore` only with Gemini. |
 | BGM & SFX (`audio`) | `minimax/music-3.0` ($0.018/track) + `elevenlabs/sfx-v3/text-to-sound-effects` | `bytedance/seed-audio-1.5/text-to-audio` | Guofeng instruments, sword clashes, cyber hums |
 
 ## 2. Motion Comic Visual & Consistency Rules

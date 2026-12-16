@@ -1,7 +1,15 @@
 import { useEffect } from 'react';
 import { useParams } from 'react-router';
-import { SettingsCenter } from '../components/settings/SettingsCenter';
 import { useAppStore } from '../store/useAppStore';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const SettingsCenter = lazyWithRetry(
+  () =>
+    import('../components/settings/SettingsCenter').then((m) => ({
+      default: m.SettingsCenter,
+    })),
+  { name: 'SettingsCenter' },
+);
 
 export function SettingsPage() {
   const { section } = useParams<{ section?: string }>();

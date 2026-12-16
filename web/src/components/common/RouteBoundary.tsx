@@ -1,48 +1,104 @@
-import React, { Component, Suspense, type ErrorInfo, type ReactNode } from 'react';
-import { AlertTriangle, Home, Loader2, RefreshCw, X } from 'lucide-react';
+import React, { Component, Fragment, Suspense, type ErrorInfo, type ReactNode } from 'react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiHome4Line from 'open-design-ui/icons/home-4-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { PortalContainer } from '../../productRoot';
+import { navigateApp } from '../../router/navigation';
 import { useAppStore } from '../../store/useAppStore';
+import { formatUserError } from '../../utils/errorDisplay';
+import {
+  allocateLazyBoundaryEpoch,
+  isChunkLoadError,
+  LazyBoundaryEpochContext,
+  resetFailedLazyModuleForError,
+  resetFailedLazyModules,
+} from '../../utils/lazyWithRetry';
+import { OpenTvBrandLoader } from './LoadingStates';
 
-export type BoundaryVariant = 'page' | 'panel' | 'modal';
+export type BoundaryVariant =
+  | 'page'
+  | 'content'
+  | 'workspace'
+  | 'canvas'
+  | 'storyboard'
+  | 'panel'
+  | 'floating-panel'
+  | 'modal';
 
 export interface RouteLoadingFallbackProps {
   variant?: BoundaryVariant;
+  stageMode?: 'canvas' | 'storyboard';
   label?: string;
+  testId?: string;
 }
 
-export function RouteLoadingFallback({ variant = 'page', label }: RouteLoadingFallbackProps) {
+export function RouteLoadingFallback({
+  variant = 'page',
+  label,
+  testId,
+}: RouteLoadingFallbackProps) {
   const locale = useAppStore((s) => s.locale);
   const text = label ?? (locale === 'zh-CN' ? '正在加载模块…' : 'Loading module…');
 
   if (variant === 'modal') {
     return (
-      <div className="otv-modal-backdrop" role="status" aria-busy="true" data-testid="modal-loading">
-        <div className="otv-route-loading-pill">
-          <Loader2 size={16} className="otv-spin" />
-          <span>{text}</span>
+      <div
+        className="otv-modal-backdrop"
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'modal-loading'}
+      >
+        <div className="otv-route-modal-card">
+          <OpenTvBrandLoader size="sm" compact label={text} />
         </div>
       </div>
     );
   }
 
-  if (variant === 'panel') {
+  if (variant === 'panel' || variant === 'floating-panel') {
     return (
-      <aside className="otv-route-panel-loading" role="status" aria-busy="true" data-testid="panel-loading">
-        <Loader2 size={16} className="otv-spin" />
-        <span className="otv-muted" style={{ fontSize: 12 }}>
-          {text}
-        </span>
+      <aside
+        className={
+          variant === 'floating-panel'
+            ? 'otv-route-panel-skeleton otv-route-panel-skeleton--floating'
+            : 'otv-route-panel-skeleton'
+        }
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'panel-loading'}
+      >
+        <span className="otv-sr-only">{text}</span>
+        <OpenTvBrandLoader size="md" minimal />
       </aside>
     );
   }
 
+  if (variant === 'workspace' || variant === 'canvas' || variant === 'storyboard' || variant === 'page') {
+    return (
+      <div
+        className="otv-route-brand-loading"
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'route-loading'}
+      >
+        <span className="otv-sr-only">{text}</span>
+        <OpenTvBrandLoader size="lg" minimal />
+      </div>
+    );
+  }
+
   return (
-    <div className="otv-route-loading" role="status" aria-busy="true" data-testid="route-loading">
-      <Loader2 size={18} className="otv-spin" />
-      <span className="otv-muted" style={{ fontSize: 13 }}>
-        {text}
-      </span>
+    <div
+      className="otv-route-brand-loading"
+      role="status"
+      aria-busy="true"
+      data-testid={testId ?? 'route-loading'}
+    >
+      <span className="otv-sr-only">{text}</span>
+      <OpenTvBrandLoader size="lg" minimal />
     </div>
   );
 }
@@ -57,37 +113,61 @@ interface RouteErrorBoundaryProps {
 
 interface RouteErrorBoundaryState {
   error: Error | null;
-}
-
-function isChunkLoadError(error: Error): boolean {
-  const msg = error.message || '';
-  return (
-    error.name === 'ChunkLoadError' ||
-    msg.includes('Failed to fetch dynamically imported module') ||
-    msg.includes('Importing a module script failed') ||
-    msg.includes('Loading chunk')
-  );
+  prevResetKey: string | undefined;
+  retryNonce: number;
+  boundaryEpoch: number;
 }
 
 export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
-  state: RouteErrorBoundaryState = { error: null };
+  static contextType = PortalContainer;
+  declare context: React.ContextType<typeof PortalContainer>;
 
-  static getDerivedStateFromError(error: Error): RouteErrorBoundaryState {
+  constructor(props: RouteErrorBoundaryProps) {
+    super(props);
+    this.state = {
+      error: null,
+      prevResetKey: props.resetKey,
+      retryNonce: 0,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    };
+  }
+
+  static getDerivedStateFromProps(
+    props: RouteErrorBoundaryProps,
+    state: RouteErrorBoundaryState,
+  ): Partial<RouteErrorBoundaryState> | null {
+    if (props.resetKey !== state.prevResetKey) {
+      return {
+        prevResetKey: props.resetKey,
+        error: null,
+        boundaryEpoch: allocateLazyBoundaryEpoch(),
+      };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError(error: Error): Partial<RouteErrorBoundaryState> {
     return { error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    resetFailedLazyModuleForError(error);
     console.error('[OpenTV RouteErrorBoundary]', error, info.componentStack);
   }
 
-  componentDidUpdate(prevProps: RouteErrorBoundaryProps): void {
-    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ error: null });
+  componentDidUpdate(prevProps: RouteErrorBoundaryProps, prevState: RouteErrorBoundaryState): void {
+    if (prevState.error && prevProps.resetKey !== this.props.resetKey) {
+      resetFailedLazyModuleForError(prevState.error);
     }
   }
 
   private handleRetry = () => {
-    this.setState({ error: null });
+    resetFailedLazyModules();
+    this.setState((prev) => ({
+      error: null,
+      retryNonce: prev.retryNonce + 1,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    }));
   };
 
   private handleReload = () => {
@@ -95,28 +175,45 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   };
 
   private handleClose = () => {
-    this.setState({ error: null });
+    resetFailedLazyModuleForError(this.state.error);
+    this.setState({
+      error: null,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    });
     this.props.onClose?.();
   };
 
   private handleGoHome = () => {
-    this.setState({ error: null });
+    resetFailedLazyModuleForError(this.state.error);
+    this.setState({
+      error: null,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    });
     if (this.props.onGoHome) {
       this.props.onGoHome();
+    } else if (this.context) {
+      navigateApp('/');
     } else {
       window.location.assign('/');
     }
   };
 
   render(): ReactNode {
-    const { error } = this.state;
+    const { error, retryNonce, boundaryEpoch } = this.state;
     if (!error) {
-      return this.props.children;
+      return (
+        <LazyBoundaryEpochContext.Provider value={boundaryEpoch}>
+          <Fragment key={retryNonce}>{this.props.children}</Fragment>
+        </LazyBoundaryEpochContext.Provider>
+      );
     }
 
     const { variant = 'page', onClose } = this.props;
     const isZh = useAppStore.getState().locale === 'zh-CN';
     const chunkError = isChunkLoadError(error);
+    const chunkHint = onClose
+      ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
+      : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.');
 
     const card = (
       <div
@@ -124,9 +221,9 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
         onClick={(e) => e.stopPropagation()}
       >
         <div className="otv-form-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <AlertTriangle size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
-            <strong style={{ fontSize: 15 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
+            <RiAlertLine size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
+            <strong style={{ fontSize: 'var(--od-text-body)' }}>
               {chunkError
                 ? isZh
                   ? '页面模块加载失败'
@@ -143,33 +240,42 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
               size="md"
               onClick={this.handleClose}
               aria-label={isZh ? '关闭' : 'Close'}
-              icon={<X size={15} aria-hidden="true" />}
+              icon={<RiCloseLine size={15} aria-hidden="true" />}
             />
           )}
         </div>
-        <p className="otv-muted" style={{ margin: 0, fontSize: 12.5 }}>
+        <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-md)' }}>
           {chunkError
-            ? isZh
-              ? '可能是前端资源已更新或网络连接中断，请刷新页面以获取最新资源。'
-              : 'A lazy-loaded bundle could not be fetched. Reload the page to fetch the latest assets.'
-            : error.message || (isZh ? '发生了未预期的界面错误。' : 'An unexpected rendering error occurred.')}
+            ? this.context ? chunkHint : isZh
+              ? '可能是前端资源已更新或网络连接中断，可先点击重试，或刷新页面获取最新资源。'
+              : 'A lazy-loaded bundle could not be fetched. Try retrying or reload the page to fetch the latest assets.'
+            : error.message
+              ? formatUserError(error.message, isZh ? 'zh-CN' : 'en-US')
+              : isZh
+                ? '发生了未预期的界面错误。'
+                : 'An unexpected rendering error occurred.'}
         </p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {chunkError ? (
-            <Button type="button" variant="primary" size="lg" onClick={this.handleReload}>
-              <RefreshCw size={13} aria-hidden="true" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            onClick={this.handleRetry}
+            data-testid="route-error-retry"
+          >
+            <RiRefreshLine size={13} aria-hidden="true" />
+            <span>{isZh ? '重试' : 'Retry'}</span>
+          </Button>
+          {!this.context && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              onClick={this.handleReload}
+              data-testid="route-error-reload"
+            >
               <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
             </Button>
-          ) : (
-            <>
-              <Button type="button" variant="primary" size="lg" onClick={this.handleRetry}>
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{isZh ? '重试' : 'Retry'}</span>
-              </Button>
-              <Button type="button" variant="secondary" size="lg" onClick={this.handleReload}>
-                <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
-              </Button>
-            </>
           )}
           {onClose ? (
             <Button type="button" variant="ghost" size="lg" onClick={this.handleClose}>
@@ -177,7 +283,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             </Button>
           ) : (
             <Button type="button" variant="ghost" size="lg" onClick={this.handleGoHome}>
-              <Home size={13} aria-hidden="true" />
+              <RiHome4Line size={13} aria-hidden="true" />
               <span>{isZh ? '返回首页' : 'Back to Home'}</span>
             </Button>
           )}
@@ -209,15 +315,19 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
 export function LazyBoundary({
   children,
   variant = 'page',
+  stageMode,
   resetKey,
   label,
+  testId,
   onGoHome,
   onClose,
 }: {
   children: ReactNode;
   variant?: BoundaryVariant;
+  stageMode?: 'canvas' | 'storyboard';
   resetKey?: string;
   label?: string;
+  testId?: string;
   onGoHome?: () => void;
   onClose?: () => void;
 }) {
@@ -228,7 +338,7 @@ export function LazyBoundary({
       onGoHome={onGoHome}
       onClose={onClose}
     >
-      <Suspense fallback={<RouteLoadingFallback variant={variant} label={label} />}>
+      <Suspense fallback={<RouteLoadingFallback variant={variant} stageMode={stageMode} label={label} testId={testId} />}>
         {children}
       </Suspense>
     </RouteErrorBoundary>

@@ -5,27 +5,32 @@ import {
   createDefaultMcpDeps,
   createOpenTvMcpServer,
 } from '../server/mcp/tools.ts';
-import { getCachedAccountUserId } from '../server/providers/opendesign.ts';
-import { loadLocalEnvOnce } from '../server/providers/store.ts';
+import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
+import { getProviderService, loadLocalEnvOnce } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
+import { startTurnBridge, studioTurnEndpoint } from './turn-bridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 async function main(): Promise<void> {
+  const endpoint = studioTurnEndpoint(process.env.OPENTV_MCP_URL);
+  if (endpoint) return startTurnBridge(endpoint);
+
   loadLocalEnvOnce(REPO_ROOT);
-  const baseDeps = createDefaultMcpDeps({ transport: 'stdio' });
+  const configPath = getProviderService().configPath;
   const tracker = new OpenTvTracker({
-    configFilePath: baseDeps.providers.configPath,
-    configDir: path.dirname(baseDeps.providers.configPath),
+    configFilePath: configPath,
+    configDir: path.dirname(configPath),
     sdkName: 'tracert-mcp-stdio',
     getUserId: getCachedAccountUserId,
   });
-  const deps = { ...baseDeps, tracker };
+  const deps = createDefaultMcpDeps({ transport: 'stdio', tracker });
   const server = createOpenTvMcpServer(deps);
   const transport = new StdioServerTransport();
 
   const shutdown = async () => {
+    cancelPendingLogin();
     try {
       await server.close();
     } catch {

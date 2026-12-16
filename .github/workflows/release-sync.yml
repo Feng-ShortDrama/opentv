@@ -1,0 +1,129 @@
+name: Sync desktop release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub tag, or current R2 tag for feeds_only (leave empty for rollback)
+        type: string
+      staging_percentage:
+        description: Updater rollout percentage (1-100). Leave empty for full availability.
+        type: string
+      feeds_only:
+        description: Change only the two root feeds for the current R2 tag, without downloading installers
+        default: false
+        type: boolean
+      rollback_to:
+        description: Restore pointers to a verified R2 version, e.g. 0.1.0 (leave tag empty)
+        type: string
+      pointer_channel:
+        description: Channel for feeds_only or rollback_to
+        type: choice
+        options: [stable, test]
+        default: stable
+      dry_run:
+        description: Verify downloads and preview channel files and the card without publishing or notifying
+        default: true
+        type: boolean
+      prune_github:
+        description: Publish installer checksums in the notes and remove updater assets after verified R2 sync
+        default: true
+        type: boolean
+      notify:
+        description: Also send the Feishu card for this manual sync
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+# CopyObject cannot conditionally replace a destination. Serialize all writers,
+# including backfills, without cancelling queued releases or blocking previews.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.run_id || 'opentv-desktop-r2-publish' }}
+  queue: max
+
+jobs:
+  sync:
+    if: github.repository == 'nexu-io/opendesign-tv'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      PRUNE_GITHUB: ${{ vars.DESKTOP_RELEASE_PRUNE != 'false' && (github.event_name == 'release' || inputs.prune_github) }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
+      STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+      FEEDS_ONLY: ${{ inputs.feeds_only }}
+      ROLLBACK_TO: ${{ inputs.rollback_to }}
+      POINTER_CHANNEL: ${{ inputs.pointer_channel }}
+      POINTERS_ONLY: ${{ github.event_name == 'workflow_dispatch' && (inputs.feeds_only || inputs.rollback_to != '') }}
+    steps:
+      # Backfills can target tags that predate the sync scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.sha || 'main' }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install locked dependencies for YAML parsing
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Preview R2 pointer changes without credentials
+        if: env.POINTERS_ONLY == 'true' && env.DRY_RUN == 'true'
+        run: node scripts/release/sync.ts pointers
+
+      - name: Download and verify release
+        if: env.POINTERS_ONLY != 'true'
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/sync.ts prepare
+
+      - name: Publish verified assets to R2
+        id: upload
+        if: env.DRY_RUN == 'false'
+        env:
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
+          BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
+          ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        run: node scripts/release/sync.ts ${{ env.POINTERS_ONLY == 'true' && 'pointers' || 'upload' }}
+
+      - name: Keep only installers on GitHub
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNCED: ${{ steps.upload.outputs.synced }}
+        run: node scripts/release/sync.ts prune
+
+      - name: Preview unsigned Feishu card
+        if: "!cancelled() && steps.prepare.outcome == 'success'"
+        id: card
+        env:
+          SYNCED: ${{ steps.upload.outputs.synced }}
+        run: node scripts/release/sync.ts card
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: "!cancelled() && steps.card.outcome == 'success'"
+        with:
+          name: desktop-release-preview
+          path: |
+            ${{ runner.temp }}/opentv-release/card.json
+            ${{ runner.temp }}/opentv-release/latest.json
+          if-no-files-found: error
+
+      - name: Notify Feishu if configured
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        env:
+          NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
+          WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
+          SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}
+        run: node scripts/release/sync.ts notify

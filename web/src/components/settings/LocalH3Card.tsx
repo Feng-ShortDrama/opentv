@@ -1,35 +1,28 @@
+import { animateSpinner } from '@/utils/animateSpinner';
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Cloud,
-  Copy,
-  Cpu,
-  HardDrive,
-  Loader2,
-  Play,
-  Plug,
-  RefreshCw,
-  Terminal,
-} from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloudLine from 'open-design-ui/icons/cloud-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiHardDrive2Line from 'open-design-ui/icons/hard-drive-2-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
+import { formatLocalH3HardwareBadge, formatLocalH3Summary } from '../../i18n/local-h3';
 import { useAppStore } from '../../store/useAppStore';
+import { formatUserError } from '../../utils/errorDisplay';
+import { trackUiClick } from '../../tracking/tracert';
 
-interface LocalH3LaunchLogState {
-  running: boolean;
-  pid?: number;
-  exitCode: number | null;
-  command?: string;
-  logPath: string;
-  startedAt?: string;
-  progressPercent?: number;
-  progressDetail?: string;
-  lines: string[];
-}
+type LocalH3LaunchLogState = Awaited<ReturnType<typeof api.getLocalH3Logs>>;
 
 export function LocalH3Card() {
   const locale = useAppStore((s) => s.locale);
@@ -39,6 +32,7 @@ export function LocalH3Card() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
+  const summaryLocale = isZh ? 'zh-CN' : 'en-US';
 
   const [report, setReport] = useState<LocalH3DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +43,7 @@ export function LocalH3Card() {
   const [showLogs, setShowLogs] = useState(false);
   const [useCnMirror, setUseCnMirror] = useState(isZh);
   const [showCommands, setShowCommands] = useState(false);
+  const schedule = useScopedTimeout();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const pollCountRef = useRef(0);
   const wasLaunchingRef = useRef(false);
@@ -61,7 +56,7 @@ export function LocalH3Card() {
       const next = await api.getLocalH3Status(refresh);
       setReport(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatUserError(err instanceof Error ? err.message : String(err), useAppStore.getState().locale));
     } finally {
       setLoading(false);
     }
@@ -116,19 +111,27 @@ export function LocalH3Card() {
   const isLaunching = Boolean(starting || launchState?.running);
   const isReadyRunning = isRunning && !isLaunching;
   const isEngineReadyMissingWeights = Boolean(
-    !isRunning && !isLaunching && h3cService?.installed && !h3cService.running,
+    !isRunning && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
   );
   const isLowDiskForWeights = Boolean(
-    report && report.recommendedEngine === 'h3c' && report.hardware.freeDiskGb < 140,
+    !isRunning && !isLaunching && report?.recommendedEngine === 'h3c' && h3cService?.lowDisk,
   );
   const launchFailed = Boolean(
     !isLaunching && !isRunning && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
   );
+  const failure = launchFailed ? launchState?.failureReason : undefined;
+  const issue = isLowDiskForWeights ? (isZh ? '磁盘空间不足' : 'Low disk space')
+    : failure === 'sdk' ? (isZh ? 'Metal SDK 不可用' : 'Metal SDK unavailable')
+    : failure === 'build' ? (isZh ? 'h3.c 编译检查失败' : 'h3.c build failed')
+    : undefined;
   const activeEngine = report?.activeEngine ?? runningService?.engine;
   const activeEndpoint = report?.activeEndpoint ?? runningService?.endpoint;
 
   const handleConnect = async () => {
     if (!activeEndpoint && !activeEngine) return;
+    trackUiClick('settings_local_h3', 'connect_local_h3', {
+      option_value: activeEngine ?? 'local',
+    });
     setConnecting(true);
     try {
       const res = await api.connectLocalH3({
@@ -162,6 +165,9 @@ export function LocalH3Card() {
         report?.recommendedEngine === 'h3c'
           ? report.recommendedEngine
           : 'auto';
+      trackUiClick('settings_local_h3', 'start_local_h3', {
+        option_value: engineParam,
+      });
       const res = await api.startLocalH3({
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,
@@ -193,25 +199,12 @@ export function LocalH3Card() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      window.setTimeout(() => {
+      schedule(() => {
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 1600);
     } catch {
       pushToast(isZh ? '复制失败，请手动选中命令' : 'Copy failed; please copy manually', 'warning');
     }
-  };
-
-  const formatGpuBadge = (r: LocalH3DoctorReport): string => {
-    const hw = r.hardware;
-    if (hw.gpuVendor === 'nvidia') {
-      const vram = hw.vramGb !== undefined ? ` · ${hw.vramGb} GB VRAM` : '';
-      const cap = hw.computeCapability ? ` (SM ${hw.computeCapability})` : '';
-      return `${hw.gpuName || 'NVIDIA GPU'}${vram}${cap}`;
-    }
-    if (hw.appleSilicon) {
-      return `${hw.gpuName || 'Apple Silicon'} · ${hw.totalRamGb} GB Unified RAM`;
-    }
-    return `${hw.cpuModel || hw.arch} · ${hw.totalRamGb} GB RAM`;
   };
 
   const setupCmd = report
@@ -230,8 +223,8 @@ export function LocalH3Card() {
       <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)', alignItems: 'flex-start' }}>
         <div style={{ flex: '1 1 280px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
-            <Cpu size={15} className="otv-accent-text" />
-            <strong style={{ fontSize: 'var(--od-text-base)' }}>
+            <RiCpuLine size={15} className="otv-accent-text" />
+            <strong style={{ fontSize: 'var(--od-text-base, var(--otv-body-size))' }}>
               {isZh ? '本地免费部署 MiniMax H3' : 'Local MiniMax H3 (Free)'}
             </strong>
             {report && (
@@ -241,7 +234,7 @@ export function LocalH3Card() {
                     ? 'otv-badge-warning'
                     : isReadyRunning
                       ? 'otv-badge-success'
-                      : isEngineReadyMissingWeights
+                      : isLowDiskForWeights || (isEngineReadyMissingWeights && !launchFailed)
                         ? 'otv-badge-warning'
                         : launchFailed
                           ? 'otv-badge-danger'
@@ -258,34 +251,34 @@ export function LocalH3Card() {
                     ? isZh
                       ? `运行中 · ${activeEngine}`
                       : `Running · ${activeEngine}`
-                    : launchFailed
+                    : issue ?? (launchFailed
                       ? isZh
                         ? `启动异常 (code ${launchState?.exitCode})`
                         : `Launch failed (${launchState?.exitCode})`
                       : isEngineReadyMissingWeights
-                        ? isLowDiskForWeights
-                          ? isZh
-                            ? '引擎已编译 · 磁盘不足（缺 135 GB 权重）'
-                            : 'Engine Ready · Low Disk (135 GB Weights Missing)'
-                          : isZh
-                            ? '引擎已编译 · 缺模型权重'
-                            : 'Engine Ready · Weights Missing'
+                        ? isZh
+                          ? '引擎已编译 · 缺模型权重'
+                          : 'Engine Ready · Weights Missing'
                         : report.canRunLocally
                           ? isZh
                             ? '硬件达标 · 未启动'
                             : 'Ready · Stopped'
                           : isZh
                             ? '推荐使用云端'
-                            : 'Cloud Recommended'}
+                            : 'Cloud Recommended')}
               </span>
             )}
             {localProvider && isReadyRunning && (
               <span className="otv-badge otv-badge-success">
-                {isZh ? '已接入 OpenTV' : 'Connected'}
+                {isZh ? '已接入 OpenDesign TV' : 'Connected'}
               </span>
             )}
           </div>
-          <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-3)', overflowWrap: 'anywhere' }}>
+          <div
+            className="otv-muted"
+            data-testid="local-h3-summary"
+            style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-3, var(--otv-compact-gap))', overflowWrap: 'anywhere' }}
+          >
             {loading && !report
               ? isZh
                 ? '正在检测本机显卡、内存与本地推理服务...'
@@ -294,9 +287,11 @@ export function LocalH3Card() {
                 ? error
                 : isReadyRunning && localProvider
                   ? isZh
-                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenTV，可直接回画布免费生成视频。'
-                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenTV — generate locally at $0.'
-                  : report?.summary}
+                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
+                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
+                  : report
+                    ? formatLocalH3Summary(report, summaryLocale)
+                    : null}
           </div>
         </div>
 
@@ -307,7 +302,7 @@ export function LocalH3Card() {
             variant="secondary"
             size="md"
             disabled={loading}
-            icon={<RefreshCw size={13} aria-hidden="true" />}
+            icon={<RiRefreshLine size={13} aria-hidden="true" />}
             onClick={() => {
               void loadStatus(true);
               void loadLaunchLogs();
@@ -325,9 +320,9 @@ export function LocalH3Card() {
               disabled={connecting}
               icon={
                 localProvider ? (
-                  <Check size={13} aria-hidden="true" />
+                  <RiCheckLine size={13} aria-hidden="true" />
                 ) : (
-                  <Plug size={13} aria-hidden="true" />
+                  <RiPlugLine size={13} aria-hidden="true" />
                 )
               }
               onClick={() => void handleConnect()}
@@ -357,9 +352,9 @@ export function LocalH3Card() {
               disabled={isLaunching}
               icon={
                 isLaunching ? (
-                  <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                  <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <Play size={13} aria-hidden="true" />
+                  <RiPlayLine size={13} aria-hidden="true" />
                 )
               }
               onClick={() => void handleStartScript()}
@@ -390,12 +385,12 @@ export function LocalH3Card() {
       {/* Hardware & Runtime Badges */}
       {report && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
-          <span className="otv-badge">
-            <Cpu size={11} />
-            <span>{formatGpuBadge(report)}</span>
+          <span className="otv-badge" data-testid="local-h3-gpu-badge">
+            <RiCpuLine size={11} />
+            <span>{formatLocalH3HardwareBadge(report.hardware, summaryLocale)}</span>
           </span>
           <span className="otv-badge">
-            <HardDrive size={11} />
+            <RiHardDrive2Line size={11} />
             <span>
               {isZh
                 ? `可用磁盘 ${report.hardware.freeDiskGb} GB`
@@ -410,9 +405,10 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {/* h3.c engine ready but MiniMax-H3 weights missing (especially when disk < 140 GB) */}
-      {report && isEngineReadyMissingWeights && (
+      {report && (issue || isEngineReadyMissingWeights) && (
         <div
+          data-testid="local-h3-guidance"
+          role="status"
           style={{
             display: 'flex',
             alignItems: 'flex-start',
@@ -425,34 +421,24 @@ export function LocalH3Card() {
             lineHeight: 1.5,
           }}
         >
-          <AlertTriangle
+          <RiAlertLine
             size={15}
             style={{ marginTop: 'var(--od-space-2)', flexShrink: 0, color: 'var(--otv-warning)' }}
             aria-hidden="true"
           />
-          <div className="otv-muted" style={{ overflowWrap: 'anywhere' }}>
+          <div className="otv-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             {isLowDiskForWeights ? (
-              isZh ? (
-                <>
-                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenTV，但{' '}
-                  <code>MiniMax-H3 FL2VA</code> 完整权重约需 <strong>135 GB</strong> 硬盘（当前剩余{' '}
-                  <strong>{report.hardware.freeDiskGb} GB</strong>），脚本已自动跳过下载以免撑爆磁盘。
-                  <br />
-                  可选方案：① 清理出约 <strong>140 GB</strong> 空间后再点「一键启动脚本」；② 插外接硬盘执行{' '}
-                  <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/&lt;SSD&gt;/MiniMax-H3</code>
-                  ；③ 直接使用云端 <code>minimax/h3-developer</code>（$0.015/s）。
-                </>
-              ) : (
-                <>
-                  <strong>Why not Running yet?</strong> Native Metal <code>h3.c</code> is compiled and registered, but{' '}
-                  <code>MiniMax-H3 FL2VA</code> weights require <strong>~135 GB</strong> free disk (currently{' '}
-                  <strong>{report.hardware.freeDiskGb} GB</strong>), so auto-download was skipped safely.
-                  <br />
-                  Free ~<strong>140 GB</strong> and re-run, point an external SSD via{' '}
-                  <code>--offline-dir /Volumes/&lt;SSD&gt;/MiniMax-H3</code>, or use cloud{' '}
-                  <code>minimax/h3-developer</code> ($0.015/s).
-                </>
-              )
+              <>
+                {isZh
+                  ? `FL2VA 权重约 135 GB，已缓存 ${h3cService?.cachedGb ?? 0} GB。请预留 140 GB（含缓存）后重试。若完整权重已在外接盘，请替换盘名后在 OpenDesign TV 目录执行以下命令。`
+                  : `FL2VA needs about 135 GB. Allow 140 GB including ${h3cService?.cachedGb ?? 0} GB cached. For existing weights on an external drive, replace SSD with the drive name and run from OpenDesign TV.`}
+                <br />
+                <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir "/Volumes/SSD/MiniMax-H3"</code>
+              </>
+            ) : issue ? (
+              isZh
+                ? '需要 macOS 15 或更新系统及对应 SDK。请更新 Xcode Command Line Tools，用 xcode-select -p 检查工具路径后重试。若仍失败，请展开下方启动日志查看详细错误。'
+                : 'Use macOS 15 or later and a matching SDK. Update Xcode Command Line Tools, check xcode-select -p and retry. See the launch log for details.'
             ) : isZh ? (
               <>
                 <code>h3.c</code> 原生 Metal 推理引擎已编译就绪，尚缺 <code>MiniMax-H3</code> 模型权重（约 135 GB）。点击上方「下载权重并启用」即可自动断点续传下载。
@@ -479,7 +465,7 @@ export function LocalH3Card() {
             fontSize: 'var(--od-text-sm)',
           }}
         >
-          <Cloud size={15} style={{ marginTop: 'var(--od-space-2)', flexShrink: 0 }} className="otv-accent-text" />
+          <RiCloudLine size={15} style={{ marginTop: 'var(--od-space-2)', flexShrink: 0 }} className="otv-accent-text" />
           <div className="otv-muted">
             {isZh ? (
               <>
@@ -514,9 +500,9 @@ export function LocalH3Card() {
           <div className="otv-form-row" style={{ gap: 'var(--od-space-8)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
               {launchState.running ? (
-                <Loader2 size={12} className="otv-spin otv-accent-text" />
+                <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin otv-accent-text" />
               ) : (
-                <Terminal size={12} className="otv-subtle" />
+                <RiTerminalBoxLine size={12} className="otv-subtle" />
               )}
               <span style={{ fontWeight: 600 }}>
                 {launchState.running
@@ -540,7 +526,7 @@ export function LocalH3Card() {
               onClick={() => setShowLogs((v) => !v)}
             >
               <span>{showLogs ? (isZh ? '收起日志' : 'Hide log') : isZh ? '展开日志' : 'Show log'}</span>
-              {showLogs ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+              {showLogs ? <RiArrowUpSLine size={12} aria-hidden="true" /> : <RiArrowDownSLine size={12} aria-hidden="true" />}
             </Button>
           </div>
           {launchState.running && launchState.progressPercent !== undefined && (
@@ -590,14 +576,14 @@ export function LocalH3Card() {
               type="button"
               variant="ghost"
               size="sm"
-              icon={<Terminal size={12} aria-hidden="true" />}
+              icon={<RiTerminalBoxLine size={12} aria-hidden="true" />}
               onClick={() => setShowCommands((v) => !v)}
               data-testid="local-h3-toggle-cmds"
             >
               <span>
                 {isZh ? '安装与启动命令' : 'Setup & Start Commands'}
               </span>
-              {showCommands ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+              {showCommands ? <RiArrowUpSLine size={13} aria-hidden="true" /> : <RiArrowDownSLine size={13} aria-hidden="true" />}
             </Button>
 
             <label
@@ -625,13 +611,13 @@ export function LocalH3Card() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
                 <div className="otv-form-row">
                   <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {isZh ? '1. 首次一键安装（自动写入 OpenTV 配置）' : '1. One-time setup (auto-registers in OpenTV)'}
+                    {isZh ? '1. 首次一键安装（自动写入 OpenDesign TV 配置）' : '1. One-time setup (auto-registers in OpenDesign TV)'}
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    icon={copiedKey === 'setup' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                    icon={copiedKey === 'setup' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                     onClick={() => void handleCopy('setup', setupCmd)}
                   >
                     <span>{copiedKey === 'setup' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
@@ -649,7 +635,7 @@ export function LocalH3Card() {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    icon={copiedKey === 'start' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                    icon={copiedKey === 'start' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                     onClick={() => void handleCopy('start', report.startCommand)}
                   >
                     <span>{copiedKey === 'start' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>

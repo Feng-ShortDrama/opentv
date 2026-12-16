@@ -23,10 +23,14 @@ function resolveChromePath(): string | null {
 }
 
 const MOCK_AGENTS = [
+  {
+    id: 'codex', label: 'Codex', bin: 'codex', installed: true, models: ['gpt-6.2-sol'],
+    modelItems: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol Developer Extended Preview', reasoning: ['medium'] }],
+  },
   { id: 'agy', label: 'Antigravity', bin: 'agy', installed: true, models: ['gemini-3.1-pro-preview'] },
   { id: 'claude', label: 'Claude Code', bin: 'claude', installed: true, models: ['claude-sonnet-4-6'] },
   { id: 'dsh', label: 'DeepSeek Harness', bin: 'dsh', installed: true, models: ['deepseek-r1'] },
-  { id: 'hermes', label: 'OpenTV Built-in Director', bin: 'hermes', installed: true, models: ['director-pro'] },
+  { id: 'hermes', label: 'OpenDesign TV Built-in Director', bin: 'hermes', installed: true, models: ['director-pro'] },
 ].map((agent) => ({ ...agent, version: '1.0.0', description: agent.label, website: 'https://opendesign.tv' }));
 
 interface Rect {
@@ -41,10 +45,9 @@ interface Rect {
 interface ToolbarSnapshot {
   composerBox: Rect;
   leftGroup: Rect;
-  agentBtn: Rect;
-  agentLabel: Rect & { scrollWidth: number; clientWidth: number };
-  modeBtn: Rect;
-  modeLabel: Rect & { scrollWidth: number; clientWidth: number };
+  rightGroup: Rect;
+  pickerBtn: Rect;
+  settingsBtn: Rect;
   sendBtn: Rect;
 }
 
@@ -55,29 +58,30 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
     await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)));
   });
 
-  it('keeps semantic composer toolbar overflow, ellipsis, and container-query wrap guards in source', async () => {
-    const agentDir = path.join(REPO_ROOT, 'web', 'src', 'components', 'agent');
-    const [tsx, picker, css, panel] = await Promise.all([
-      readFile(path.join(agentDir, 'AgentPanel.tsx'), 'utf8'),
-      readFile(path.join(agentDir, 'AgentModelPicker.tsx'), 'utf8'),
+  it('keeps semantic composer toolbar overflow, ellipsis, and fixed-size send guards in source', async () => {
+    const [tsx, agentCss, workspaceCss] = await Promise.all([
+      readFile(path.join(REPO_ROOT, 'web', 'src', 'components', 'agent', 'AgentPanel.tsx'), 'utf8'),
+      readFile(path.join(REPO_ROOT, 'web', 'src', 'components', 'agent', 'agent-panel.css'), 'utf8'),
       readFile(path.join(REPO_ROOT, 'web', 'src', 'components', 'canvas', 'workspace-panels.css'), 'utf8'),
-      readFile(path.join(agentDir, 'agent-panel.css'), 'utf8'),
     ]);
 
-    for (const cls of ['otv-agent-composer-toolbar', 'otv-agent-composer-left',
-      'otv-agent-composer-right', 'otv-composer-ctrl-select', 'otv-turn-action']) {
+    for (const cls of [
+      'otv-agent-composer-toolbar',
+      'otv-agent-composer-left',
+      'otv-agent-composer-right',
+      'otv-composer-settings-btn',
+      'otv-agent-composer-send-btn',
+    ]) {
       assert.ok(tsx.includes(cls), `AgentPanel.tsx must reference .${cls}`);
     }
-    assert.ok(picker.includes('otv-picker-trigger'));
-    assert.match(css, /\.otv-agent-composer-box\s*\{[^}]*container-type:\s*inline-size;/s);
-    assert.match(panel, /\.otv-agent-composer-left\s*\{[^}]*min-width:\s*0;/s);
-    assert.doesNotMatch(panel, /\.otv-agent-composer-left\s*\{[^}]*overflow:\s*hidden;/s);
-    assert.match(panel, /\.otv-picker-trigger\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
-    assert.match(panel, /\.otv-composer-ctrl-select\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
-    assert.match(css, /@container\s*\(max-width:\s*296px\)\s*\{[^}]*\.otv-agent-composer-toolbar\s*\{[^}]*flex-wrap:\s*wrap;/s);
+
+    assert.match(workspaceCss, /\.otv-agent-composer-box\s*\{[^}]*container-type:\s*inline-size;/s);
+    assert.match(agentCss, /\.otv-agent-composer-left\s*\{[^}]*min-width:\s*0;/s);
+    assert.match(agentCss, /\.otv-agent-composer-right\s*\{[^}]*flex-shrink:\s*0;/s);
+    assert.match(agentCss, /\.otv-agent-composer-send-btn\s*\{[^}]*width:\s*26px;[^}]*flex-shrink:\s*0;/s);
   });
 
-  it('prevents Agent/Mode overlap and keeps Send width stable across EN/ZH, sending, long labels, and narrow widths in headless Chrome', async (t) => {
+  it('prevents toolbar overlap and keeps Send width stable across EN/ZH and narrow widths in headless Chrome', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
       t.skip('Requires built web/dist and local Chrome binary');
@@ -99,7 +103,6 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
 
     let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 
-
     try {
       const { project } = await handle.store.createProject({ name: 'Composer Overlap Regression' });
       const { url } = await handle.listen(0, '127.0.0.1');
@@ -116,7 +119,6 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
 
         await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 });
         await page.setRequestInterception(true);
-        let interceptedSends = 0;
         page.on('request', (req) => {
           const reqUrl = req.url();
           if (reqUrl.includes('/api/agents') && req.method() === 'GET') {
@@ -125,41 +127,13 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               .catch(() => undefined);
             return;
           }
-          if (reqUrl.includes('/agent/sessions/') && reqUrl.endsWith('/turn') && req.method() === 'POST') {
-            interceptedSends += 1;
-            const sid = new URL(reqUrl).pathname.split('/').at(-2)!;
-            void handle.agentRuntime.getSession(project.id, sid).then(session => req.respond({
-              status: 200, contentType: 'application/json',
-              body: JSON.stringify({ session: { ...session, state: 'running' }, queued: false }),
-            }));
-            return;
-          }
           void req.continue().catch(() => undefined);
         });
 
         await page.evaluateOnNewDocument((loc: string) => localStorage.setItem('opentv.locale', loc), locale);
         await page.goto(`${url}/projects/${project.id}/canvas`, { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('.otv-agent-composer-toolbar', { timeout: 15_000 });
+        await page.waitForSelector('[data-testid="agent-composer-toolbar"]', { timeout: 15_000 });
         await page.evaluate(() => document.fonts.ready);
-
-        const selectAgent = async (label: string) => {
-          const agent = MOCK_AGENTS.find(a => a.label === label)!;
-          await page.click('.otv-picker-trigger');
-          const option = `[data-agent="${agent.id}"]`;
-          await page.waitForSelector(option, { visible: true });
-          await page.click(option);
-          const model = `[data-model="${agent.models[0]}"]`;
-          await page.waitForSelector(model, { visible: true });
-          await page.click(model);
-          await page.waitForSelector(`.otv-picker-trigger[data-value="${agent.models[0]}"]`);
-          assert.equal(await page.$eval('.otv-picker-agent-name', el => el.textContent), label);
-        };
-
-        const selectMode = async (mode: string) => {
-          await page.select('.otv-composer-ctrl-select', mode);
-          await page.waitForFunction(expected =>
-            document.querySelector<HTMLSelectElement>('.otv-composer-ctrl-select')?.value === expected, {}, mode);
-        };
 
         const measure = (): Promise<ToolbarSnapshot> =>
           page.evaluate(() => {
@@ -167,100 +141,96 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               const r = el.getBoundingClientRect();
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
             };
-            const composerBox = document.querySelector('aside[aria-label="OpenTV Agent"] .otv-agent-composer-box')!;
-            const toolbar = composerBox.querySelector('.otv-agent-composer-toolbar')!;
-            const agentBtn = toolbar.querySelector('.otv-picker-trigger')!;
-            const agentLabel = agentBtn.querySelector('.otv-picker-agent-name') as HTMLElement;
-            const modeBtn = toolbar.querySelector('.otv-composer-ctrl-select')!;
-            const modeLabel = modeBtn as HTMLElement;
+            const composerBox = document.querySelector('aside[aria-label="OpenDesign TV Agent"] .otv-agent-composer-box')!;
+            const toolbar = composerBox.querySelector('[data-testid="agent-composer-toolbar"]')!;
             return {
               composerBox: box(composerBox),
               leftGroup: box(toolbar.querySelector('.otv-agent-composer-left')!),
-              agentBtn: box(agentBtn),
-              agentLabel: { ...box(agentLabel), scrollWidth: agentLabel.scrollWidth, clientWidth: agentLabel.clientWidth },
-              modeBtn: box(modeBtn),
-              modeLabel: { ...box(modeLabel), scrollWidth: modeLabel.scrollWidth, clientWidth: modeLabel.clientWidth },
-              sendBtn: box(toolbar.querySelector('.otv-turn-action')!),
+              rightGroup: box(toolbar.querySelector('.otv-agent-composer-right')!),
+              pickerBtn: box(toolbar.querySelector('[data-testid="agent-composer-model-picker"]')!),
+              settingsBtn: box(toolbar.querySelector('.otv-composer-settings-btn')!),
+              sendBtn: box(toolbar.querySelector('[data-testid="agent-composer-send-btn"]')!),
             };
           });
 
-        const assertClean = (snap: ToolbarSnapshot, ctx: string, expectFullAgent = false) => {
-          const sameRow = Math.abs(snap.agentBtn.top - snap.modeBtn.top) < 6;
-          if (sameRow) {
-            assert.ok(snap.modeBtn.left - snap.agentBtn.right >= 5.5, `${ctx}: Agent/Mode box overlap`);
-            assert.ok(snap.modeLabel.left - snap.agentLabel.right >= 16, `${ctx}: Agent/Mode text too close`);
-          } else {
-            assert.ok(snap.modeBtn.top - snap.agentBtn.bottom >= 5.5, `${ctx}: Wrapped rows too close`);
-          }
-          assert.ok(snap.sendBtn.left - snap.modeBtn.right >= 3.5, `${ctx}: Mode/Send overlap`);
-          assert.ok(snap.agentBtn.width >= 32 && snap.agentLabel.width >= 16, `${ctx}: Agent button collapsed`);
-          assert.ok(snap.agentBtn.right <= snap.leftGroup.right + 0.5, `${ctx}: Agent overflowed left group`);
+        const assertClean = (snap: ToolbarSnapshot, ctx: string) => {
+          assert.ok(snap.rightGroup.left >= snap.leftGroup.right - 0.5, `${ctx}: Left/Right toolbar groups overlap`);
+          assert.ok(snap.settingsBtn.left >= snap.pickerBtn.right - 0.5, `${ctx}: Picker/Settings buttons overlap`);
+          assert.ok(snap.sendBtn.left >= snap.settingsBtn.right + 1, `${ctx}: Settings/Send buttons overlap`);
+          assert.ok(snap.pickerBtn.width >= 40, `${ctx}: Picker button collapsed`);
+          assert.ok(snap.pickerBtn.right <= snap.leftGroup.right + 0.5, `${ctx}: Picker overflowed left group`);
           assert.ok(
-            snap.sendBtn.right <= snap.composerBox.right + 0.5 && snap.modeBtn.left >= snap.composerBox.left - 0.5,
-            `${ctx}: Right controls overflowed composer box`,
+            snap.sendBtn.right <= snap.composerBox.right + 0.5 && snap.leftGroup.left >= snap.composerBox.left - 0.5,
+            `${ctx}: Controls overflowed composer box`,
           );
-          if (expectFullAgent) {
-            assert.ok(snap.agentLabel.scrollWidth <= snap.agentLabel.clientWidth + 1, `${ctx}: Agent truncated`);
-          }
+          assert.ok(Math.abs(snap.sendBtn.width - 26) <= 1, `${ctx}: Send button width drifted (${snap.sendBtn.width})`);
         };
 
-        // 1. Default desktop (1440px): Antigravity + Auto idle -> sending (0px Send width jitter)
-        await selectAgent('Antigravity');
-        await selectMode('auto');
-        const idleSnap = await measure();
-        assertClean(idleSnap, `[${locale}] 1440px Antigravity + Auto idle`, true);
+        const wideSnap = await measure();
+        assertClean(wideSnap, `[${locale}] 1440px default`);
 
-        const sendsBefore = interceptedSends;
-        await page.type('aside[aria-label="OpenTV Agent"] textarea', 'Create a 3-shot storyboard');
-        await page.click('.otv-turn-action');
-        await page.waitForFunction(
-          () => Boolean(document.querySelector('.otv-turn-action svg.lucide-square')),
-          { timeout: 5_000 },
-        );
-        // Wait for createSession to settle and POST /turn to be intercepted before switching controls
-        const waitStart = Date.now();
-        while (interceptedSends <= sendsBefore && Date.now() - waitStart < 5_000) {
-          await new Promise((r) => setTimeout(r, 30));
-        }
-        assert.ok(interceptedSends > sendsBefore, `[${locale}] Expected POST /turn to be intercepted`);
-
-        const sendingSnap = await measure();
-        assertClean(sendingSnap, `[${locale}] 1440px Antigravity + Auto sending`, true);
-        assert.ok(
-          Math.abs(sendingSnap.sendBtn.width - idleSnap.sendBtn.width) <= 0.5,
-          `[${locale}] Send width shifted on loading: ${idleSnap.sendBtn.width.toFixed(2)} -> ${sendingSnap.sendBtn.width.toFixed(2)}`,
-        );
-
-        await selectMode('canvas-only');
-        assertClean(await measure(), `[${locale}] 1440px Antigravity + Canvas Only sending`, true);
-
-        for (const agentLabel of ['Claude Code', 'DeepSeek Harness', 'OpenTV Built-in Director']) {
-          await selectAgent(agentLabel);
-          for (const mode of ['auto', 'plan', 'canvas-only'] as const) {
-            await selectMode(mode);
-            assertClean(await measure(), `[${locale}] 1440px ${agentLabel} + ${mode} sending`);
-          }
-        }
-
-        // 2. Narrow desktop sidebar (1180px -> 316px sidebar)
+        // Narrow desktop sidebar (1180px)
         await page.setViewport({ width: 1180, height: 800, deviceScaleFactor: 2 });
         await page.waitForFunction(
-          () => (document.querySelector('aside[aria-label="OpenTV Agent"]')?.getBoundingClientRect().width ?? 999) <= 316,
+          () => (document.querySelector('aside[aria-label="OpenDesign TV Agent"]')?.getBoundingClientRect().width ?? 999) <= 420,
           { timeout: 5_000 },
         );
-        for (const agentLabel of ['Antigravity', 'DeepSeek Harness', 'OpenTV Built-in Director']) {
-          await selectAgent(agentLabel);
-          for (const mode of ['auto', 'canvas-only'] as const) {
-            await selectMode(mode);
-            assertClean(await measure(), `[${locale}] 1180px narrow ${agentLabel} + ${mode} sending`, true);
+        const narrowSnap = await measure();
+        assertClean(narrowSnap, `[${locale}] 1180px narrow`);
+        assert.ok(
+          Math.abs(narrowSnap.sendBtn.width - wideSnap.sendBtn.width) <= 0.5,
+          `[${locale}] Send width shifted across viewports`,
+        );
+
+        if (locale === 'zh-CN') {
+          await page.setViewport({ width: 1280, height: 800 });
+          const trigger = '[data-testid="agent-composer-model-picker"]';
+          await page.click(trigger);
+          await page.locator('[data-picker-agent="codex"]').click();
+          await page.locator('[data-picker-model="gpt-6.2-sol"]').click();
+          await page.locator('[data-picker-thinking="medium"]').click();
+          await page.waitForSelector(`${trigger}[data-reasoning="medium"]:enabled`);
+          const longModel = await measure();
+          assertClean(longModel, 'OPEND-7280 long model');
+          assert.equal(longModel.pickerBtn.top, longModel.settingsBtn.top);
+          assert.ok(await page.$eval(trigger, button => {
+            const label = button.querySelector('.otv-picker-model-name')!;
+            const arrow = button.querySelector('.otv-picker-chevron')!.getBoundingClientRect();
+            return label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis' &&
+              arrow.right <= button.getBoundingClientRect().right && button.scrollWidth <= button.clientWidth;
+          }), 'Only the name should truncate, keeping the badge and chevron inside the model button');
+
+          const menu = '.otv-composer-settings-popover';
+          await page.click('.otv-composer-settings-btn');
+          await page.locator(`${menu} [data-composer-mode="plan"]`).click();
+          await page.waitForSelector('.otv-agent-composer-box[data-composer-mode="plan"]');
+          for (const [width, height] of [[1280, 800], [1024, 400]]) {
+            await page.setViewport({ width, height });
+            await page.waitForFunction(selector => {
+              const popup = document.querySelector(selector)?.getBoundingClientRect();
+              const button = document.querySelector('.otv-composer-settings-btn')!.getBoundingClientRect();
+              return popup && popup.top >= 0 && popup.bottom < button.top && popup.right <= innerWidth &&
+                popup.left >= 0 && popup.height > 0 && document.elementFromPoint(popup.left + 15, popup.top + 15)?.closest(selector);
+            }, { timeout: 3000 }, menu);
           }
+          await page.click(trigger);
+          await page.waitForSelector('.otv-picker-popover input:focus');
+          await page.waitForSelector(menu, { hidden: true });
+          await page.keyboard.press('Escape');
+          await page.locator('.otv-mode-status-chip').click();
+          await page.locator(`${menu} [data-composer-mode="auto"]`).click();
+          await page.waitForSelector('.otv-agent-composer-box[data-composer-mode="auto"]');
+          await page.waitForFunction(selector => {
+            const popup = document.querySelector(selector)?.getBoundingClientRect();
+            const composer = document.querySelector('.otv-agent-composer')!.getBoundingClientRect();
+            return popup && popup.left >= composer.left && popup.top >= 0 && popup.bottom <= composer.top;
+          }, { timeout: 3000 }, menu);
         }
 
         assert.deepEqual(pageErrors, [], `[${locale}] Expected zero page errors`);
         await page.close();
       }
     } finally {
-
       await browser?.close().catch(() => undefined);
       await handle.close().catch(() => undefined);
     }

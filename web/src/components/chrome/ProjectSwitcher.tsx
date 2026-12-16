@@ -1,5 +1,11 @@
-import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
-import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
+import { use, type ReactElement } from 'react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import { PortalContainer } from '../../productRoot';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import {
   Dropdown,
   DropdownContent,
@@ -9,117 +15,50 @@ import {
   DropdownSeparator,
   DropdownTrigger,
 } from 'open-design-ui/dropdown';
-import { IconButton } from 'open-design-ui/icon-button';
-import { useNavigate } from 'react-router';
-import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
 
-function useProjectActionState() {
-  const navigate = useNavigate();
-  const locale = useAppStore((s) => s.locale);
-  const projects = useAppStore((s) => s.projects);
-  const createProject = useAppStore((s) => s.createProject);
-  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
-  const pushToast = useAppStore((s) => s.pushToast);
-  const [creating, setCreating] = useState(false);
-  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
-  const busy = creating || openingCaseId !== null || !projectsLoaded;
-
-  const navigateToProject = (projectId: string, canvasId?: string | null) => {
-    const proj = projects.find((p) => p.id === projectId);
-    const targetCanvas = canvasId ?? proj?.activeCanvasId ?? proj?.canvases?.[0]?.id;
-    void navigate(buildWorkspacePath(projectId, 'canvas', targetCanvas));
-  };
-
-  const handleQuickNew = async () => {
-    if (busy) return;
-    setCreating(true);
-    try {
-      const num = projects.length + 1;
-      const created = await createProject({
-        name: locale === 'zh-CN' ? `新建项目 ${num}` : `Project ${num}`,
-        kind: 'short-drama',
-        aspectRatio: '9:16',
-      });
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : (locale === 'zh-CN' ? '新建项目失败' : 'Failed to create project'), 'error');
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  return { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew, navigateToProject };
+export interface SwitcherProps {
+  trigger: ReactElement;
+  creating: boolean;
+  handleQuickNew: () => Promise<void>;
+  navigateToProject: (id: string) => void;
+  defaultOpen?: boolean;
 }
 
-const ProjectActions = createContext<ReturnType<typeof useProjectActionState> | null>(null);
-
-export function ProjectActionsProvider({ children }: { children: ReactNode }) {
-  const actions = useProjectActionState();
-  const onMenuAction = useEffectEvent((action: string) => {
-    const store = useAppStore.getState();
-    if (action === 'new-project') {
-      store.closeModal();
-      void actions.handleQuickNew();
-    }
-    if (action === 'link-folder') store.openModal('link-folder');
-    if (action === 'open-settings') store.openSettings();
-  });
-
-  useEffect(() => {
-    const desktop = (window as Window & {
-      __OPENTV_DESKTOP__?: {
-        subscribeMenuActions?: (callback: (action: string) => void) => () => void;
-      };
-    }).__OPENTV_DESKTOP__;
-    return desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
-  }, []);
-
-  return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;
-}
-
-export function useProjectActions() {
-  const actions = useContext(ProjectActions);
-  if (!actions) throw new Error('Missing ProjectActionsProvider');
-  return actions;
-}
-
-export function ProjectSwitcher() {
+export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToProject, defaultOpen }: SwitcherProps) {
   const t = useI18n();
-  const openModal = useAppStore((s) => s.openModal);
-  const { projects, busy, handleQuickNew, navigateToProject } = useProjectActions();
-
+  const projects = useAppStore(s => s.projects);
+  const openModal = useAppStore(s => s.openModal);
   return (
-    <Dropdown>
-      <DropdownTrigger
-        render={
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label={t.app.projectSwitcher}
-            icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
-            data-testid="tab-switcher-btn"
-          />
-        }
-      />
+    <Dropdown
+      defaultOpen={defaultOpen}
+      onOpenChange={(open) => {
+        if (open) trackUiClick('project_tab_bar', 'open_project_switcher');
+      }}
+    >
+      <DropdownTrigger render={trigger} />
       <DropdownContent
+        container={use(PortalContainer)}
         placement="bottom-end"
-        sideOffset={4}
         positionerClassName="otv-od-positioner"
         style={{ width: 240 }}
       >
         <DropdownItem
-          disabled={busy}
-          icon={<Plus size={14} aria-hidden="true" />}
-          onClick={() => void handleQuickNew()}
+          data-testid="tab-add-project-btn"
+          disabled={creating}
+          icon={<RiAddLine size={14} aria-hidden="true" />}
+          onClick={() => {
+            trackUiClick('project_create', 'create_blank', { trigger: 'project_switcher' });
+            void handleQuickNew();
+          }}
         >
           {t.app.newProject}
         </DropdownItem>
         <DropdownItem
-          icon={<FolderOpen size={14} aria-hidden="true" />}
-          onClick={() => openModal('link-folder')}
+          icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
+          onClick={() => {
+            trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
+            openModal('link-folder');
+          }}
         >
           {t.home.linkFolder}
         </DropdownItem>
@@ -131,8 +70,14 @@ export function ProjectSwitcher() {
               {projects.slice(0, 8).map((p) => (
                 <DropdownItem
                   key={p.id}
-                  icon={<GitBranch size={13} aria-hidden="true" />}
-                  onClick={() => navigateToProject(p.id)}
+                  icon={<RiGitBranchLine size={13} aria-hidden="true" />}
+                  onClick={() => {
+                    trackUiClick('project_tab_bar', 'switch_project_tab', {
+                      work_id: p.id,
+                      trigger: 'project_switcher',
+                    });
+                    navigateToProject(p.id);
+                  }}
                 >
                   <span className="otv-tab-label">{p.name}</span>
                 </DropdownItem>

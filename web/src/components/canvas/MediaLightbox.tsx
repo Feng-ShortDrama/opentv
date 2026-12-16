@@ -1,7 +1,9 @@
+import { useAppStore } from '@/store/useAppStore';
 import React, { useEffect, useState } from 'react';
-import { Download, X } from 'lucide-react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import type { MediaPreviewPayload } from '@/utils/nodeVisuals';
 
 export const MediaLightbox: React.FC = () => {
@@ -15,8 +17,9 @@ export const MediaLightbox: React.FC = () => {
         setPayload(detail);
       }
     };
-    window.addEventListener('opentv:preview-media', onPreview);
-    return () => window.removeEventListener('opentv:preview-media', onPreview);
+    const { uiEvents } = useAppStore.getState();
+    uiEvents.addEventListener('opentv:preview-media', onPreview);
+    return () => uiEvents.removeEventListener('opentv:preview-media', onPreview);
   }, []);
 
   useEffect(() => {
@@ -61,7 +64,7 @@ export const MediaLightbox: React.FC = () => {
               download={payload.title ? `${payload.title}.${payload.kind === 'video' ? 'mp4' : 'png'}` : undefined}
               style={{ height: 30 }}
             >
-              <Download size={13} />
+              <RiDownload2Line size={13} />
               <span>{payload.kind === 'video' ? 'MP4' : 'PNG'}</span>
             </a>
             <IconButton
@@ -70,7 +73,7 @@ export const MediaLightbox: React.FC = () => {
               size="sm"
               onClick={() => setPayload(null)}
               aria-label={t.app.close}
-              icon={<X size={16} aria-hidden="true" />}
+              icon={<RiCloseLine size={16} aria-hidden="true" />}
             />
           </div>
         </div>

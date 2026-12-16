@@ -1,17 +1,26 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
+import { getSpeechVoices } from '../../shared/model-capabilities.ts';
+import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
+import { formatMediaInputDiagnostics, NodeValidationError } from '../../shared/node-validation.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import {
+  audioPrice,
   CURATED_MODELS,
   findCuratedModel,
   resolveModelAlias,
+  validUpscaleSpec,
 } from '../../shared/model-presets.ts';
 import type {
   CostTier,
   ModelDescriptor,
   ModelModality,
   ModelParamSpec,
+  ProviderTestResult,
 } from '../../shared/types.ts';
+import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 
 export const ATLASCLOUD_USER_AGENT = 'OpenTV/1.0';
 export const DEFAULT_ATLASCLOUD_BASE_URL = 'https://api.atlascloud.ai';
@@ -25,6 +34,7 @@ const DEFAULT_POLL_INTERVAL_MS = 3_000;
 
 export interface AtlasCloudModelSchemaProperty {
   type?: string;
+  required?: boolean;
   enum?: Array<string | number>;
   default?: string | number | boolean;
   description?: string;
@@ -114,6 +124,8 @@ function formatPriceLabel(priceUsd: number | undefined, priceUnit: ModelDescript
       return `$${priceUsd.toFixed(2)}/1M tok`;
     case '1k-chars':
       return `$${priceUsd.toFixed(3)}/1K chars`;
+    case 'character':
+      return `$${priceUsd}/char`;
     default:
       return `$${priceUsd.toFixed(3)}/次`;
   }
@@ -140,6 +152,11 @@ function parseAtlasPrice(
     return priceUsd !== undefined ? { priceUsd, priceUnit: '1m-tokens' } : {};
   }
 
+  if (modality === 'audio') {
+    const value = actual.base_price;
+    const valid = typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()));
+    return valid && typeof actual.unit === 'string' ? audioPrice(Number(value), actual.unit) : {};
+  }
   const basePrice = num(actual.base_price);
   if (basePrice === undefined) return {};
 
@@ -175,10 +192,11 @@ function normalizeAtlasRow(raw: Record<string, unknown>): {
 
   const curated = CURATED_MODELS.find((m) => m.id === id);
   const parsedPrice = parseAtlasPrice(raw, modality);
-  const priceUsd = curated?.priceUsd ?? parsedPrice.priceUsd;
-  const priceUnit = curated?.priceUnit ?? parsedPrice.priceUnit;
+  const presetPrice = modality === 'audio' ? undefined : curated;
+  const priceUsd = presetPrice?.priceUsd ?? parsedPrice.priceUsd;
+  const priceUnit = presetPrice?.priceUnit ?? parsedPrice.priceUnit;
   const costTier = curated?.costTier ?? deriveCostTier(modality, priceUsd);
-  const priceLabel = curated?.priceLabel ?? formatPriceLabel(priceUsd, priceUnit);
+  const priceLabel = presetPrice?.priceLabel ?? formatPriceLabel(priceUsd, priceUnit);
 
   const displayName =
     curated?.displayName ||
@@ -234,6 +252,7 @@ function normalizeAtlasRow(raw: Record<string, unknown>): {
     ...(priceLabel ? { priceLabel } : {}),
     ...(supportedModes?.length ? { supportedModes } : {}),
     ...(curated?.defaultParams ? { defaultParams: curated.defaultParams } : {}),
+    ...(curated?.capabilities ? { capabilities: curated.capabilities } : {}),
     ...(curated?.paramSpecs ? { paramSpecs: curated.paramSpecs } : {}),
     ...(curated?.aliases ? { aliases: curated.aliases } : {}),
     ...(supportsAudioOutput ? { supportsAudioOutput: true } : {}),
@@ -250,12 +269,14 @@ export async function fetchAtlasCloudModels(options: {
   baseUrl?: string;
   apiKey?: string;
   forceRefresh?: boolean;
+  preview?: boolean;
   signal?: AbortSignal;
+  onCatalogFailure?: () => void;
 } = {}): Promise<ModelDescriptor[]> {
   const baseUrl = (options.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const now = Date.now();
   if (
-    !options.forceRefresh &&
+    !options.preview && !options.forceRefresh &&
     catalogCache &&
     catalogCache.baseUrl === baseUrl &&
     now - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS
@@ -281,7 +302,8 @@ export async function fetchAtlasCloudModels(options: {
       throw new Error(`AtlasCloud models API returned HTTP ${response.status}`);
     }
     const payload = (await response.json()) as { data?: unknown[] };
-    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    if (!Array.isArray(payload?.data)) throw new Error('AtlasCloud model catalog unavailable');
+    const rows = payload.data;
 
     // Rebuild map putting curated featured order first, then live catalog entries.
     const liveMap = new Map<string, ModelDescriptor>();
@@ -295,6 +317,12 @@ export async function fetchAtlasCloudModels(options: {
       }
     }
 
+    if (!options.preview) await Promise.all([...liveMap.values()].map(async model => {
+      const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
+      if (!speech && !atlasUpscaler(model)) return;
+      const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
+      liveMap.set(model.id, speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
+    }));
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
       const live = liveMap.get(preset.id);
@@ -305,7 +333,7 @@ export async function fetchAtlasCloudModels(options: {
       ordered.push(model);
     }
 
-    catalogCache = {
+    if (!options.preview) catalogCache = {
       baseUrl,
       fetchedAt: Date.now(),
       models: ordered,
@@ -313,6 +341,8 @@ export async function fetchAtlasCloudModels(options: {
     };
     return ordered;
   } catch (error) {
+    options.onCatalogFailure?.();
+    if (options.preview) throw error;
     if (catalogCache && catalogCache.baseUrl === baseUrl) {
       return catalogCache.models;
     }
@@ -323,28 +353,65 @@ export async function fetchAtlasCloudModels(options: {
   }
 }
 
+export function withSpeechSchema(
+  model: ModelDescriptor,
+  schema: Record<string, AtlasCloudModelSchemaProperty> | null,
+): ModelDescriptor {
+  const spec = schema?.voice;
+  if (!spec) return model;
+  const voices = Array.isArray(spec.enum) ? [...new Set(spec.enum.map(id => String(id).trim()).filter(Boolean))] : [];
+  const preferred = typeof spec.default === 'string' ? spec.default.trim() : '';
+  const defaultVoice = voices.length ? voices.find(id => id.toLowerCase() === preferred.toLowerCase()) : preferred || undefined;
+  return {
+    ...model, capabilities: {
+      ...model.capabilities, voices, defaultVoice, voiceRequired: spec.required === true,
+      acceptsVoiceId: !voices.length && spec.type === 'string',
+    },
+  };
+}
+
+export function withUpscaleSchema(
+  model: ModelDescriptor,
+  schema: Record<string, AtlasCloudModelSchemaProperty> | null,
+): ModelDescriptor {
+  if (!schema) return model;
+  const caps = model.capabilities;
+  if (model.modality === 'image') {
+    const spec = schema.outscale;
+    const outscales = caps?.outscales?.filter(scale => spec &&
+      scale >= (spec.minimum ?? 1) && scale <= (spec.maximum ?? 4) &&
+      (!spec.enum || spec.enum.some(value => Number(value) === scale)));
+    return { ...model, capabilities: { ...caps, outscales } };
+  }
+  const spec = schema.target_resolution;
+  const resolutions = caps?.resolutions?.filter(target => spec &&
+    (!spec.enum || spec.enum.some(value => String(value).toLowerCase() === target)));
+  return { ...model, capabilities: { ...caps, resolutions } };
+}
+
 export async function fetchAtlasModelSchemaProperties(
   modelId: string,
   baseUrl = DEFAULT_ATLASCLOUD_BASE_URL,
 ): Promise<Record<string, AtlasCloudModelSchemaProperty> | null> {
   const resolvedId = resolveModelAlias(modelId);
-  const cached = schemaCache.get(resolvedId);
-  if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) {
-    return cached.properties;
-  }
-
-  if (!catalogCache || catalogCache.baseUrl !== baseUrl.replace(/\/$/, '')) {
+  const origin = baseUrl.replace(/\/$/, '');
+  if (catalogCache?.baseUrl !== origin) {
     await fetchAtlasCloudModels({ baseUrl }).catch(() => []);
   }
-  const schemaUrl =
-    catalogCache?.schemaUrls.get(resolvedId) ??
-    `https://static.atlascloud.ai/model/schema/${resolvedId.replaceAll('/', '-')}.json`;
+  return readAtlasSchema(resolvedId, catalogCache?.baseUrl === origin ? catalogCache.schemaUrls.get(resolvedId) : undefined);
+}
+
+async function readAtlasSchema(resolvedId: string, url?: string, signal?: AbortSignal, refresh = false) {
+  const schemaUrl = url ?? `https://static.atlascloud.ai/model/schema/${resolvedId.replaceAll('/', '-')}.json`;
+  if (refresh) schemaCache.delete(schemaUrl);
+  const cached = schemaCache.get(schemaUrl);
+  if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) return cached.properties;
 
   try {
     const res = await fetch(schemaUrl, {
       method: 'GET',
       headers: atlasHeaders(),
-      signal: AbortSignal.timeout(8_000),
+      signal: withTimeoutSignal(signal, 8_000),
     });
     if (!res.ok) return null;
     const raw = (await res.json()) as Record<string, unknown>;
@@ -355,7 +422,11 @@ export async function fetchAtlasModelSchemaProperties(
       | Record<string, AtlasCloudModelSchemaProperty>
       | undefined;
     if (!props || typeof props !== 'object') return null;
-    schemaCache.set(resolvedId, { fetchedAt: Date.now(), properties: props });
+    const required = inputSchema?.required ?? raw.required;
+    if (props.voice && Array.isArray(required) && required.includes('voice')) {
+      props.voice = { ...props.voice, required: true };
+    }
+    schemaCache.set(schemaUrl, { fetchedAt: Date.now(), properties: props });
     return props;
   } catch {
     return null;
@@ -403,7 +474,7 @@ export async function testAtlasCloudConnection(options: {
   baseUrl?: string;
   apiKey?: string;
   signal?: AbortSignal;
-}): Promise<{ ok: boolean; message: string; modelCount?: number; latencyMs: number }> {
+}): Promise<ProviderTestResult> {
   const baseUrl = (options.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const startedAt = Date.now();
   if (!options.apiKey?.trim()) {
@@ -445,11 +516,12 @@ export async function testAtlasCloudConnection(options: {
       latencyMs: Date.now() - startedAt,
     };
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
+    return buildProviderConnectionFailure(error, {
+      providerKind: 'atlascloud',
+      baseUrl,
+      apiKey: options.apiKey,
       latencyMs: Date.now() - startedAt,
-    };
+    });
   }
 }
 
@@ -487,15 +559,38 @@ export function mimeTypeFromPath(filePath: string): string {
 }
 
 export async function toAtlasMediaInput(input: string | Buffer, mimeHint?: string): Promise<string> {
+  const kind = mimeHint?.startsWith('video/')
+    ? 'video'
+    : mimeHint?.startsWith('audio/')
+      ? 'audio'
+      : 'image';
   if (Buffer.isBuffer(input)) {
+    if (input.length === 0) {
+      const { code, message } = formatMediaInputDiagnostics([{ relativePath: kind, name: kind, kind, reason: 'empty', sizeBytes: 0 }]);
+      throw new NodeValidationError(message, code);
+    }
     const mime = mimeHint || 'image/png';
     return `data:${mime};base64,${input.toString('base64')}`;
   }
   const trimmed = input.trim();
-  if (/^(?:https?:|data:)/i.test(trimmed)) {
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^data:/i.test(trimmed)) {
+    const comma = trimmed.indexOf(',');
+    const payload = comma >= 0 ? trimmed.slice(comma + 1).trim() : '';
+    if (!payload) {
+      const { code, message } = formatMediaInputDiagnostics([{ relativePath: kind, name: kind, kind, reason: 'empty', sizeBytes: 0 }]);
+      throw new NodeValidationError(message, code);
+    }
     return trimmed;
   }
   const bytes = await readFile(trimmed);
+  if (bytes.length === 0) {
+    const label = path.basename(trimmed);
+    const { code, message } = formatMediaInputDiagnostics([{ relativePath: label, name: label, kind, reason: 'empty', sizeBytes: 0 }]);
+    throw new NodeValidationError(message, code);
+  }
   const mime = mimeHint || mimeTypeFromPath(trimmed);
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
@@ -519,7 +614,7 @@ export async function downloadMediaOutput(
       signal: withTimeoutSignal(options.signal, 120_000),
     });
     if (!res.ok) {
-      throw new Error(`Failed to download generated media (${res.status}) from ${trimmed}`);
+      throw new Error(`Failed to download generated media (${res.status})`);
     }
     const contentType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || mimeTypeFromPath(new URL(trimmed).pathname);
     return {
@@ -564,6 +659,7 @@ export interface ChatMessage {
 }
 
 export interface AtlasTextOptions {
+  redirect?: RequestRedirect;
   baseUrl?: string;
   apiKey: string;
   model: string;
@@ -574,24 +670,27 @@ export interface AtlasTextOptions {
   stream?: boolean;
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
+  onReasoningDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
 }
 
 export interface AtlasTextResponse {
   content: string;
+  reasoning?: string;
   toolCalls: ChatToolCall[];
   finishReason?: string;
   usage?: {
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;
+    costUsd?: number;
   };
 }
 
 export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTextResponse> {
-  const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
+  const url = appendTextPath(new URL(opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1/chat/completions');
   const model = resolveModelAlias(opts.model);
-  const useStream = Boolean(opts.stream || opts.onDelta);
+  const useStream = Boolean(opts.stream || opts.onDelta || opts.onReasoningDelta);
 
   const body: Record<string, unknown> = {
     model,
@@ -603,7 +702,8 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
     ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
   };
 
-  const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+  const response = await fetch(url.href, {
+    redirect: opts.redirect,
     method: 'POST',
     headers: atlasHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
@@ -618,14 +718,21 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   if (!useStream) {
     const json = (await response.json()) as {
       choices?: Array<{
-        message?: { content?: string | null; tool_calls?: ChatToolCall[] };
+        message?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+          tool_calls?: ChatToolCall[];
+        };
         finish_reason?: string;
       }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
     const choice = json.choices?.[0];
+    const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? undefined;
     return {
       content: choice?.message?.content ?? '',
+      ...(reasoning ? { reasoning } : {}),
       toolCalls: Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [],
       finishReason: choice?.finish_reason,
       ...(json.usage
@@ -640,7 +747,7 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
     };
   }
 
-  // Parse SSE stream (supports streaming tokens + incremental tool_calls).
+  // Parse SSE stream (supports streaming tokens + reasoning_content + incremental tool_calls).
   const reader = response.body?.getReader();
   if (!reader) {
     throw new Error('AtlasCloud stream response has no body');
@@ -648,14 +755,15 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   const decoder = new TextDecoder();
   let buffer = '';
   let content = '';
+  let reasoning = '';
   let finishReason: string | undefined;
   const toolMap = new Map<number, ChatToolCall>();
   let usage: AtlasTextResponse['usage'];
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
+    if (done && buffer) buffer += '\n';
     let nlIndex: number;
     while ((nlIndex = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nlIndex).trim();
@@ -683,29 +791,53 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
       }
       const delta = choice.delta;
       if (!delta) continue;
+      const reasoningPiece =
+        typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0
+          ? delta.reasoning_content
+          : typeof delta.reasoning === 'string' && delta.reasoning.length > 0
+            ? delta.reasoning
+            : '';
+      if (reasoningPiece) {
+        reasoning += reasoningPiece;
+        await opts.onReasoningDelta?.(reasoningPiece);
+      }
       if (typeof delta.content === 'string' && delta.content.length > 0) {
         content += delta.content;
         await opts.onDelta?.(delta.content);
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
-          const idx = typeof tc.index === 'number' ? tc.index : 0;
+          let idx: number;
+          if (typeof tc.index === 'number') {
+            idx = tc.index;
+          } else if (typeof tc.id === 'string' && tc.id) {
+            const matched = [...toolMap.entries()].find(([, v]) => v.id === tc.id);
+            idx = matched ? matched[0] : toolMap.size;
+          } else {
+            idx = Math.max(0, toolMap.size - 1);
+          }
           const existing = toolMap.get(idx) ?? {
             id: tc.id || `call_${idx}`,
             type: 'function' as const,
             function: { name: '', arguments: '' },
           };
           if (typeof tc.id === 'string' && tc.id) existing.id = tc.id;
-          if (typeof tc.function?.name === 'string') existing.function.name += tc.function.name;
+          if (typeof tc.function?.name === 'string' && tc.function.name) {
+            if (existing.function.name !== tc.function.name) {
+              existing.function.name += tc.function.name;
+            }
+          }
           if (typeof tc.function?.arguments === 'string') existing.function.arguments += tc.function.arguments;
           toolMap.set(idx, existing);
         }
       }
     }
+    if (done) break;
   }
 
   return {
     content,
+    ...(reasoning ? { reasoning } : {}),
     toolCalls: [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v),
     finishReason,
     ...(usage ? { usage } : {}),
@@ -844,6 +976,7 @@ async function pollAtlasPrediction(opts: {
 }
 
 export interface AtlasMediaOutput {
+  voiceId?: string;
   urls: string[];
   predictionId: string;
 }
@@ -856,6 +989,7 @@ export async function generateAtlasImage(opts: {
   negativePrompt?: string;
   aspectRatio?: string;
   resolution?: string;
+  outscale?: number;
   referenceImages?: Array<string | Buffer>;
   extraParams?: Record<string, unknown>;
   pollIntervalMs?: number;
@@ -865,14 +999,19 @@ export async function generateAtlasImage(opts: {
 }): Promise<AtlasMediaOutput> {
   const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const model = resolveModelAlias(opts.model);
+
+  if (opts.referenceImages?.length) {
+    for (const ref of opts.referenceImages) {
+      await validateProviderMediaInput(ref, 'image', { signal: opts.signal });
+    }
+  }
   const schema = await fetchAtlasModelSchemaProperties(model, baseUrl);
   const curated = findCuratedModel(model);
-
   const refs = opts.referenceImages?.length
     ? await Promise.all(opts.referenceImages.map((r) => toAtlasMediaInput(r)))
     : [];
 
-  const payload: Record<string, unknown> = {
+  let payload: Record<string, unknown> = {
     ...(curated?.defaultParams ?? {}),
     ...(opts.extraParams ?? {}),
     model,
@@ -882,7 +1021,14 @@ export async function generateAtlasImage(opts: {
 
   // Map aspectRatio / resolution / references cleanly to model-specific fields.
   const ratio = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio : (payload.aspect_ratio as string | undefined);
-  if (schema) {
+  const upscaler = atlasUpscaler(curated);
+  if (upscaler) {
+    const outscale = opts.outscale ?? payload.outscale ?? 2;
+    if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), opts.resolution ?? payload.resolution, outscale)) {
+      throw new Error('图片高清放大不支持当前规格，请重新选择放大倍率。');
+    }
+    payload = { model, image: refs[0] ?? payload.image, outscale, output_format: payload.output_format };
+  } else if (schema) {
     if (!schema.prompt) {
       delete payload.prompt;
     }
@@ -903,9 +1049,6 @@ export async function generateAtlasImage(opts: {
       if (schema.reference_images) payload.reference_images = refs;
       else if (schema.images) payload.images = refs;
       else if (schema.image) payload.image = refs[0];
-    }
-    if (schema.outscale && payload.outscale === undefined) {
-      payload.outscale = 2;
     }
   } else {
     if (ratio) {
@@ -988,10 +1131,20 @@ export async function generateAtlasVideo(opts: {
 }): Promise<AtlasMediaOutput> {
   const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const model = resolveModelAlias(opts.model);
+  if (opts.image) await validateProviderMediaInput(opts.image, 'image', { signal: opts.signal });
+  if (opts.lastImage) await validateProviderMediaInput(opts.lastImage, 'image', { signal: opts.signal });
+  if (opts.referenceImages?.length) {
+    for (const ref of opts.referenceImages) {
+      await validateProviderMediaInput(ref, 'image', { signal: opts.signal });
+    }
+  }
+  if (opts.video) await validateProviderMediaInput(opts.video, 'video', { signal: opts.signal });
+  if (opts.audio) await validateProviderMediaInput(opts.audio, 'audio', { signal: opts.signal });
+
   const schema = await fetchAtlasModelSchemaProperties(model, baseUrl);
   const curated = findCuratedModel(model);
 
-  const payload: Record<string, unknown> = {
+  let payload: Record<string, unknown> = {
     ...(curated?.defaultParams ?? {}),
     ...(opts.extraParams ?? {}),
     model,
@@ -1068,7 +1221,15 @@ export async function generateAtlasVideo(opts: {
   const requestedResolution = opts.resolution ?? payload.resolution;
   const requestedDuration = opts.duration ?? payload.duration;
 
-  if (schema) {
+  const upscaler = atlasUpscaler(curated);
+  if (upscaler) {
+    const target = requestedResolution ?? payload.target_resolution ?? '1080p';
+    if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), target)) {
+      throw new Error('视频高清放大不支持当前规格，请重新选择输出分辨率。');
+    }
+    const videoField = schema?.video_url && !schema.video ? 'video_url' : 'video';
+    payload = { model, [videoField]: payload[videoField], target_resolution: String(target).trim().toLowerCase() };
+  } else if (schema) {
     if (!schema.prompt) {
       delete payload.prompt;
     }
@@ -1158,6 +1319,7 @@ export async function generateAtlasAudio(opts: {
   model: string;
   prompt: string;
   voice?: string;
+  beforeDispatch?: () => Promise<void>;
   duration?: number;
   categories?: string[];
   extraParams?: Record<string, unknown>;
@@ -1180,19 +1342,24 @@ export async function generateAtlasAudio(opts: {
     [isTts ? 'text' : 'prompt']: opts.prompt,
   };
 
+  let voiceId: string | undefined;
   if (isTts) {
-    const requestedVoice = opts.voice?.trim();
-    if (requestedVoice) {
-      if (schema?.voice?.enum?.length) {
-        const matched = schema.voice.enum.find((v) => String(v).toLowerCase() === requestedVoice.toLowerCase());
-        payload.voice = matched ?? schema.voice.default ?? schema.voice.enum[0];
-      } else {
-        payload.voice = requestedVoice;
-      }
-    } else if (schema?.voice?.default && !payload.voice) {
-      payload.voice = schema.voice.default;
+    if (!opts.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
+    const entry = withSpeechSchema(curated ?? {
+      id: model, providerId: 'atlascloud', providerKind: 'atlascloud', modality: 'audio', categories,
+      costTier: 'standard', name: model, displayName: model,
+    }, schema);
+    const voices = getSpeechVoices(entry);
+    const requested = opts.voice?.trim() || entry.capabilities?.defaultVoice;
+    voiceId = entry.capabilities?.acceptsVoiceId
+      ? requested : voices.find(item => item.toLowerCase() === requested?.toLowerCase());
+    if (!voiceId && (requested || voices.length || entry.capabilities?.voiceRequired)) {
+      throw new Error('Choose a supported voice for this shot. 请为本镜选择可用音色。');
     }
+    if (voiceId) payload.voice = voiceId;
+    else delete payload.voice;
   } else {
+    delete payload.voice;
     if (opts.duration !== undefined && (!schema || schema.duration)) {
       payload.duration = normalizeDurationForSchema(opts.duration, schema?.duration?.enum);
     }
@@ -1201,6 +1368,7 @@ export async function generateAtlasAudio(opts: {
     }
   }
 
+  await opts.beforeDispatch?.();
   await opts.onProgress?.('submitting');
   const submitRes = await fetch(`${baseUrl}/api/v1/model/generateAudio`, {
     method: 'POST',
@@ -1216,7 +1384,7 @@ export async function generateAtlasAudio(opts: {
   if (['completed', 'succeeded'].includes(String(data.status || '').toLowerCase())) {
     const immediate = extractPredictionOutputs(data, 'audio');
     if (immediate.length > 0) {
-      return { urls: immediate, predictionId: String(data.id || 'sync') };
+      return { urls: immediate, voiceId, predictionId: String(data.id || 'sync') };
     }
   }
   const predictionId = String(data.id || '');
@@ -1232,5 +1400,5 @@ export async function generateAtlasAudio(opts: {
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
-  return { urls, predictionId };
+  return { urls, predictionId, voiceId };
 }

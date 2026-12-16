@@ -1,9 +1,19 @@
 import React from 'react';
-import { Box, Clapperboard, FileText, Film, Image as ImageIcon, Music, Plus, Scissors, Sparkles, X } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
+import { OPENTV_NODE_TYPE_MIME } from '@/utils/canvasDrop';
+import { FloatingDrawerShell } from './FloatingDrawerShell';
 
 interface NodeMenuItem {
   type: NodeType;
@@ -22,7 +32,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     labelEn: 'Text',
     descZh: '故事大纲、角色设定或提示词模板',
     descEn: 'Story premise, character bio or prompt',
-    icon: <FileText size={16} />,
+    icon: <RiFileTextLine size={16} aria-hidden="true" />,
   },
   {
     type: 'script',
@@ -31,7 +41,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '结构化分镜脚本（镜头/台词/时长）',
     descEn: 'Structured shotlist with camera & dialogue',
     isNew: true,
-    icon: <Clapperboard size={16} />,
+    icon: <RiClapperboardLine size={16} aria-hidden="true" />,
   },
   {
     type: 'image',
@@ -39,7 +49,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     labelEn: 'Image',
     descZh: '文生图 / 图生图 / 关键帧与漫剧分格',
     descEn: 'Text-to-image, edit & keyframes',
-    icon: <ImageIcon size={16} />,
+    icon: <RiImageLine size={16} aria-hidden="true" />,
   },
   {
     type: 'video',
@@ -47,33 +57,25 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     labelEn: 'Video',
     descZh: '首帧/首尾帧/参考图生视频 (H3 / HappyWan)',
     descEn: 'I2V, first/last frame, ref2v ($0.015/s)',
-    icon: <Film size={16} />,
+    icon: <RiFilmLine size={16} aria-hidden="true" />,
   },
   {
-    type: 'director',
-    labelZh: '导演台',
-    labelEn: 'AI Director',
-    descZh: 'LLM 一键拆解分镜并自动搭建节点流',
-    descEn: 'Break script into shots & auto-wire DAG',
+    type: 'stage3d',
+    labelZh: '3D 导演台',
+    labelEn: '3D Director Stage',
+    descZh: '3D 空间搭景、角色走位与多机位抓帧',
+    descEn: '3D set blocking, actor posing & multi-cam shots',
     isNew: true,
-    icon: <Sparkles size={16} />,
+    icon: <RiBox3Line size={16} aria-hidden="true" />,
   },
   {
     type: 'editor',
     labelZh: '剪辑器',
     labelEn: 'Editor',
-    descZh: 'FFmpeg 多片段裁剪拼接与音画混流导出',
-    descEn: 'FFmpeg clip stitching & MP4 export',
-    icon: <Scissors size={16} />,
-  },
-  {
-    type: 'stage3d',
-    labelZh: '3D 虚拟片场',
-    labelEn: '3D Director Stage',
-    descZh: 'Sculta 白模 + 人物站位 + 多机位/首尾帧运镜直连分镜',
-    descEn: 'Interactive 3D set, actor blocking & multi-cam shots',
+    descZh: '多轨时间线可视化剪辑、字幕与成片导出',
+    descEn: 'Multi-track timeline NLE, subtitles & export',
     isNew: true,
-    icon: <Box size={16} />,
+    icon: <RiScissorsCutLine size={16} aria-hidden="true" />,
   },
   {
     type: 'audio',
@@ -81,75 +83,86 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     labelEn: 'Audio',
     descZh: '角色配音 TTS、音效 SFX 与背景音乐 BGM',
     descEn: 'Voiceover TTS, SFX & BGM generation',
-    icon: <Music size={16} />,
+    icon: <RiMusic2Line size={16} aria-hidden="true" />,
+  },
+  {
+    type: 'director',
+    labelZh: 'AI 分镜导演',
+    labelEn: 'AI Storyboard Director',
+    descZh: 'LLM 一键拆解分镜并自动搭建节点流',
+    descEn: 'Break script into shots & auto-wire DAG',
+    icon: <RiMegaphoneLine size={16} aria-hidden="true" />,
   },
 ];
 
 export const AddNodeDrawer: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const drawerPinned = useAppStore((s) => s.drawerPinned);
   const addNode = useAppStore((s) => s.addNode);
   const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
   const isZh = locale === 'zh-CN';
 
   const handleAdd = (type: NodeType) => {
-    window.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: type } }));
-    // Also fallback if CanvasWorkspace isn't mounted yet
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_node', {
+      option_value: type,
+      trigger: 'left_rail',
+      ...(pid ? { work_id: pid } : {}),
+    });
+    useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: type } }));
     if (document.querySelector('.otv-flow-wrap') === null) {
       addNode(type);
+    }
+    if (!drawerPinned) {
+      setActiveDrawer(null);
     }
   };
 
   return (
-    <aside className="otv-drawer" aria-label={isZh ? '添加节点' : 'Add Node'}>
-      <div className="otv-drawer-header">
-        <h3 className="otv-drawer-title">{isZh ? '添加节点' : 'Add Node'}</h3>
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
-          icon={<X size={15} aria-hidden="true" />}
-          onClick={() => setActiveDrawer(null)}
-        />
+    <FloatingDrawerShell
+      ariaLabel={isZh ? '添加节点' : 'Add Node'}
+      title={isZh ? '添加节点' : 'Add Node'}
+    >
+      <div className="otv-subtle otv-drawer-hint">
+        {isZh
+          ? '点击任意节点添加到画布中心，或拖拽到画布指定位置。'
+          : 'Click to place at canvas center, or drag onto canvas.'}
       </div>
 
-      <div className="otv-drawer-body">
-        <div className="otv-subtle" style={{ fontSize: 11.5 }}>
-          {isZh ? '点击任意节点立即添加到画布中心，或双击画布空白处快速创建。' : 'Click to place at canvas center, or double-click canvas.'}
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {LIBTV_NODE_MENU.map((item) => (
-            <Button
-              key={item.type}
-              type="button"
-              variant="plain"
-              className="otv-menu-node-item"
-              onClick={() => handleAdd(item.type)}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <span className="otv-menu-node-icon">{item.icon}</span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>
-                      {isZh ? item.labelZh : item.labelEn}
-                    </span>
-                    {item.isNew && (
-                      <span className="otv-badge otv-badge-accent" style={{ height: 18, fontSize: 10, padding: '0 6px' }}>
-                        NEW
-                      </span>
-                    )}
-                  </div>
-                  <span className="otv-muted" style={{ fontSize: 11.5 }}>
-                    {isZh ? item.descZh : item.descEn}
+      <div className="otv-drawer-stack">
+        {LIBTV_NODE_MENU.map((item) => (
+          <Button
+            key={item.type}
+            type="button"
+            variant="plain"
+            className="otv-menu-node-item"
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData(OPENTV_NODE_TYPE_MIME, item.type);
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
+            onClick={() => handleAdd(item.type)}
+          >
+            <div className="otv-menu-item-lead">
+              <span className="otv-menu-node-icon">{item.icon}</span>
+              <div className="otv-menu-item-copy">
+                <div className="otv-menu-item-title-row">
+                  <span className="otv-menu-item-title">
+                    {isZh ? item.labelZh : item.labelEn}
                   </span>
+                  {item.isNew && (
+                    <span className="otv-badge otv-drawer-badge-sm">NEW</span>
+                  )}
                 </div>
+                <span className="otv-muted otv-menu-item-desc">
+                  {isZh ? item.descZh : item.descEn}
+                </span>
               </div>
-              <Plus size={14} className="otv-subtle" style={{ flexShrink: 0 }} aria-hidden="true" />
-            </Button>
-          ))}
-        </div>
+            </div>
+            <RiAddLine size={14} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
+          </Button>
+        ))}
       </div>
-    </aside>
+    </FloatingDrawerShell>
   );
 };

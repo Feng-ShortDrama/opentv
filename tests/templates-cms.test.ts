@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,8 +12,21 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import {
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
+  mapPrismPublicationToTemplates,
+  MAX_TEMPLATE_CREATION_PROMPT_CHARS,
   OPENTV_PRISM_PAGE_ID,
+  sanitizeExternalHttpUrl,
 } from '../shared/prism-templates.ts';
+import { WORKFLOW_TEMPLATE_CATEGORIES } from '../shared/types.ts';
+import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
+import { OPENTV_MCP_TOOLS } from '../server/mcp/tools.ts';
+import {
+  filterVisibleCategories,
+  formatModelLabel,
+  normalizeCreationPrompt,
+  resolveTemplateMode,
+  shouldShowWorkflowNodes,
+} from '../web/src/components/home/templateHelpers.ts';
 import { checkRepositoryStorage } from '../scripts/check-repository-storage.ts';
 import {
   buildDeterministicZip,
@@ -21,7 +34,7 @@ import {
   stageTemplatesCatalog,
 } from '../scripts/template-publication.ts';
 import { exportProjectZip } from '../server/projects/archive.ts';
-import { PrismTemplateCatalog } from '../server/projects/prism-templates.ts';
+import { loadRepositoryTemplates, PrismTemplateCatalog } from '../server/projects/prism-templates.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
 
@@ -32,7 +45,7 @@ function sha256(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-describe('OpenTV Template CMS + Storage Guardrails', () => {
+describe('OpenDesign TV Template CMS + Storage Guardrails', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -73,7 +86,7 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       `Expected >1 MiB storage error, got: ${JSON.stringify(res.errors)}`,
     );
 
-    // Also verify the CLI entrypoint observes BASE_SHA env var as wired in storage-check.yml
+    // Also verify the CLI entrypoint observes BASE_SHA env var as wired in the ci.yml storage step
     await assert.rejects(
       () =>
         execFileAsync(
@@ -85,6 +98,30 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
         const parsed = JSON.parse(err.stdout || '{}') as { baseSha?: string; errors?: string[] };
         return parsed.baseSha === baseSha && Array.isArray(parsed.errors) && parsed.errors.length > 0;
       },
+    );
+  });
+
+  it('rejects tracked node_modules and absolute-path symlinks in checkRepositoryStorage', async () => {
+    const repo = await makeTempDir('opentv-symlink-guard-');
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repo });
+    await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await writeFile(path.join(repo, 'README.md'), 'init\n');
+    await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    await symlink('/Users/someone/project/node_modules', path.join(repo, 'node_modules'));
+    await execFileAsync('git', ['add', '-f', 'node_modules'], { cwd: repo });
+    await execFileAsync('git', ['commit', '-m', 'accidentally commit symlink'], { cwd: repo });
+
+    const res = checkRepositoryStorage(repo);
+    assert.ok(
+      res.errors.some((e) => /node_modules/i.test(e)),
+      `Expected tracked node_modules error, got: ${JSON.stringify(res.errors)}`,
+    );
+    assert.ok(
+      res.errors.some((e) => /absolute path/i.test(e)),
+      `Expected absolute symlink target error, got: ${JSON.stringify(res.errors)}`,
     );
   });
 
@@ -270,7 +307,7 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       });
       const templateStore = new TemplateStore(customTemplatesPath, catalog);
 
-      // List templates: Prism visible card present, hidden draft filtered out, repository starters merged
+      // List templates: Prism visible card present, hidden draft filtered out, legacy starters omitted online
       const templates = await templateStore.listTemplates(undefined, { locale: 'zh-CN', refresh: true });
       const prismCard = templates.find((t) => t.id === 'tpl-prism-bundle-case');
       assert.ok(prismCard, 'Visible Prism template should be listed');
@@ -278,6 +315,19 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       assert.equal(prismCard.coverImageUrl, `${baseUrl}/covers/demo.png`);
       assert.equal(prismCard.bundleSha256, zipHash);
       assert.equal(templates.some((t) => t.id === 'tpl-prism-hidden-draft'), false);
+      assert.equal(
+        templates.some((t) => t.source === 'repository' || t.source === 'builtin'),
+        false,
+        'Repository/built-in starters must not be merged when Prism catalog is populated',
+      );
+      assert.equal(
+        (await templateStore.listTemplates('mv', { locale: 'zh-CN' })).length,
+        0,
+        'Empty category filter must not leak fallback starters when Prism catalog is populated',
+      );
+      // Direct ID lookup remains backward-compatible for legacy starters
+      const legacyById = await templateStore.getTemplate('tpl-short-drama-9x16', { locale: 'en-US' });
+      assert.ok(legacyById?.name.includes('Neon Rain'), 'Legacy starter should still resolve via getTemplate');
 
       // Instantiate remote bundle template into a fresh ProjectStore
       const destProjectsDir = await makeTempDir('opentv-dest-proj-');
@@ -389,15 +439,27 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
   });
 
   it('python Warp deploy scripts compile and preserve editorial order & CMS-only cards', async () => {
-    await execFileAsync('python3', ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'], {
+    const pythonOptions = {
       cwd: REPO_ROOT,
-    });
+      env: { ...process.env, PYTHONPYCACHEPREFIX: await makeTempDir('opentv-warp-'), PYTHONOPTIMIZE: '0' },
+    };
+    await execFileAsync(
+      'python3',
+      ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'],
+      pythonOptions,
+    );
 
     const pyTest = `
-import json, sys
+import sys
+from importlib.util import module_from_spec, spec_from_file_location
+
 sys.path.insert(0, "scripts")
-from importlib.machinery import SourceFileLoader
-mod = SourceFileLoader("deploy_templates_dev", "scripts/deploy-templates-dev.py").load_module()
+spec = spec_from_file_location("deploy_templates_dev", "scripts/deploy-templates-dev.py")
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load scripts/deploy-templates-dev.py")
+mod = module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
 
 current = {
   "zh-CN": {
@@ -413,17 +475,27 @@ manifest = {
   "withdrawn": [],
   "templates": [
     {"id": "tpl-a", "card": {"id": "tpl-a", "name": "Git Title", "description": "Git Desc", "category": "short-drama", "aspectRatio": "9:16", "nodes": [{"id": "n1"}], "edges": []}},
-    {"id": "tpl-b", "card": {"id": "tpl-b", "name": "Brand New", "description": "New Desc", "category": "comic-drama", "aspectRatio": "16:9", "nodes": [], "edges": []}}
+    {"id": "tpl-b", "card": {"id": "tpl-b", "name": "Brand New", "description": "New Desc", "category": "comic-drama", "aspectRatio": "16:9", "creationPrompt": 12345, "durationLabel": "01:30", "episodesLabel": "EP01", "sourceUrl": "https://example.com/tpl-b", "models": ["Nano Banana 3", " "], "beats": [{"time": "00:00", "title": "Hook", "description": "Open"}], "workflowMode": "agent-remix", "featured": True, "nodes": [], "edges": []}}
   ]
 }
 merged, summary = mod.merge_editorial_content(current, manifest)
 zh = merged["zh-CN"]["templates"]
 assert [c["id"] for c in zh] == ["cms-only-banner", "tpl-a", "tpl-b"]
+assert zh[0] == current["zh-CN"]["templates"][0]
+assert summary["locales"]["zh-CN"]["preservedCmsOnly"] == ["cms-only-banner"]
 assert zh[1]["isVisible"] is True
 assert zh[1]["name"] == "Edited Title"
 assert zh[1]["coverImageUrl"] == "https://r.open-design.ai/files/custom.png"
 assert zh[1]["nodeCount"] == 1
 assert zh[2]["isVisible"] is False
+assert "creationPrompt" not in zh[2]
+assert zh[2]["durationLabel"] == "01:30"
+assert zh[2]["episodesLabel"] == "EP01"
+assert zh[2]["sourceUrl"] == "https://example.com/tpl-b"
+assert zh[2]["models"] == ["Nano Banana 3"]
+assert zh[2]["beats"] == [{"time": "00:00", "title": "Hook", "description": "Open"}]
+assert zh[2]["workflowMode"] == "agent-remix"
+assert zh[2]["featured"] is True
 
 # Verify required configuration, fail-closed whoami scopes, and readback verification
 import os
@@ -482,7 +554,181 @@ pub_id = mod.verify_dev_channel_readback(
 assert pub_id == "pub-99"
 print("OK")
 `;
-    const { stdout } = await execFileAsync('python3', ['-c', pyTest], { cwd: REPO_ROOT });
+    const { stdout } = await execFileAsync('python3', ['-W', 'error::DeprecationWarning', '-c', pyTest], pythonOptions);
     assert.equal(stdout.trim(), 'OK');
+  });
+
+  it('maps extended categories and detail metadata while sanitizing sourceUrl', () => {
+    assert.equal(sanitizeExternalHttpUrl('https://example.com/watch?v=1'), 'https://example.com/watch?v=1');
+    assert.equal(sanitizeExternalHttpUrl('http://example.com/a'), 'http://example.com/a');
+    assert.equal(sanitizeExternalHttpUrl('javascript:alert(1)'), undefined);
+    assert.equal(sanitizeExternalHttpUrl('data:text/html,hi'), undefined);
+    assert.equal(sanitizeExternalHttpUrl('https://user:pass@example.com/x'), undefined);
+    assert.equal(sanitizeExternalHttpUrl('not-a-url'), undefined);
+
+    const mapped = mapPrismPublicationToTemplates(
+      {
+        resourceId: DEFAULT_PRISM_OPENTV_RESOURCE_ID,
+        environment: 'dev',
+        channel: 'default',
+        publicationId: 'pub-meta-1',
+        defaultLocale: 'zh-CN',
+        content: {
+          'zh-CN': {
+            pageId: OPENTV_PRISM_PAGE_ID,
+            templates: [
+              {
+                id: 'tpl-pet-demo',
+                name: '萌宠日更',
+                summary: '固定动物 IP 示例',
+                category: 'pet-ip',
+                aspectRatio: '9:16',
+                durationLabel: '00:45',
+                episodesLabel: 'EP01',
+                sourceUrl: 'https://example.com/series/pet-demo',
+                previewVideoUrl: 'http://127.0.0.1:41735/sample.mp4',
+                models: ['Nano Banana 3', 'MiniMax H3', 'Nano Banana 3'],
+                beats: [
+                  { time: '00:00', title: '开场', description: '正脸特写' },
+                  { title: '', description: '无效节点应被过滤' },
+                ],
+                workflowMode: 'agent-remix',
+                featured: true,
+              },
+              {
+                id: 'tpl-game-xss',
+                name: '游戏买量',
+                summary: '非法链接应被丢弃',
+                category: 'game-ad',
+                aspectRatio: '16:9',
+                sourceUrl: 'javascript:alert(1)',
+                previewVideoUrl: 'https://untrusted.example.invalid/video.mp4',
+                workflowMode: 'canvas',
+                nodeCount: 12,
+              },
+            ],
+          },
+        },
+      },
+      'zh-CN',
+      ['http://127.0.0.1:41735'],
+    );
+
+    assert.equal(mapped.length, 2);
+    assert.equal(mapped[0].category, 'pet-ip');
+    assert.equal(mapped[0].durationLabel, '00:45');
+    assert.equal(mapped[0].episodesLabel, 'EP01');
+    assert.equal(mapped[0].sourceUrl, 'https://example.com/series/pet-demo');
+    assert.equal(mapped[0].previewVideoUrl, 'http://127.0.0.1:41735/sample.mp4');
+    assert.deepEqual(mapped[0].models, ['Nano Banana 3', 'MiniMax H3']);
+    assert.deepEqual(mapped[0].beats, [{ time: '00:00', title: '开场', description: '正脸特写' }]);
+    assert.equal(mapped[0].workflowMode, 'agent-remix');
+    assert.equal(mapped[0].featured, true);
+
+    assert.equal(mapped[1].category, 'game-ad');
+    assert.equal(mapped[1].sourceUrl, undefined);
+    assert.equal(mapped[1].previewVideoUrl, undefined);
+    assert.equal(mapped[1].workflowMode, 'canvas');
+    assert.equal(mapped[1].nodeCount, 12);
+    assert.equal(mapped[1].featured, undefined);
+  });
+
+  it('sanitizes previewVideoUrl, coverImageUrl, and beats when loading repository templates', async () => {
+    const repo = await makeTempDir('opentv-repo-sanitize-');
+    const tplDir = path.join(repo, 'templates', 'workflows', 'tpl-sanitize-case');
+    await mkdir(tplDir, { recursive: true });
+    await writeFile(
+      path.join(tplDir, 'template.json'),
+      JSON.stringify({
+        id: 'tpl-sanitize-case',
+        name: 'Sanitize Case',
+        description: 'Repository metadata check',
+        category: 'short-drama',
+        aspectRatio: '9:16',
+        coverImageUrl: '/covers/neon-rain.jpg',
+        previewVideoUrl: 'https://untrusted.example.invalid/evil.mp4',
+        creationPrompt: { bad: true },
+        sourceUrl: 'javascript:alert(1)',
+        models: ['Nano Banana 3', '', 'Nano Banana 3'],
+        beats: [null, { title: '', description: 'bad' }, { time: '00:00', title: 'Hook', description: 'Valid beat' }],
+        nodes: [],
+        edges: [],
+      }),
+    );
+    const loaded = await loadRepositoryTemplates(repo);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].coverImageUrl, '/covers/neon-rain.jpg');
+    assert.equal(loaded[0].previewVideoUrl, undefined);
+    assert.equal(loaded[0].creationPrompt, undefined);
+    assert.equal(loaded[0].sourceUrl, undefined);
+    assert.deepEqual(loaded[0].models, ['Nano Banana 3']);
+    assert.deepEqual(loaded[0].beats, [{ time: '00:00', title: 'Hook', description: 'Valid beat' }]);
+  });
+
+  it('bounds and sanitizes creationPrompt, resolves template modes, formats edge model labels, and accepts all categories in MCP/agent schemas', () => {
+    const oversized = '  ' + 'a'.repeat(MAX_TEMPLATE_CREATION_PROMPT_CHARS + 500) + '  ';
+    const mapped = mapPrismPublicationToTemplates({
+      resourceId: DEFAULT_PRISM_OPENTV_RESOURCE_ID,
+      environment: 'dev',
+      channel: 'default',
+      publicationId: 'pub-prompt-1',
+      defaultLocale: 'zh-CN',
+      content: {
+        'zh-CN': {
+          pageId: OPENTV_PRISM_PAGE_ID,
+          templates: [
+            { id: 'tpl-bad-prompt', name: 'Bad', summary: 'Bad', category: 'short-drama', aspectRatio: '9:16', creationPrompt: 999 as unknown as string },
+            { id: 'tpl-long-prompt', name: 'Long', summary: 'Long', category: 'short-drama', aspectRatio: '9:16', creationPrompt: oversized },
+          ],
+        },
+      },
+    });
+    assert.equal(mapped[0].creationPrompt, undefined);
+    assert.equal(mapped[1].creationPrompt?.length, MAX_TEMPLATE_CREATION_PROMPT_CHARS);
+    assert.equal(normalizeCreationPrompt({ bad: 1 }), undefined);
+    assert.equal(normalizeCreationPrompt('  hello  '), 'hello');
+
+    // Explicit agent-remix overrides nodeCount heuristic; empty previewNodes falls back to beats
+    assert.equal(resolveTemplateMode({ workflowMode: 'agent-remix', nodeCount: 18 }), 'agent-remix');
+    assert.equal(resolveTemplateMode({ workflowMode: 'canvas', nodeCount: 0 }), 'reference');
+    assert.equal(resolveTemplateMode({ nodeCount: 12 }), 'reference');
+    assert.equal(resolveTemplateMode({ hasBundle: true, workflowMode: 'agent-remix', nodeCount: 12 }), 'canvas');
+    assert.equal(shouldShowWorkflowNodes(0), false);
+    assert.equal(shouldShowWorkflowNodes(3), true);
+
+    assert.equal(formatModelLabel('/'), '');
+    assert.equal(formatModelLabel('///'), '');
+    assert.equal(formatModelLabel('google/nano-banana-3/text-to-image'), 'Nano Banana 3');
+
+    const sampleCats = [
+      { id: 'recommended' },
+      { id: 'short-drama' },
+      { id: 'pet-ip' },
+      { id: 'game-ad' },
+      { id: 'workflow' },
+    ];
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'short-drama' }, { category: 'workflow' }], 'recommended').map((c) => c.id),
+      ['recommended', 'short-drama', 'workflow'],
+    );
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'short-drama' }], 'pet-ip').map((c) => c.id),
+      ['recommended', 'short-drama', 'pet-ip'],
+    );
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'game-ad' }, { category: 'pet-ip' }], 'recommended').map((c) => c.id),
+      ['recommended', 'pet-ip', 'game-ad'],
+    );
+
+    const mcpTool = OPENTV_MCP_TOOLS.find((t) => t.name === 'opentv_list_templates');
+    assert.ok(mcpTool?.inputShape?.category, 'opentv_list_templates category schema missing');
+    for (const cat of WORKFLOW_TEMPLATE_CATEGORIES) {
+      assert.equal(mcpTool.inputShape.category.parse(cat), cat);
+    }
+
+    const agentTool = NATIVE_AGENT_TOOLS.find((t) => t.function.name === 'list_templates');
+    const agentEnum = (agentTool?.function.parameters as { properties?: { category?: { enum?: string[] } } } | undefined)
+      ?.properties?.category?.enum;
+    assert.deepEqual(agentEnum, [...WORKFLOW_TEMPLATE_CATEGORIES]);
   });
 });

@@ -1,15 +1,20 @@
 ---
 name: opentv-short-drama
-description: End-to-end 9:16 vertical AI short drama (短剧) production playbook for OpenTV: premise -> entity extraction & consistency lock -> character sheet -> keyframes -> H3/HappyWan/lipsync/extend clips -> multi-speaker TTS/BGM -> FFmpeg + SRT final.mp4.
+description: End-to-end 9:16 vertical AI short drama (短剧) production playbook for OpenDesign TV: premise -> entity extraction & consistency lock -> character sheet -> keyframes -> H3/HappyWan/lipsync/extend clips -> multi-speaker TTS/BGM -> FFmpeg + SRT final.mp4.
 ---
 
-# OpenTV Short Drama (9:16 竖屏短剧) Playbook
+# OpenDesign TV Short Drama (9:16 竖屏短剧) Playbook
 
 Use this playbook whenever the user asks to produce a live-action style or cinematic vertical short drama (`aspectRatio: '9:16'`, target resolution `1080x1920` or `720x1280`).
 
-## 1. Recommended 1/10-Cost & Specialty Model Stack
+## 1. Channel-First Model Selection (OpenDesign vs BYOK)
 
-| Stage | Recommended Model (`budget-10x`) | Standard / Flagship Alternative | Notes |
+**Always call `opentv_list_models` first and pick ONLY models with `available: true`.**
+
+- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenDesign TV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+- **AtlasCloud BYOK (configured, `available: true`)**: use the 1/10-cost & specialty stack below:
+
+| Stage | Recommended BYOK Model (`budget-10x`) | Standard / Flagship Alternative | Notes |
 | --- | --- | --- | --- |
 | Script & Entity Extraction (`text` / `director`) | `deepseek-ai/deepseek-v4.1-flash` ($0.14/1M tok) | `openai/gpt-6.3-astra-codex` | Strong Chinese/English drama hooks & structured `StoryEntity` JSON |
 | Keyframes & Character Sheets (`image`) | `google/nano-banana-3/text-to-image` ($0.017/img) | `openai/gpt-image-2.6-flare/text-to-image` | Use `google/nano-banana-3/edit` with locked character refs |
@@ -17,7 +22,7 @@ Use this playbook whenever the user asks to produce a live-action style or cinem
 | Shot Video Clips (`video`) | `minimax/h3-developer/image-to-video` ($0.015/s) or `alibaba/happywan/image-to-video` ($0.045/s) | `sand-ai/magi-2/image-to-video` ($0.08/s) or `bytedance/seedance-2.5/image-to-video` ($0.125/s) | H3 Developer is ~1/8–1/10 the cost of Seedance 2.5 |
 | Reference / First-Last / Extend (`video`) | `minimax/h3-fast/reference-to-video` ($0.044/s), `alibaba/happywan/video-extend` ($0.045/s) | `black-forest-labs/flux-3/first-last-frame-to-video` ($0.17) | Lock character appearance or bridge keyframes seamlessly |
 | Lip-Sync & Video Upscale (`video`) | `veed/lipsync` ($0.013), `atlascloud/video-upscaler` ($0.018) | `sync/lipsync-v3` ($0.22) | Sync close-up dialogue clips to TTS audio |
-| Multi-Speaker TTS (`audio`) | `google/gemini-2.5-flash-tts` ($0.004/req) or `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) | `elevenlabs/v4-turbo/text-to-speech` | Assign distinct `voiceId` (`Zephyr`, `Puck`, `Kore`, `Fenrir`) per character |
+| Multi-Speaker TTS (`audio`) | `google/gemini-2.5-flash-tts` ($0.004/req) or `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) | `elevenlabs/v4-turbo/text-to-speech` | Assign distinct `voiceId` values from the selected model's `inputContract.capabilities.voices` or omit for its default. Use `Zephyr` and `Puck` only with Gemini. |
 | SFX & BGM (`audio`) | `elevenlabs/sfx-v3/text-to-sound-effects` / `minimax/music-3.0` | `elevenlabs/music-v2.5/text-to-music` | Tag `audioTrackKind: 'bgm'` (auto-ducked 0.25) or `'sfx'` |
 
 ## 2. Short Drama Production Discipline

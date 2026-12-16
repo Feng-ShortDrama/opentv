@@ -1,37 +1,102 @@
-// Public catalog only. Never use these display prices for settlement.
-export function parseGoPricing(html: string) {
-  const models = html.split('<article class="model-row"').slice(1).map(block => {
-    const row = block.split('</article>')[0];
-    const attr = (key: string) => row.match(new RegExp('data-' + key + '="([^"]+)"'))?.[1] ?? '';
-    const slug = attr('card-href').split('/')[2];
-    const name = attr('name');
-    const type = attr('type');
-    const provider = attr('provider-name');
-    const icon = new URL(row.match(/model-favicon" src="([^"]+)/)?.[1] ?? '', 'https://go.open-design.ai');
-    const text = row.split('class="model-row-meta">')[1]?.replace(/<s [^>]*>.*?<\/s>/g, '').replace(/<[^>]*>/g, '');
-    const io = text?.match(/(\$[\d.]+)\/M in·(\$[\d.]+)\/M out/);
-    const price = row.match(/class="price-plain">([^<]+)/)?.[1];
-    if (!slug || !name || !provider || (type === 'llm' ? !io : !price)) throw Error('Incomplete pricing row: ' + name);
-    return { slug, name, type, provider, icon: ['https://go.open-design.ai','https://r.open-design.ai'].includes(icon.origin) ? icon.href : '',
-      price: price ?? '', input: io?.[1] ?? '', output: io?.[2] ?? '' };
-  });
-  if (new Set(models.map(m => m.slug)).size !== models.length ||
-      !['video','image','audio','3d','llm'].every(type => models.some(m => m.type === type))) {
-    throw Error('Invalid Go catalog');
-  }
-  return models;
+import { Prism } from '@powerformer/prism-client';
+import {
+  parseCorouterModelsContent,
+  PRISM_COROUTER_MODELS_RESOURCE_ID,
+  PRISM_DEFAULT_CHANNEL,
+  resolvePricingPrismEnv,
+  type GoPricingRow,
+  type PricingPrismEnv,
+} from '../shared/prism-pricing.ts';
+
+// Public reference catalog from Prism CMS (`corouterModels`). Never use these display prices for settlement.
+export type { GoPricingRow };
+
+const CACHE_TTL_MS = 3_600_000;
+const ERROR_BACKOFF_MS = 60_000;
+const FETCH_TIMEOUT_MS = 8_000;
+
+export interface GoPricingSnapshot {
+  rows: GoPricingRow[];
+  imageMicrosBySlug: Record<string, number>;
+  version: string | null;
+  source: 'prism' | 'fallback';
 }
 
-let cache: { expires: number; rows: ReturnType<typeof parseGoPricing> } | undefined;
-let pending: Promise<ReturnType<typeof parseGoPricing>> | undefined;
-export async function goPricing() {
-  if (cache && cache.expires > Date.now()) return cache.rows;
-  pending ??= fetch('https://go.open-design.ai/models/', { signal: AbortSignal.timeout(6000) })
-    .then(async res => {
-      if (!res.ok) throw Error('Go catalog unavailable');
-      const rows = parseGoPricing(await res.text());
-      cache = { rows, expires: Date.now() + 3600000 };
-      return rows;
-    }).catch(() => cache?.rows ?? []).finally(() => { pending = undefined; });
-  return pending;
+interface CacheEntry {
+  expires: number;
+  snapshot: GoPricingSnapshot;
+}
+
+const caches = new Map<string, CacheEntry>();
+const pendingRequests = new Map<string, Promise<GoPricingSnapshot>>();
+
+export function resetGoPricingCache(): void {
+  caches.clear();
+  pendingRequests.clear();
+}
+
+export async function goPricingWithMeta(options?: {
+  environment?: PricingPrismEnv;
+  resourceId?: string;
+}): Promise<GoPricingSnapshot> {
+  const environment = options?.environment ?? resolvePricingPrismEnv();
+  const resourceId = options?.resourceId?.trim() || PRISM_COROUTER_MODELS_RESOURCE_ID;
+
+  if (environment === 'off') {
+    return { rows: [], imageMicrosBySlug: {}, version: null, source: 'fallback' };
+  }
+
+  const cacheKey = `${environment}:${resourceId}`;
+  const existing = caches.get(cacheKey);
+  if (existing && existing.expires > Date.now()) {
+    return existing.snapshot;
+  }
+
+  const inflight = pendingRequests.get(cacheKey);
+  if (inflight) return inflight;
+
+  const client = new Prism({
+    environment,
+    visibility: 'public',
+    channel: PRISM_DEFAULT_CHANNEL,
+    localeFetchOrder: ['direct', 'manifest', 'bundle'],
+    timeoutMs: FETCH_TIMEOUT_MS,
+    maxAttempts: 1,
+  });
+
+  const promise = (async (): Promise<GoPricingSnapshot> => {
+    try {
+      const result = await client.resource(resourceId, {
+        locale: 'en',
+        parse: parseCorouterModelsContent,
+      });
+      const snapshot: GoPricingSnapshot = {
+        rows: result.data.rows,
+        imageMicrosBySlug: result.data.imageMicrosBySlug,
+        version: result.meta.version,
+        source: 'prism',
+      };
+      caches.set(cacheKey, { snapshot, expires: Date.now() + CACHE_TTL_MS });
+      return snapshot;
+    } catch {
+      const fallback: GoPricingSnapshot = existing?.snapshot ?? {
+        rows: [],
+        imageMicrosBySlug: {},
+        version: null,
+        source: 'fallback',
+      };
+      caches.set(cacheKey, { snapshot: fallback, expires: Date.now() + ERROR_BACKOFF_MS });
+      return fallback;
+    }
+  })().finally(() => {
+    pendingRequests.delete(cacheKey);
+  });
+
+  pendingRequests.set(cacheKey, promise);
+  return promise;
+}
+
+export async function goPricing(): Promise<GoPricingRow[]> {
+  const snapshot = await goPricingWithMeta();
+  return snapshot.rows;
 }

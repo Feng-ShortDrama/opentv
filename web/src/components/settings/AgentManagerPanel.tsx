@@ -1,7 +1,10 @@
 import { useState } from 'react';
-import { Bot, Plus, RefreshCw, Terminal } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { AgentAvatar } from '../common/BrandIcons';
 
 export function AgentManagerPanel() {
   const t = useI18n();
@@ -55,7 +58,7 @@ export function AgentManagerPanel() {
             type="button"
             variant="secondary"
             size="lg"
-            icon={<RefreshCw size={13} aria-hidden="true" />}
+            icon={<RiRefreshLine size={13} aria-hidden="true" />}
             onClick={() => void refreshAgents()}
           >
             <span>{t.app.refresh}</span>
@@ -64,7 +67,7 @@ export function AgentManagerPanel() {
             type="button"
             variant="primary"
             size="lg"
-            icon={<Plus size={13} aria-hidden="true" />}
+            icon={<RiAddLine size={13} aria-hidden="true" />}
             onClick={() => setShowCustomForm((v) => !v)}
           >
             <span>{locale === 'zh-CN' ? '添加自定义 Agent' : 'Add Custom Agent'}</span>
@@ -127,9 +130,9 @@ export function AgentManagerPanel() {
           style={{ background: 'var(--otv-surface-2)', gap: 6 }}
         >
           <div className="otv-form-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Bot size={15} className="otv-accent-text" />
-              <strong>{locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Native Creative Agent'}</strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+              <AgentAvatar agentId="opentv-native" size="sm" />
+              <strong>{locale === 'zh-CN' ? 'OpenDesign TV 内置创作 Agent' : 'OpenDesign TV Native Creative Agent'}</strong>
             </div>
             <span className="otv-badge otv-badge-success">Built-in</span>
           </div>
@@ -147,8 +150,8 @@ export function AgentManagerPanel() {
             style={{ background: 'var(--otv-surface-2)', gap: 6 }}
           >
             <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-                <Terminal size={15} className="otv-muted" />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap', minWidth: 0 }}>
+                <AgentAvatar agent={agent} size="sm" />
                 <strong>{agent.label}</strong>
                 {agent.version && <span className="otv-badge">{agent.version}</span>}
                 {agent.supportsMcp && <span className="otv-badge otv-badge-cyan">MCP</span>}

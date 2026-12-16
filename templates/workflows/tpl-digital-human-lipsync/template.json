@@ -5,7 +5,7 @@
   "category": "lipsync",
   "kind": "video",
   "aspectRatio": "9:16",
-  "author": "OpenTV",
+  "author": "OpenDesign TV",
   "badge": "口型同步",
   "estCost": "~$0.18",
   "posterGradient": "linear-gradient(135deg, #101624 0%, #1d2846 50%, #3b1d4a 100%)",
@@ -26,7 +26,7 @@
     {
       "id": "l-portrait",
       "type": "image",
-      "position": { "x": 100, "y": 120 },
+      "position": { "x": 80, "y": 120 },
       "data": {
         "label": "数字人形象照",
         "nodeType": "image",
@@ -39,7 +39,7 @@
     {
       "id": "l-base-video",
       "type": "video",
-      "position": { "x": 440, "y": 120 },
+      "position": { "x": 490, "y": 80 },
       "data": {
         "label": "自然动作底片",
         "nodeType": "video",
@@ -53,7 +53,7 @@
     {
       "id": "l-tts",
       "type": "audio",
-      "position": { "x": 440, "y": 340 },
+      "position": { "x": 490, "y": 700 },
       "data": {
         "label": "口播台词 TTS",
         "nodeType": "audio",
@@ -63,14 +63,14 @@
         "voiceId": "Kore",
         "speakerVoice": "Kore",
         "audioTrackKind": "voiceover",
-        "dialogueText": "大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。",
-        "prompt": "大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。"
+        "dialogueText": "大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。",
+        "prompt": "大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。"
       }
     },
     {
       "id": "l-lipsync",
       "type": "video",
-      "position": { "x": 800, "y": 210 },
+      "position": { "x": 990, "y": 200 },
       "data": {
         "label": "Lip-Sync 口型同步",
         "nodeType": "video",
@@ -84,7 +84,7 @@
     {
       "id": "l-editor",
       "type": "editor",
-      "position": { "x": 1140, "y": 210 },
+      "position": { "x": 1400, "y": 200 },
       "data": {
         "label": "导出成片",
         "nodeType": "editor",

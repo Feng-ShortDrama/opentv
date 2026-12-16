@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import type { ProjectMetadata } from '@shared/types';
+import { productMediaUrl } from '../../api/transport';
+import { useEffect, useMemo, useState } from 'react';
+import type { AssetItem, ProjectMetadata } from '@shared/types';
 import { api } from '../../api/client';
 import { FEATURED_CANVAS_CASES } from '../../data/featuredCases';
 import { useAppStore } from '../../store/useAppStore';
@@ -10,36 +11,72 @@ const defaultCovers = [
   '/stills/project-storyboard.webp',
 ];
 
-export function defaultCover(id: string) {
-  // Keep the cover stable when projects are renamed, filtered or reordered.
-  let hash = 0;
-  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return defaultCovers[hash % defaultCovers.length];
+export function defaultProjectCover(index: number) {
+  return defaultCovers[index % defaultCovers.length];
 }
 
-export function CardCover({ src, fallback = defaultCovers[0] }: { src?: string; fallback?: string }) {
-  const [failed, setFailed] = useState<string>();
-  const showFallback = !src || failed === src;
+type CoverImages = { generated?: AssetItem; other?: AssetItem };
+
+export function useProjectCovers(projects: ProjectMetadata[]) {
+  const [images, setImages] = useState(new Map<string, CoverImages>());
+  const templates = useAppStore(s => s.templates);
+
+  useEffect(() => {
+    // Fetch image metadata once, including projects that haven't been opened in this session.
+    let active = true;
+    void api.listAssets(undefined, 'image').then(assets => {
+      if (!active) return;
+      const byProject = new Map<string, CoverImages>();
+      for (const asset of assets) {
+        if (asset.kind !== 'image') continue;
+        const entry = byProject.get(asset.projectId) ?? {};
+        const key = asset.source === 'generated' ? 'generated' : 'other';
+        if (!entry[key] || asset.createdAt < entry[key].createdAt) entry[key] = asset;
+        byProject.set(asset.projectId, entry);
+      }
+      setImages(byProject);
+    }).catch(() => { /* Saved covers and template artwork are still available offline. */ });
+    return () => { active = false; };
+  }, []);
+
+  return useMemo(() => {
+    const covers = new Map<string, string[]>();
+    // Allocate placeholders before filtering so search and sort don't change a project's cover.
+    let nextPlaceholder = 0;
+    const ordered = [...projects].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    for (const project of ordered) {
+      const { generated, other } = images.get(project.id) ?? {};
+      const saved = project.coverAssetPath;
+      const source = templates.find(t => t.id === project.sourceTemplateId);
+      // Older projects may have only the template title, sometimes without the genre suffix.
+      const title = project.name.split(' · ')[0].replaceAll('’', "'");
+      const template = FEATURED_CANVAS_CASES.find(item => project.sourceTemplateId
+        ? item.serverTemplateId === project.sourceTemplateId
+        : [item.titleZh, item.titleEn].some(name => name.split(' · ')[0] === title)
+          || project.description?.includes(`《${item.titleZh}》`));
+      const candidates = [
+        generated && api.getAssetFileUrl(project.id, generated),
+        saved && api.getAssetFileUrl(project.id, saved),
+        other && api.getAssetFileUrl(project.id, other),
+        source?.coverImageUrl,
+        template?.coverImage,
+      ].filter((url): url is string => !!url);
+      const placeholder = defaultProjectCover(nextPlaceholder);
+      if (!candidates.length) nextPlaceholder++;
+      covers.set(project.id, [...new Set([...candidates, placeholder])]);
+    }
+    return covers;
+  }, [projects, images, templates]);
+}
+
+export function ProjectCover({ sources }: { sources: string[] }) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const src = sources.find(url => !failed.includes(url));
+  if (!src) return null;
+  const template = FEATURED_CANVAS_CASES.find(item => item.coverImage === src);
   return (
-    <img
-      src={showFallback ? fallback : src}
-      alt=""
-      loading="lazy"
-      decoding="async"
-      onError={showFallback || src === fallback ? undefined : () => setFailed(src)}
-    />
+    <img key={src} src={productMediaUrl(src)} alt="" loading="lazy" decoding="async"
+      style={{ objectPosition: template?.coverPosition }}
+      onError={() => setFailed(previous => [...previous, src])} />
   );
-}
-
-export function ProjectCover({ project }: { project: ProjectMetadata }) {
-  const image = useAppStore((s) => s.projectAssets[project.id]?.find((asset) => asset.kind === 'image'));
-  const asset = project.coverAssetPath || image;
-  // Older templates included the genre after the title. Starter prompts quote the title.
-  const title = project.name.split(' · ')[0].replaceAll('’', "'");
-  const template = FEATURED_CANVAS_CASES.find((item) =>
-    item.titleZh === title || item.titleEn === title || project.description?.includes(`《${item.titleZh}》`),
-  );
-  const src = asset ? api.getAssetFileUrl(project.id, asset) : template?.coverImage;
-  const fallback = asset && template?.coverImage ? template.coverImage : defaultCover(project.id);
-  return <CardCover src={src} fallback={fallback} />;
 }

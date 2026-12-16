@@ -5,6 +5,7 @@ import type {
   AgentDiscoveryKind,
   AgentErrorCode,
   AgentFileOperation,
+  AgentFollowUpMode,
   AgentMessagePhase,
   AgentModelOption,
   AgentPermissionMode,
@@ -14,8 +15,18 @@ import type {
   AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
+import type { LinkBilling } from './link-billing.ts';
+import type { NodeStylePresets } from './node-presets.ts';
+import type {
+  UiCanvasInputMode,
+  UiCanvasScrollbarMode,
+  UiLocale,
+  UiThemeMode,
+} from './ui-preferences.ts';
 
 export * from './agent-types.ts';
+export * from './local-h3-types.ts';
+export type { NodeStylePresets };
 
 export type NodeType =
   | 'text'
@@ -27,13 +38,13 @@ export type NodeType =
   | 'audio'
   | 'stage3d';
 
-export type NodeStatus = 'idle' | 'queued' | 'running' | 'completed' | 'error';
+export type NodeStatus = 'idle' | 'waiting' | 'queued' | 'running' | 'completed' | 'error';
 
 export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
 export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
-export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
+export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9' | '2.39:1';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
@@ -63,6 +74,7 @@ export type AssetRole =
   | 'output';
 
 export interface CanvasRef {
+  agentSourceCanvasId?: string;
   id: string;
   name: string;
   file: string;
@@ -71,7 +83,42 @@ export interface CanvasRef {
   updatedAt: string;
 }
 
+export interface TakeUsage {
+  id: string;
+  createdAt: string;
+  modality: string;
+  modelId?: string;
+  costUsd: number;
+  durationSec?: number;
+}
+
+export interface VideoOrder {
+  id: string;
+  /** Each item in a batch has its own order but shares the execution receipt. */
+  jobId?: string;
+  /** Server-only receipt. Always rebuild the authenticated request from the current account. */
+  taskUrl?: string;
+  waitTimedOut?: boolean;
+  taskId: string;
+  workspaceId?: string;
+  accountHash: string;
+  completionDigest?: string;
+  canvasId: string;
+  nodeId: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'saved';
+  actualCostUsd?: number;
+  take: NodeTake;
+}
+
+export interface ProjectAdaptationMeta {
+  sourceAnalysisId: string;
+  runId: string;
+  sourceTitle: string;
+  canvasId?: string;
+}
+
 export interface ProjectMetadata {
+  videoOrders?: VideoOrder[];
   schemaVersion?: number;
   id: string;
   name: string;
@@ -84,8 +131,10 @@ export interface ProjectMetadata {
   canvases: CanvasRef[];
   coverAssetPath?: string;
   totalCostUsd: number;
+  archivedTakeUsage?: TakeUsage[];
   entities?: StoryEntity[];
   tags?: string[];
+  adaptationMeta?: ProjectAdaptationMeta;
   sourceTemplateId?: string;
   createdAt: string;
   updatedAt: string;
@@ -115,14 +164,30 @@ export interface NodeTake {
   createdAt: string;
   modelId?: string;
   providerId?: string;
+  voiceId?: string;
+  inputFingerprint?: string;
+  /** Ordered media content hashes, independent of generated file names and take IDs. */
+  outputDigest?: string;
+  /** Submitted settings for this take, independent of the editable node. */
+  mode?: string;
+  outscale?: number;
+  aspectRatio?: AspectRatio;
+  resolution?: string;
+  durationSec?: number;
   prompt: string;
   costUsd?: number;
   durationMs?: number;
   textContent?: string;
+  /** Only file-derived dimensions and durations are present on these outputs.
+   * Older video outputs may instead contain the requested duration. */
+  outputMetadataSource?: 'file';
   outputAssets?: AssetRef[];
 }
 
 export interface ScriptShot {
+  handoff?: 'continue' | 'reverse' | 'reset';
+  sceneId?: string;
+  lines?: import('./scene-dialogue.ts').SceneLine[];
   id: string;
   index: number;
   title: string;
@@ -138,6 +203,14 @@ export interface ScriptShot {
   imageNodeId?: string;
   videoNodeId?: string;
   audioNodeId?: string;
+}
+
+export interface MissingArchiveAsset {
+  canvasId: string;
+  canvasName: string;
+  nodeId: string;
+  nodeLabel: string;
+  relativePath: string;
 }
 
 export interface AssetRef {
@@ -159,24 +232,40 @@ export interface AssetRef {
   createdAt: string;
 }
 
-export interface NodeStylePresets {
-  styleId?: string;
-  paletteId?: string;
-  compositionId?: string;
-  rhythmId?: string;
-  cameraId?: string;
-  characterIds?: string[];
-}
-
 export interface Stage3DCameraPin {
   id: string;
   label: string;
   position: [number, number, number];
   target: [number, number, number];
   fov?: number;
+  aspectRatio?: '16:9' | '9:16' | '1:1' | '2.39:1';
+  focalLengthMm?: number;
+  shotPreset?: string;
   linkedNodeId?: string;
   lastCaptureUrl?: string;
   lastCapturePath?: string;
+}
+
+export type Stage3DPosePreset =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sit'
+  | 'dialogue'
+  | 'action'
+  | 'crouch'
+  | 'point';
+
+export interface Stage3DPoseJoints {
+  headYaw?: number;
+  headPitch?: number;
+  torsoLean?: number;
+  leftArmRaise?: number;
+  rightArmRaise?: number;
+  leftElbow?: number;
+  rightElbow?: number;
+  leftLegSwing?: number;
+  rightLegSwing?: number;
 }
 
 export interface Stage3DActor {
@@ -186,6 +275,45 @@ export interface Stage3DActor {
   position: [number, number, number];
   rotationY?: number;
   height?: number;
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+  uniformScale?: number;
+  visible?: boolean;
+  posePreset?: Stage3DPosePreset;
+  poseJoints?: Stage3DPoseJoints;
+}
+
+export type Stage3DPropKind =
+  | 'box'
+  | 'cylinder'
+  | 'sphere'
+  | 'wall'
+  | 'floor'
+  | 'desk'
+  | 'chair'
+  | 'pillar'
+  | 'stairs'
+  | 'arch'
+  | 'glb';
+
+export interface Stage3DProp {
+  id: string;
+  label: string;
+  kind: Stage3DPropKind;
+  glbRelativePath?: string;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  color: string;
+  visible?: boolean;
+}
+
+export interface Stage3DSnapshot {
+  id: string;
+  cameraId: string;
+  label: string;
+  assetPath: string;
+  createdAt: string;
 }
 
 export interface Stage3DState {
@@ -198,12 +326,92 @@ export interface Stage3DState {
   endCameraId?: string;
   cameras: Stage3DCameraPin[];
   actors: Stage3DActor[];
+  props?: Stage3DProp[];
+  backdropImagePath?: string;
+  scenePrompt?: string;
+  keyLightAngle?: number;
+  ambientIntensity?: number;
+  snapshots?: Stage3DSnapshot[];
+}
+
+export type EditorTransitionType =
+  | 'none'
+  | 'fade'
+  | 'dissolve'
+  | 'wipeleft'
+  | 'wiperight'
+  | 'slideleft';
+
+export type EditorFilterPreset =
+  | 'none'
+  | 'cinema'
+  | 'noir'
+  | 'warm'
+  | 'cool'
+  | 'vivid';
+
+export type EditorTrackKind = 'video' | 'audio-vo' | 'audio-bgm' | 'audio-sfx';
+
+export interface EditorTimelineClip {
+  id: string;
+  label: string;
+  track: EditorTrackKind;
+  assetPath: string;
+  kind: 'video' | 'image' | 'audio';
+  startSec: number;
+  durationSec: number;
+  sourceDurationSec?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  speed?: number;
+  volume?: number;
+  muted?: boolean;
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  filterPreset?: EditorFilterPreset;
+  transitionIn?: EditorTransitionType;
+  transitionDurationSec?: number;
+  sourceNodeId?: string;
+  sourceProjectId?: string;
+  thumbnailUrl?: string;
+}
+
+export interface EditorSubtitleItem {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface EditorTimelineState {
+  aspectRatio: '16:9' | '9:16' | '1:1' | '4:3';
+  fps: number;
+  resolution: '720p' | '1080p';
+  clips: EditorTimelineClip[];
+  subtitles: EditorSubtitleItem[];
+  burnSubtitles?: boolean;
+  keepClipAudio?: boolean;
+  lastRenderedAssetPath?: string;
+}
+
+export interface AdaptProductionSettings {
+  videoModelMode?: 'auto' | 'fixed';
+  autoFilmReview?: boolean;
+  autoRetake?: boolean;
+  directVideo?: boolean;
+  imageModel: string;
+  videoModel: string;
+  audioModel: string;
+  audioSyncMode: 'native' | 'tts';
+  burnSubtitles: boolean;
 }
 
 export interface CanvasNodeData extends Record<string, unknown> {
   label: string;
   nodeType: NodeType;
   status: NodeStatus;
+  uploadState?: 'uploading' | 'error';
   prompt?: string;
   negativePrompt?: string;
   dialogueText?: string;
@@ -212,8 +420,17 @@ export interface CanvasNodeData extends Record<string, unknown> {
   mode?: string;
   aspectRatio?: AspectRatio;
   resolution?: string;
+  outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
+  batchCount?: number;
+  imageBackground?: 'auto' | 'opaque' | 'transparent';
+  imageScenarioId?: string;
+  adaptProduction?: AdaptProductionSettings;
+  adaptDirection?: { summary: string; action: string };
+  adaptImageInput?: { edge: CanvasEdge; prompt?: string; mode?: string; native: boolean };
+  keepClipAudio?: boolean;
+  burnSubtitles?: boolean;
   voiceId?: string;
   seed?: number;
   fps?: number;
@@ -221,6 +438,19 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
+  adaptContinuity?: {
+    assetId: string;
+    status: 'observed' | 'unavailable';
+    ending?: string;
+    sourceAssetId?: string;
+  };
+  adaptFilmReview?: {
+    assetId: string;
+    status: 'passed' | 'issues' | 'unavailable';
+    issues: Array<{ atSec: number; shotNumber?: number; reason: string; suggestion: string; kind: 'picture' | 'motion' | 'sound' | 'story' }>;
+    retake?: { shotNumber: number; outcome: 'accepted' | 'kept' | 'failed' };
+  };
+  adaptFrameReview?: { key: string; frameId: string; status: 'clear' | 'hold' | 'unavailable'; correction?: string };
   inputAssets?: AssetRef[];
   outputAssets?: AssetRef[];
   outputText?: string;
@@ -228,7 +458,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
-  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
@@ -236,8 +466,17 @@ export interface CanvasNodeData extends Record<string, unknown> {
   staleReason?: string;
   staleSince?: string;
   speakerVoice?: string;
+  voiceSource?: 'selected' | 'default' | 'unconfirmed' | 'built-in';
+  previousVoice?: {
+    model: string;
+    providerId?: string;
+    voiceId: string;
+    source: 'selected' | 'default';
+  };
+  speakerName?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
+  editorTimeline?: EditorTimelineState;
 }
 
 export interface CanvasNode {
@@ -279,14 +518,25 @@ export interface CanvasDocument {
   updatedAt: string;
 }
 
-export type WorkflowTemplateCategory =
-  | 'short-drama'
-  | 'comic-drama'
-  | 'lipsync'
-  | 'commercial'
-  | '3d-stage'
-  | 'mv'
-  | 'custom';
+export const WORKFLOW_TEMPLATE_CATEGORIES = [
+  'short-drama',
+  'comic-drama',
+  'pet-ip',
+  'game-ad',
+  'lipsync',
+  'commercial',
+  '3d-stage',
+  'mv',
+  'custom',
+] as const;
+
+export type WorkflowTemplateCategory = (typeof WORKFLOW_TEMPLATE_CATEGORIES)[number];
+
+export interface TemplateBeat {
+  time?: string;
+  title: string;
+  description: string;
+}
 
 export interface WorkflowTemplateLocalization {
   name?: string;
@@ -317,6 +567,13 @@ export interface WorkflowTemplate {
   posterAccent?: string;
   posterTag?: string;
   creationPrompt?: string;
+  durationLabel?: string;
+  episodesLabel?: string;
+  sourceUrl?: string;
+  models?: string[];
+  beats?: TemplateBeat[];
+  workflowMode?: 'canvas' | 'agent-remix';
+  featured?: boolean;
   bundleUrl?: string;
   bundleSha256?: string;
   bundleBytes?: number;
@@ -328,27 +585,41 @@ export interface WorkflowTemplate {
   updatedAt?: string;
 }
 
-export interface UsageAnalyticsSummary {
+export interface UsageCostSources {
+  /** Portion of the local total backed by receipts. Absent when none are available. */
+  settledCostUsd?: number;
+  /** Runs without a receipt or a positive local estimate. */
+  unknownCostCount?: number;
+}
+
+export interface UsageAnalyticsSummary extends UsageCostSources {
   totalCostUsd: number;
   totalGenerations: number;
   estimatedSeedanceBaselineUsd: number;
   totalSavingsUsd: number;
   savingsPercent: number;
-  byProject: Array<{
+  byProject: Array<UsageCostSources & {
     projectId: string;
     projectName: string;
     costUsd: number;
     generations: number;
   }>;
-  byModality: Record<string, { costUsd: number; count: number }>;
-  byModel: Array<{
+  byModality: Record<string, UsageCostSources & { costUsd: number; count: number }>;
+  byModel: Array<UsageCostSources & {
     modelId: string;
     costUsd: number;
     count: number;
   }>;
+  /** Dominant canvas node modality observed per raw modelId (e.g. 'video', 'image', 'audio', 'text', '3d'). */
+  byModelModality?: Record<string, string>;
 }
 
+export type AssetRecoveryStatus =
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed' | 'manual-restore';
+
 export interface AssetItem extends AssetRef {
+  /** Recorded at ingestion. Older project files may not have a digest. */
+  sha256?: string;
   projectId: string;
   projectName?: string;
   canvasId?: string;
@@ -364,7 +635,8 @@ export type ProviderKind =
   | 'openai-compatible'
   | 'fal'
   | 'wavespeed'
-  | 'local-video';
+  | 'local-video'
+  | 'local-agent';
 
 export interface ProviderConfig {
   id: string;
@@ -382,6 +654,36 @@ export interface ProviderConfig {
   customModels?: ModelDescriptor[];
   notes?: string;
   updatedAt?: string;
+}
+
+export interface ProviderEndpointExpectation {
+  expectedKind?: ProviderKind;
+  expectedBaseUrl?: string;
+}
+
+export type ProviderSaveInput = Partial<ProviderConfig> & ProviderEndpointExpectation & { id: string; createOnly?: boolean };
+
+export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'>, ProviderEndpointExpectation {
+  catalogOnly?: boolean;
+}
+
+export type ProviderConnectionErrorCode =
+  | 'connection_refused'
+  | 'dns_not_found'
+  | 'timeout'
+  | 'tls_error'
+  | 'invalid_url'
+  | 'network_unreachable';
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+  errorCode?: ProviderConnectionErrorCode;
+  errorTarget?: string;
+  isLocalEndpoint?: boolean;
+  modelCount?: number;
+  latencyMs?: number;
+  models?: ModelDescriptor[];
 }
 
 export interface ModelParamSpec {
@@ -402,9 +704,17 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  strictImageSize?: boolean;
+  voices?: string[];
+  defaultVoice?: string;
+  voiceRequired?: boolean;
+  acceptsVoiceId?: boolean;
+  maxTextLength?: number;
   maxInputImages?: number;
+  supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;
+  outscales?: number[];
   resolutions?: string[];
   defaultResolution?: string;
   aspectRatios?: string[];
@@ -426,13 +736,16 @@ export interface ModelDescriptor {
   description?: string;
   costTier: CostTier;
   priceUsd?: number;
-  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars';
+  priceUsdByResolution?: Record<string, number>;
+  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars' | 'character';
   priceLabel?: string;
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
   paramSpecs?: ModelParamSpec[];
   capabilities?: ModelCapabilities;
   aliases?: string[];
+  estimatedSeconds?: number;
+  powerCost?: number;
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
@@ -440,13 +753,45 @@ export interface ModelDescriptor {
   featured?: boolean;
   available?: boolean;
   disabledReason?: string;
+  unavailableReason?: string;
 }
 
 export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
-  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  recheckAccount?: boolean;
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
+}
+
+export type OpenDesignWorkspaceType = 'personal' | 'team';
+
+export interface OpenDesignWorkspaceSummary {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceType: OpenDesignWorkspaceType;
+  role?: string;
+  permissions?: { canManageBilling?: boolean };
+  canManageBilling?: boolean;
+  isDefault?: boolean;
+  memberCount?: number;
+  lifecycleState?: string;
+  memberStatus?: string;
+}
+
+export interface OpenDesignBillingOverview {
+  balanceUsd: number;
+  subscriptionCreditsUsd?: number;
+  rechargeCreditsUsd?: number;
+  planTier?: string;
+  planStatus?: string;
+  billingInterval?: string;
+  billingMode?: string;
+  expiresAt?: string;
+  totalConsumedUsd?: number;
+  todayConsumedUsd?: number;
+  source: 'workspace_snapshot' | 'personal_summary' | 'profile';
+  updatedAt?: string;
 }
 
 export interface AccountStatus {
@@ -456,8 +801,24 @@ export interface AccountStatus {
   userId?: string;
   displayName?: string;
   plan?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  workspaceType?: OpenDesignWorkspaceType;
+  workspaceRole?: string;
+  activeWorkspace?: OpenDesignWorkspaceSummary;
+  /** An available fallback is only a proposal until the user selects it. */
+  workspaceConfirmationRequired?: boolean;
+  /** Only a verified empty list or a legacy 404 without a saved selection. */
+  personalWithoutWorkspace?: boolean;
+  workspaces?: OpenDesignWorkspaceSummary[];
+  billing?: OpenDesignBillingOverview;
+  billingWorkspaceUnresolved?: boolean;
+  accountScope?: string;
+  billingSyncWarning?: string;
   connectorInstalled: boolean;
   connectorVersion?: string;
+  loginPending?: boolean;
+  reauthRequired?: boolean;
   authUrl?: string;
   error?: string;
   checkedAt: string;
@@ -509,6 +870,12 @@ export interface UserSettingsConfig {
   defaultAspectRatio?: AspectRatio;
   defaultResolution?: '720p' | '1080p';
   customAgentModels?: Record<string, string[]>;
+  theme?: UiThemeMode;
+  locale?: UiLocale;
+  canvasInputMode?: UiCanvasInputMode;
+  canvasScrollbarMode?: UiCanvasScrollbarMode;
+  canvasMinimapVisible?: boolean;
+  drawerPinned?: boolean;
 }
 
 export interface AgentToolCall {
@@ -520,16 +887,54 @@ export interface AgentToolCall {
   error?: string;
 }
 
+/** Choices made for this turn. Never infer these from a saved node or an app default. */
+export interface AgentExplicitSettings {
+  agentId?: string;
+  modelId?: string;
+  mode?: AgentExecutionMode;
+  executionScope?: 'selected' | 'all';
+  /** Media generation source, never credentials or the agent's text provider. */
+  requiredProviderId?: string;
+}
+
+export interface AgentTurnError {
+  code?: string;
+  message?: string;
+  details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
+}
+
+export interface AgentCanvasReceipt {
+  kind: 'created' | 'edited';
+  canvasId: string;
+  name: string;
+  revision: string;
+  changes?: {
+    added: string[];
+    updated: string[];
+    deleted: string[];
+    connected: string[];
+    disconnected: string[];
+  };
+}
+
 export interface AgentMessage {
+  omitFromContext?: boolean;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
+  canvasId?: string;
+  canvasReceipt?: AgentCanvasReceipt;
   modelId?: string;
+  expectedRevision?: string;
+  explicitSettings?: AgentExplicitSettings;
   mentions?: MentionItem[];
+  skillIds?: string[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
+  approvalDeclined?: boolean;
+  actionBlockReason?: import('./agent-action.ts').ActionBlockReason;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -547,11 +952,19 @@ export interface AgentQueuedMessage {
   id: string;
   requestId: string;
   content: string;
+  canvasId?: string;
+  /** Legacy dock seed pending cleanup while a previous canvas write finishes. */
+  stagePrompt?: string;
+  expectedRevision?: string;
+  explicitSettings?: AgentExplicitSettings;
+  followUpMode?: AgentFollowUpMode;
+  choiceCardResponse?: AgentChoiceCardResponse;
   agentId?: string;
   modelId?: string;
   reasoning?: string;
   mode?: AgentExecutionMode;
   permissionMode?: AgentPermissionMode;
+  skillIds?: string[];
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   selectedNodeIds?: string[];
@@ -559,7 +972,24 @@ export interface AgentQueuedMessage {
   updatedAt: number;
 }
 
+export interface AgentTextTarget {
+  id: string;
+  providerId: string;
+  host: string;
+  endpointId: string;
+  accountAlias: string;
+}
+
 export interface AgentSession {
+  textTarget?: AgentTextTarget;
+  textOnly?: boolean;
+  returnSessionId?: string;
+  /** Local draft saved when the composer opens an isolated conversation. */
+  localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
+  /** Opaque local account and workspace binding, independent of credential rotation. */
+  accountOwner?: string;
+  turnError?: AgentTurnError;
+  canUndoDeletion?: boolean;
   id: string;
   projectId: string;
   canvasId?: string;
@@ -574,7 +1004,12 @@ export interface AgentSession {
   state?: AgentSessionState;
   threadId?: string;
   engineSwitchHistory?: string;
+  /** Origin of the last untagged user message when continuing a pre-turn session. */
+  legacyOrigin?: { messageId: string; agentId: string; canvasId: string };
   compactedSummary?: string;
+  compactedAgentId?: string;
+  compactedCanvasId?: string;
+  compactedDecisions?: Array<{ agentId: string; canvasId: string; key: string; value: string; messageId: string }>;
   compactedAt?: number;
   turnActivity?: AgentTurnActivity;
   queuedMessages?: AgentQueuedMessage[];
@@ -586,18 +1021,23 @@ export interface AgentSession {
   lastTurnId?: string;
   error?: string;
   errorCode?: AgentErrorCode;
+  billing?: LinkBilling;
   messages: AgentMessage[];
   createdAt: string;
   updatedAt: string;
 }
 
 export interface WorkflowJob {
+  workflowJobId?: string;
+  videoDispatch?: { status: 'submitting' | 'stopped'; workspaceId?: string };
+  videoTask?: Pick<VideoOrder, 'taskId' | 'workspaceId' | 'status' | 'actualCostUsd'>;
   id: string;
   projectId: string;
   canvasId: string;
   nodeId?: string;
-  kind: 'node' | 'workflow' | 'stitch' | 'director';
-  status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled';
+  kind: 'node' | 'workflow' | 'stitch' | 'director' | 'extract-entities' | 'export' | 'import' | 'template-project' | 'template-canvas' | 'asset-copy' | 'asset-upload' | 'sculta-build' | 'sculta-render' | 'agent-compact' | 'agent-message';
+  cancellable?: boolean;
+  status: 'queued' | 'running' | 'waiting' | 'completed' | 'error' | 'cancelled';
   progress: number;
   message?: string;
   startedAt: string;
@@ -607,7 +1047,7 @@ export interface WorkflowJob {
 }
 
 export interface MentionItem {
-  kind: 'model' | 'node' | 'asset' | 'file' | 'entity';
+  kind: 'model' | 'node' | 'asset' | 'file' | 'entity' | 'skill';
   id: string;
   label: string;
   sublabel?: string;
@@ -646,11 +1086,14 @@ export interface MaterialPreset {
 
 export type AppEventType =
   | 'connected'
+  | 'account:updated'
   | 'project:updated'
   | 'canvas:updated'
   | 'assets:updated'
   | 'node:updated'
   | 'job:progress'
+  | 'agent:thinking'
+  | 'agent:confirm'
   | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'
@@ -697,40 +1140,16 @@ export interface ScultaBuildResult {
   stdout?: string;
 }
 
-export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'cloud-fallback';
+export type ProjectArchiveMode = 'full' | 'lightweight';
 
-export interface LocalH3HardwareInfo {
-  platform: 'darwin' | 'win32' | 'linux';
-  arch: string;
-  cpuModel?: string;
-  totalRamGb: number;
-  freeDiskGb: number;
-  gpuVendor: 'nvidia' | 'apple' | 'amd' | 'intel' | 'unknown';
-  gpuName?: string;
-  vramGb?: number;
-  appleSilicon: boolean;
-  computeCapability?: string;
+export interface ProjectExportOptions {
+  mode?: ProjectArchiveMode;
+  includeSessions?: boolean;
 }
 
-export interface LocalH3ServiceInfo {
-  engine: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
-  running: boolean;
-  installed: boolean;
-  endpoint?: string;
-  binaryPath?: string;
-  detail?: string;
-}
-
-export interface LocalH3DoctorReport {
-  checkedAt: string;
-  hardware: LocalH3HardwareInfo;
-  services: LocalH3ServiceInfo[];
-  recommendedEngine: LocalH3EngineKind;
-  canRunLocally: boolean;
-  summary: string;
-  setupCommand: string;
-  startCommand: string;
-  cnSetupCommand: string;
-  activeEndpoint?: string;
-  activeEngine?: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
+export interface ImportedBlockedNode {
+  nodeId: string;
+  label: string;
+  modality: ModelModality;
+  reason: string;
 }

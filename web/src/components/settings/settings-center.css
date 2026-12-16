@@ -51,12 +51,25 @@
   align-items: center;
   gap: 7px;
   height: var(--otv-control-h);
+  flex-shrink: 0;
   padding: 0 10px;
   border-radius: 8px;
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border);
   color: var(--otv-text-3);
   transition: border-color 120ms ease;
+}
+
+.otv-sc-search-wrap--has-value {
+  padding-right: var(--od-space-4);
+}
+
+.otv-sc-search-icon {
+  flex-shrink: 0;
+}
+
+.otv-sc-search-clear {
+  flex-shrink: 0;
 }
 
 .otv-sc-search-wrap:focus-within {
@@ -74,6 +87,46 @@
   color: var(--otv-text-1);
   font-size: 12.5px;
   font-family: inherit;
+}
+
+.otv-sc-nav-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  flex-shrink: 0;
+  gap: var(--od-space-8);
+  padding: var(--od-space-24) var(--od-space-12);
+  margin-top: var(--od-space-4);
+  border-radius: var(--od-radius-lg);
+  border: 1px dashed var(--otv-border);
+  background: var(--otv-surface-1);
+}
+
+.otv-sc-nav-empty-icon {
+  color: var(--otv-text-3);
+  flex-shrink: 0;
+}
+
+.otv-sc-nav-empty-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+  min-width: 0;
+}
+
+.otv-sc-nav-empty-title {
+  font-size: var(--od-text-sm);
+  font-weight: 600;
+  color: var(--otv-text-1);
+  line-height: 1.4;
+}
+
+.otv-sc-nav-empty-desc {
+  font-size: var(--od-text-xs);
+  color: var(--otv-description);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* ==================== MAIN CONTENT AREA ==================== */
@@ -111,6 +164,19 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.otv-sc-page-header--with-icon {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--od-space-12);
+}
+
+.otv-sc-page-header--with-icon > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
 }
 
 .otv-sc-page-title {
@@ -1025,6 +1091,21 @@
     border-bottom: 1px solid var(--otv-border-subtle);
     flex-shrink: 0;
   }
+  .otv-sc-nav-empty {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    text-align: left;
+    margin-top: 0;
+    padding: var(--od-space-8) var(--od-space-12);
+  }
+  .otv-sc-nav-empty-status {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .otv-sc-nav-empty-desc {
+    display: none;
+  }
   .otv-sc-page,
   .otv-sc-detail-col {
     padding: var(--od-space-16) var(--od-space-14) var(--od-space-32);
@@ -1081,6 +1162,11 @@
   background: var(--otv-success-soft);
 }
 
+.otv-sc-provider-error {
+  color: var(--otv-danger);
+  background: var(--otv-danger-soft);
+}
+
 .otv-go-dialog {
   width: min(540px, 94vw);
   max-height: 88vh;
@@ -1121,4 +1207,29 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--od-space-8);
+}
+
+.otv-sc-page .otv-od-tabs-wrap [role='tab'] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+}
+
+/* Keep Settings toasts clear of detail headers, action bars, and top chrome. */
+.otv-app:has(.otv-sc) > .otv-toast-stack {
+  top: auto;
+  left: auto;
+  right: var(--od-space-24);
+  bottom: var(--od-space-20);
+  transform: none;
+  align-items: flex-end;
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .otv-app:has(.otv-sc) > .otv-toast-stack {
+    right: var(--od-space-12);
+    bottom: var(--od-space-12);
+    max-width: min(360px, calc(100vw - var(--od-space-24)));
+  }
 }

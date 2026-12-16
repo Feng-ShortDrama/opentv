@@ -1,30 +1,23 @@
-import { pricingEnabled } from '../billing/Billing';
-import { pricingText } from '../../i18n/pricing';
-import { useEffect, useState } from 'react';
-import {
-  Activity,
-  BookmarkPlus,
-  Bot,
-  ChevronDown,
-  DollarSign,
-  Download,
-  Gem,
-  LogIn,
-  LogOut,
-  Plus,
-  Redo2,
-  Settings,
-  Share2,
-  Sparkles,
-  Trash2,
-  Undo2,
-  X,
-} from 'lucide-react';
-import { Avatar } from 'open-design-ui/avatar';
+import { videoOrders } from '../../i18n/video-orders';
+import { PortalContainer } from '../../productRoot';
+import { formatUserError } from '../../utils/errorDisplay';
+import { use, useEffect, useRef, useState } from 'react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiListUnordered from 'open-design-ui/icons/list-unordered';
+import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
+import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
+import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiPencilLine from 'open-design-ui/icons/pencil-line';
+import RiPulseLine from 'open-design-ui/icons/pulse-line';
+import RiShareLine from 'open-design-ui/icons/share-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import { Divider } from 'open-design-ui/divider';
 import {
   Dropdown,
   DropdownContent,
@@ -34,129 +27,218 @@ import {
 } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
-import { useNavigate } from 'react-router';
-import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useLocation, useNavigate } from 'react-router';
+import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
+import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
+import '../../styles/loading.css';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { RenameCanvasDialog } from './RenameCanvasDialog';
+import { LazyStyle } from '../common/LazyStyle';
+import canvasSubbarCss from './canvas-subbar.css?inline';
+
+interface PendingCanvasDelete {
+  projectId: string;
+  canvasId: string;
+  name: string;
+  positionIndex: number;
+  nodeCount: number;
+  isActive: boolean;
+  hasDuplicateName: boolean;
+}
+
+// Keep aligned 1-to-1 with @container canvas-subbar breakpoints in canvas-subbar.css.
+const SUBBAR_BP = {
+  LABELS_MD: 1320,
+  OVERFLOW_SECONDARY: 1220,
+  COMPACT_CHROME: 960,
+  COMPACT_ACTIONS: 820,
+  COMPACT_PRIMARY: 680,
+  COLLAPSE_UTILITIES: 580,
+  ULTRA_NARROW: 460,
+} as const;
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
+  const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
-  const openProject = useAppStore((s) => s.openProject);
+  const activeProjectId = project?.id;
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
-  const syncState = useAppStore((s) => s.syncState);
-  const jobs = useAppStore((s) => s.jobs);
+  const saveStatus = useCanvasSaveStatus();
+  const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
+  const projectSync = useAppStore((s) => s.syncState);
+  const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
+  const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
+  const allJobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
-  const accountStatus = useAppStore((s) => s.accountStatus);
-  const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
 
-  const updateProject = useAppStore((s) => s.updateProject);
   const createCanvas = useAppStore((s) => s.createCanvas);
   const deleteCanvas = useAppStore((s) => s.deleteCanvas);
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const cancelJob = useAppStore((s) => s.cancelJob);
+  const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
+  const [recovering, setRecovering] = useState<string>();
   const saveTemplate = useAppStore((s) => s.saveTemplate);
-  const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
-  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
-  const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
-  const pushToast = useAppStore((s) => s.pushToast);
+  const portalContainer = use(PortalContainer);
 
-  const [titleDraft, setTitleDraft] = useState(project?.name ?? '');
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
+  const [creatingCanvas, setCreatingCanvas] = useState(false);
   const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [moreMenuWidth, setMoreMenuWidth] = useState(1440);
+  const [overflowAnchor, setOverflowAnchor] = useState<'jobs' | null>(null);
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ projectId: string; id: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingCanvasDelete | null>(null);
+  const [deletingCanvas, setDeletingCanvas] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletingRef = useRef(false);
+  const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    setTitleDraft(project?.name ?? '');
-  }, [project?.id, project?.name]);
+    if (!pendingDelete || deletingCanvas) return;
+    const targetStillExists = Boolean(
+      project &&
+        project.id === pendingDelete.projectId &&
+        (project.canvases ?? []).some((c) => c.id === pendingDelete.canvasId),
+    );
+    if (!targetStillExists) {
+      setPendingDelete(null);
+      setDeleteError(null);
+    }
+  }, [pendingDelete, deletingCanvas, project]);
+
+  useElementViewed(
+    Boolean(project && jobsMenuOpen),
+    project && jobsMenuOpen ? `canvas_header:jobs:${project.id}` : null,
+    'canvas_header',
+    'jobs_popover',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
+  useElementViewed(
+    Boolean(project && saveTemplateOpen),
+    project && saveTemplateOpen ? `canvas_header:save_template:${project.id}` : null,
+    'canvas_header',
+    'save_template_popover',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
 
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const currentCanvas = canvases.find(c => c.id === activeCanvasId);
+  // The durable receipt below replaces local timeout entries, which would
+  // otherwise keep saying "waiting" after the video was recovered.
+  const jobs = allJobs.filter(job => job.projectId === project.id && job.status !== 'waiting');
+  const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
+  const canvasNameCounts = new Map<string, number>();
+  for (const c of canvases) {
+    canvasNameCounts.set(c.name, (canvasNameCounts.get(c.name) ?? 0) + 1);
+  }
+  const cd = t.modals.canvasDelete;
+
+  const handleCancelDelete = () => {
+    if (deletingRef.current) return;
+    setPendingDelete(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeletingCanvas(true);
+    setDeleteError(null);
+    const target = pendingDelete;
+    try {
+      const result = await deleteCanvas(target.projectId, target.canvasId, {
+        silentError: true,
+      });
+      if (result.cancelled) {
+        setPendingDelete(null);
+        return;
+      }
+      if (!result.ok) {
+        setDeleteError(
+          result.error
+            ? formatUserError(result.error, useAppStore.getState().locale)
+            : cd.deleteErrorFallback,
+        );
+        return;
+      }
+      trackUiClick('canvas_header', 'delete_canvas', { work_id: target.projectId });
+      setPendingDelete(null);
+      setDeleteError(null);
+      if (target.canvasId === activeCanvasId && result.activeCanvasId) {
+        void navigate(buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId), {
+          replace: true,
+        });
+      }
+    } finally {
+      deletingRef.current = false;
+      setDeletingCanvas(false);
+    }
+  };
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
+  const videoCopy = videoOrders[locale];
+  const recoverable = project.videoOrders?.filter(o => o.canvasId === activeCanvasId && (o.status === 'pending' || o.status === 'succeeded')
+    && !activeJobs.some(job => job.id === (o.jobId ?? o.id))) ?? [];
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
-  const commitTitle = () => {
-    const trimmed = titleDraft.trim();
-    if (trimmed && trimmed !== project.name) {
-      void updateProject(project.id, { name: trimmed });
-    } else {
-      setTitleDraft(project.name);
-    }
-  };
+  const isZh = locale === 'zh-CN';
+  const syncLabel = syncState === 'error' ? t.workspace.syncFailed
+    : syncState === 'syncing' ? t.workspace.syncing : t.workspace.synced;
+  const jobsLabel = t.workspace.activityLabel;
+  const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
+  const anyPopoverOpen = canvasMenuOpen || jobsMenuOpen || saveTemplateOpen;
 
-  const handlePublishShare = async () => {
-    const shareText = `OpenTV Project: ${project.name}\nFolder: ${project.rootDir}\nCanvases: ${canvases.length}`;
-    try {
-      await navigator.clipboard.writeText(shareText);
-      pushToast(
-        locale === 'zh-CN' ? '已复制项目分享信息，可前往导出打包 .opentv.zip' : 'Project info copied — open Export to download .opentv.zip',
-        'success',
-      );
-    } catch {
-      openModal('export');
-    }
-  };
-
-  const avatarInitial = accountStatus?.signedIn
-    ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
-    : 'L';
-  const avatarTitle = accountStatus?.email ?? t.app.byokMode;
+  const showSyncInMore = moreMenuWidth <= SUBBAR_BP.COMPACT_ACTIONS && saveStatus !== 'error';
+  const showUndoRedoInMore = moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
+  const showJobsInMore = moreMenuWidth <= SUBBAR_BP.ULTRA_NARROW && totalRunningCount === 0;
+  const showShareInMore = !hostChrome && moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
 
   return (
     <div
       ref={setRow2El}
       className="otv-row2"
       data-testid="canvas-sub-bar"
-      style={hostChrome ? { height: 38, padding: '0 10px' } : undefined}
+      data-host-chrome={hostChrome ? 'true' : undefined}
+      data-popover-open={anyPopoverOpen ? 'true' : undefined}
     >
+      <div className="otv-row2-inner">
+      <LazyStyle id="canvas-subbar" css={canvasSubbarCss} />
       <div className="otv-row2-left">
         {!hostChrome && (
         <div
           className="otv-brand-emblem"
-          title="OpenTV Studio"
+          title="OpenDesign TV Studio"
           style={{ padding: 0, border: 'none', background: 'transparent', color: 'var(--otv-text-1)' }}
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="-16 -16 323 323"
-            width={24}
-            height={24}
-            role="img"
-            aria-label="OpenTV"
-            style={{ display: 'block' }}
-          >
-            <path
-              fillRule="evenodd"
-              clipRule="evenodd"
-              d="M145.5 0C225.857 0 291 65.1426 291 145.5C291 225.857 225.857 291 145.5 291H19.3581C8.64385 291 0.000681982 282.358 0.000616442 271.644C0.000417939 239.193 1.50624e-09 174.523 0 145.5C0 65.1426 65.1426 5.2069e-06 145.5 0ZM145.501 29.1004C81.2147 29.1004 29.1004 81.2147 29.1004 145.501C29.1005 209.786 81.2147 261.9 145.501 261.9C209.786 261.9 261.9 209.786 261.9 145.501C261.9 81.2147 209.786 29.1004 145.501 29.1004Z"
-              fill="currentColor"
-            />
-            <path
-              d="M116.4 92L199.6 139.5Q210 145.5 199.6 151.5L116.4 199Q106 205 106 193V98Q106 86 116.4 92Z"
-              fill="currentColor"
-            />
-          </svg>
+          <OpenTvMark size={24} decorative={false} title="OpenDesign TV" style={{ display: 'block' }} />
         </div>
         )}
 
-        {hostChrome ? (
+        {hostChrome && (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
             <SelectDropdown
               size="xs"
@@ -166,9 +248,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               value={project.id}
               ariaLabel={locale === 'zh-CN' ? '切换项目' : 'Switch project'}
               onValueChange={(nextId) => {
-                void openProject(nextId).then((res) => {
-                  void navigate(buildWorkspacePath(nextId, viewMode, res?.canvasId));
+                trackUiClick('project_tab_bar', 'switch_project_tab', {
+                  work_id: nextId,
+                  trigger: 'host_select',
                 });
+                void navigate(buildWorkspacePath(nextId, viewMode));
               }}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
             />
@@ -178,8 +262,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               size="xs"
               title={locale === 'zh-CN' ? '新建项目' : 'New project'}
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
-              icon={<Plus size={13} aria-hidden="true" />}
+              icon={<RiAddLine size={13} aria-hidden="true" />}
               onClick={async () => {
+                if (!await confirmCanvasLeave()) return;
+                trackUiClick('project_create', 'create_blank', { trigger: 'host_subbar' });
                 const created = await createProject({
                   name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
                   kind: 'short-drama',
@@ -191,141 +277,155 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               }}
             />
           </div>
-        ) : (
-          <input
-            className="otv-inline-title"
-            value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={commitTitle}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-            }}
-            aria-label="Project title"
-            data-testid="project-title-input"
-          />
         )}
 
-        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
-
-        <div className="otv-canvas-tabs">
-          {canvases.map((c) => {
-            const isActive = c.id === activeCanvasId;
-            const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
-            const displayNodeCount = liveDoc ? liveDoc.nodes.length : c.nodeCount;
-            return (
-              <Button
-                key={c.id}
-                type="button"
-                variant="plain"
-                className={cn('otv-canvas-tab', isActive && 'active')}
-                onClick={() => void navigate(buildWorkspacePath(project.id, viewMode, c.id))}
-              >
-                <span>{c.name}</span>
-                {typeof displayNodeCount === 'number' && (
-                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {displayNodeCount}
-                  </span>
-                )}
-              </Button>
-            );
-          })}
-        </div>
-
-        <IconButton
+        {currentCanvas && (
+          <div className="otv-current-canvas" title={currentCanvas.name}>
+            <RiLayoutGridLine size={14} aria-hidden="true" />
+            <span className="otv-tab-label">{currentCanvas.name}</span>
+          </div>
+        )}
+        <Button
           type="button"
-          variant="ghost"
-          size="sm"
+          variant="plain"
+          size="xs"
+          className="otv-canvas-action"
+          icon={<RiAddLine size={16} aria-hidden="true" />}
+          aria-label={t.workspace.addCanvas}
+          data-testid="add-canvas-btn"
+          loading={creatingCanvas}
           onClick={async () => {
-            const created = await createCanvas(project.id);
-            if (created) {
-              void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+            setCanvasMenuOpen(false);
+            trackUiClick('canvas_header', 'create_canvas', {
+              work_id: project.id,
+              trigger: 'header_bar',
+            });
+            setCreatingCanvas(true);
+            try {
+              const created = await createCanvas(project.id);
+              if (created) void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+            } finally {
+              setCreatingCanvas(false);
             }
           }}
-          title={t.workspace.addCanvas}
-          aria-label={t.workspace.addCanvas}
-          icon={<Plus size={15} aria-hidden="true" />}
-          data-testid="add-canvas-btn"
         />
-
-        <Popover open={canvasMenuOpen} onOpenChange={setCanvasMenuOpen}>
+        <Popover
+          open={canvasMenuOpen}
+          onOpenChange={(nextOpen) => {
+            if (nextOpen) {
+              trackUiClick('canvas_header', 'open_canvas_switcher', { work_id: project.id });
+            }
+            setCanvasMenuOpen(nextOpen);
+          }}
+        >
           <PopoverTrigger
             render={
-              <IconButton
+              <Button
+                ref={switcherBtnRef}
                 type="button"
-                variant="ghost"
-                size="sm"
-                title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-                aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-                icon={<ChevronDown size={14} aria-hidden="true" />}
+                variant="plain"
+                size="xs"
+                className="otv-canvas-action"
+                aria-label={isZh ? '切换画布' : 'Switch canvas'}
+                data-icon-tooltip={isZh ? `全部画布 (${canvases.length})` : `All canvases (${canvases.length})`}
+                data-canvas-count={canvases.length}
+                icon={<RiListUnordered size={16} aria-hidden="true" />}
+                data-testid="canvas-switcher-btn"
               />
             }
           />
           <PopoverContent
-            placement="bottom-start"
+            placement="bottom-end"
             arrow={false}
             sideOffset={6}
             container={row2El}
             positionerClassName="otv-od-positioner"
-            className="otv-popover"
-            style={{
-              width: 'min(240px, calc(100vw - 24px))',
-              padding: 'var(--od-space-8)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--od-space-4)',
-            }}
+            className="otv-popover otv-canvas-switcher-popover"
+            data-testid="canvas-switcher-popover"
           >
-            {canvases.map((c) => (
-              <div key={c.id} className="otv-form-row" style={{ gap: 'var(--od-space-4)' }}>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-nav-item', c.id === activeCanvasId && 'active')}
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    setCanvasMenuOpen(false);
-                    void navigate(buildWorkspacePath(project.id, viewMode, c.id));
-                  }}
-                >
-                  <span className="otv-tab-label">{c.name}</span>
-                </Button>
-                {canvases.length > 1 && (
+            <PopoverTitle className="otv-canvas-switcher-title">
+              {isZh ? '全部画布' : 'All canvases'}
+            </PopoverTitle>
+            {canvases.map((c, idx) => {
+              const isActive = c.id === activeCanvasId;
+              const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
+              const displayNodeCount = liveDoc ? liveDoc.nodes.length : (c.nodeCount ?? 0);
+              const hasDuplicateName = (canvasNameCounts.get(c.name) ?? 0) > 1;
+              const positionIndex = idx + 1;
+              const deleteAria = hasDuplicateName
+                ? cd.deleteButtonDuplicateAria
+                    .replace('{n}', String(positionIndex))
+                    .replace('{name}', c.name)
+                : cd.deleteButtonAria.replace('{name}', c.name);
+              return (
+                <div key={c.id} className={cn('otv-form-row otv-canvas-switcher-row', isActive && 'active')}>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-canvas-switcher-item"
+                    aria-current={isActive ? 'page' : undefined}
+                    title={c.name}
+                    data-testid={`canvas-menu-item-${c.id}`}
+                    onClick={() => {
+                      setCanvasMenuOpen(false);
+                      if (!isActive) {
+                        trackUiClick('canvas_header', 'switch_canvas', {
+                          work_id: project.id,
+                          trigger: 'switcher_menu',
+                        });
+                      }
+                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
+                    }}
+                  >
+                    <span className="otv-canvas-switcher-name-group">
+                      <RiLayoutGridLine size={14} aria-hidden="true" />
+                      <span className="otv-tab-label">{c.name}</span>
+                      {hasDuplicateName && (
+                        <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
+                      )}
+                    </span>
+                    <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
+                  </Button>
                   <IconButton
                     type="button"
                     variant="ghost"
                     size="xs"
-                    onClick={async () => {
+                    title={locale === 'zh-CN' ? '重命名画布' : 'Rename canvas'}
+                    aria-label={locale === 'zh-CN' ? `重命名画布 ${positionIndex} · ${c.name}` : `Rename canvas ${positionIndex} · ${c.name}`}
+                    data-testid={`rename-canvas-btn-${c.id}`}
+                    icon={<RiPencilLine size={13} aria-hidden="true" />}
+                    onClick={() => {
                       setCanvasMenuOpen(false);
-                      const nextCid = await deleteCanvas(project.id, c.id);
-                      if (c.id === activeCanvasId && nextCid) {
-                        void navigate(buildWorkspacePath(project.id, viewMode, nextCid), {
-                          replace: true,
-                        });
-                      }
+                      setRenameTarget({ projectId: project.id, id: c.id });
                     }}
-                    title={t.app.delete}
-                    aria-label={t.app.delete}
-                    icon={<Trash2 size={13} aria-hidden="true" />}
                   />
-                )}
-              </div>
-            ))}
-            <Divider hairline="subtle" className="my-1" />
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-nav-item"
-              onClick={async () => {
-                setCanvasMenuOpen(false);
-                const created = await createCanvas(project.id);
-                if (created) {
-                  void navigate(buildWorkspacePath(project.id, viewMode, created.id));
-                }
-              }}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>{t.workspace.addCanvas}</span>
-            </Button>
+                  {canvases.length > 1 && (
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setCanvasMenuOpen(false);
+                        setDeleteError(null);
+                        setPendingDelete({
+                          projectId: project.id,
+                          canvasId: c.id,
+                          name: c.name,
+                          positionIndex,
+                          nodeCount: displayNodeCount,
+                          isActive,
+                          hasDuplicateName,
+                        });
+                      }}
+                      title={deleteAria}
+                      aria-label={deleteAria}
+                      data-testid={`delete-canvas-btn-${c.id}`}
+                      icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </PopoverContent>
         </Popover>
       </div>
@@ -335,11 +435,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           type="button"
           variant="ghost"
           size="sm"
+          className="otv-subbar-undo-btn"
           disabled={!canUndo}
-          onClick={undo}
+          onClick={() => {
+            trackUiClick('canvas_header', 'undo', { work_id: project.id });
+            undo();
+          }}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
           aria-label={t.workspace.undo}
-          icon={<Undo2 size={14} aria-hidden="true" />}
+          icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
           data-testid="undo-btn"
         />
 
@@ -347,50 +451,84 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           type="button"
           variant="ghost"
           size="sm"
+          className="otv-subbar-redo-btn"
           disabled={!canRedo}
-          onClick={redo}
+          onClick={() => {
+            trackUiClick('canvas_header', 'redo', { work_id: project.id });
+            redo();
+          }}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
           aria-label={t.workspace.redo}
-          icon={<Redo2 size={14} aria-hidden="true" />}
+          icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
           data-testid="redo-btn"
         />
 
-        <span
-          className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
-          title={project.rootDir}
-        >
-          <Badge
-            dot
-            size="sm"
-            variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
-          />
-          <span className="otv-hide-label-md">
-            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
+        {saveStatus === 'error' ? (
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-badge otv-badge-danger otv-subbar-sync-error-btn"
+            data-testid="retry-canvas-save"
+            onClick={() => {
+              trackUiClick('canvas_header', 'retry_sync', { work_id: project.id });
+              void flushCanvasSaves();
+            }}
+          >
+            {saveFailed} · {locale === 'zh-CN' ? '重试' : 'Retry'}
+          </Button>
+        ) : (
+          <span
+            className={cn(
+              'otv-subbar-sync-pill',
+              syncState === 'syncing' && 'is-syncing',
+              syncState === 'error' && 'is-error',
+            )}
+            role="status"
+            aria-label={syncLabel}
+            data-icon-tooltip={syncLabel}
+            title={project.rootDir}
+          >
+            <Badge
+              dot
+              size="sm"
+              variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+            />
+            <span className="otv-hide-label-md">{syncLabel}</span>
           </span>
-        </span>
+        )}
 
-        <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
+        <Popover
+          open={jobsMenuOpen}
+          onOpenChange={(nextOpen) => {
+            if (nextOpen) {
+              trackUiClick('canvas_header', 'open_jobs', { work_id: project.id });
+            }
+            setJobsMenuOpen(nextOpen);
+            if (!nextOpen && overflowAnchor === 'jobs') {
+              setOverflowAnchor(null);
+            }
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-badge otv-subbar-jobs-pill', totalRunningCount > 0 && 'otv-badge-accent')}
-                style={{ cursor: 'pointer', height: 28 }}
-                title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
-                aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
+                className={cn(
+                  'otv-badge otv-subbar-jobs-pill',
+                  totalRunningCount === 0 && 'otv-subbar-jobs-idle',
+                  totalRunningCount > 0 && 'otv-badge-accent otv-subbar-jobs-running',
+                )}
+                title={jobsTitle}
+                aria-label={jobsTitle}
               >
-                <Activity size={12} aria-hidden="true" />
-                <span className="otv-hide-label-md">
-                  {totalRunningCount > 0
-                    ? t.workspace.runningJobs
-                    : locale === 'zh-CN'
-                      ? '任务队列'
-                      : 'Jobs'}
-                </span>
+                <RiPulseLine size={12} aria-hidden="true" />
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
                 )}
+                <span className="otv-hide-label-md">
+                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
+                </span>
               </Button>
             }
           />
@@ -398,6 +536,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             placement="bottom-end"
             arrow={false}
             sideOffset={6}
+            anchor={overflowAnchor === 'jobs' ? moreBtnRef : undefined}
             container={row2El}
             positionerClassName="otv-od-positioner"
             className="otv-popover"
@@ -472,7 +611,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         onClick={() => void stopAgentSession(task.projectId, task.id)}
                         title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
                         aria-label={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
-                        icon={<X size={12} aria-hidden="true" />}
+                        icon={<RiCloseLine size={12} aria-hidden="true" />}
                       />
                     )}
                   </div>
@@ -483,7 +622,29 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
               {locale === 'zh-CN' ? '生成与渲染队列' : 'Render Jobs'}
             </PopoverTitle>
-            {jobs.length === 0 ? (
+            {recoverable.map(order => (
+              <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+                <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
+                <div>
+                  {order.status === 'pending' ? order.waitTimedOut ? videoCopy.timedOut : videoCopy.pending : videoCopy.ready}
+                  {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="recover-video-order"
+                  disabled={!!recovering}
+                  onClick={async () => {
+                    setRecovering(order.id);
+                    try { await recoverVideoOrder(order.id); } finally { setRecovering(undefined); }
+                  }}
+                >
+                  {order.status === 'pending' ? videoCopy.query : videoCopy.recover}
+                </Button>
+              </div>
+            ))}
+            {jobs.length === 0 && !recoverable.length ? (
               <div
                 className="otv-subtle"
                 style={{ padding: 'var(--od-space-6) var(--od-space-2)', fontSize: 'var(--od-text-sm)' }}
@@ -507,252 +668,382 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     <span style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>{j.kind.toUpperCase()}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
                       <span className="otv-badge">{j.status} · {j.progress}%</span>
-                      {(j.status === 'running' || j.status === 'queued') && (
+                      {j.cancellable !== false && (j.status === 'running' || j.status === 'queued') && (
                         <IconButton
                           type="button"
                           variant="ghost"
                           size="xs"
-                          onClick={() => void cancelJob(j.id)}
+                          onClick={() => {
+                            trackUiClick('canvas_run', 'cancel_job', {
+                              option_value: j.kind,
+                              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                            });
+                            void cancelJob(j.id);
+                          }}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
-                          icon={<X size={12} aria-hidden="true" />}
+                          icon={<RiCloseLine size={12} aria-hidden="true" />}
                           data-testid={`cancel-job-${j.id}`}
                         />
                       )}
                     </div>
                   </div>
-                  {j.message && <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>{j.message}</span>}
+                  {j.videoDispatch?.status === 'submitting' && (
+                    <span className="otv-muted">{j.videoDispatch.workspaceId || videoCopy.original} · {videoCopy.cancelRisk}</span>
+                  )}
+                  {j.videoTask && (
+                    <span style={{ fontSize: 'var(--od-text-xs)', overflowWrap: 'anywhere' }}>
+                      {j.videoTask.workspaceId || videoCopy.original} · {j.videoTask.taskId}
+                      {j.videoTask.actualCostUsd !== undefined && ` · $${j.videoTask.actualCostUsd}`}
+                      {j.videoTask.status === 'pending' && !j.finishedAt && ` · ${videoCopy.cancelRisk}`}
+                    </span>
+                  )}
+                  {j.message && (
+                    <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
+                      {j.videoDispatch?.status === 'stopped'
+                        ? videoCopy.stoppedDuringSubmit(j.videoDispatch.workspaceId || videoCopy.original)
+                        : j.videoTask && j.status === 'cancelled' ? videoCopy.stopped : j.message}
+                    </span>
+                  )}
                 </div>
               ))
             )}
           </PopoverContent>
         </Popover>
 
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
-          icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => pricingEnabled ? void navigate('/pricing') : openModal('pricing', undefined, 'canvas_header_pricing')}
-          title={pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership}
-          aria-label={pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership}
-          data-testid="open-pricing-btn"
-        >
-          <span className="otv-hide-label-md">{pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership}</span>
-        </Button>
+        <Popover open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
+          <PopoverContent
+            placement="bottom-end"
+            arrow={false}
+            sideOffset={6}
+            anchor={moreBtnRef}
+            container={row2El}
+            positionerClassName="otv-od-positioner"
+            className="otv-popover"
+            style={{
+              width: 'min(260px, calc(100vw - 24px))',
+              padding: 'var(--od-space-10)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-8)',
+            }}
+          >
+            <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{t.workspace.saveTemplate}</PopoverTitle>
+            <input
+              className="otv-input"
+              value={templateName}
+              onChange={(e) => setTemplateName(e.target.value)}
+              placeholder={locale === 'zh-CN' ? '模板名称' : 'Template name'}
+            />
+            <input
+              className="otv-input"
+              value={templateDesc}
+              onChange={(e) => setTemplateDesc(e.target.value)}
+              placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setSaveTemplateOpen(false)}
+              >
+                {t.app.cancel}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="otv-btn-primary"
+                onClick={async () => {
+                  if (!templateName.trim()) return;
+                  const category = project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama';
+                  trackUiClick('canvas_header', 'save_template', {
+                    option_value: category,
+                    work_id: project.id,
+                  });
+                  await saveTemplate({
+                    name: templateName.trim(),
+                    description: templateDesc.trim() || undefined,
+                    category,
+                  });
+                  setSaveTemplateOpen(false);
+                }}
+              >
+                {t.app.save}
+              </Button>
+            </div>
+          </PopoverContent>
+        </Popover>
 
-        <Button
-          type="button"
-          variant="plain"
-          className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
-          style={{ height: 28, cursor: 'pointer' }}
-          onClick={() => openModal('settings', 'models')}
-          title={t.workspace.budgetBadge}
-          aria-label={t.workspace.budgetBadge}
-        >
-          <Sparkles size={12} aria-hidden="true" />
-          <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
-        </Button>
-
-        <span className="otv-badge otv-hide-narrow" title="Total project spend">
-          <DollarSign size={12} aria-hidden="true" />
-          <span>{(project.totalCostUsd ?? 0).toFixed(4)}</span>
-        </span>
-
-        {!hostChrome && agentDock === 'closed' && (
+        {!hostChrome && (
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            icon={<Bot size={14} aria-hidden="true" />}
-            onClick={() => setAgentDock('sidebar')}
-            title={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
-            aria-label={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
-            data-testid="reopen-agent-btn"
-          >
-            <span className="otv-hide-compact">Agent</span>
-          </Button>
-        )}
-
-        {!hostChrome && !accountStatus?.signedIn && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="md"
-            icon={<LogIn size={13} aria-hidden="true" />}
-            data-testid="canvas-header-signin-btn"
-            onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
-          >
-            <span className="otv-hide-compact">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
-          </Button>
-        )}
-
-        {!hostChrome && (
-        <Dropdown>
-          <DropdownTrigger
-            render={
-              <Avatar
-                interactive
-                size={28}
-                variant="accent"
-                fallback={avatarInitial}
-                title={avatarTitle}
-                aria-label={avatarTitle}
-              />
-            }
-          />
-          <DropdownContent
-            placement="bottom-end"
-            positionerClassName="otv-od-positioner"
-            style={{ width: 240 }}
-          >
-            <div style={{ padding: 'var(--od-space-6) var(--od-space-8)' }}>
-              <div style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>
-                {accountStatus?.signedIn
-                  ? accountStatus.displayName || accountStatus.email
-                  : t.app.byokMode}
-              </div>
-              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                {accountStatus?.signedIn ? accountStatus.email : 'AtlasCloud / Local Keys'}
-              </div>
-            </div>
-            <DropdownSeparator />
-            <DropdownItem
-              icon={<Settings size={14} aria-hidden="true" />}
-              onClick={() => openModal('settings', 'models')}
-            >
-              {t.app.settings}
-            </DropdownItem>
-            {accountStatus?.signedIn ? (
-              <DropdownItem
-                icon={<LogOut size={14} aria-hidden="true" />}
-                onClick={() => void logoutOpenDesign()}
-              >
-                {t.app.signOut}
-              </DropdownItem>
-            ) : (
-              <DropdownItem
-                icon={<LogIn size={14} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
-              >
-                {t.app.signIn}
-              </DropdownItem>
-            )}
-          </DropdownContent>
-        </Dropdown>
-        )}
-
-        <div className="otv-hide-narrow">
-          <Popover
-            open={saveTemplateOpen}
-            onOpenChange={(nextOpen) => {
-              if (nextOpen) {
-                setTemplateName(`${project.name} 模板`);
-                setTemplateDesc(project.description ?? '');
-              }
-              setSaveTemplateOpen(nextOpen);
+            className="otv-subbar-share-btn"
+            onClick={() => {
+              trackUiClick('canvas_header', 'open_export', {
+                option_value: 'bundle',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              openModal('export', 'bundle');
             }}
+            title={t.modals.exportTitle}
+            aria-label={t.modals.exportTitle}
+            data-testid="share-bundle-btn"
           >
-            <PopoverTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  icon={<BookmarkPlus size={14} aria-hidden="true" />}
-                  data-testid="save-template-btn"
-                >
-                  <span>{t.workspace.saveTemplate}</span>
-                </Button>
-              }
-            />
-            <PopoverContent
-              placement="bottom-end"
-              arrow={false}
-              sideOffset={6}
-              container={row2El}
-              positionerClassName="otv-od-positioner"
-              className="otv-popover"
-              style={{
-                width: 'min(260px, calc(100vw - 24px))',
-                padding: 'var(--od-space-10)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 'var(--od-space-8)',
-              }}
-            >
-              <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{t.workspace.saveTemplate}</PopoverTitle>
-              <input
-                className="otv-input"
-                value={templateName}
-                onChange={(e) => setTemplateName(e.target.value)}
-                placeholder={locale === 'zh-CN' ? '模板名称' : 'Template name'}
-              />
-              <input
-                className="otv-input"
-                value={templateDesc}
-                onChange={(e) => setTemplateDesc(e.target.value)}
-                placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSaveTemplateOpen(false)}
-                >
-                  {t.app.cancel}
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  className="otv-btn-primary"
-                  onClick={async () => {
-                    if (!templateName.trim()) return;
-                    await saveTemplate({
-                      name: templateName.trim(),
-                      description: templateDesc.trim() || undefined,
-                      category: project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama',
-                    });
-                    setSaveTemplateOpen(false);
-                  }}
-                >
-                  {t.app.save}
-                </Button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
+            {t.modals.exportTitle}
+          </Button>
+        )}
 
         <Button
           type="button"
-          variant="secondary"
+          variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
-          icon={<Download size={14} aria-hidden="true" />}
-          onClick={() => openModal('export')}
+          className="otv-subbar-export-btn"
+          onClick={() => {
+            trackUiClick('canvas_header', 'open_export', {
+              option_value: 'video',
+              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+            });
+            openModal('export', 'video');
+          }}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
         </Button>
 
-        {!hostChrome && (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            icon={<Share2 size={14} aria-hidden="true" />}
-            onClick={() => void handlePublishShare()}
-            title={t.workspace.publishShare}
-            aria-label={t.workspace.publishShare}
+        <Dropdown
+          open={moreMenuOpen}
+          onOpenChange={(open) => {
+            if (open) {
+              trackUiClick('canvas_header', 'open_more_menu', { work_id: project.id });
+              if (row2El) {
+                setMoreMenuWidth(row2El.clientWidth);
+              }
+            }
+            setMoreMenuOpen(open);
+          }}
+        >
+          <DropdownTrigger
+            render={
+              <IconButton
+                ref={moreBtnRef}
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="otv-subbar-more-btn"
+                title={t.workspace.moreActions}
+                aria-label={t.workspace.moreActions}
+                data-testid="canvas-subbar-more-btn"
+                icon={<RiMoreLine size={15} aria-hidden="true" />}
+              />
+            }
+          />
+          <DropdownContent
+            container={portalContainer}
+            placement="bottom-end"
+            positionerClassName="otv-od-positioner"
+            className="otv-subbar-more-menu"
+            data-testid="canvas-subbar-more-menu"
           >
-            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
-          </Button>
-        )}
+            {showSyncInMore && (
+              <>
+                <div className="otv-subbar-more-status" title={project.rootDir}>
+                  <Badge
+                    dot
+                    size="sm"
+                    variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+                  />
+                  <span>{syncLabel}</span>
+                </div>
+                <DropdownSeparator />
+              </>
+            )}
+
+            {showUndoRedoInMore && (
+              <>
+                <DropdownItem
+                  icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
+                  disabled={!canUndo}
+                  data-testid="more-menu-undo"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    trackUiClick('canvas_header', 'undo', {
+                      work_id: project.id,
+                      trigger: 'more_menu',
+                    });
+                    undo();
+                  }}
+                >
+                  {t.workspace.undo}
+                </DropdownItem>
+                <DropdownItem
+                  icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
+                  disabled={!canRedo}
+                  data-testid="more-menu-redo"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    trackUiClick('canvas_header', 'redo', {
+                      work_id: project.id,
+                      trigger: 'more_menu',
+                    });
+                    redo();
+                  }}
+                >
+                  {t.workspace.redo}
+                </DropdownItem>
+                <DropdownSeparator />
+              </>
+            )}
+
+            {showJobsInMore && (
+              <DropdownItem
+                icon={<RiPulseLine size={14} aria-hidden="true" />}
+                data-testid="more-menu-jobs"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  trackUiClick('canvas_header', 'open_jobs', {
+                    work_id: project.id,
+                    trigger: 'more_menu',
+                  });
+                  setOverflowAnchor('jobs');
+                  setJobsMenuOpen(true);
+                }}
+              >
+                {jobsTitle}
+              </DropdownItem>
+            )}
+            <DropdownItem
+              icon={<RiBookmark2Line size={14} aria-hidden="true" />}
+              data-testid="more-menu-save-template"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                trackUiClick('canvas_header', 'open_save_template', {
+                  work_id: project.id,
+                  trigger: 'more_menu',
+                });
+                setTemplateName(`${project.name} 模板`);
+                setTemplateDesc(project.description ?? '');
+                setSaveTemplateOpen(true);
+              }}
+            >
+              {t.workspace.saveTemplate}
+            </DropdownItem>
+            {showShareInMore && (
+              <DropdownItem
+                icon={<RiShareLine size={14} aria-hidden="true" />}
+                data-testid="more-menu-share"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  trackUiClick('canvas_header', 'open_export', {
+                    option_value: 'bundle',
+                    trigger: 'more_menu',
+                    work_id: project.id,
+                  });
+                  openModal('export', 'bundle');
+                }}
+              >
+                {t.modals.exportTitle}
+              </DropdownItem>
+            )}
+            <DropdownItem
+              icon={<RiSparkling2Line size={14} aria-hidden="true" />}
+              data-testid="more-menu-models"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                trackUiClick('canvas_header', 'open_budget_models', {
+                  work_id: project.id,
+                  trigger: 'more_menu',
+                });
+                openModal('settings', 'models');
+              }}
+            >
+              {t.settings.modelManager}
+            </DropdownItem>
+          </DropdownContent>
+        </Dropdown>
       </div>
+      </div>
+
+      {renameTarget && project.id === renameTarget.projectId && (
+        <RenameCanvasDialog
+          {...renameTarget}
+          isZh={locale === 'zh-CN'}
+          onClose={() => setRenameTarget(null)}
+          returnFocus={switcherBtnRef}
+        />
+      )}
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={cd.title}
+        details={
+          pendingDelete ? (
+            <div
+              className="otv-canvas-delete-summary"
+              data-testid="delete-canvas-confirm-summary"
+            >
+              <div className="otv-canvas-delete-summary-head">
+                <span className="otv-canvas-delete-name">{pendingDelete.name}</span>
+                {pendingDelete.isActive && (
+                  <span className="otv-canvas-switcher-active-pill">{cd.activeBadge}</span>
+                )}
+              </div>
+              <div className="otv-canvas-delete-meta">
+                <span>
+                  {pendingDelete.nodeCount === 0
+                    ? cd.emptyCanvasCount
+                    : pendingDelete.nodeCount === 1
+                      ? cd.nodeCountSingle
+                      : cd.nodeCountPlural.replace('{count}', String(pendingDelete.nodeCount))}
+                </span>
+                {pendingDelete.hasDuplicateName && (
+                  <>
+                    <span className="otv-canvas-delete-meta-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>
+                      {cd.tabOrderLabel.replace('{n}', String(pendingDelete.positionIndex))}
+                    </span>
+                  </>
+                )}
+              </div>
+              {pendingDelete.hasDuplicateName && (
+                <p className="otv-canvas-delete-note">
+                  {cd.duplicateHint.replace('{n}', String(pendingDelete.positionIndex))}
+                </p>
+              )}
+              {pendingDelete.isActive && (
+                <p className="otv-canvas-delete-note">{cd.switchActiveNotice}</p>
+              )}
+            </div>
+          ) : null
+        }
+        description={
+          pendingDelete
+            ? pendingDelete.nodeCount === 0
+              ? cd.impactEmpty
+              : pendingDelete.nodeCount === 1
+                ? cd.impactWithSingleNode
+                : cd.impactWithNodes.replace('{count}', String(pendingDelete.nodeCount))
+            : ''
+        }
+        error={deleteError}
+        confirmLabel={deleteError ? cd.retryAction : cd.confirmAction}
+        loadingLabel={cd.deleting}
+        cancelLabel={t.app.cancel}
+        closeLabel={t.app.close}
+        confirmVariant="danger"
+        loading={deletingCanvas}
+        testId="delete-canvas-confirm-dialog"
+        popupAttrs={pendingDelete ? { 'data-canvas-id': pendingDelete.canvasId } : undefined}
+        finalFocusRef={switcherBtnRef}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={handleCancelDelete}
+      />
     </div>
   );
 }

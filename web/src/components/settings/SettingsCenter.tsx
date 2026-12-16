@@ -1,148 +1,62 @@
-import { LanguageSelect } from '../common/LanguageSelect';
-import { useMemo, useState, useSyncExternalStore } from 'react';
-import {
-  ArrowLeft,
-  ArrowUpRight,
-  Boxes,
-  Check,
-  Copy,
-  Cpu,
-  CreditCard,
-  Download,
-  HelpCircle,
-  Info,
-  Layers,
-  LogIn,
-  LogOut,
-  Monitor,
-  Palette,
-  Plug,
-  RefreshCw,
-  Search,
-  Shield,
-  SlidersHorizontal,
-  User,
-} from 'lucide-react';
+import { BUILD_VERSION } from '@shared/app-version';
+import { API_ENV } from '@shared/api-environment';
+import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { desktopAppVersion } from './desktopVersion';
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
+import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
+import { useScopedTimeout } from '../common/useScopedTimeout';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Alert } from 'open-design-ui/alert';
 import { Avatar } from 'open-design-ui/avatar';
 import { Badge } from 'open-design-ui/badge';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
-import { Menu } from 'open-design-ui/menu';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
-import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
+import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
+  trackUiClick,
 } from '../../tracking/tracert';
+import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
+import {
+  formatPlanTierLabel,
+  pendingPlanLabel,
+  formatUsd,
+  formatWorkspaceOptionLabel,
+  formatWorkspaceScope,
+} from '../../utils/accountBilling';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
+import { AgentModelPicker } from '../agent/AgentModelPicker';
+import { McpClientAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
+import { LanguageSelect } from '../common/LanguageSelect';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
-import './settings-center.css';
-
-interface NavItemDef {
-  id: SettingsSection;
-  labelZh: string;
-  labelEn: string;
-  keywords: string;
-  testId?: string;
-  icon: typeof User;
-}
-
-interface NavGroupDef {
-  id: string;
-  titleZh: string;
-  titleEn: string;
-  items: NavItemDef[];
-}
-
-const NAV_GROUPS: NavGroupDef[] = [
-  {
-    id: 'personal',
-    titleZh: '个人',
-    titleEn: 'Personal',
-    items: [
-      { id: 'account', labelZh: '账号', labelEn: 'Account', keywords: 'account login opendesign oauth profile 账号 登录', icon: User },
-      { id: 'usage', labelZh: '订阅与用量', labelEn: 'Subscription & usage', keywords: 'billing plan credits usage cost 订阅 用量 积分', icon: CreditCard },
-    ],
-  },
-  {
-    id: 'models-connections',
-    titleZh: '模型与连接',
-    titleEn: 'Models & connections',
-    items: [
-      {
-        id: 'providers',
-        labelZh: '模型供应商',
-        labelEn: 'Model providers',
-        keywords: 'providers models atlascloud fal wavespeed openai byok api key 供应商 模型',
-        testId: 'settings-nav-models',
-        icon: Boxes,
-      },
-      {
-        id: 'local-h3',
-        labelZh: '本地视频 H3',
-        labelEn: 'Local MiniMax H3',
-        keywords: 'local h3 minimax video freevideo comfyui sglang h3c gpu 本地 视频 免费',
-        testId: 'settings-nav-local-h3',
-        icon: Cpu,
-      },
-      {
-        id: 'defaults',
-        labelZh: '默认 Agent 与模型',
-        labelEn: 'Default Agent & models',
-        keywords: 'default agent model text image video audio 默认',
-        testId: 'settings-nav-defaults',
-        icon: Layers,
-      },
-      {
-        id: 'local',
-        labelZh: '本机 Agent',
-        labelEn: 'Local Agents',
-        keywords: 'local agents opendesign go codex claude antigravity agy opencode hermes cursor gemini 本地 本机',
-        testId: 'settings-nav-agents',
-        icon: Monitor,
-      },
-      {
-        id: 'mcp',
-        labelZh: 'MCP · 连接 Agent',
-        labelEn: 'MCP · Connect Agent',
-        keywords: 'mcp server stdio http tools connect 插件 连接',
-        testId: 'settings-nav-mcp',
-        icon: Plug,
-      },
-    ],
-  },
-  {
-    id: 'preferences',
-    titleZh: '偏好设置',
-    titleEn: 'Preferences',
-    items: [
-      { id: 'general', labelZh: '通用', labelEn: 'General', keywords: 'language locale canvas shortcuts followups 通用 语言 画布 快捷键', icon: SlidersHorizontal },
-      { id: 'appearance', labelZh: '外观', labelEn: 'Appearance', keywords: 'theme dark light system appearance 外观 主题 深色 浅色', icon: Palette },
-      { id: 'privacy', labelZh: '隐私与数据', labelEn: 'Privacy & data', keywords: 'privacy telemetry diagnostics zip ffmpeg local folder 隐私 数据 诊断', icon: Shield },
-    ],
-  },
-  {
-    id: 'resources',
-    titleZh: '资源',
-    titleEn: 'Resources',
-    items: [
-      { id: 'help', labelZh: '帮助', labelEn: 'Help', keywords: 'help docs feedback support discord 帮助 反馈', icon: HelpCircle },
-      { id: 'about', labelZh: '关于 OpenTV', labelEn: 'About OpenTV', keywords: 'about version open source license 关于 版本', icon: Info },
-    ],
-  },
-];
+import { LazyStyle } from '../common/LazyStyle';
+import settingsCss from '@/components/settings/settingsStyles';
+import { SettingsNavRail } from './SettingsNavRail';
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
+  const t = useI18n();
   const isZh = locale === 'zh-CN';
   const theme = useAppStore((s) => s.theme);
   const section = useAppStore((s) => s.settingsSection);
@@ -152,8 +66,16 @@ export function SettingsCenter() {
   const setTheme = useAppStore((s) => s.setTheme);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const localAgents = useAppStore((s) => s.localAgents);
+  const loginPolling = useAppStore((s) => s.loginPolling);
+  const loginIncomplete = useAppStore((s) => s.loginIncomplete);
+  const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
+  const accountAction = useAppStore(showAccountAction);
+  const pricing = useAppStore(showPricing);
+  const summary = useAppStore((s) => s.billing);
+  const standalone = useAppStore((s) => s.standalone);
+  const defaults = useAppStore((s) => s.modelDefaults);
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
   const userSettings = useAppStore((s) => s.userSettings);
 
@@ -165,6 +87,7 @@ export function SettingsCenter() {
   const setCanvasInputMode = useAppStore((s) => s.setCanvasInputMode);
   const setCanvasScrollbarMode = useAppStore((s) => s.setCanvasScrollbarMode);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
+  const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const updateUserSettings = useAppStore((s) => s.updateUserSettings);
@@ -173,8 +96,33 @@ export function SettingsCenter() {
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [navSearch, setNavSearch] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const host = getHost();
+  const [appVersion, setAppVersion] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void desktopAppVersion(host).then(version => {
+      if (active) setAppVersion(version);
+    });
+    return () => { active = false; };
+  }, [host]);
+  const version = host.surface === 'desktop' ? appVersion ?? health?.version : BUILD_VERSION;
+  const canCheckUpdates = host.surface === 'desktop' && host.available(appUpdates);
+  useEffect(() => {
+    if (canCheckUpdates) return host.subscribe(appUpdates, 'checking', value => setCheckingUpdates(value === true));
+  }, [canCheckUpdates, host]);
+
+  const checkForUpdates = async () => {
+    setCheckingUpdates(true);
+    const result = await host.invoke(appUpdates, 'checkForUpdates').catch(() => ({ ok: false }));
+    setCheckingUpdates(false);
+    if (!result.ok) {
+      pushToast(isZh ? '无法启动更新检查，请重试。' : 'Could not start the update check. Try again.', 'error');
+    }
+  };
+
+  const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
   const trackingStatus = useSyncExternalStore(
@@ -183,46 +131,22 @@ export function SettingsCenter() {
     getTrackingRuntimeStatus,
   );
 
-  const filteredGroups = useMemo(() => {
-    const q = navSearch.trim().toLowerCase();
-    if (!q) return NAV_GROUPS;
-    return NAV_GROUPS.map((g) => ({
-      ...g,
-      items: g.items.filter(
-        (item) =>
-          item.labelEn.toLowerCase().includes(q) ||
-          item.labelZh.toLowerCase().includes(q) ||
-          item.keywords.toLowerCase().includes(q),
-      ),
-    })).filter((g) => g.items.length > 0);
-  }, [navSearch]);
-
   const copyText = (text: string, id: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedId(id);
     pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
-    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
-  const modelsByModality = useMemo(() => {
-    const map: Record<ModelModality, typeof models> = {
-      text: [],
-      image: [],
-      video: [],
-      audio: [],
-    };
-    for (const m of models) {
-      if (m.modality in map) {
-        map[m.modality].push(m);
-      }
-    }
-    return map;
-  }, [models]);
+  const modelsByModality = useMemo(
+    () => defaultModelChoices(models, standalone ? providers : undefined),
+    [models, providers, standalone],
+  );
 
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      await loginOpenDesign({ hookId: 'settings_account_signin' });
+      if (!(await loginOpenDesign({ hookId: 'settings_account_signin' }))) return;
       pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
@@ -239,15 +163,18 @@ export function SettingsCenter() {
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner">
-            <div className="otv-sc-page-header">
-              <h1 className="otv-sc-page-title">
-                {isZh ? '本地视频 · MiniMax H3' : 'Local Video · MiniMax H3'}
-              </h1>
-              <p className="otv-sc-page-desc">
-                {isZh
-                  ? '零 API 费用在本机 GPU / Apple Silicon 上运行 MiniMax H3（FreeVideo / ComfyUI / SGLang / h3.c），支持硬件自动体检与一键脚本启动。'
-                  : 'Run MiniMax H3 locally at $0/s on NVIDIA GPU or Apple Silicon via FreeVideo, ComfyUI, SGLang, or h3.c with automatic hardware checks and one-click scripts.'}
-              </p>
+            <div className="otv-sc-page-header otv-sc-page-header--with-icon">
+              <ProviderAvatar providerId="minimax" size="lg" />
+              <div>
+                <h1 className="otv-sc-page-title">
+                  {isZh ? '本地视频 · MiniMax H3' : 'Local Video · MiniMax H3'}
+                </h1>
+                <p className="otv-sc-page-desc">
+                  {isZh
+                    ? '零 API 费用在本机 GPU / Apple Silicon 上运行 MiniMax H3（FreeVideo / ComfyUI / SGLang / h3.c），支持硬件自动体检与一键脚本启动。'
+                    : 'Run MiniMax H3 locally at $0/s on NVIDIA GPU or Apple Silicon via FreeVideo, ComfyUI, SGLang, or h3.c with automatic hardware checks and one-click scripts.'}
+                </p>
+              </div>
             </div>
             <LocalH3Card />
           </div>
@@ -262,6 +189,15 @@ export function SettingsCenter() {
       const accountAvatarInitial = accountStatus?.signedIn
         ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
         : 'L';
+      const scope = formatWorkspaceScope(accountStatus, isZh);
+      const billing = accountStatus?.billing;
+      const workspaces = accountStatus?.workspaces ?? [];
+      const activeWorkspaceId =
+        accountStatus?.workspaceId ??
+        accountStatus?.activeWorkspace?.workspaceId ??
+        workspaces[0]?.workspaceId ??
+        '';
+
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner">
@@ -269,28 +205,34 @@ export function SettingsCenter() {
               <h1 className="otv-sc-page-title">{isZh ? '账号' : 'Account'}</h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? '登录 OpenDesign 账号后，可一键使用所有内置 Agent 与多模态模型；不登录也可完全使用本地 BYOK 供应商。'
-                  : 'Sign in with OpenDesign to unlock cloud Agents and multimodal models automatically, or stay local with your own API keys.'}
+                  ? '登录 OpenDesign 账号后，可一键使用所有内置 Agent 与多模态模型，并同步个人或团队工作区余额；不登录也可完全使用本地 BYOK 供应商。'
+                  : 'Sign in with OpenDesign to unlock cloud Agents, multimodal models, and personal or team workspace balances, or stay local with your own API keys.'}
               </p>
             </div>
 
             <div className="otv-sc-card">
               <div className="otv-sc-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-12)', minWidth: 0, flex: '1 1 auto' }}>
-                  <Avatar
-                    size="md"
-                    variant={accountStatus?.signedIn ? 'accent' : 'neutral'}
-                    fallback={accountAvatarInitial}
-                    alt={accountStatus?.displayName || accountStatus?.email || 'OpenTV'}
-                  />
+                  {accountStatus?.signedIn ? (
+                    <Avatar
+                      size="md"
+                      variant="accent"
+                      fallback={accountAvatarInitial}
+                      alt={accountStatus.displayName || accountStatus.email || 'OpenDesign TV'}
+                    />
+                  ) : (
+                    <ProviderAvatar providerId="opendesign" size="lg" />
+                  )}
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-detail-title-row">
                       <span className="otv-sc-row-label">
                         {accountStatus?.signedIn
                           ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
-                          : isZh
-                            ? '未登录 OpenDesign'
-                            : 'Not signed in'}
+                          : loginPolling
+                            ? (isZh ? '正在同步登录状态…' : 'Checking sign-in status…')
+                            : accountStatus?.reauthRequired
+                              ? (isZh ? '授权已失效，请重新登录' : 'Authorization expired. Sign in again.')
+                              : (isZh ? '未登录 OpenDesign' : 'Not signed in')}
                       </span>
                       <span
                         className={
@@ -307,14 +249,23 @@ export function SettingsCenter() {
                             ? '本地 BYOK 模式'
                             : 'Local BYOK'}
                       </span>
-                      {accountStatus?.plan && <span className="otv-sc-pill">{accountStatus.plan}</span>}
+                      {plan && <span className="otv-sc-pill">{plan}</span>}
                     </div>
                     <div className="otv-sc-row-desc">
                       {accountStatus?.signedIn
-                        ? `${accountStatus.email ?? ''} · vela CLI ${accountStatus.connectorVersion ?? ''}`
-                        : isZh
-                          ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
-                          : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
+                        ? [
+                            accountStatus.email,
+                            accountStatus.connectorVersion
+                              ? `vela CLI ${accountStatus.connectorVersion}`
+                              : undefined,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : loginIncomplete
+                          ? (isZh ? '登录未完成，请重试。' : 'Sign-in incomplete. Please try again.')
+                          : isZh
+                            ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
+                            : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
                     </div>
                   </div>
                 </div>
@@ -325,11 +276,24 @@ export function SettingsCenter() {
                     variant="secondary"
                     size="sm"
                     loading={accountBusy}
-                    icon={accountBusy ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                    data-testid="account-refresh-btn"
+                    icon={accountBusy ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                     onClick={async () => {
                       setAccountBusy(true);
-                      await refreshAccount(true);
+                      const updated = await refreshAccount(true);
                       setAccountBusy(false);
+                      if (updated?.signedIn && (updated.billing || !updated.billingSyncWarning)) {
+                        const nextScope = formatWorkspaceScope(updated, isZh);
+                        const balText = updated.billing
+                          ? ` · ${formatUsd(updated.billing.balanceUsd)}`
+                          : '';
+                        pushToast(
+                          isZh
+                            ? `已同步：${nextScope.displayName}${balText}`
+                            : `Synced: ${nextScope.displayName}${balText}`,
+                          'success',
+                        );
+                      }
                     }}
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
@@ -339,8 +303,9 @@ export function SettingsCenter() {
                       type="button"
                       variant="secondary"
                       size="sm"
-                      disabled={accountBusy}
-                      icon={<LogOut size={13} aria-hidden="true" />}
+                      disabled={!accountAction || accountBusy}
+                      title={accountAction ? undefined : t.app.hostSignOutUnavailable}
+                      icon={<RiLogoutBoxRLine size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
                     >
                       <span>{isZh ? '退出登录' : 'Sign out'}</span>
@@ -350,9 +315,11 @@ export function SettingsCenter() {
                       type="button"
                       variant="primary"
                       size="sm"
+                      disabled={!accountAction}
+                      title={accountAction ? undefined : t.app.hostSignInUnavailable}
                       loading={accountBusy}
                       data-testid="opendesign-login"
-                      icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
+                      icon={accountBusy ? undefined : <RiLoginBoxLine size={13} aria-hidden="true" />}
                       onClick={() => void handleAccountLogin()}
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
@@ -361,6 +328,165 @@ export function SettingsCenter() {
                 </div>
               </div>
 
+              {standalone && accountStatus?.signedIn && (
+                <div className="otv-sc-row" data-testid="account-workspace-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-detail-title-row">
+                      <span className="otv-sc-row-label">
+                        {isZh ? '计费工作区' : 'Billing workspace'}
+                      </span>
+                      <span
+                        className={scope.isTeam ? 'otv-sc-pill otv-sc-pill--accent' : 'otv-sc-pill'}
+                        data-testid="account-workspace-badge"
+                      >
+                        {scope.isTeam
+                          ? isZh
+                            ? `团队 · ${scope.displayName}`
+                            : `Team · ${scope.displayName}`
+                          : scope.kindLabel}
+                      </span>
+                    </div>
+                    <div className="otv-sc-row-desc">
+                      {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={accountBusy} /> : scope.isTeam
+                        ? isZh
+                          ? `当前所有 OpenDesign 生成与模型权限均归属团队工作区「${scope.displayName}」，独立于个人空间余额。`
+                          : `OpenDesign generations and model access are billed to team workspace “${scope.displayName}”, separate from personal balance.`
+                        : workspaces.some((w) => w.workspaceType === 'team')
+                          ? isZh
+                            ? '当前使用个人空间余额；若已在 OpenDesign 网页端切换到团队工作区，可在此直接选择并同步余额与模型。'
+                            : 'Currently using your personal workspace. Switch to any team workspace here to sync its balance and models.'
+                          : isZh
+                            ? '当前使用个人空间余额；如新加入团队工作区，可点击上方「刷新」同步列表。'
+                            : 'Currently using your personal workspace. Click Refresh after joining a team workspace.'}
+                    </div>
+                  </div>
+                  <div className="otv-sc-row-actions">
+                    {workspaces.length > 0 ? (
+                      <SelectDropdown
+                        size="lg"
+                        placement="bottom-end"
+                        disabled={accountBusy}
+                        style={{ minWidth: 210, maxWidth: 270 }}
+                        value={activeWorkspaceId}
+                        testId="account-workspace-select"
+                        ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
+                        onValueChange={async (nextWorkspaceId) => {
+                          if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
+                          setAccountBusy(true);
+                          const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
+                          setAccountBusy(false);
+                          if (updated) {
+                            const nextScope = formatWorkspaceScope(updated, isZh);
+                            const balText = updated.billing
+                              ? ` (${formatUsd(updated.billing.balanceUsd)})`
+                              : '';
+                            pushToast(
+                              isZh
+                                ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
+                                : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
+                              'success',
+                            );
+                          }
+                        }}
+                        options={workspaces.map((ws) => ({
+                          value: ws.workspaceId,
+                          label: formatWorkspaceOptionLabel(ws, isZh),
+                        }))}
+                      />
+                    ) : (
+                      <span className="otv-sc-pill">{scope.displayName}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!standalone && accountStatus?.signedIn && (
+                <HostedBillingSummary balanceTestId="account-cloud-balance" />
+              )}
+              {standalone && accountStatus?.signedIn && (
+                <div className="otv-sc-row" data-testid="account-balance-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-detail-title-row">
+                      <span className="otv-sc-row-label">
+                        {isZh ? '云端可用余额' : 'Cloud available balance'}
+                      </span>
+                      <span className="otv-sc-pill">
+                        {scope.isTeam
+                          ? isZh
+                            ? `${scope.displayName} 余额`
+                            : `${scope.displayName} wallet`
+                          : isZh
+                            ? '个人空间余额'
+                            : 'Personal wallet'}
+                      </span>
+                    </div>
+                    <div className="otv-sc-row-desc">
+                      {billing ? (
+                        [
+                          billing.subscriptionCreditsUsd !== undefined
+                            ? isZh
+                              ? `套餐额度 ${formatUsd(billing.subscriptionCreditsUsd)}`
+                              : `Subscription ${formatUsd(billing.subscriptionCreditsUsd)}`
+                            : undefined,
+                          billing.rechargeCreditsUsd !== undefined
+                            ? isZh
+                              ? `非订阅/充值额度 ${formatUsd(billing.rechargeCreditsUsd)}`
+                              : `Non-subscription ${formatUsd(billing.rechargeCreditsUsd)}`
+                            : undefined,
+                          billing.planStatus
+                            ? isZh
+                              ? `状态：${billing.planStatus}`
+                              : `Status: ${billing.planStatus}`
+                            : undefined,
+                          isZh ? '与画布本地项目估算花费独立统计' : 'Separate from local project estimates',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      ) : accountStatus.billingSyncWarning ? (
+                        isZh
+                          ? '暂时无法同步云端余额，请检查网络后点击「刷新」重试'
+                          : 'Could not sync cloud balance. Check connectivity and click Refresh.'
+                      ) : (
+                        isZh
+                          ? '点击上方「刷新」同步当前工作区云端余额与套餐信息'
+                          : 'Click Refresh above to sync live workspace balance and plan.'
+                      )}
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-end',
+                      gap: 'var(--od-space-2)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span
+                      data-testid="account-cloud-balance"
+                      style={{
+                        fontSize: 'var(--od-text-section)',
+                        fontWeight: 600,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'var(--otv-text-1)',
+                      }}
+                    >
+                      {billing ? formatUsd(billing.balanceUsd) : '—'}
+                    </span>
+                    <span className="otv-sc-row-desc">
+                      {scope.isTeam
+                        ? isZh
+                          ? `团队 · ${scope.displayName}`
+                          : `Team · ${scope.displayName}`
+                        : isZh
+                          ? 'OpenDesign 云端余额'
+                          : 'OpenDesign cloud balance'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {standalone && (
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
@@ -372,27 +498,30 @@ export function SettingsCenter() {
                       : 'Open OpenDesign Go to view account quotas, cloud credits, and subscription plans.'}
                   </div>
                 </div>
-                <AttributedOutboundLink
-                  targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
-                  hookId="settings_account_console"
-                  area="settings_account"
-                  element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
-                  variant="secondary"
-                  size="sm"
-                  testId="settings-opendesign-go-link"
-                  icon={<ArrowUpRight size={13} aria-hidden="true" />}
-                >
-                  <span>
-                    {accountStatus?.signedIn
-                      ? isZh
-                        ? '管理套餐与积分'
-                        : 'Manage billing'
-                      : isZh
-                        ? '访问 OpenDesign Go'
-                        : 'Open OpenDesign Go'}
-                  </span>
-                </AttributedOutboundLink>
+                <WorkspaceBillingActions>
+                  <AttributedOutboundLink
+                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
+                    hookId="settings_account_console"
+                    area="settings_account"
+                    element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
+                    variant="secondary"
+                    size="sm"
+                    testId="settings-opendesign-go-link"
+                    icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
+                  >
+                    <span>
+                      {accountStatus?.signedIn
+                        ? isZh
+                          ? '管理套餐与积分'
+                          : 'Manage billing'
+                        : isZh
+                          ? '访问 OpenDesign Go'
+                          : 'Open OpenDesign Go'}
+                    </span>
+                  </AttributedOutboundLink>
+                </WorkspaceBillingActions>
               </div>
+              )}
 
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
@@ -419,6 +548,26 @@ export function SettingsCenter() {
     }
 
     if (section === 'usage') {
+      const scope = formatWorkspaceScope(accountStatus, isZh);
+      const usageHeadline = !accountStatus
+        ? pendingPlanLabel(isZh)
+        : accountStatus.signedIn
+          ? `${plan ? `OpenDesign ${plan}` : pendingPlanLabel(isZh)} · ${scope.displayName}`
+          : isZh
+            ? 'OpenDesign TV 开源社区版'
+            : 'OpenDesign TV Open Source';
+      const usageSubdesc = accountStatus?.signedIn
+        ? accountStatus.billing
+          ? isZh
+            ? `当前计费工作区：${scope.kindLabel}「${scope.displayName}」· 云端可用余额 ${formatUsd(accountStatus.billing.balanceUsd)}（下方本地项目估算花费独立统计）。`
+            : `Active billing scope: ${scope.kindLabel} “${scope.displayName}” · Cloud balance ${formatUsd(accountStatus.billing.balanceUsd)} (tracked separately from local project estimates below).`
+          : isZh
+            ? `已连接 ${accountStatus.email ?? 'OpenDesign'}（${scope.kindLabel}），点击下方刷新同步最新云端余额。`
+            : `Connected as ${accountStatus.email ?? 'OpenDesign'} (${scope.kindLabel}). Refresh below to sync cloud balance.`
+        : isZh
+          ? '本地无限画布、MCP 与 BYOK 永久免费；升级 OpenDesign 会员可享 365 天无限额度与高速队列。'
+          : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.';
+
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner otv-sc-page-inner--wide">
@@ -427,23 +576,18 @@ export function SettingsCenter() {
                 {isZh ? '订阅与用量' : 'Subscription & usage'}
               </h1>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '对比 1/10 成本模型（MiniMax H3 / HappyWan / Kling / Magi-2）与 Seedance 2.5 的实时费用。'
-                  : 'Track real-time multimodal spend and compare 1/10th-cost models against Seedance 2.5.'}
+                {t.usage.subtitle}
               </p>
             </div>
 
+            {pricing && (
             <div className="otv-sc-card">
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">
-                    {accountStatus?.plan || (isZh ? 'OpenTV 开源社区版' : 'OpenTV Open Source')}
+                  <div className="otv-sc-row-label" data-testid="settings-usage-plan-label">
+                    {standalone ? usageHeadline : plan || t.app.memberCenter}
                   </div>
-                  <div className="otv-sc-row-desc">
-                    {isZh
-                      ? '本地无限画布、MCP 与 BYOK 永久免费；升级 OpenDesign 会员可享 365 天无限额度与高速队列。'
-                      : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.'}
-                  </div>
+                  <div className="otv-sc-row-desc">{standalone ? accountStatus && usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
                 </div>
                 <div className="otv-sc-row-actions">
                   <Button
@@ -454,43 +598,50 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '查看会员方案' : 'View plans'}</span>
                   </Button>
-                  <AttributedOutboundLink
-                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
-                    hookId="settings_subscription_manage"
-                    area="settings_usage"
-                    element="manage_subscription"
-                    variant="secondary"
-                    size="sm"
-                    testId="settings-subscription-plans-link"
-                    icon={<ArrowUpRight size={13} aria-hidden="true" />}
-                  >
-                    <span>
-                      {accountStatus?.signedIn
-                        ? isZh
-                          ? '升级 / 管理订阅'
-                          : 'Manage subscription'
-                        : isZh
-                          ? '官网套餐详情'
-                          : 'Official pricing'}
-                    </span>
-                  </AttributedOutboundLink>
-                  {accountStatus?.signedIn && (
+                </div>
+                {standalone && (
+                <div className="otv-sc-row-actions">
+                  <WorkspaceBillingActions>
                     <AttributedOutboundLink
-                      targetKind="billing_recharge"
-                      hookId="settings_subscription_recharge"
+                      targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
+                      hookId="settings_subscription_manage"
                       area="settings_usage"
-                      element="open_recharge"
+                      element="manage_subscription"
                       variant="secondary"
                       size="sm"
-                      testId="settings-subscription-recharge-link"
-                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                      testId="settings-subscription-plans-link"
+                      icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                     >
-                      <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                      <span>
+                        {accountStatus?.signedIn
+                          ? isZh
+                            ? '管理订阅'
+                            : 'Manage subscription'
+                          : isZh
+                            ? '官网套餐详情'
+                            : 'Official pricing'}
+                      </span>
                     </AttributedOutboundLink>
-                  )}
+                    {accountStatus?.signedIn && (
+                      <AttributedOutboundLink
+                        targetKind="billing_recharge"
+                        hookId="settings_subscription_recharge"
+                        area="settings_usage"
+                        element="open_recharge"
+                        variant="secondary"
+                        size="sm"
+                        testId="settings-subscription-recharge-link"
+                        icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
+                      >
+                        <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                      </AttributedOutboundLink>
+                    )}
+                  </WorkspaceBillingActions>
                 </div>
+                )}
               </div>
             </div>
+            )}
 
             <UsageView embedded />
           </div>
@@ -566,40 +717,34 @@ export function SettingsCenter() {
               </div>
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '当前默认 Agent' : 'Active default Agent'}</div>
+                  <div className="otv-sc-row-label">{isZh ? '当前默认 Agent 与模型' : 'Active default Agent & model'}</div>
                   <div className="otv-sc-row-desc">
                     {isZh
-                      ? '支持内置导演 Agent 以及本机已安装的 Antigravity / Codex / Claude Code 等'
-                      : 'Choose the built-in Director or any installed local CLI Agent.'}
+                      ? '支持内置导演 Agent 以及本机已安装的 Antigravity / Codex / Claude Code 等，可同时预设默认模型与思考强度'
+                      : 'Choose the built-in Director or any installed local CLI Agent, along with its default model and thinking effort.'}
                   </div>
                 </div>
-                <SelectDropdown
-                  size="sm"
-                  placement="bottom-end"
-                  style={{ minWidth: 200, maxWidth: 260 }}
-                  value={
+                <AgentModelPicker
+                  agentId={
                     !userSettings.defaultAgent?.agentId ||
                     userSettings.defaultAgent.agentId === 'builtin' ||
                     userSettings.defaultAgent.agentId === 'native'
                       ? 'opentv-native'
                       : userSettings.defaultAgent.agentId
                   }
-                  ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
-                  onValueChange={async (val) => {
-                    await setDefaultAgent(val);
-                    pushToast(isZh ? '已更新默认 Agent' : 'Default Agent updated', 'success');
+                  modelId={userSettings.defaultAgent?.modelId || 'default'}
+                  reasoning={userSettings.defaultAgent?.reasoning}
+                  side="bottom"
+                  align="end"
+                  isZh={isZh}
+                  testId="settings-default-agent-picker"
+                  onSelect={async (next) => {
+                    await setDefaultAgent(next.agentId, next.modelId, next.reasoning);
+                    trackUiClick('settings_models', 'set_default_agent', {
+                      agent_id: normalizeTrackingAgentId(next.agentId),
+                    });
+                    pushToast(isZh ? '已更新默认 Agent 与模型' : 'Default Agent & model updated', 'success');
                   }}
-                  options={[
-                    {
-                      value: 'opentv-native',
-                      label: isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director',
-                    },
-                    ...localAgents.map((a) => ({
-                      value: a.id,
-                      disabled: !a.installed,
-                      label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
-                    })),
-                  ]}
                 />
               </div>
             </div>
@@ -626,16 +771,10 @@ export function SettingsCenter() {
               </div>
 
               {modalityRows.map((row) => {
-                const list = [...modelsByModality[row.id]].sort(
-                  (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
-                );
-                const availableList = list.filter(isModelAvailable);
-                const savedVal = userSettings.defaultModels?.[row.id];
-                const savedModel = savedVal ? list.find((m) => m.id === savedVal) : undefined;
-                const savedUnavailable = Boolean(savedModel && !isModelAvailable(savedModel));
-                const currentVal = savedUnavailable
-                  ? ''
-                  : savedVal || (availableList[0]?.id ?? '');
+                const list = modelsByModality[row.id];
+                const saved = userSettings.defaultModels?.[row.id];
+                const currentVal = defaults[row.id] ?? (standalone ? pinnedKey(row.id, saved) : undefined) ?? saved ?? '';
+                const savedUnavailable = !!currentVal && !list.some(m => modelKey(m) === currentVal && isModelAvailable(m));
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">
@@ -645,46 +784,42 @@ export function SettingsCenter() {
                     <SelectDropdown
                       size="sm"
                       placement="bottom-end"
-                      style={{ minWidth: 200, maxWidth: 260 }}
-                      value={currentVal}
+                      style={{ minWidth: 200, maxWidth: 300 }}
+                      value={savedUnavailable ? '' : currentVal}
+                      searchableModel={{
+                        defaultId: currentVal,
+                        historyKey: `settings-default-${row.id}`,
+                        collapseUnavailable: true,
+                      }}
                       placeholder={
-                        savedUnavailable
-                          ? isZh
-                            ? '当前默认不可用，请重新选择'
-                            : 'Default unavailable — select one'
-                          : isZh
-                            ? '暂无可用模型'
-                            : 'No available models'
+                        !list.some(isModelAvailable)
+                          ? isZh ? '暂无可用模型' : 'No available models'
+                          : savedUnavailable
+                            ? isZh ? '当前默认不可用，请重新选择' : 'Default unavailable — select one'
+                            : isZh ? '选择模型' : 'Select a model'
                       }
                       testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
                       onValueChange={async (val) => {
-                        const saved = await setDefaultModel(row.id, val);
-                        if (saved) {
-                          pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
-                        }
+                        const model = list.find((m) => modelKey(m) === val);
+                        if (!model || !(await setDefaultModel(model))) return;
+                        trackUiClick('settings_models', 'set_default_model', {
+                          modality: row.id,
+                        });
+                        pushToast(t.app.defaultModelSaved, 'success');
                       }}
-                      options={
-                        list.length === 0
-                          ? [{ value: currentVal, label: currentVal || '—', disabled: !currentVal }]
-                          : list.map((m) => {
-                              const available = isModelAvailable(m);
-                              const unavailableTag = !available
-                                ? isZh
-                                  ? m.disabledReason
-                                    ? ` · 不可用（${m.disabledReason}）`
-                                    : ' · 不可用'
-                                  : m.disabledReason
-                                    ? ` · Unavailable (${m.disabledReason})`
-                                    : ' · Unavailable'
-                                : '';
-                              return {
-                                value: m.id,
-                                disabled: !available,
-                                label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,
-                              };
-                            })
-                      }
+                      options={list.map((m) => {
+                        const available = isModelAvailable(m);
+                        const source = m.providerKind === 'opendesign-account' ? 'OpenDesign' : m.providerId;
+                        const reason = m.disabledReason || m.unavailableReason;
+                        const status = available ? '' : isZh ? ' · 不可用' : ' · Unavailable';
+                        return {
+                          value: modelKey(m),
+                          disabled: !available,
+                          icon: <ModelAvatar modelId={m.id} providerId={m.providerId} size="xs" />,
+                          label: `${m.displayName || m.name} (${source})${status}${!available && reason ? ` (${reason})` : ''}`,
+                        };
+                      })}
                     />
                   </div>
                 );
@@ -709,8 +844,8 @@ export function SettingsCenter() {
               </h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? `将 OpenTV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
-                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
+                  ? `将 OpenDesign TV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenDesign TV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
               </p>
             </div>
 
@@ -726,7 +861,7 @@ export function SettingsCenter() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  icon={copiedId === 'endpoint' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  icon={copiedId === 'endpoint' ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp', 'endpoint')}
                 >
                   <span>{isZh ? '复制' : 'Copy'}</span>
@@ -743,7 +878,7 @@ export function SettingsCenter() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  icon={copiedId === 'stdio' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  icon={copiedId === 'stdio' ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.stdioCommand ?? 'npm run mcp', 'stdio')}
                 >
                   <span>{isZh ? '复制' : 'Copy'}</span>
@@ -754,18 +889,21 @@ export function SettingsCenter() {
             {clients.length > 0 && (
               <div className="otv-sc-card">
                 <div className="otv-sc-card-head">
-                  <div>
-                    <h2 className="otv-sc-card-title">{isZh ? '客户端配置片段' : 'Client configuration'}</h2>
-                    <p className="otv-sc-card-sub">
-                      {selectedClient?.pathHint || (isZh ? '粘贴到对应 Agent 的 MCP 配置文件中' : 'Paste into your Agent MCP config file.')}
-                    </p>
+                  <div className="otv-sc-detail-ident">
+                    <McpClientAvatar clientId={selectedClient?.id} hostId={selectedClient?.hostId} size="md" />
+                    <div>
+                      <h2 className="otv-sc-card-title">{isZh ? '客户端配置片段' : 'Client configuration'}</h2>
+                      <p className="otv-sc-card-sub">
+                        {selectedClient?.pathHint || (isZh ? '粘贴到对应 Agent 的 MCP 配置文件中' : 'Paste into your Agent MCP config file.')}
+                      </p>
+                    </div>
                   </div>
                   {selectedClient && (
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
-                      icon={copiedId === selectedClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                      icon={copiedId === selectedClient.id ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                       onClick={() => copyText(selectedClient.configText, selectedClient.id)}
                     >
                       <span>{isZh ? '复制配置' : 'Copy snippet'}</span>
@@ -784,7 +922,8 @@ export function SettingsCenter() {
                     <TabsList aria-label={isZh ? 'MCP 客户端' : 'MCP clients'}>
                       {clients.map((c) => (
                         <TabsTrigger key={c.id} value={c.id}>
-                          {c.name}
+                          <McpClientAvatar clientId={c.id} hostId={c.hostId} size="xs" />
+                          <span>{c.name}</span>
                         </TabsTrigger>
                       ))}
                     </TabsList>
@@ -836,6 +975,33 @@ export function SettingsCenter() {
             <div className="otv-sc-page-header">
               <h1 className="otv-sc-page-title">{isZh ? '通用' : 'General'}</h1>
             </div>
+
+            {getHost().available(apiEnvironment) && (
+              <div className="otv-sc-card" data-testid="settings-api-environment">
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? 'API 环境' : 'API environment'}</div>
+                    <div className="otv-sc-row-desc">
+                      {isZh ? '切换后将重启并要求重新登录。Prod 会真实扣款。' : 'Switching requires a restart and a new sign-in. Prod charges are real.'}
+                    </div>
+                  </div>
+                  <SelectDropdown
+                    size="sm"
+                    placement="bottom-end"
+                    value={API_ENV}
+                    ariaLabel={isZh ? 'API 环境' : 'API environment'}
+                    onValueChange={async environment => {
+                      try {
+                        const result = await getHost().invoke(apiEnvironment, 'switchApiEnvironment', { environment });
+                        if (result.ok) return;
+                      } catch { /* IPC unavailable */ }
+                      pushToast(isZh ? '无法切换环境' : 'Could not switch environments', 'error');
+                    }}
+                    options={[{ value: 'test', label: 'Test' }, { value: 'prod', label: 'Prod' }]}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Language & Connect Agent */}
             <div className="otv-sc-card">
@@ -1056,7 +1222,7 @@ export function SettingsCenter() {
             <div className="otv-sc-page-header">
               <h1 className="otv-sc-page-title">{isZh ? '外观' : 'Appearance'}</h1>
               <p className="otv-sc-page-desc">
-                {isZh ? '自定义 OpenTV 工作区的显示主题。' : 'Customize how OpenTV looks on this device.'}
+                {isZh ? '自定义 OpenDesign TV 工作区的显示主题。' : 'Customize how OpenDesign TV looks on this device.'}
               </p>
             </div>
 
@@ -1124,7 +1290,7 @@ export function SettingsCenter() {
                       </div>
                       <div className="otv-sc-theme-card-foot">
                         <span>{isZh ? opt.labelZh : opt.labelEn}</span>
-                        {active && <Check size={14} aria-hidden="true" />}
+                        {active && <RiCheckLine size={14} aria-hidden="true" />}
                       </div>
                     </Button>
                   );
@@ -1138,8 +1304,8 @@ export function SettingsCenter() {
                   <h2 className="otv-sc-card-title">{isZh ? '无障碍与动效' : 'Accessibility'}</h2>
                   <p className="otv-sc-card-sub">
                     {isZh
-                      ? 'OpenTV 自动遵循系统「减弱动态效果」与高对比度焦点设置。'
-                      : 'OpenTV automatically respects your operating system reduced-motion and focus preferences.'}
+                      ? 'OpenDesign TV 自动遵循系统「减弱动态效果」与高对比度焦点设置。'
+                      : 'OpenDesign TV automatically respects your operating system reduced-motion and focus preferences.'}
                   </p>
                 </div>
               </div>
@@ -1167,7 +1333,7 @@ export function SettingsCenter() {
             <div className="otv-sc-card">
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '帮助改进 OpenTV' : 'Help us improve'}</div>
+                  <div className="otv-sc-row-label">{isZh ? '帮助改进 OpenDesign TV' : 'Help us improve'}</div>
                   <div className="otv-sc-row-desc">
                     {trackingStatus.locked
                       ? isZh
@@ -1179,7 +1345,7 @@ export function SettingsCenter() {
                           : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
                         : isZh
                           ? '分享匿名功能使用统计以帮助改进体验。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous feature usage to help improve OpenTV. Your projects, prompts, keys, and media are never sent.'}
+                          : 'Share anonymous feature usage to help improve OpenDesign TV. Your projects, prompts, keys, and media are never sent.'}
                   </div>
                 </div>
                 <Button
@@ -1187,7 +1353,7 @@ export function SettingsCenter() {
                   variant="plain"
                   role="switch"
                   aria-checked={telemetryChecked}
-                  aria-label={isZh ? '帮助改进 OpenTV' : 'Help us improve'}
+                  aria-label={isZh ? '帮助改进 OpenDesign TV' : 'Help us improve'}
                   disabled={telemetryLocked}
                   data-testid="telemetry-toggle"
                   className="otv-sc-switch"
@@ -1213,11 +1379,11 @@ export function SettingsCenter() {
                 </div>
                 <a
                   href={api.getDiagnosticsExportUrl()}
-                  download="opentv-diagnostics.zip"
+                  download="opendesign-tv-diagnostics.zip"
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
-                  <Download size={13} aria-hidden="true" />
+                  <RiDownload2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
                 </a>
               </div>
@@ -1237,7 +1403,7 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
                     </div>
                     <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
-                      <Cpu size={11} />
+                      <RiCpuLine size={11} />
                       <span>{health.ffmpegAvailable
                         ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
                         : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>
@@ -1277,23 +1443,23 @@ export function SettingsCenter() {
 
             <div className="otv-sc-card">
               <a
-                href="https://github.com/nexu-io/opentv#readme"
+                href="https://github.com/nexu-io/opendesign-tv#readme"
                 target="_blank"
                 rel="noreferrer"
                 className="otv-sc-row"
                 style={{ textDecoration: 'none', color: 'inherit' }}
               >
                 <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? 'OpenTV 使用指南与案例' : 'OpenTV Guide & Examples'}</div>
+                  <div className="otv-sc-row-label">{isZh ? 'OpenDesign TV 使用指南与案例' : 'OpenDesign TV Guide & Examples'}</div>
                   <div className="otv-sc-row-desc">
                     {isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.'}
                   </div>
                 </div>
-                <ArrowUpRight size={15} color="var(--otv-text-3)" />
+                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
               <a
-                href="https://github.com/nexu-io/opentv/issues"
+                href="https://github.com/nexu-io/opendesign-tv/issues"
                 target="_blank"
                 rel="noreferrer"
                 className="otv-sc-row"
@@ -1305,7 +1471,7 @@ export function SettingsCenter() {
                     {isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.'}
                   </div>
                 </div>
-                <ArrowUpRight size={15} color="var(--otv-text-3)" />
+                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
               <div className="otv-sc-row">
@@ -1317,11 +1483,11 @@ export function SettingsCenter() {
                 </div>
                 <a
                   href={api.getDiagnosticsExportUrl()}
-                  download="opentv-diagnostics.zip"
+                  download="opendesign-tv-diagnostics.zip"
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
-                  <Download size={13} aria-hidden="true" />
+                  <RiDownload2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
                 </a>
               </div>
@@ -1336,12 +1502,12 @@ export function SettingsCenter() {
       <div className="otv-sc-page">
         <div className="otv-sc-page-inner">
           <div className="otv-sc-page-header">
-            <h1 className="otv-sc-page-title">{isZh ? '关于 OpenTV' : 'About OpenTV'}</h1>
+            <h1 className="otv-sc-page-title">{isZh ? '关于 OpenDesign TV' : 'About OpenDesign TV'}</h1>
           </div>
 
           <div className="otv-sc-card">
             <div className="otv-sc-about-hero">
-              <div className="otv-sc-about-logo" aria-label="OpenTV">
+              <div className="otv-sc-about-logo" aria-label="OpenDesign TV">
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   viewBox="-16 -16 323 323"
@@ -1361,13 +1527,27 @@ export function SettingsCenter() {
                   />
                 </svg>
               </div>
-              <h2 className="otv-sc-page-title" style={{ marginTop: 4 }}>OpenTV Studio</h2>
+              <h2 className="otv-sc-page-title" style={{ marginTop: 'var(--od-space-4)' }}>OpenDesign TV Studio</h2>
               <p className="otv-sc-page-desc">
                 {isZh
                   ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
-              <span className="otv-sc-pill">v{health?.version ?? '0.1.0'}</span>
+              {version && <span className="otv-sc-pill">v{version}</span>}
+              {canCheckUpdates && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={checkingUpdates}
+                  aria-busy={checkingUpdates}
+                  onClick={checkForUpdates}
+                >
+                  {checkingUpdates
+                    ? (isZh ? '检查中…' : 'Checking…')
+                    : (isZh ? '检查更新' : 'Check for Updates')}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1390,58 +1570,13 @@ export function SettingsCenter() {
 
   return (
     <div className="otv-sc" data-testid="settings-modal">
-      {/* Left Settings Navigation Rail */}
-      <aside className="otv-sc-nav" aria-label={isZh ? '设置导航' : 'Settings navigation'}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          style={{ alignSelf: 'flex-start' }}
-          icon={<ArrowLeft size={14} aria-hidden="true" />}
-          data-testid="settings-go-back"
-          aria-label={isZh ? '返回' : 'Go back'}
-          onClick={closeSettings}
-        >
-          <span>{isZh ? '返回' : 'Go back'}</span>
-        </Button>
-
-        <div className="otv-sc-search-wrap">
-          <Search size={13} />
-          <input
-            className="otv-sc-search-input"
-            value={navSearch}
-            onChange={(e) => setNavSearch(e.target.value)}
-            placeholder={isZh ? '搜索设置...' : 'Search settings...'}
-          />
-        </div>
-
-        <Menu
-          mode="vertical"
-          variant="subtle"
-          size="md"
-          value={section}
-          onValueChange={(value) => setSettingsSection(value as SettingsSection)}
-          aria-label={isZh ? '设置分区' : 'Settings sections'}
-        >
-          {filteredGroups.map((group) => (
-            <Menu.Group key={group.id} label={isZh ? group.titleZh : group.titleEn}>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Menu.Item
-                    key={item.id}
-                    value={item.id}
-                    icon={<Icon size={14} aria-hidden="true" />}
-                    data-testid={item.testId ?? `settings-nav-${item.id}`}
-                  >
-                    {isZh ? item.labelZh : item.labelEn}
-                  </Menu.Item>
-                );
-              })}
-            </Menu.Group>
-          ))}
-        </Menu>
-      </aside>
+      {settingsCss && <LazyStyle id="settings-center" css={settingsCss} />}
+      <SettingsNavRail
+        windowsUpdates={canCheckUpdates && host.platform === 'win32'}
+        section={section}
+        onSelectSection={setSettingsSection}
+        onClose={closeSettings}
+      />
 
       {/* Main Content Area */}
       <main className="otv-sc-main">{renderMainContent()}</main>

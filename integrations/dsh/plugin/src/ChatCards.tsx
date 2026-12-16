@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { DEFAULT_STUDIO_ORIGIN, type StudioDeepLink } from './editing.tsx';
+import briefCyberImg from './assets/brief-cyber.jpg';
+import briefGuofengImg from './assets/brief-guofeng.jpg';
+import briefNoirImg from './assets/brief-noir.jpg';
+import briefStage3dImg from './assets/brief-stage3d.jpg';
 
 export interface DshToolBlockLike {
   callId?: string;
@@ -177,10 +181,34 @@ function useLiveProgress(active: boolean): LiveProgressSnapshot | null {
 }
 
 const BRIEF_STYLES = [
-  { id: 'cyber', label: '赛博霓虹', gradient: 'linear-gradient(135deg, #0ea5e9 0%, #312e81 60%, #09090b 100%)' },
-  { id: 'guofeng', label: '国风漫剧', gradient: 'linear-gradient(135deg, #10b981 0%, #134e4a 58%, #0f172a 100%)' },
-  { id: 'noir', label: '都市悬疑', gradient: 'linear-gradient(135deg, #f59e0b 0%, #451a03 55%, #09090b 100%)' },
-  { id: 'stage3d', label: '3D 实拍预演', gradient: 'linear-gradient(135deg, #a855f7 0%, #3b0764 58%, #09090b 100%)' },
+  {
+    id: 'cyber',
+    label: '赛博霓虹',
+    sub: '雨夜霓虹 · 高反差',
+    image: briefCyberImg,
+    gradient: 'linear-gradient(135deg, #0ea5e9 0%, #312e81 60%, #09090b 100%)',
+  },
+  {
+    id: 'guofeng',
+    label: '国风漫剧',
+    sub: '国潮光影 · 东方美学',
+    image: briefGuofengImg,
+    gradient: 'linear-gradient(135deg, #10b981 0%, #134e4a 58%, #0f172a 100%)',
+  },
+  {
+    id: 'noir',
+    label: '都市悬疑',
+    sub: '暗调雨巷 · 电影质感',
+    image: briefNoirImg,
+    gradient: 'linear-gradient(135deg, #f59e0b 0%, #451a03 55%, #09090b 100%)',
+  },
+  {
+    id: 'stage3d',
+    label: '3D 实拍预演',
+    sub: '片场机位 · 运镜重绘',
+    image: briefStage3dImg,
+    gradient: 'linear-gradient(135deg, #a855f7 0%, #3b0764 58%, #09090b 100%)',
+  },
 ] as const;
 
 const BRIEF_ROUTES = [
@@ -225,7 +253,7 @@ export function OpenTvMediaResultCard({
           <div className="otv-chat-title-wrap">
             <span className="otv-chat-dot otv-chat-dot-pulse" />
             <span className="otv-chat-title">
-              {isStitch ? 'FFmpeg 混音合成成片中' : '节点渲染生成中'}
+              {isStitch ? '正在合成视频与音轨' : '节点渲染生成中'}
             </span>
             {parsed.args?.nodeId ? <span className="otv-chat-mono-tag">{parsed.args.nodeId}</span> : null}
           </div>
@@ -697,18 +725,39 @@ export function OpenTvQuickBriefCard({ callId, block }: DshToolViewProps): React
         <div className="otv-brief-group">
           <div className="otv-brief-label">视觉基调</div>
           <div className="otv-brief-style-grid">
-            {BRIEF_STYLES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={`otv-style-tile ${style === s.id ? 'is-selected' : ''}`}
-                onClick={() => setStyle(s.id)}
-                disabled={submitting}
-              >
-                <div className="otv-style-swatch" style={{ background: s.gradient }} />
-                <div className="otv-style-name">{s.label}</div>
-              </button>
-            ))}
+            {BRIEF_STYLES.map((s) => {
+              const isSelected = style === s.id;
+              const customImg =
+                parsed.args?.styleImages && typeof parsed.args.styleImages[s.id] === 'string'
+                  ? parsed.args.styleImages[s.id]
+                  : null;
+              const previewSrc = customImg || s.image;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`otv-style-tile ${isSelected ? 'is-selected' : ''}`}
+                  onClick={() => setStyle(s.id)}
+                  disabled={submitting}
+                >
+                  <div className="otv-style-swatch" style={{ background: s.gradient }}>
+                    {previewSrc ? (
+                      <img className="otv-style-img" src={previewSrc} alt={s.label} loading="lazy" />
+                    ) : null}
+                    <span className="otv-style-scrim" aria-hidden="true" />
+                    {isSelected ? (
+                      <span className="otv-style-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="otv-style-meta">
+                    <div className="otv-style-name">{s.label}</div>
+                    <div className="otv-style-sub">{s.sub}</div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -886,7 +935,7 @@ export function OpenTv3DResultCard({
         <div className="otv-chat-head">
           <div className="otv-chat-title-wrap">
             <span className="otv-chat-dot otv-chat-dot-pulse" />
-            <span className="otv-chat-title">{isBuild ? 'Sculta 3D 建模中 (零 GPU)' : '3D 多机位视角渲染中'}</span>
+            <span className="otv-chat-title">{isBuild ? '正在生成 3D 模型' : '3D 多机位视角渲染中'}</span>
           </div>
           <span className="otv-chat-meta-mono">{parsed.args?.views || 'quad'}</span>
         </div>
@@ -923,7 +972,7 @@ export function OpenTv3DResultCard({
   const glbAsset = res.glbAsset ?? {};
   const previewUrl = resolveMediaUrl(previewAsset.url, studioOrigin, projectId, previewAsset.relativePath);
   const glbUrl = resolveMediaUrl(glbAsset.url, studioOrigin, projectId, glbAsset.relativePath);
-  const modelName = parsed.args?.name || glbAsset.name || previewAsset.name || 'Sculta 3D 模型';
+  const modelName = parsed.args?.name || glbAsset.name || previewAsset.name || '3D 模型';
 
   return (
     <section className="otv-chat-card" data-otv-chat-card="3d-result">
@@ -932,7 +981,7 @@ export function OpenTv3DResultCard({
           <div className="otv-chat-video-stage is-light-3d">
             <img className="otv-chat-img-el" src={previewUrl} alt={modelName} loading="lazy" />
             <div className="otv-chat-media-overlay-badges">
-              <span className="otv-chat-overlay-pill">Sculta 3D</span>
+              <span className="otv-chat-overlay-pill">3D 模型</span>
               {parsed.args?.views ? <span className="otv-chat-overlay-pill is-accent">{parsed.args.views}</span> : null}
             </div>
           </div>
@@ -1151,10 +1200,10 @@ export function OpenTvPanelPill({ callId, block, onOpenStudio }: DshToolViewProp
         <span className={`otv-chat-dot ${action === 'close' ? 'otv-chat-dot-muted' : 'otv-chat-dot-ok'}`} />
         <span className="otv-chat-receipt-text">
           {action === 'close'
-            ? '已收起右侧 OpenTV 画布'
+            ? '已收起右侧 OpenDesign TV 画布'
             : projectId
-              ? `已在右屏打开 OpenTV 项目 · ${projectId}`
-              : `已在右屏打开 OpenTV · ${view}`}
+              ? `已在右屏打开 OpenDesign TV 项目 · ${projectId}`
+              : `已在右屏打开 OpenDesign TV · ${view}`}
         </span>
       </div>
       {action === 'open' && onOpenStudio ? (

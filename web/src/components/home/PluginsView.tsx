@@ -1,25 +1,27 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
-import {
-  Box,
-  Check,
-  Clapperboard,
-  FileArchive,
-  FileText,
-  FolderOpen,
-  FolderSync,
-  Globe,
-  Sparkles,
-  Wand2,
-} from 'lucide-react';
+import RiFolderTransferLine from 'open-design-ui/icons/folder-transfer-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiGlobeLine from 'open-design-ui/icons/globe-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
-import './plugins-view.css';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import pluginsViewCss from './plugins-view.css?inline';
 
 interface BuiltInSkillItem {
   id: string;
-  icon: typeof Sparkles;
+  icon: typeof RiSparkling2Line;
   titleZh: string;
   titleEn: string;
   descZh: string;
@@ -31,56 +33,56 @@ interface BuiltInSkillItem {
 const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
   {
     id: 'opentv-director',
-    icon: Wand2,
+    icon: RiMagicLine,
     titleZh: '无限画布导演',
     titleEn: 'Canvas Director',
     descZh: '把自然语言创意拆解并编排为完整画布工作流（脚本 → 关键帧 → 视频 → 配音 → 合成）。',
     descEn: 'Turn natural-language ideas into wired canvas workflows from script and keyframes to final cut.',
-    promptZh: '使用 OpenTV 的 opentv-director 技能，帮我把这段创意搭成一条可运行的画布工作流：',
-    promptEn: 'Use the OpenTV opentv-director skill to turn this idea into a runnable canvas workflow:',
+    promptZh: '使用 OpenDesign TV 的 opentv-director 技能，帮我把这段创意搭成一条可运行的画布工作流：',
+    promptEn: 'Use the OpenDesign TV opentv-director skill to turn this idea into a runnable canvas workflow:',
   },
   {
     id: 'opentv-short-drama',
-    icon: Clapperboard,
+    icon: RiClapperboardLine,
     titleZh: '9:16 竖屏短剧',
     titleEn: '9:16 Vertical Short Drama',
     descZh: '3 秒黄金钩子开场、角色一致性、低成本视频生成与竖屏字幕安全区排版。',
     descEn: 'Vertical short drama pipeline with 3s hooks, character lock, low-cost video clips, and FFmpeg merge.',
-    promptZh: '使用 OpenTV 的 opentv-short-drama 技能，帮我规划一部 9:16 竖屏短剧的分镜与画布：',
-    promptEn: 'Use the OpenTV opentv-short-drama skill to plan a 9:16 vertical short drama storyboard and canvas:',
+    promptZh: '使用 OpenDesign TV 的 opentv-short-drama 技能，帮我规划一部 9:16 竖屏短剧的分镜与画布：',
+    promptEn: 'Use the OpenDesign TV opentv-short-drama skill to plan a 9:16 vertical short drama storyboard and canvas:',
   },
   {
     id: 'opentv-comic-drama',
-    icon: Sparkles,
+    icon: RiSparkling2Line,
     titleZh: '国风 / 二次元漫剧',
     titleEn: 'Motion Comic Playbook',
     descZh: '小说或脚本拆解、角色定妆表、条漫分镜帧与动态视频旁白成片。',
     descEn: 'Novel-to-comic pipeline covering character sheets, dynamic comic panels, motion clips, and voiceover.',
-    promptZh: '使用 OpenTV 的 opentv-comic-drama 技能，帮我把这段故事做成角色定妆与漫剧分镜画布：',
-    promptEn: 'Use the OpenTV opentv-comic-drama skill to build character sheets and a motion comic canvas for this story:',
+    promptZh: '使用 OpenDesign TV 的 opentv-comic-drama 技能，帮我把这段故事做成角色定妆与漫剧分镜画布：',
+    promptEn: 'Use the OpenDesign TV opentv-comic-drama skill to build character sheets and a motion comic canvas for this story:',
   },
   {
     id: 'opentv-3d-sculta',
-    icon: Box,
+    icon: RiBox3Line,
     titleZh: '3D 场景预演（Sculta）',
     titleEn: '3D Scene Blocking (Sculta)',
     descZh: '参数化搭建 3D 场景与道具，输出多视角参考图对齐后续生图与生视频构图。',
     descEn: 'Parametrically block 3D scenes and props, then render multi-view references for consistent image/video shots.',
-    promptZh: '使用 OpenTV 的 opentv-3d-sculta 技能，帮我搭建一个 3D 预演场景并输出多视角参考图：',
-    promptEn: 'Use the OpenTV opentv-3d-sculta skill to build a 3D blocking scene and render multi-view references:',
+    promptZh: '使用 OpenDesign TV 的 opentv-3d-sculta 技能，帮我搭建一个 3D 预演场景并输出多视角参考图：',
+    promptEn: 'Use the OpenDesign TV opentv-3d-sculta skill to build a 3D blocking scene and render multi-view references:',
   },
 ];
 
 const UPCOMING_IMPORTERS = [
   {
     id: 'feishu-doc-importer',
-    icon: FileText,
+    icon: RiFileTextLine,
     titleZh: '飞书文档剧本导入',
     titleEn: 'Feishu / Lark Doc Importer',
   },
   {
     id: 'web-markdown-importer',
-    icon: Globe,
+    icon: RiGlobeLine,
     titleZh: '网页 & Markdown 剧本导入',
     titleEn: 'Web & Markdown Importer',
   },
@@ -95,6 +97,7 @@ export function PluginsView() {
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const schedule = useScopedTimeout();
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importingZip, setImportingZip] = useState(false);
@@ -129,7 +132,7 @@ export function PluginsView() {
 
     if (copied) {
       setCopiedId(id);
-      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+      schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } else {
       pushToast(
         isZh ? '自动复制失败，请手动复制' : 'Clipboard unavailable — please copy manually',
@@ -143,7 +146,6 @@ export function PluginsView() {
     setImportingZip(true);
     try {
       const imported = await importProjectZip(file);
-      pushToast(isZh ? '项目包导入成功' : 'Project imported', 'success');
       const cid =
         useAppStore.getState().activeCanvasId ??
         imported.activeCanvasId ??
@@ -158,6 +160,7 @@ export function PluginsView() {
 
   return (
     <div className="otv-plugins-page" data-testid="plugins-view">
+      <LazyStyle id="otv-plugins-view" css={pluginsViewCss} />
       {/* Minimal Header */}
       <div className="otv-plugins-header">
         <h1 className="otv-page-title">{t.plugins.title}</h1>
@@ -168,11 +171,9 @@ export function PluginsView() {
       <section className="otv-plugins-section">
         <div className="otv-plugins-section-head">
           <h2 className="otv-plugins-section-title">{t.plugins.builtInSkills}</h2>
-          <span className="otv-plugins-section-hint">
-            {isZh
-              ? '已内置，连接 MCP 后自动同步到外部 Agent'
-              : 'Bundled — auto-synced when connected via MCP'}
-          </span>
+          <Link to="/skills" className="otv-link-action">
+            {isZh ? '前往技能广场 →' : 'Browse Skills →'}
+          </Link>
         </div>
 
         <div className="otv-grid-2">
@@ -199,7 +200,7 @@ export function PluginsView() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    icon={copiedId === skill.id ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
+                    icon={copiedId === skill.id ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
                     onClick={() => void copyPrompt(skill.id, promptText)}
                   >
                     <span>
@@ -225,11 +226,11 @@ export function PluginsView() {
 
         <div className="otv-card otv-plugins-ext-card">
           <div className="otv-plugins-ext-main">
-            <FolderSync size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
+            <RiFolderTransferLine size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
             <div className="otv-plugins-ext-body">
               <div className="otv-plugins-ext-title-row">
                 <strong className="otv-plugins-ext-title">
-                  {isZh ? '本地文件夹同步 & .opentv.zip' : 'Local Folder Sync & .opentv.zip'}
+                  {isZh ? '本地文件夹同步 & .opendesign-tv.zip' : 'Local Folder Sync & .opendesign-tv.zip'}
                 </strong>
                 <span className="otv-badge otv-badge-success">
                   {isZh ? '已启用' : 'Active'}
@@ -237,8 +238,8 @@ export function PluginsView() {
               </div>
               <div className="otv-plugins-ext-desc">
                 {isZh
-                  ? '挂载任意本地目录实时双向同步画布与素材，或导入单文件 .opentv.zip 项目包。'
-                  : 'Mount any local folder for live canvas/asset sync, or import a portable .opentv.zip archive.'}
+                  ? '挂载任意本地目录实时双向同步画布与素材，或导入单文件 .opendesign-tv.zip 项目包。'
+                  : 'Mount any local folder for live canvas/asset sync, or import a portable .opendesign-tv.zip archive.'}
               </div>
             </div>
           </div>
@@ -248,8 +249,11 @@ export function PluginsView() {
               type="button"
               variant="primary"
               size="lg"
-              icon={<FolderOpen size={14} aria-hidden="true" />}
-              onClick={() => openModal('link-folder')}
+              icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
+              onClick={() => {
+                trackUiClick('project_import', 'link_folder', { page: 'plugins' });
+                openModal('link-folder');
+              }}
               data-testid="plugins-link-folder-btn"
             >
               <span>{t.home.linkFolder}</span>
@@ -259,8 +263,11 @@ export function PluginsView() {
               variant="secondary"
               size="lg"
               loading={importingZip}
-              icon={importingZip ? undefined : <FileArchive size={14} aria-hidden="true" />}
-              onClick={() => zipInputRef.current?.click()}
+              icon={importingZip ? undefined : <RiFileZipLine size={14} aria-hidden="true" />}
+              onClick={() => {
+                trackUiClick('project_import', 'import_zip', { page: 'plugins' });
+                zipInputRef.current?.click();
+              }}
               data-testid="plugins-import-zip-btn"
             >
               <span>{t.home.importZip}</span>
@@ -268,7 +275,7 @@ export function PluginsView() {
             <input
               ref={zipInputRef}
               type="file"
-              accept=".zip,.opentv.zip"
+              accept=".zip,.opendesign-tv.zip,.opentv.zip"
               hidden
               onChange={(e) => {
                 void handleZipImport(e.currentTarget.files?.[0]);

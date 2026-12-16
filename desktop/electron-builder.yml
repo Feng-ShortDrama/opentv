@@ -1,12 +1,14 @@
 appId: io.opentv.desktop
-productName: OpenTV
+productName: OpenDesign TV
 copyright: Copyright © OpenTV Contributors
-artifactName: OpenTV-${version}-${os}-${arch}.${ext}
+artifactName: OpenDesign-TV-${version}-${os}-${arch}.${ext}
 
 publish:
-  provider: github
-  owner: nexu-io
-  repo: opentv
+  provider: generic
+  url: https://releases.open-design.ai/opentv/desktop/stable/
+  channel: latest
+  # Download changed blocks using individual byte ranges on R2.
+  useMultipleRangeRequest: false
 
 directories:
   output: release
@@ -22,6 +24,9 @@ afterPack: scripts/smoke-sidecar.cjs
 extraResources:
   - from: .media
     to: app-server/media
+  # electron-builder excludes nested node_modules from the general copy.
+  - from: .stage/node_modules
+    to: app-server/node_modules
   - from: .stage
     filter:
       - "**/*"
@@ -33,6 +38,13 @@ extraResources:
     to: app-server/scripts/local-h3
   - from: ../web/dist
     to: app-server/web/dist
+  - from: ../examples
+    to: app-server/examples
+    filter:
+      - short-drama-neon-rain/thumb-1.png
+      - short-drama-neon-rain/final.mp4
+      - comic-drama-cyber-changan/thumb-1.png
+      - comic-drama-cyber-changan/final.mp4
   - from: ../LICENSE
     to: app-server/LICENSE
   - from: ../NOTICE
@@ -43,6 +55,10 @@ extraResources:
 asar: true
 
 mac:
+  # ShipIt relaunches from the installed path. Keep its executable identity
+  # independent of the display name and the DMG's OpenDesign TV.app filename.
+  extendInfo:
+    CFBundleExecutable: OpenTV
   icon: build/icon.icns
   category: public.app-category.video
   hardenedRuntime: true
@@ -67,6 +83,8 @@ dmg:
       path: /Applications
 
 win:
+  # Preserve the installed executable, NSIS directory and managed MCP command from 0.1.0.
+  executableName: OpenTV
   icon: build/icon.png
   target:
     - target: nsis
@@ -77,16 +95,18 @@ win:
         - x64
 
 portable:
-  artifactName: OpenTV-${version}-${os}-${arch}-portable.${ext}
+  artifactName: OpenDesign-TV-${version}-${os}-${arch}-portable.${ext}
 
 nsis:
-  artifactName: OpenTV-${version}-${os}-${arch}-setup.${ext}
+  include: build/installer.nsh
+  artifactName: OpenDesign-TV-${version}-${os}-${arch}-setup.${ext}
   perMachine: false
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: OpenTV
+  shortcutName: OpenDesign TV
+  uninstallDisplayName: OpenDesign TV
 
 linux:
   executableName: opentv

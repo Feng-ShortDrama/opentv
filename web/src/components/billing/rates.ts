@@ -1,4 +1,3 @@
-import type { Locale } from '../../i18n/locale';
 // Reference estimates from the approved mockup. Never use for settlement.
 const featured = [
   {
@@ -92,21 +91,3 @@ export const rates = [
   ...more.map(([name, slug, icon, unit, label, micros]) =>
     ({ name, slug, icon, unit, settings: [{ label, micros }], featured: false })),
 ];
-
-const specs: Record<string, string[]> = {
-  'text reasoning': ['文本推理','テキスト推論','텍스트 추론'],
-  'generation or edit': ['生成或编辑','生成または編集','생성 또는 편집'],
-  'reference video': ['有参考视频','参照動画あり','참조 영상 있음'],
-  'no video input': ['无视频输入','動画入力なし','영상 입력 없음'],
-  'native audio': ['含原生音频','音声付き','오디오 포함'],
-  '5s minimum': ['5 秒起','最短5秒','최소 5초'],
-  medium: ['中画质','中画質','중간 화질'], generate: ['文生图','テキストから生成','텍스트로 생성'],
-  standard: ['标准','標準','표준'],
-};
-
-export function localizedSpec(label: string, locale: Locale) {
-  if (locale === 'en-US') return label;
-  const index = { 'zh-CN': 0, 'ja-JP': 1, 'ko-KR': 2 }[locale];
-  return label.split(' · ').map(part => specs[part.toLowerCase()]?.[index] ??
-    part.replace(/^(\d+)s$/, locale === 'ko-KR' ? '$1초' : '$1秒')).join(' · ');
-}

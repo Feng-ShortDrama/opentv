@@ -34,6 +34,7 @@ export interface BuildScultaOptions {
   drawBlueprint?: boolean;
   canvasId?: string;
   signal?: AbortSignal;
+  onPersist?: () => void;
 }
 
 export interface RenderScultaViewOptions {
@@ -42,6 +43,7 @@ export interface RenderScultaViewOptions {
   outputName?: string;
   canvasId?: string;
   signal?: AbortSignal;
+  onPersist?: () => void;
 }
 
 interface ScultaCommandSpec {
@@ -558,6 +560,8 @@ export async function buildScultaAsset(
   const displayName = opts.name?.trim() || slug;
 
   // Register script source for reproducibility
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   await store.registerExistingAsset(project.id, scriptRelPath, {
     kind: 'script',
     category: 'script',
@@ -719,7 +723,7 @@ export async function renderScultaGlbView(
     const rawErr = (execResult.stderr || execResult.stdout).trim();
     if (/filesystem import disabled in sandboxed mode/i.test(rawErr)) {
       throw new Error(
-        `Rendering external GLB files without a paired .sculta script requires the native Rust \`sculta\` binary (\`cargo install sculta-cli\`). You can also open this GLB in OpenTV's 3D Viewport and capture any camera angle directly.`,
+        `Rendering external GLB files without a paired .sculta script requires the native Rust \`sculta\` binary (\`cargo install sculta-cli\`). You can also open this GLB in OpenDesign TV's 3D Viewport and capture any camera angle directly.`,
       );
     }
     throw new Error(
@@ -727,6 +731,8 @@ export async function renderScultaGlbView(
     );
   }
 
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   const previewAsset = await store.registerExistingAsset(project.id, previewRelPath, {
     kind: 'image',
     category: 'scene',

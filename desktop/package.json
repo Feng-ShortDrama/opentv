@@ -1,20 +1,20 @@
 {
   "name": "@opentv/desktop",
-  "productName": "OpenTV",
+  "productName": "OpenDesign TV",
   "desktopName": "opentv.desktop",
   "private": true,
-  "version": "0.1.0",
-  "description": "OpenTV cross-platform Electron desktop shell for macOS, Windows, and Linux.",
+  "version": "0.1.1",
+  "description": "OpenDesign TV cross-platform Electron desktop shell for macOS, Windows, and Linux.",
   "type": "module",
   "main": "dist/main.mjs",
   "author": "OpenTV Contributors",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test:updates": "node --experimental-strip-types --test scripts/updates.test.mjs",
-    "test:tools": "node --experimental-strip-types --test scripts/tools.test.mjs scripts/build.test.mjs",
+    "test:tools": "node --experimental-strip-types --test scripts/tools.test.mjs scripts/build.test.mjs scripts/sign-windows.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "npm run build && electron .",
     "media": "bash scripts/media.sh",
@@ -34,5 +34,5 @@
     "electron-builder": "26.18.1",
     "esbuild": "0.25.12"
   },
-  "homepage": "https://github.com/nexu-io/opentv"
+  "homepage": "https://github.com/nexu-io/opendesign-tv"
 }

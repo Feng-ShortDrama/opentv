@@ -103,6 +103,7 @@ async function main() {
     projectsDir: tempProjectsRoot,
     configPath: path.join(tempCfgDir, 'config.json'),
     templatesPath: path.join(tempCfgDir, 'templates.json'),
+    prismCatalog: process.env.OPENTV_PRISM_ENV ? undefined : { env: 'off' },
     enableWatcher: false,
     tracking: { spmA: null },
   });
@@ -152,7 +153,7 @@ async function main() {
       page,
       'e2e-01-home-dark.png',
       'home-dashboard.png',
-      'OpenTV Home Dashboard (1440x900 dark theme) with a composer, playable samples and editable templates',
+      'OpenDesign TV Home Dashboard (1440x900 dark theme) with a composer, playable samples and editable templates',
     );
 
     // Check the whole grid, including the two playable samples and the partial last row.
@@ -199,7 +200,7 @@ async function main() {
     await page.waitForSelector('dialog[open] video', { hidden: true });
     assert.equal(await countProjects(), projectCount);
     assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
-    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenTV');
+    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenDesign TV');
     assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
     assert.equal(await page.$('.otv-row1-start button'), null);
     await page.click('[data-testid="home-import-menu"]');
@@ -222,7 +223,7 @@ async function main() {
       page,
       'e2e-01b-home-light.png',
       null,
-      'OpenTV Home Dashboard (1440x900 light theme) matching LibTV light layout',
+      'OpenDesign TV Home Dashboard (1440x900 light theme) matching LibTV light layout',
     );
     await page.click('[data-testid="sidebar-user-btn"]');
     await page.waitForSelector('[data-slot="dark-mode-option"][data-mode="dark"]', { timeout: 5_000 });
@@ -237,13 +238,17 @@ async function main() {
     const homeHeader = await sidebarHeader();
     assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
     assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
-    const usageLink = '.otv-sidebar-account [data-testid="account-usage"]';
+    const accountUsage = '.otv-sidebar-account [data-testid="account-usage"]';
     assert.equal((await page.$$('[data-testid="nav-usage"]')).length, 1);
     assert.equal(await page.$('.otv-sidebar-usage-summary'), null);
-    await page.hover(usageLink);
-    assert.equal(await page.$eval(usageLink, el => getComputedStyle(el).textDecorationLine), 'none');
-    assert.match(await page.$eval(usageLink, el => el.innerText), /^(用量明细|Usage details|(余量|Balance) \$[\d,.]+)$/);
+    await page.hover(accountUsage);
+    assert.equal(await page.$eval(accountUsage, el => getComputedStyle(el).textDecorationLine), 'none');
+    assert.match(await page.$eval(accountUsage, el => el.innerText), /^(用量明细|Usage details|(余额|余量|Balance) \$[\d,.]+)$/);
     assert.doesNotMatch(await page.$eval('[data-testid="sidebar-user-btn"]', el => el.innerText), /OpenDesign Cloud|AtlasCloud \/ Local/);
+    await page.click(accountUsage);
+    await page.waitForSelector('.otv-user-popover', { visible: true, timeout: 5_000 });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.otv-user-popover', { hidden: true, timeout: 5_000 });
     const checkPageTitle = async () => {
       await page.waitForSelector('main h1.otv-page-title', { visible: true });
       const title = await page.$eval('main h1', el => [
@@ -275,10 +280,10 @@ async function main() {
     }
 
     // Usage & Cost Analytics view
-    await page.click(usageLink);
+    await page.click('[data-testid="nav-usage"]');
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
     assert.ok(await page.$('[data-testid="nav-usage"][aria-current="page"]'));
-    assert.equal(await page.$eval(usageLink, el => getComputedStyle(el).textDecorationLine), 'none');
+    assert.equal(await page.$eval(accountUsage, el => getComputedStyle(el).textDecorationLine), 'none');
     assert.equal(await page.$('.otv-user-popover'), null);
     await checkPageTitle();
     await sleep(450);
@@ -287,7 +292,7 @@ async function main() {
       page,
       'e2e-11-usage-analytics.png',
       'usage-analytics.png',
-      'Usage & Cost Analytics Dashboard comparing OpenTV spend vs Seedance 2.5 benchmark',
+      'Usage & Cost Analytics Dashboard comparing OpenDesign TV spend vs Seedance 2.5 benchmark',
     );
 
     // Featured Templates Remix -> opens real multi-node template project
@@ -335,16 +340,19 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true });
 
-    // 3. Verify Multi-Project Tabs + Multi-Canvas Tabs + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
-    await page.click('[data-testid="add-canvas-btn"]');
-    await sleep(350);
-    const canvasTabCount = await page.evaluate(
-      () => document.querySelectorAll('.otv-canvas-tab').length,
-    );
-    assert.ok(canvasTabCount >= 2, `Expected >=2 canvas tabs, got ${canvasTabCount}`);
+    // 3. Verify Multi-Project Tabs + Canvas Switcher + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
+    assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
+    await page.locator('[data-testid="add-canvas-btn"]').click();
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="canvas-switcher-btn"]')?.dataset.canvasCount) >= 2);
+    await page.locator('[data-testid="canvas-switcher-btn"]').click();
+    await page.waitForSelector('.otv-canvas-switcher-item[aria-current="page"]');
+    const canvasCount = await page.$$eval('.otv-canvas-switcher-item', items => items.length);
+    assert.ok(canvasCount >= 2, `Expected >=2 canvases, got ${canvasCount}`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="canvas-switcher-popover"]', { hidden: true });
 
-    const addProjMeta = await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="tab-add-project-btn"]');
+    const switcherMeta = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="tab-switcher-btn"]');
       const tabs = Array.from(document.querySelectorAll('.otv-row1-tabs [role="tab"]'));
       const lastTab = tabs[tabs.length - 1];
       const btnRect = btn?.getBoundingClientRect();
@@ -354,10 +362,11 @@ async function main() {
         gapFromLastTab: btnRect && tabRect ? Math.round(btnRect.left - tabRect.right) : 0,
       };
     });
-    assert.equal(addProjMeta.title, '新建项目', `Expected Row-1 + tooltip "新建项目", got "${addProjMeta.title}"`);
-    assert.ok(addProjMeta.gapFromLastTab <= 24, `Expected Row-1 + button adjacent to last tab, got gap ${addProjMeta.gapFromLastTab}px`);
+    assert.equal(switcherMeta.title, '切换或打开项目');
+    assert.ok(switcherMeta.gapFromLastTab <= 24, 'Project switcher should follow the last tab');
 
-    await page.click('[data-testid="tab-add-project-btn"]');
+    await page.click('[data-testid="tab-switcher-btn"]');
+    await page.locator('[data-testid="tab-add-project-btn"]').click();
     await page.waitForFunction(
       () => document.querySelectorAll('.otv-row1-tabs [role="tab"]').length >= 2,
       { timeout: 10_000 },
@@ -424,7 +433,7 @@ async function main() {
 
     // Verify .opentv.zip HTTP export endpoint returns valid zip
     const exportCheck = await page.evaluate(async () => {
-      const res = await fetch('/api/projects/short-drama-neon-rain/export');
+      const res = await fetch('/api/projects/short-drama-neon-rain/export?wait=1');
       const buf = await res.arrayBuffer();
       return { status: res.status, ct: res.headers.get('content-type'), bytes: buf.byteLength };
     });
@@ -442,7 +451,7 @@ async function main() {
       page,
       'e2e-02-canvas-dark.png',
       'canvas-workspace.png',
-      'OpenTV Infinite Canvas (Fit-View) showing full Neon Rain 9:16 Short Drama DAG + Docked Agent Panel',
+      'OpenDesign TV Infinite Canvas (Fit-View) showing full Neon Rain 9:16 Short Drama DAG + Docked Agent Panel',
     );
 
     // Test Branch A/B Compare button on Shot 1 Video node, then Undo it back so DAG stays clean
@@ -602,7 +611,7 @@ async function main() {
       page,
       'e2e-06-storyboard-dark.png',
       'storyboard-mode.png',
-      'OpenTV v2 Storyboard Mode with Consistency Lock, Multi-Track Timeline, Shot Controls & FFmpeg Player',
+      'OpenDesign TV v2 Storyboard Mode with Consistency Lock, Multi-Track Timeline, Shot Controls & FFmpeg Player',
     );
 
     await clickByText(page, '.otv-storyboard button', '返回节点画布');
@@ -666,7 +675,7 @@ async function main() {
       page,
       'e2e-09-canvas-light.png',
       'canvas-light.png',
-      'OpenTV Infinite Canvas in Light Theme (Fit-View)',
+      'OpenDesign TV Infinite Canvas in Light Theme (Fit-View)',
     );
 
     await page.click('[data-testid="rail-settings-btn"]');
@@ -822,7 +831,7 @@ async function main() {
       page,
       'e2e-10-narrow-900px.png',
       null,
-      'OpenTV Canvas Workspace at narrow 900x720 viewport with zero horizontal overflow',
+      'OpenDesign TV Canvas Workspace at narrow 900x720 viewport with zero horizontal overflow',
     );
 
     await page.click('[data-testid="tab-home-btn"]');

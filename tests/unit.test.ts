@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
+import { BUILD_VERSION } from '../shared/app-version.ts';
 import {
   computeEstimatedCostUsd,
   findCuratedModel,
@@ -14,20 +15,22 @@ import {
   resolveModelAlias,
 } from '../shared/model-presets.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
-import { createDiagnosticsZip } from '../server/diagnostics.ts';
+import { createDiagnosticsZip, healthVersion } from '../server/diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { pollJob } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   getMediaToolStatus,
   probeMedia,
   resolveMediaBinaries,
+  videoEncoderArgs,
   stitchClips,
 } from '../server/media/ffmpeg.ts';
 
 const execFileAsync = promisify(execFile);
 
-describe('OpenTV Stage B Unit Tests', () => {
+describe('OpenDesign TV Stage B Unit Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -39,6 +42,66 @@ describe('OpenTV Stage B Unit Tests', () => {
   after(async () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('normalizes camera uploads and reports fallback without losing the original video', async () => {
+    const root = await makeTempDir('opentv-camera-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { url } = await handle.listen(0);
+      const { project } = await handle.store.createProject({ name: 'Camera' });
+      const upload = async (file: File) => {
+        const body = new FormData();
+        body.append('file', file);
+        body.append('transcodeToMp4', '1');
+        return pollJob<{ asset: { relativePath: string; mimeType: string }; transcodeFailed?: boolean }>(
+          async (route, init) => {
+            const response = await fetch(url + '/api' + route, init);
+            assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+            return response.json();
+          },
+          `/projects/${project.id}/assets`, { method: 'POST', body },
+        );
+      };
+
+      const { ffmpeg } = await resolveMediaBinaries();
+      assert.ok(ffmpeg);
+      const input = path.join(root, 'move.mov');
+      await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=396x218:r=30:d=0.3', '-c:v', 'mpeg4', input]);
+      const converted = await upload(new File([await readFile(input)], 'move.mov', { type: 'video/quicktime' }));
+      assert.equal(converted.transcodeFailed, undefined);
+      assert.equal(converted.asset.mimeType, 'video/mp4');
+      const media = await probeMedia(path.join(project.rootDir, converted.asset.relativePath));
+      assert.deepEqual([media.videoCodec, media.width, media.height, media.fps], ['h264', 1280, 704, 24]);
+
+      const original = 'invalid video';
+      const fallback = await upload(new File([original], 'move.webm', { type: 'video/webm' }));
+      assert.equal(fallback.transcodeFailed, true);
+      assert.equal(fallback.asset.mimeType, 'video/webm');
+      assert.equal(await readFile(path.join(project.rootDir, fallback.asset.relativePath), 'utf8'), original);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('uses the root package version for web builds and the running version for desktop health', async () => {
+    const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.equal(BUILD_VERSION, version);
+    assert.equal(healthVersion({ OPENTV_APP_VERSION: '0.0.9' }), version);
+    assert.equal(healthVersion({ OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: ' 0.0.9 ' }), '0.0.9');
+    assert.equal(healthVersion({ OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: ' ' }), version);
+    const dir = await makeTempDir('opentv-health-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const response = await handle.app.request('/api/health');
+      assert.equal((await response.json()).version, version);
+    } finally {
+      await handle.close();
     }
   });
 
@@ -92,6 +155,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       assert.doesNotMatch(await zip.file(name)!.async('string'), /private-|Authorization|Cookie|Bearer|https?:\/\//);
     }
     const health = await read('health.json');
+    assert.equal(health.version, BUILD_VERSION);
     assert.equal(health.ffmpegPath, '~');
     assert.equal(health.ffprobePath, '~');
     assert.deepEqual(await read('agents.json'), [{ id: 'custom', installed: true, supportsMcp: true, bin: '~' }]);
@@ -174,7 +238,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       }],
     });
     const response = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run?wait=1`,
       { method: 'POST' },
     );
     assert.equal(response.status, 400);
@@ -268,7 +332,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     );
   });
 
-  it('links an external local folder as an OpenTV project', async () => {
+  it('links an external local folder as an OpenDesign TV project', async () => {
     const root = await makeTempDir('opentv-unit-root-');
     const externalDir = await makeTempDir('opentv-external-folder-');
     await writeFile(path.join(externalDir, 'script.txt'), 'Cyber ChangAn Episode 1', 'utf8');
@@ -291,7 +355,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     assert.equal(projects[0].id, project.id);
   });
 
-  it('exports and imports .opentv.zip preserving canvases and assets', async () => {
+  it('exports and imports .opendesign-tv.zip preserving canvases and assets', async () => {
     const root1 = await makeTempDir('opentv-zip-src-');
     const root2 = await makeTempDir('opentv-zip-dst-');
     const store1 = new ProjectStore(root1);
@@ -313,7 +377,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     });
 
     const { buffer, filename } = await exportProjectZip(store1, project.id);
-    assert.ok(filename.endsWith('.opentv.zip'));
+    assert.ok(filename.endsWith('.opendesign-tv.zip'));
     assert.ok(buffer.length > 100);
 
     const imported = await importProjectZip(store2, buffer, { name: 'Imported Drama' });
@@ -357,7 +421,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     const previousHome = process.env.HOME;
     const previousProfile = process.env.USERPROFILE;
     process.env.HOME = process.env.USERPROFILE = home;
-    const { buffer } = await exportProjectZip(store, project.id).finally(() => {
+    const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions').finally(() => {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       if (previousProfile === undefined) delete process.env.USERPROFILE;
@@ -419,7 +483,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       arguments: { cwd: '/custom/dir', src: '/custom/file.jpg', target: 'node-1' },
     }));
 
-    const { buffer } = await exportProjectZip(store, project.id);
+    const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions');
     const zip = await JSZip.loadAsync(buffer);
     const session = JSON.parse(await zip.file('paths/sessions/paths.json')!.async('string'));
     assert.deepEqual(session.messages, [
@@ -439,7 +503,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     for (const file of ['sessions/broken.json', 'assets-index.json']) {
       await writeFile(path.join(project.rootDir, file), '{"path":"/home/someone/file"');
     }
-    const zip = await JSZip.loadAsync((await exportProjectZip(store, project.id)).buffer);
+    const zip = await JSZip.loadAsync((await exportProjectZip(store, project.id, 'backup-with-sessions')).buffer);
     assert.ok(zip.file('corrupt/project.json'));
     assert.equal(zip.file('corrupt/sessions/broken.json'), null);
     assert.equal(zip.file('corrupt/assets-index.json'), null);
@@ -457,6 +521,38 @@ describe('OpenTV Stage B Unit Tests', () => {
 
     const badge = getCostSavingsBadge('budget-10x', 0.015, 'video');
     assert.equal(badge, '1/5~1/10 价');
+  });
+
+  it('cancels publication of staged video and restores any original subtitles', async (t) => {
+    const dir = await makeTempDir('opentv-abort-stitch-');
+    const clip = path.join(dir, 'clip.mp4');
+    const outputPath = path.join(dir, 'final.mp4');
+    const sidecar = path.join(dir, 'final.srt');
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=320x180:d=0.3', ...await videoEncoderArgs(ffmpeg, 320, 180, 25), clip]);
+    for (const existing of [false, true]) {
+      if (existing) {
+        await writeFile(outputPath, 'previous movie');
+        await writeFile(sidecar, 'previous subtitles');
+      }
+      const controller = new AbortController();
+      const { signal } = controller;
+      const check = signal.throwIfAborted.bind(signal);
+      t.mock.method(signal, 'throwIfAborted', () => {
+        if (existsSync(sidecar) && readFileSync(sidecar, 'utf8').includes('new caption')) controller.abort();
+        check();
+      });
+      await assert.rejects(stitchClips({
+        clips: [{ path: clip }], subtitles: [{ startSec: 0, endSec: 0.2, text: 'new caption' }],
+        width: 320, height: 180, outputPath, signal,
+      }), { name: 'AbortError' });
+      assert.deepEqual(readdirSync(dir).sort(), existing ? ['clip.mp4', 'final.mp4', 'final.srt'] : ['clip.mp4']);
+      if (existing) {
+        assert.equal(await readFile(outputPath, 'utf8'), 'previous movie');
+        assert.equal(await readFile(sidecar, 'utf8'), 'previous subtitles');
+      }
+    }
   });
 
   it('stitches synthetic video + audio clips with FFmpeg and probes valid MP4 output', async () => {
@@ -478,7 +574,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       '-y',
       '-f', 'lavfi',
       '-i', 'color=c=#112244:s=720x1280:d=1.0:r=24',
-      '-c:v', 'libx264',
+      ...await videoEncoderArgs(ffmpeg, 720, 1280, 24),
       '-pix_fmt', 'yuv420p',
       clip1,
     ]);
@@ -488,7 +584,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       '-i', 'color=c=#441122:s=720x1280:d=1.0:r=24',
       '-f', 'lavfi',
       '-i', 'sine=frequency=440:duration=1.0',
-      '-c:v', 'libx264',
+      ...await videoEncoderArgs(ffmpeg, 720, 1280, 24),
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
       '-shortest',

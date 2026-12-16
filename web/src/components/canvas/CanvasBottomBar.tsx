@@ -1,34 +1,36 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  Clapperboard,
-  Hand,
-  Laptop,
-  LayoutGrid,
-  Loader2,
-  Map as MapIcon,
-  Maximize2,
-  Mouse,
-  MousePointer2,
-  Play,
-  RefreshCw,
-  SlidersHorizontal,
-  Workflow,
-} from 'lucide-react';
-import { getStaleNodeIds } from '@shared/canvas-graph';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCursorLine from 'open-design-ui/icons/cursor-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiHand from 'open-design-ui/icons/hand';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMacbookLine from 'open-design-ui/icons/macbook-line';
+import RiMap2Line from 'open-design-ui/icons/map-2-line';
+import RiMouseLine from 'open-design-ui/icons/mouse-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import type { WorkflowScope } from '@shared/workflow-scope';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
-import { useAppStore, type ViewMode } from '@/store/useAppStore';
+import { useAppStore, type CanvasToolMode, type ViewMode } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
+import { useI18n } from '@/store/useI18n';
 import type { CanvasInputMode } from '@/utils/canvasInput';
+import { useCanvasInteraction } from './CanvasInteractionContext';
 
 interface CanvasBottomBarProps {
+  workflowDisabledReasonFor: (nodeIds?: string[]) => string | undefined;
+  activeTool: CanvasToolMode;
   zoomPercent: number;
   onSetZoom: (zoom: number, immediate?: boolean) => void;
   onFitView: () => void;
@@ -36,16 +38,18 @@ interface CanvasBottomBarProps {
 }
 
 export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
+  workflowDisabledReasonFor,
+  activeTool,
   zoomPercent,
   onSetZoom,
   onFitView,
   onAutoLayout,
 }) => {
   const navigate = useNavigate();
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
-  const canvasToolMode = useAppStore((s) => s.canvasToolMode);
   const setCanvasToolMode = useAppStore((s) => s.setCanvasToolMode);
   const canvasInputMode = useAppStore((s) => s.canvasInputMode);
   const setCanvasInputMode = useAppStore((s) => s.setCanvasInputMode);
@@ -55,7 +59,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
-  const runStaleNodes = useAppStore((s) => s.runStaleNodes);
+  const { directorBranches } = useCanvasInteraction();
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -75,24 +80,32 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
-  const staleCount = canvas ? getStaleNodeIds(canvas.nodes).length : 0;
+  const currentIds = directorBranches ? [...directorBranches.current] : undefined;
+  const workflowDisabledReason = currentIds?.length === 0
+    ? (isZh ? '未找到当前分镜，请重新拆解或手动选择节点' : 'Rebuild the shots or select nodes manually')
+    : workflowDisabledReasonFor(currentIds);
+  const hasOtherBranches = Boolean(directorBranches?.other.size);
+  const allDisabledReason = hasOtherBranches && runMenuOpen ? workflowDisabledReasonFor() : undefined;
+  const runLabel = currentIds
+    ? (isZh ? `运行当前分镜 (${currentIds.length})` : `Run current shots (${currentIds.length})`)
+    : (isZh ? '运行全部' : 'Run All');
+
+  const handleRun = (scope: WorkflowScope) => {
+    const currentShots = 'nodeIds' in scope;
+    trackUiClick('canvas_run', currentShots ? 'run_selected' : 'run_all', {
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+      ...(currentShots ? { option_value: 'current_shots' } : {}),
+    });
+    void runWorkflow(scope);
+  };
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
-    { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
-    { id: 'trackpad', label: isZh ? '触控板 (Mac)' : 'Trackpad (Mac)', icon: <Laptop size={13} /> },
-    { id: 'mouse', label: isZh ? '鼠标 (Win)' : 'Mouse (Win)', icon: <Mouse size={13} /> },
+    { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <RiEqualizerLine size={13} /> },
+    { id: 'trackpad', label: isZh ? '触控板 (Mac)' : 'Trackpad (Mac)', icon: <RiMacbookLine size={13} /> },
+    { id: 'mouse', label: isZh ? '鼠标 (Win)' : 'Mouse (Win)', icon: <RiMouseLine size={13} /> },
   ];
 
-  const activeInputIcon =
-    canvasInputMode === 'trackpad' ? (
-      <Laptop size={13} />
-    ) : canvasInputMode === 'mouse' ? (
-      <Mouse size={13} />
-    ) : (
-      <SlidersHorizontal size={13} />
-    );
-
-  const anyMenuOpen = inputMenuOpen || viewMenuOpen || zoomMenuOpen;
+  const anyMenuOpen = inputMenuOpen || viewMenuOpen || zoomMenuOpen || runMenuOpen;
 
   return (
     <div
@@ -101,29 +114,38 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       style={anyMenuOpen ? { zIndex: 85 } : undefined}
     >
       <div className="otv-canvas-bottom-bar-track">
-      <IconButton
+      <Button
         type="button"
-        variant={canvasToolMode === 'select' ? 'primary' : 'ghost'}
+        variant={activeTool === 'select' ? 'secondary' : 'ghost'}
         size="xs"
-        title={isZh ? '选择模式 (V)' : 'Select Mode (V)'}
-        aria-label={isZh ? '选择模式' : 'Select Mode'}
-        icon={<MousePointer2 size={14} aria-hidden="true" />}
-        onClick={() => setCanvasToolMode('select')}
+        icon={<RiCursorLine size={14} aria-hidden="true" />}
+        title={isZh ? '选择工具 (V)' : 'Select (V)'}
+        aria-label={isZh ? '选择工具' : 'Select'}
+        aria-pressed={activeTool === 'select'}
+        onClick={() => {
+          trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'select' });
+          setCanvasToolMode('select');
+        }}
       />
-      <IconButton
+      <Button
         type="button"
-        variant={canvasToolMode === 'pan' ? 'primary' : 'ghost'}
+        variant={activeTool === 'pan' ? 'secondary' : 'ghost'}
         size="xs"
-        title={isZh ? '抓手平移 (H / Space)' : 'Pan Mode (H / Space)'}
-        aria-label={isZh ? '抓手平移' : 'Pan Mode'}
-        icon={<Hand size={14} aria-hidden="true" />}
-        onClick={() => setCanvasToolMode('pan')}
+        icon={<RiHand size={14} aria-hidden="true" />}
+        title={isZh ? '抓手平移 (H / 按住空格)' : 'Pan (H / Hold Space)'}
+        aria-label={isZh ? '抓手平移' : 'Pan'}
+        aria-pressed={activeTool === 'pan'}
+        onClick={() => {
+          trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'pan' });
+          setCanvasToolMode('pan');
+        }}
       />
 
-      {/* Mac Trackpad / Windows Mouse Input Switcher */}
+      {/* Input device settings */}
       <Popover
         open={inputMenuOpen}
         onOpenChange={(open) => {
+          if (open) trackUiClick('canvas_bottom_bar', 'open_tool_menu');
           setInputMenuOpen(open);
           if (open) {
             setViewMenuOpen(false);
@@ -133,18 +155,13 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <IconButton
+            <Button
               type="button"
               variant="ghost"
               size="xs"
-              title={
-                isZh
-                  ? '画布交互模式（触控板 / 鼠标）'
-                  : 'Canvas Input Mode (Trackpad / Mouse)'
-              }
-              aria-label={isZh ? '画布交互模式' : 'Canvas Input Mode'}
+              icon={<RiEqualizerLine size={14} aria-hidden="true" />}
+              aria-label={isZh ? '操作方式' : 'Input Device'}
               data-testid="canvas-input-mode-btn"
-              icon={activeInputIcon}
             />
           }
         />
@@ -156,7 +173,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           positionerClassName="otv-od-positioner"
           className="otv-popover"
           style={{
-            minWidth: 190,
+            minWidth: 196,
             padding: 'var(--od-space-6)',
             display: 'flex',
             flexDirection: 'column',
@@ -167,7 +184,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             className="otv-subtle"
             style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, padding: 'var(--od-space-4) var(--od-space-6)' }}
           >
-            {isZh ? 'Mac / Win 操作方式' : 'Mac / Win Input Mode'}
+            {isZh ? '操作方式' : 'Input Device'}
           </div>
           {inputModes.map((item) => (
             <Button
@@ -177,6 +194,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               className={cn('otv-mention-item', canvasInputMode === item.id && 'active')}
               data-testid={`canvas-input-mode-option-${item.id}`}
               onClick={() => {
+                trackUiClick('canvas_bottom_bar', 'switch_input_mode', { option_value: item.id });
                 setCanvasInputMode(item.id);
                 setInputMenuOpen(false);
               }}
@@ -185,18 +203,19 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 {item.icon}
                 <span>{item.label}</span>
               </span>
-              {canvasInputMode === item.id && <Check size={13} aria-hidden="true" />}
+              {canvasInputMode === item.id && <RiCheckLine size={13} aria-hidden="true" />}
             </Button>
           ))}
         </PopoverContent>
       </Popover>
 
-      <Divider orientation="vertical" hairline="subtle" className="h-4" style={{ margin: '0 var(--od-space-2)' }} />
+      <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
 
       {/* View Switcher Popover (节点画布 <-> 故事板) */}
       <Popover
         open={viewMenuOpen}
         onOpenChange={(open) => {
+          if (open) trackUiClick('canvas_bottom_bar', 'open_view_menu');
           setViewMenuOpen(open);
           if (open) {
             setZoomMenuOpen(false);
@@ -210,18 +229,18 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               type="button"
               variant="ghost"
               size="xs"
-              title={viewMode === 'storyboard' ? (isZh ? '故事板视图' : 'Storyboard View') : isZh ? '节点画布视图' : 'Node Canvas View'}
+              className="otv-bar-icon-trigger"
+              title={viewMode === 'storyboard' ? (isZh ? '当前：故事板视图（点击切换）' : 'Storyboard View') : isZh ? '当前：节点画布（点击切换）' : 'Node Canvas'}
               aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
             >
               {viewMode === 'storyboard' ? (
-                <Clapperboard size={14} aria-hidden="true" />
+                <RiClapperboardLine size={14} aria-hidden="true" />
               ) : (
-                <Workflow size={14} aria-hidden="true" />
+                <RiFlowChart size={14} aria-hidden="true" />
               )}
-              <span className="otv-bar-view-label">
+              <span className="otv-bar-view-label otv-sr-only">
                 {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
               </span>
-              <ChevronDown size={12} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
@@ -247,10 +266,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => handleSwitchViewMode('canvas')}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Workflow size={14} aria-hidden="true" />
+              <RiFlowChart size={14} aria-hidden="true" />
               {isZh ? '节点画布' : 'Node Canvas'}
             </span>
-            {viewMode === 'canvas' && <Check size={13} aria-hidden="true" />}
+            {viewMode === 'canvas' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
           <Button
             type="button"
@@ -259,48 +278,35 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => handleSwitchViewMode('storyboard')}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Clapperboard size={14} aria-hidden="true" />
+              <RiClapperboardLine size={14} aria-hidden="true" />
               {isZh ? '故事板' : 'Storyboard'}
             </span>
-            {viewMode === 'storyboard' && <Check size={13} aria-hidden="true" />}
+            {viewMode === 'storyboard' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
         </PopoverContent>
       </Popover>
 
-      <IconButton
+      <Button
         type="button"
         variant="ghost"
         size="xs"
-        title={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
-        aria-label={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
-        icon={<LayoutGrid size={14} aria-hidden="true" />}
-        onClick={onAutoLayout}
+        icon={<RiLayoutGridLine size={14} aria-hidden="true" />}
+        title={t.workspace.autoLayoutTooltip}
+        aria-label={t.workspace.autoLayoutDesc}
+        data-testid="canvas-auto-layout-btn"
+        onClick={() => {
+          trackUiClick('canvas_bottom_bar', 'auto_layout');
+          onAutoLayout();
+        }}
       />
 
-      <IconButton
-        type="button"
-        variant="ghost"
-        size="xs"
-        title={isZh ? '适应画布视图' : 'Fit View'}
-        aria-label={isZh ? '适应画布视图' : 'Fit View'}
-        icon={<Maximize2 size={14} aria-hidden="true" />}
-        onClick={onFitView}
-      />
+      <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
 
-      <IconButton
-        type="button"
-        variant={minimapVisible ? 'primary' : 'ghost'}
-        size="xs"
-        title={isZh ? '小地图导航' : 'Toggle MiniMap'}
-        aria-label={isZh ? '小地图导航' : 'Toggle MiniMap'}
-        icon={<MapIcon size={14} aria-hidden="true" />}
-        onClick={toggleMinimap}
-      />
-
-      {/* Zoom % Popover */}
+      {/* Zoom % Popover (also houses Fit View & MiniMap toggle) */}
       <Popover
         open={zoomMenuOpen}
         onOpenChange={(open) => {
+          if (open) trackUiClick('canvas_bottom_bar', 'open_zoom_menu');
           setZoomMenuOpen(open);
           if (open) {
             setViewMenuOpen(false);
@@ -310,21 +316,21 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <Button type="button" variant="ghost" size="xs">
+            <Button type="button" variant="ghost" size="xs" className="otv-bar-zoom-btn">
               <span>{zoomPercent}%</span>
-              <ChevronDown size={11} className="otv-btn-chevron" aria-hidden="true" />
+              <RiArrowDownSLine size={11} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
         <PopoverContent
-          placement="top-end"
+          placement="top-start"
           arrow={false}
           sideOffset={8}
           container={barEl}
           positionerClassName="otv-od-positioner"
           className="otv-popover"
           style={{
-            minWidth: 184,
+            minWidth: 192,
             padding: 'var(--od-space-6)',
             display: 'flex',
             flexDirection: 'column',
@@ -350,7 +356,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               max={200}
               step={5}
               onPreview={(val) => onSetZoom(val / 100, true)}
-              onCommit={(val) => onSetZoom(val / 100, true)}
+              onCommit={(val) => {
+                trackUiClick('canvas_bottom_bar', 'set_zoom', { option_value: 'slider' });
+                onSetZoom(val / 100, true);
+              }}
             />
           </div>
           <Divider hairline="subtle" className="my-1" />
@@ -361,62 +370,122 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               variant="plain"
               className={cn('otv-mention-item', zoomPercent === pct && 'active')}
               onClick={() => {
+                trackUiClick('canvas_bottom_bar', 'set_zoom', { option_value: String(pct) });
                 onSetZoom(pct / 100);
                 setZoomMenuOpen(false);
               }}
             >
               <span>{pct}%</span>
+              {zoomPercent === pct && <RiCheckLine size={13} aria-hidden="true" />}
             </Button>
           ))}
+          <Divider hairline="subtle" className="my-1" />
           <Button
             type="button"
             variant="plain"
             className="otv-mention-item"
             onClick={() => {
+              trackUiClick('canvas_bottom_bar', 'fit_view');
               onFitView();
               setZoomMenuOpen(false);
             }}
           >
-            <span>{isZh ? '适应画面' : 'Fit View'}</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <RiExpandDiagonalLine size={13} aria-hidden="true" />
+              <span>{isZh ? '适应画布画面' : 'Fit to Canvas'}</span>
+            </span>
+          </Button>
+          <Button
+            type="button"
+            variant="plain"
+            className={cn('otv-mention-item', minimapVisible && 'active')}
+            onClick={() => {
+              trackUiClick('canvas_bottom_bar', 'toggle_minimap', {
+                option_value: minimapVisible ? 'off' : 'on',
+              });
+              toggleMinimap();
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <RiMap2Line size={13} aria-hidden="true" />
+              <span>{isZh ? '小地图导航' : 'MiniMap'}</span>
+            </span>
+            {minimapVisible && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
         </PopoverContent>
       </Popover>
 
       {nodeCount > 0 && (
         <>
-          <Divider orientation="vertical" hairline="subtle" className="h-4" style={{ margin: '0 var(--od-space-2)' }} />
-          {staleCount > 0 && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              className="otv-badge-stale"
-              icon={<RefreshCw size={12} aria-hidden="true" />}
-              onClick={() => void runStaleNodes()}
-              title={isZh ? '仅重新运行上游已变更的过期节点' : 'Refresh only stale downstream nodes'}
-            >
-              <span>{isZh ? `刷新过期 (${staleCount})` : `Refresh Stale (${staleCount})`}</span>
-            </Button>
-          )}
+          <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
           <Button
             type="button"
-            variant="primary"
+            variant="secondary"
             size="xs"
-            disabled={isWorkflowRunning}
+            className="otv-bar-run-btn"
+            disabled={isWorkflowRunning || Boolean(workflowDisabledReason)}
             icon={
               isWorkflowRunning ? (
-                <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Play size={13} aria-hidden="true" />
+                <RiPlayLine size={12} aria-hidden="true" />
               )
             }
-            onClick={() => void runWorkflow()}
-            title={isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow'}
+            onClick={() => handleRun(currentIds ? { nodeIds: currentIds } : { all: true })}
+            aria-label={runLabel}
+            title={workflowDisabledReason ?? (currentIds
+              ? (isZh ? '仅运行当前分镜，不重新拆解剧本' : 'Run current shots without rerunning the director.')
+              : (isZh ? '按顺序运行整条画布工作流' : 'Run canvas workflow'))}
           >
             <span className="otv-bar-run-label">
-              {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}
+              {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : runLabel}
             </span>
           </Button>
+          {hasOtherBranches && (
+            <Popover open={runMenuOpen} onOpenChange={setRunMenuOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    icon={<RiArrowDownSLine size={13} aria-hidden="true" />}
+                    aria-label={isZh ? '选择运行范围' : 'Choose run scope'}
+                    data-testid="director-run-options"
+                  />
+                }
+              />
+              <PopoverContent
+                placement="top-end"
+                arrow={false}
+                sideOffset={8}
+                container={barEl}
+                positionerClassName="otv-od-positioner"
+                className="otv-popover"
+                style={{ width: 248, padding: 'var(--od-space-10)' }}
+              >
+                <p className="otv-subtle" style={{ margin: '0 0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}>
+                  {isZh
+                    ? '运行全部会同时执行其他分支，包括保留的旧稿，可能产生额外费用。'
+                    : 'Run All includes other branches and saved drafts. Additional charges may apply.'}
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="director-run-all"
+                  disabled={isWorkflowRunning || Boolean(allDisabledReason)}
+                  title={allDisabledReason}
+                  onClick={() => {
+                    setRunMenuOpen(false);
+                    handleRun({ all: true });
+                  }}
+                >
+                  {isZh ? `运行全部 (${nodeCount})` : `Run All (${nodeCount})`}
+                </Button>
+              </PopoverContent>
+            </Popover>
+          )}
         </>
       )}
       </div>

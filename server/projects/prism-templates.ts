@@ -1,3 +1,4 @@
+import { API_ENV, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -10,10 +11,14 @@ import {
   isTrustedHttpsUrl,
   mapPrismPublicationToTemplates,
   MAX_TEMPLATE_BUNDLE_BYTES,
+  MAX_TEMPLATE_CREATION_PROMPT_CHARS,
   parsePrismTemplatePublication,
-  OPENTV_PRISM_PUBLIC_ORIGIN,
   prismChannelBaseUrl,
   r2TemplateBundleUrl,
+  sanitizeBeats,
+  sanitizeExternalHttpUrl,
+  sanitizeShortText,
+  sanitizeStringList,
   SHA256_PATTERN,
   TEMPLATE_SLUG_PATTERN,
   type PrismEnvironment,
@@ -65,7 +70,7 @@ function defaultCacheDir(): string {
 function resolvePrismMode(override?: 'prod' | 'dev' | 'off'): 'prod' | 'dev' | 'off' {
   const raw = (override ?? process.env.OPENTV_PRISM_ENV ?? 'prod').trim().toLowerCase();
   if (raw === 'off' || raw === '0' || raw === 'false' || raw === 'disabled') return 'off';
-  if (raw === 'dev') return 'dev';
+  if (API_ENV === 'test' || raw === 'dev') return 'dev';
   return 'prod';
 }
 
@@ -132,6 +137,15 @@ export async function loadRepositoryTemplates(
     .filter((e) => e.isDirectory() && TEMPLATE_SLUG_PATTERN.test(e.name))
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const trustedOrigins = allowedTemplateMediaOrigins();
+  const sanitizeRepoMediaUrl = (rawUrl: unknown): string | undefined => {
+    if (typeof rawUrl !== 'string') return undefined;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+    return isTrustedHttpsUrl(trimmed, trustedOrigins) ? trimmed : undefined;
+  };
+
   const out: WorkflowTemplate[] = [];
   for (const entry of entries) {
     const jsonPath = path.join(workflowsDir, entry.name, 'template.json');
@@ -162,17 +176,24 @@ export async function loadRepositoryTemplates(
         tags: Array.isArray(raw.tags) ? raw.tags : [],
         builtin: true,
         source: 'repository',
-        author: raw.author ?? 'OpenTV',
+        author: raw.author ?? 'OpenDesign TV',
         badge: raw.badge,
         estCost: raw.estCost,
         nodeCount: raw.nodeCount ?? (Array.isArray(raw.nodes) ? raw.nodes.length : 0),
         canvasCount: raw.canvasCount ?? 1,
-        coverImageUrl: lock?.coverUrl ?? raw.coverImageUrl,
-        previewVideoUrl: lock?.previewVideoUrl ?? raw.previewVideoUrl,
+        coverImageUrl: sanitizeRepoMediaUrl(lock?.coverUrl ?? raw.coverImageUrl),
+        previewVideoUrl: sanitizeRepoMediaUrl(lock?.previewVideoUrl ?? raw.previewVideoUrl),
         posterGradient: raw.posterGradient,
         posterAccent: raw.posterAccent,
         posterTag: raw.posterTag,
-        creationPrompt: raw.creationPrompt,
+        creationPrompt: sanitizeShortText(raw.creationPrompt, MAX_TEMPLATE_CREATION_PROMPT_CHARS),
+        durationLabel: sanitizeShortText(raw.durationLabel, 48),
+        episodesLabel: sanitizeShortText(raw.episodesLabel, 64),
+        sourceUrl: sanitizeExternalHttpUrl(raw.sourceUrl),
+        models: sanitizeStringList(raw.models, 16, 80),
+        beats: sanitizeBeats(raw.beats),
+        workflowMode: raw.workflowMode === 'canvas' || raw.workflowMode === 'agent-remix' ? raw.workflowMode : undefined,
+        featured: raw.featured === true ? true : undefined,
         bundleUrl,
         bundleSha256,
         bundleBytes,
@@ -186,7 +207,21 @@ export async function loadRepositoryTemplates(
       // skip invalid template file cleanly
     }
   }
-  return out;
+  return filterTemplateLinks(out);
+}
+
+// Published manifests and repository locks can reference production-only R2
+// objects. Keep the local workflow, but never fetch those assets from Test.
+function filterTemplateLinks(templates: WorkflowTemplate[]) {
+  if (API_ENV === 'test') {
+    for (const template of templates) {
+      for (const key of ['coverImageUrl', 'previewVideoUrl', 'bundleUrl', 'sourceUrl'] as const) {
+        const url = template[key];
+        if (url && URL.canParse(url) && isProductionHost(new URL(url).hostname)) delete template[key];
+      }
+    }
+  }
+  return templates;
 }
 
 export class PrismTemplateCatalog {
@@ -204,7 +239,8 @@ export class PrismTemplateCatalog {
   private lastError: string | null = null;
   private usingSnapshot = false;
   private failures = 0;
-  private inflight: Promise<void> | null = null;
+  private inflight: Promise<string | null> | null = null;
+  private inflightForce = false;
   private repoTemplatesCache: WorkflowTemplate[] | null = null;
 
   constructor(options: PrismTemplateCatalogOptions = {}) {
@@ -215,21 +251,21 @@ export class PrismTemplateCatalog {
       DEFAULT_PRISM_OPENTV_RESOURCE_ID
     ).trim();
     this.repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot());
-    this.cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir());
+    this.cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir(), API_ENV === 'test' ? 'test' : '.');
     this.fetcher = options.fetcher ?? globalThis.fetch;
     this.extraAllowedOrigins = [...(options.extraAllowedOrigins ?? [])];
     if (options.channelBaseUrlOverride) {
       this.channelBaseUrl = options.channelBaseUrlOverride.replace(/\/+$/, '') + '/';
       this.extraAllowedOrigins.push(this.channelBaseUrl);
     } else if (this.mode === 'dev') {
-      const raw = process.env.OPENTV_PRISM_DEV_ORIGIN?.trim();
+      const raw = API_ENV === 'test' ? endpoints.prism : process.env.OPENTV_PRISM_DEV_ORIGIN?.trim();
       const url = raw && URL.canParse(raw) ? new URL(raw) : undefined;
       if (url?.protocol === 'https:' && url.href === `${url.origin}/`) {
         this.channelBaseUrl = prismChannelBaseUrl(url.origin, this.resourceId);
         this.extraAllowedOrigins.push(url.origin);
       }
     } else if (this.mode === 'prod') {
-      this.channelBaseUrl = prismChannelBaseUrl(OPENTV_PRISM_PUBLIC_ORIGIN, this.resourceId);
+      this.channelBaseUrl = prismChannelBaseUrl(endpoints.prism, this.resourceId);
     }
   }
 
@@ -267,16 +303,23 @@ export class PrismTemplateCatalog {
   }
 
   async sync(force = false): Promise<void> {
-    if (this.mode === 'off') return;
+    await this.syncWithResult(force);
+  }
+
+  async syncWithResult(force = false): Promise<string | null> {
+    if (this.mode === 'off') return null;
+    while (this.inflight) {
+      if (!force || this.inflightForce) {
+        return this.inflight;
+      }
+      await this.inflight;
+    }
     const now = Date.now();
     if (!force && this.lastCheckedAt > 0 && now - this.lastCheckedAt < this.nextCheckDelayMs()) {
-      return;
-    }
-    if (this.inflight) {
-      return this.inflight;
+      return this.lastError;
     }
 
-    const run = (async () => {
+    const run = (async (): Promise<string | null> => {
       const env: PrismEnvironment = this.mode === 'dev' ? 'dev' : 'prod';
       this.lastCheckedAt = Date.now();
       if (!this.publication) {
@@ -315,7 +358,7 @@ export class PrismTemplateCatalog {
                 this.lastError = null;
                 this.usingSnapshot = false;
                 this.lastSyncedAt = new Date().toISOString();
-                return;
+                return null;
               }
               if (typeof manifest.mainUrl === 'string' && manifest.mainUrl.trim()) {
                 const base = new URL(manifestUrl);
@@ -351,18 +394,23 @@ export class PrismTemplateCatalog {
         this.usingSnapshot = false;
         this.lastSyncedAt = new Date().toISOString();
         await this.saveSnapshot(parsed).catch(() => undefined);
+        return null;
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         this.failures += 1;
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = message;
         if (this.publication) {
           this.usingSnapshot = true;
         }
+        return message;
       }
     })().finally(() => {
       this.inflight = null;
+      this.inflightForce = false;
     });
 
     this.inflight = run;
+    this.inflightForce = force;
     return run;
   }
 
@@ -372,11 +420,24 @@ export class PrismTemplateCatalog {
     return this.repoTemplatesCache;
   }
 
+  async listPrismTemplatesWithStatus(
+    preferredLocale = 'zh-CN',
+    forceRefresh = false,
+  ): Promise<{ templates: WorkflowTemplate[]; syncError: string | null }> {
+    if (this.mode === 'off') return { templates: [], syncError: null };
+    const syncError = await this.syncWithResult(forceRefresh);
+    if (!this.publication) return { templates: [], syncError };
+    return {
+      templates: filterTemplateLinks(
+        mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins),
+      ),
+      syncError,
+    };
+  }
+
   async listPrismTemplates(preferredLocale = 'zh-CN', forceRefresh = false): Promise<WorkflowTemplate[]> {
-    if (this.mode === 'off') return [];
-    await this.sync(forceRefresh);
-    if (!this.publication) return [];
-    return mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins);
+    const { templates } = await this.listPrismTemplatesWithStatus(preferredLocale, forceRefresh);
+    return templates;
   }
 
   async getStatus(): Promise<PrismTemplateCatalogStatus> {
@@ -397,7 +458,7 @@ export class PrismTemplateCatalog {
     };
   }
 
-  async downloadVerifiedBundle(template: Pick<WorkflowTemplate, 'id' | 'bundleUrl' | 'bundleSha256' | 'bundleBytes'>): Promise<Buffer> {
+  async downloadVerifiedBundle(template: Pick<WorkflowTemplate, 'id' | 'bundleUrl' | 'bundleSha256' | 'bundleBytes'>, signal?: AbortSignal): Promise<Buffer> {
     const { id, bundleUrl, bundleSha256, bundleBytes } = template;
     if (!bundleSha256 || !SHA256_PATTERN.test(bundleSha256)) {
       throw new Error(`Template "${id}" is missing a valid bundleSha256 lock`);
@@ -416,15 +477,17 @@ export class PrismTemplateCatalog {
       await rm(cachedFile, { force: true }).catch(() => undefined);
     }
 
-    const trusted = allowedTemplateMediaOrigins(this.extraAllowedOrigins);
-    const targetUrl = bundleUrl || r2TemplateBundleUrl(bundleSha256);
+    const trusted = API_ENV === 'test'
+      ? new Set<string>([endpoints.prism])
+      : allowedTemplateMediaOrigins(this.extraAllowedOrigins);
+    const targetUrl = bundleUrl || (endpoints.releases && r2TemplateBundleUrl(bundleSha256));
     if (!isTrustedHttpsUrl(targetUrl, trusted)) {
       throw new Error(`Refused untrusted template bundle URL for "${id}": ${targetUrl}`);
     }
 
     const res = await this.fetcher(targetUrl, {
       redirect: 'error',
-      signal: AbortSignal.timeout(BUNDLE_TIMEOUT_MS),
+      signal: AbortSignal.any([AbortSignal.timeout(BUNDLE_TIMEOUT_MS), ...(signal ? [signal] : [])]),
     });
     const bytes = await readBoundedResponse(res, maxBytes);
     if (bundleBytes && bytes.length !== bundleBytes) {

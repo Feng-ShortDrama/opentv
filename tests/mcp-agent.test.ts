@@ -1,13 +1,30 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { enable, preview } from '../server/agent-models/engine/index.ts';
 import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { ApiError, JobCancelledError, pollJob } from '../web/src/api/job-poll.ts';
 import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
 import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
-import { ProviderService } from '../server/providers/store.ts';
+import { createServer as createHttpServer } from 'node:http';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import {
+  createWorkflowProviderAdapter,
+  MissingProviderCredentialsError,
+  ModelUnavailableError,
+  NoAccountModelError,
+  ProviderService,
+} from '../server/providers/store.ts';
+import { extractProjectEntities } from '../server/projects/entities.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,7 +37,10 @@ import {
   NATIVE_AGENT_TOOLS,
   stageAgySessionMcpPlugin,
 } from '../server/agents/runtime.ts';
+import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
+import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
+import type { WorkflowJob } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import {
   buildCursorMcpDeeplink,
@@ -51,7 +71,7 @@ import {
   readRuntimeState,
   writeRuntimeState,
 } from '../server/mcp/runtime-state.ts';
-import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { probeMedia, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
@@ -81,7 +101,15 @@ function toolContract(tools: Array<{ name: string; inputSchema: InputSchema }>) 
 }
 
 const publishedTools = {
+  opentv_account_login: [],
+  opentv_account_status: [],
+  opentv_adapt_analyze: [],
+  opentv_adapt_build_workflow: ['analysisId'],
+  opentv_adapt_draft_script: ['analysisId'],
+  opentv_adapt_get_source: ['analysisId'],
+  opentv_adapt_list_sources: [],
   opentv_add_node: ['position.x', 'position.y', 'projectId', 'type'],
+  opentv_analyze_reference: ['projectId'],
   opentv_batch_build_workflow: ['nodes', 'nodes[].position.x', 'nodes[].position.y', 'nodes[].type', 'projectId'],
   opentv_build_3d_sculta: [],
   opentv_cancel_job: ['jobId'],
@@ -126,7 +154,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string };
 }
 
-describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
+describe('OpenDesign TV Stage C MCP, Local Agent & Stitch Gate', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -169,6 +197,241 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       else process.env.OPENTV_PORT = OPENTV_PORT;
     }
   });
+
+  it('guides missing-credential errors and keeps local account failures private', async (t) => {
+    const dir = await makeTempDir('opentv-account-errors-');
+    const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json') });
+    let failure = 'OpenDesign account is not signed in';
+    t.mock.method(deps.executor, 'runNode', async () => {
+      throw new MissingProviderCredentialsError(failure);
+    });
+    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
+    assert.equal(run.isError, true);
+    assert.match(run.content[0].text, /opentv_account_login/);
+    for (const provider of ['fal', 'AtlasCloud', 'WaveSpeed']) {
+      failure = `${provider} API key is missing. token=private-value`;
+      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
+      assert.equal(result.isError, true);
+      assert.ok(result.content[0].text.includes(`${provider} API key is missing`));
+      assert.doesNotMatch(JSON.stringify(result), /private-value/);
+    }
+    t.mock.method(deps.providers, 'getAccountStatus', async () => {
+      throw new Error('private-service-error');
+    });
+    t.mock.method(deps.providers, 'startAccountLogin', async () => ({
+      signedIn: false, authUrl: 'https://open-design.ai/authorize?access_token=private-value',
+    }));
+    for (const name of ['opentv_account_status', 'opentv_account_login']) {
+      const result = await callOpenTvMcpTool(name, {}, { ...deps, locale: 'en-US' });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /Local .*vela/);
+      assert.doesNotMatch(JSON.stringify(result), /private-|access_token/);
+    }
+  });
+
+  it('reports a missing vela installation without relying on the local Studio server', async () => {
+    const dir = await makeTempDir('opentv-no-vela-');
+    const client = new Client({ name: 'no-vela', version: '1' });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ['--experimental-strip-types', path.resolve('mcp/index.ts')],
+      cwd: dir,
+      env: {
+        PATH: dir, HOME: dir, AMR_HOME: dir, XDG_DATA_HOME: dir, LOCALAPPDATA: dir,
+        VELA_BIN: '', OPENTV_VELA_BIN: '', OPENTV_HOME: dir, OPENTV_TELEMETRY: '0',
+        OPENTV_CONFIG_PATH: path.join(dir, 'config.json'),
+      },
+    });
+    try {
+      await client.connect(transport);
+      const result = await client.callTool({ name: 'opentv_account_login', arguments: {} });
+      assert.equal(result.isError, true);
+      assert.match(JSON.stringify(result), /@powerformer\/vela-cli/);
+      assert.deepEqual((await client.callTool({ name: 'opentv_account_status' })).structuredContent,
+        { signedIn: false, pending: false, mode: 'none' });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('expires pending vela confirmation once after five minutes', { skip: process.platform === 'win32' }, async (t) => {
+    const home = await makeTempDir('opentv-vela-expiry-');
+    const bin = path.join(home, 'vela');
+    await writeFile(bin, `#!/bin/sh
+test "$1" = login || exit 1
+echo 'https://open-design.ai/authorize?code=sample'
+exec sleep 30
+`, { mode: 0o700 });
+    const previous = { ...process.env };
+    const env = { OPENTV_VELA_BIN: bin, AMR_HOME: home, HOME: home, XDG_DATA_HOME: home };
+    Object.assign(process.env, env);
+    t.after(() => {
+      cancelPendingLogin();
+      clearOpenDesignCaches();
+      for (const key of Object.keys(env)) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const results: unknown[] = [];
+    await startLogin({ onFinish: ({ outcome, error }) => results.push({ outcome, error }) });
+    assert.ok(isLoginPending());
+    t.mock.timers.tick(299_999);
+    assert.ok(isLoginPending());
+    t.mock.timers.tick(1);
+    assert.equal(isLoginPending(), false);
+    cancelPendingLogin();
+    assert.deepEqual(results, [{ outcome: 'failure', error: 'timeout' }]);
+  });
+
+  for (const transport of ['stdio', 'http'] as const) {
+    it(`signs in with mock vela over ${transport} without exposing credentials`, {
+      skip: process.platform === 'win32', // POSIX fake executable
+      timeout: 30_000,
+    }, async (t) => {
+      const home = await makeTempDir('opentv-account-');
+      const configPath = path.join(home, 'settings.json');
+      const vela = path.join(home, 'vela');
+      const authUrl = 'https://open-design.ai/authorize?code=sample';
+      await writeFile(vela, `#!/bin/sh
+cd "$AMR_HOME" || exit 1
+case "$1" in
+  --version) echo mock ;;
+  whoami) test -f confirmed && echo 'ID: private-identity' ;;
+  login)
+    echo started >> launches
+    echo $$ > pid
+    if test -f silent; then exec sleep 30; fi
+    if test -f rejected; then
+      echo 'Open this URL to continue:'
+      echo 'https://open-design.ai/authorize?access_token=private-value'
+      exec sleep 30
+    fi
+    echo 'Cookie: private-cookie' >&2
+    if test -f unavailable; then echo 'token=private-value' >&2; exit 1; fi
+    sleep 0.1
+    echo 'Open this URL to continue:'
+    echo '${authUrl}'
+    for i in $(seq 1 200); do
+      test -f confirmed && exit 0
+      sleep 0.05
+    done
+    exit 1 ;;
+esac
+`, { mode: 0o700 });
+      const env = {
+        OPENTV_HOME: home, HOME: home, AMR_HOME: home, XDG_DATA_HOME: home,
+        OPENTV_CONFIG_PATH: configPath, OPENTV_VELA_BIN: vela, OPENTV_TELEMETRY: '0',
+        OPENTV_PROJECTS_DIR: path.join(home, 'projects'), OPENTV_SERVER_URL: 'http://127.0.0.1:1',
+        ATLASCLOUD_API_KEY: '', FAL_API_KEY: '', WAVESPEED_API_KEY: '', OPENROUTER_API_KEY: '',
+        OPENAI_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '', OPENAI_COMPATIBLE_API_KEY: '',
+        LANG: 'en_US.UTF-8',
+      };
+      const client = new Client({ name: 'opentv-account-test', version: '1' });
+      let shutdown: () => Promise<void>;
+      if (transport === 'stdio') {
+        const config = JSON.parse(await readFile('.mcp.json', 'utf8')).mcpServers.opentv;
+        const stdio = new StdioClientTransport({ ...config, env });
+        await client.connect(stdio);
+        shutdown = async () => { process.kill(stdio.pid!, 'SIGTERM'); };
+      } else {
+        const previous = { ...process.env };
+        Object.assign(process.env, env);
+        clearOpenDesignCaches();
+        t.after(() => {
+          for (const key of Object.keys(env)) {
+            if (previous[key] === undefined) delete process.env[key];
+            else process.env[key] = previous[key];
+          }
+          clearOpenDesignCaches();
+        });
+        const server = await createServer({ projectsDir: env.OPENTV_PROJECTS_DIR, configPath, enableWatcher: false });
+        shutdown = async () => {
+          await client.close();
+          await server.close();
+        };
+        t.after(async () => { if (server.server.listening) await server.close(); });
+        const { url } = await server.listen(0, '127.0.0.1');
+        await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', url), {
+          requestInit: { headers: { 'Accept-Language': 'zh-CN' } },
+        }));
+      }
+      try {
+        const call = async (name: string, failure = false) => {
+          const result = await client.callTool({ name, arguments: {} });
+          assert.doesNotMatch(JSON.stringify(result), /private-|controlKey|runtimeKey|cookie|token/i);
+          assert.equal(Boolean(result.isError), failure);
+          const text = (result.content as Array<{ text: string }>)[0].text;
+          const data = failure ? { error: text } : JSON.parse(text);
+          assert.deepEqual(result.structuredContent, data);
+          return data;
+        };
+        const doctor = await call('opentv_doctor');
+        assert.equal(doctor.account.signedIn, false);
+        assert.equal(doctor.account.mode, 'none');
+        assert.match(doctor.accountHint, /opentv_account_login.*settings\/providers/);
+        assert.match(doctor.accountHint, transport === 'http' ? /登录/ : /sign in/);
+        const login = () => call('opentv_account_login');
+        const status = () => call('opentv_account_status');
+        assert.deepEqual(await status(), { signedIn: false, pending: false, mode: 'none' });
+        const assertStopped = async () => {
+          const pid = Number(await readFile(path.join(home, 'pid'), 'utf8'));
+          for (let i = 0; i < 100; i++) {
+            try { process.kill(pid, 0); } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+              throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          assert.fail('vela login child still running');
+        };
+        for (const scenario of ['unavailable', 'silent', 'rejected']) {
+          await writeFile(path.join(home, scenario), '');
+          const { error } = await call('opentv_account_login', true);
+          assert.match(error, /vela/);
+          assert.equal(/Timed out|超时/.test(error), scenario === 'silent');
+          assert.equal((await status()).pending, false);
+          await assertStopped();
+          await rm(path.join(home, scenario));
+        }
+        const [first, concurrent] = await Promise.all([login(), login()]);
+        assert.equal(first.authUrl, authUrl);
+        assert.deepEqual(concurrent, first);
+        assert.deepEqual(await login(), first);
+        assert.deepEqual(await status(), { signedIn: false, pending: true, mode: 'none' });
+        await writeFile(configPath, JSON.stringify({ providers: [
+          { kind: 'fal', id: 'fal', enabled: true, apiKey: 'private-byok' },
+        ] }));
+        assert.equal((await status()).mode, 'byok');
+        await writeFile(path.join(home, 'config.json'), JSON.stringify({
+          profiles: { prod: { controlKey: 'private-control', runtimeKey: 'private-runtime' } },
+        }));
+        await writeFile(path.join(home, 'confirmed'), '');
+        await assertStopped();
+        assert.deepEqual(await status(), { signedIn: true, pending: false, mode: 'hybrid' });
+        await rm(configPath);
+        const signedIn = await login();
+        assert.equal(signedIn.mode, 'opendesign');
+        assert.equal(signedIn.signedIn, true);
+        assert.equal(signedIn.authUrl, undefined);
+        assert.equal(await readFile(path.join(home, 'launches'), 'utf8'), 'started\n'.repeat(4));
+        assert.equal((await call('opentv_doctor')).account.signedIn, true);
+        // Changes outside MCP must bypass the 30-second provider cache in either direction.
+        await rm(path.join(home, 'config.json'));
+        await rm(path.join(home, 'confirmed'));
+        assert.equal((await call('opentv_doctor')).account.signedIn, false);
+        await writeFile(path.join(home, 'confirmed'), '');
+        assert.equal((await call('opentv_doctor')).account.signedIn, true);
+        await rm(path.join(home, 'confirmed'));
+        assert.equal((await login()).pending, true);
+        await shutdown();
+        await assertStopped();
+      } finally {
+        await client.close();
+      }
+    });
+  }
 
   it('runs Stdio MCP server (mcp/index.ts) cleanly without stdout pollution', async () => {
     const projectsDir = await makeTempDir('opentv-stdio-proj-');
@@ -317,6 +580,433 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.equal(nonJsonLines.length, 0, `Unexpected non-JSON stdout lines: ${nonJsonLines.join('\n')}`);
     } finally {
       child.kill('SIGTERM');
+    }
+  });
+
+  async function poll<T>(url: string, ticket: { id: string; projectId: string }, expected = 'completed') {
+    const { id, projectId } = ticket;
+    for (let i = 0; i < 500; i++) {
+      const response = await fetch(`${url}/api/jobs/${id}?projectId=${encodeURIComponent(projectId)}`);
+      assert.equal(response.status, 200);
+      const snapshot = await response.json() as { job: WorkflowJob; result: T };
+      if (snapshot.job.finishedAt) {
+        assert.equal(snapshot.job.status, expected, snapshot.job.error);
+        assert.equal(snapshot.job.id, id);
+        if (expected === 'completed') assert.equal(snapshot.job.progress, 100);
+        return snapshot.result;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('Job never settled');
+  }
+
+  it('runs project operations as pollable jobs and retains explicit synchronous calls', { timeout: 20000 }, async () => {
+    const root = await makeTempDir('opentv-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+      // Use the bundled template so job polling never waits for the remote catalog.
+      prismCatalog: { env: 'off' },
+      enableWatcher: false,
+    });
+    const { url } = await handle.listen(0);
+    const post = { method: 'POST' };
+    const submit = async (route: string, init: RequestInit = post) => {
+      const response = await fetch(url + route, init);
+      assert.equal(response.status, 202);
+      const { jobId, job } = await response.json() as { jobId: string; job: WorkflowJob };
+      assert.equal(jobId, job.id);
+      assert.equal(job.status, 'queued');
+      return job;
+    };
+
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'HTTP jobs' });
+      const base = `/api/projects/${project.id}`;
+      const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+      handle.agentRuntime.compactSession = async () => session;
+      handle.agentRuntime.sendMessage = async () => session;
+      for (const action of ['compact', 'messages']) {
+        const body = action === 'messages' ? { content: 'offline', canvasId: canvas.id } : {};
+        const ticket = await submit(`${base}/agent/sessions/${session.id}/${action}`, { ...post, body: JSON.stringify(body) });
+        const result = await poll<{ session: { id: string } }>(url, ticket);
+        assert.equal(result.session.id, session.id);
+      }
+      const canvasPath = `${base}/canvases/${canvas.id}`;
+      const template = { ...post, body: JSON.stringify({ templateId: 'tpl-short-drama-9x16' }) };
+      for (const route of ['/api/projects/from-template', `${base}/canvases/from-template`]) {
+        const ticket = await submit(route, template);
+        const result = await poll<{ canvas: { nodes: unknown[] } }>(url, ticket);
+        assert.ok(result.canvas.nodes.length > 0);
+      }
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'Offline' },
+      });
+      for (const [route, body] of [
+        [`${canvasPath}/nodes/${node.id}/run`, {}],
+        [`${canvasPath}/run`, { all: true }],
+      ] as const) {
+        const init = { ...post, body: JSON.stringify(body) };
+        const id = await submit(route, init);
+        const result = await poll<{ job: WorkflowJob; canvas: { id: string } }>(url, id);
+        assert.equal(result.job.id, id.id);
+        assert.equal(result.canvas.id, canvas.id);
+        const sync = await fetch(url + route + '?wait=1', init);
+        assert.equal(sync.status, 200);
+        assert.equal((await sync.json() as { job: WorkflowJob }).job.status, 'completed');
+      }
+      assert.equal(await poll(url, await submit(canvasPath + '/stitch'), 'error'), undefined);
+
+      for (const [operation, payload] of [
+        ['build', { code: 'box()' }],
+        ['render', { glbRelativePath: 'assets/3d/missing.glb' }],
+      ] as const) {
+        const route = `/api/projects/missing/3d/sculta/${operation}`;
+        const id = await submit(route, { ...post, body: JSON.stringify(payload) });
+        assert.equal(await poll(url, id, 'error'), undefined);
+      }
+
+      // Hold the provider open until cancellation. Submission must return independently.
+      const started = Promise.withResolvers<void>();
+      const aborted = Promise.withResolvers<void>();
+      handle.providers.generateText = async ({ signal }) => {
+        started.resolve();
+        return new Promise((_, reject) => {
+          signal!.addEventListener('abort', () => {
+            aborted.resolve();
+            reject(signal!.reason);
+          }, { once: true });
+        });
+      };
+      const extract = base + '/extract-entities';
+      const pending = await submit(extract);
+      await started.promise;
+      const statusUrl = `${url}/api/jobs/${pending.id}`;
+      for (const suffix of ['', '?projectId=other']) {
+        assert.equal((await fetch(statusUrl + suffix)).status, 404);
+        assert.equal((await fetch(statusUrl + '/cancel' + suffix, post)).status, 404);
+      }
+      assert.equal((await fetch(url + '/api/jobs')).status, 404);
+      assert.deepEqual(await (await fetch(url + '/api/jobs?projectId=other')).json(), { jobs: [] });
+      const cancel = await fetch(statusUrl + '/cancel?projectId=' + project.id, post);
+      assert.equal((await cancel.json() as { ok: boolean }).ok, true);
+      await aborted.promise;
+      assert.equal(await poll(url, pending, 'cancelled'), undefined);
+      assert.equal((await handle.store.getProject(project.id)).entities?.length ?? 0, 0);
+
+      handle.providers.generateText = async () => ({
+        modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [],
+        content: '[{"name":"Ada","kind":"character"}]',
+      });
+      const result = await poll<{ entities: { name: string }[] }>(url, await submit(extract));
+      assert.equal(result.entities[0].name, 'Ada');
+      const upload = await submit(base + '/assets?filename=note.txt', { ...post, body: 'test' });
+      const { asset } = await poll<{ asset: { relativePath: string } }>(url, upload);
+      const copy = await submit(base + '/assets/copy', {
+        ...post, body: JSON.stringify({ sourceProjectId: project.id, relativePath: asset.relativePath }),
+      });
+      const copied = await poll<{ asset: { relativePath: string } }>(url, copy);
+      assert.notEqual(copied.asset.relativePath, asset.relativePath);
+      assert.equal((await fetch(url + base + '/export')).status, 405);
+      const id = await submit(base + '/export');
+      const archive = await poll<{ downloadUrl: string }>(url, id);
+      assert.equal(archive.downloadUrl, `/api/jobs/${id.id}/download?projectId=${project.id}`);
+      assert.equal(downloadUrl('/api/opentv', project.id, id.id), '/api/opentv' + archive.downloadUrl.slice(4));
+      const denied = await fetch(`${url}/api/jobs/${id.id}/download?projectId=other`);
+      assert.equal(denied.status, 404);
+      const download = await fetch(url + archive.downloadUrl);
+      assert.equal(download.headers.get('content-type'), 'application/zip');
+      assert.match(download.headers.get('content-disposition')!, /attachment/);
+      const zip = await download.blob();
+      assert.equal(download.headers.get('accept-ranges'), 'bytes');
+      const part = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=0-1' } });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get('content-range'), `bytes 0-1/${zip.size}`);
+      assert.equal(await part.text(), 'PK');
+      const suffix = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=-8' } });
+      assert.deepEqual(await suffix.arrayBuffer(), await zip.slice(-8).arrayBuffer());
+      const invalid = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=999999999-' } });
+      assert.equal(invalid.status, 416);
+      assert.equal(invalid.headers.get('content-range'), `bytes */${zip.size}`);
+      const form = new FormData();
+      form.append('file', zip, 'bundle.zip');
+      const imported = await poll<{ project: { id: string } }>(
+        url,
+        await submit('/api/projects/import', { ...post, body: form }),
+      );
+      assert.notEqual(imported.project.id, project.id);
+      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, body: zip });
+      assert.equal(sync.status, 201);
+      assert.ok((await sync.json() as { project: unknown }).project);
+      assert.equal((await fetch(url + '/api/jobs/missing/download')).status, 404);
+      const list = await (await fetch(url + '/api/jobs?projectId=' + project.id)).text();
+      assert.ok(!list.includes('downloadUrl') && !list.includes('"entities"'));
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('preserves validation status, code and reason when polling node and workflow submissions', async () => {
+    const root = await makeTempDir('opentv-validation-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Validation' });
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: {},
+      });
+      const base = `/projects/${project.id}/canvases/${canvas.id}`;
+      for (const [route, body] of [
+        [`${base}/nodes/${node.id}/run`, {}],
+        [`${base}/run`, { all: true }],
+      ] as const) {
+        await assert.rejects(pollJob(async (path, init) => {
+          const response = await handle.app.request(standaloneApiPrefix + path, init);
+          assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+          return response.json();
+        }, route, { method: 'POST', body: JSON.stringify(body) }), error => {
+          assert.ok(error instanceof ApiError);
+          assert.equal(error.status, 400);
+          assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
+          return true;
+        });
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('filters job events by project and applies the same access policy to reads and writes', async () => {
+    const root = await makeTempDir('opentv-scoped-events-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+      canAccessProject: (_, id) => id !== 'private',
+    });
+    try {
+      for (const route of ['/api/events?projectId=private', '/api/jobs?projectId=private']) {
+        assert.equal((await handle.app.request(route)).status, 404);
+      }
+      assert.equal((await handle.app.request('/api/projects/private/export', { method: 'POST' })).status, 404);
+      for (const scope of ['', '?projectId=mine']) {
+        const stream = await handle.app.request('/api/events' + scope);
+        const reader = stream.body!.getReader();
+        await reader.read(); // connected
+        eventBus.emitType('studio:open', { projectId: 'private' });
+        eventBus.emitType('studio:open', { projectId: 'other' });
+        const preview = new TextDecoder().decode((await reader.read()).value);
+        assert.match(preview, /event: studio:open/);
+        assert.match(preview, /"projectId":"other"/);
+        for (const projectId of ['other', 'mine']) {
+          eventBus.emitType('job:progress', { projectId, jobId: projectId + '-job' });
+        }
+        eventBus.emitType('project:updated', { projectId: 'mine' });
+        const first = new TextDecoder().decode((await reader.read()).value);
+        assert.ok(first.includes(scope ? 'mine-job' : 'project:updated'));
+        assert.ok(!first.includes('other-job'));
+        await reader.cancel();
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('bounds active jobs and reclaims all terminal jobs and abandoned or expired ZIPs', async () => {
+    const root = await makeTempDir('opentv-retention-');
+    const stale = path.join(root, 'opentv-export-2147483647-ABCDEF');
+    await mkdir(stale);
+    await writeFile(path.join(stale, 'bundle.zip'), 'stale');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      enableWatcher: false, jobLimits: { ttlMs: 700, concurrency: 1, archiveCount: 1, maxFinished: 3, tempRoot: root },
+    });
+    const { url } = await handle.listen(0);
+    try {
+      assert.equal(existsSync(stale), false);
+      const { project, canvas } = await handle.store.createProject({ name: 'Limits' });
+      const base = `/api/projects/${project.id}`;
+      const post = { method: 'POST' };
+      const oversize = await handle.app.request('/api/projects/import', {
+        ...post, headers: { 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
+      });
+      assert.equal(oversize.status, 413);
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'local' },
+      });
+      for (let i = 0; i < 2; i++) await handle.executor.runWorkflow(project.id, canvas.id, { all: true });
+      assert.equal(handle.executor.listJobs().length, 3);
+      const signalSeen = Promise.withResolvers<AbortSignal>();
+      handle.providers.generateText = async ({ signal }) => {
+        signalSeen.resolve(signal!);
+        return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)));
+      };
+      const route = base + '/canvases/' + canvas.id;
+      const run = await fetch(url + route + '/nodes/' + node.id + '/run', {
+        ...post, body: JSON.stringify({ mode: 'llm' }),
+      });
+      const { job } = await run.json() as { job: WorkflowJob };
+      const signal = await signalSeen.promise;
+      assert.equal((await fetch(url + base + '/export', post)).status, 429);
+      assert.equal(handle.executor.cancelJob(job.id), true);
+      assert.equal(signal.aborted, true);
+      await poll(url, job, 'cancelled');
+      // Cancellation is acknowledged before the node's final idle write completes.
+      for (let i = 0; i < 100 && handle.executor.isNodeRunning(project.id, canvas.id, node.id); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(handle.executor.isNodeRunning(project.id, canvas.id, node.id), false);
+
+      const submit = async () => {
+        const res = await fetch(url + base + '/export', post);
+        assert.equal(res.status, 202);
+        return (await res.json() as { job: WorkflowJob }).job;
+      };
+      const first = await submit();
+      const result = await poll<{ downloadUrl: string }>(url, first);
+      const second = await submit();
+      await poll(url, second);
+      assert.equal((await fetch(url + result.downloadUrl)).status, 404);
+      assert.equal(handle.executor.getJob(first.id), undefined);
+      await new Promise(resolve => setTimeout(resolve, 850));
+      assert.equal(handle.executor.listJobs().length, 0);
+      assert.equal((await readdir(root)).some(name => name.startsWith('opentv-export-')), false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('locks the editor and its workflow during final mux and removes aborted output before registration', async t => {
+    const root = await makeTempDir('opentv-editor-commit-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { store, executor } = handle;
+    try {
+      const { project, canvas } = await store.createProject({ name: 'Editor commit' });
+      const image = await store.saveAssetBuffer(project.id, {
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const { node } = await store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
+      });
+      const external = new AbortController();
+      const register = t.mock.method(store, 'registerExistingAsset');
+      let abortDuringMux = false;
+      let interruptedOutput = '';
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(85);
+        const running = () => executor.listJobs(project.id).filter(job => job.status === 'running');
+        assert.ok(running().every(job => job.cancellable !== false));
+        onProgress?.(95);
+        const active = running();
+        assert.deepEqual(active.map(job => job.kind).sort(), abortDuringMux ? ['stitch'] : ['stitch', 'workflow']);
+        for (const job of active) {
+          assert.equal(job.cancellable, false);
+          assert.equal(executor.cancelJob(job.id), false);
+        }
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        await writeFile(outputPath, 'video');
+        const srtPath = outputPath + '.srt';
+        await writeFile(srtPath, 'captions');
+        if (abortDuringMux) {
+          interruptedOutput = outputPath;
+          external.abort();
+        }
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 5, hasAudio: false };
+      });
+      const finished = await executor.runWorkflow(project.id, canvas.id, { all: true });
+      assert.equal(finished.job.status, 'completed');
+      assert.equal(finished.canvas.nodes.find(n => n.id === node.id)?.data.status, 'completed');
+      assert.equal(register.mock.callCount(), 1);
+      abortDuringMux = true;
+      await assert.rejects(executor.runNode(project.id, canvas.id, node.id, { signal: external.signal }), { name: 'AbortError' });
+      assert.ok(interruptedOutput);
+      assert.equal(existsSync(interruptedOutput), false);
+      assert.equal(existsSync(interruptedOutput + '.srt'), false);
+      assert.equal(register.mock.callCount(), 1);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('discards direct stitch output if shutdown interrupts the final mux', async t => {
+    const root = await makeTempDir('opentv-stitch-shutdown-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+      const image = await handle.store.saveAssetBuffer(project.id, {
+        buffer: makeValidPng(10, 20, 30), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const register = t.mock.method(handle.store, 'registerExistingAsset');
+      let files: string[] = [];
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(95);
+        const srtPath = outputPath.replace(/\.mp4$/, '.srt');
+        files = [outputPath, srtPath];
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        for (const file of files) await writeFile(file, 'fixture');
+        handle.executor.close();
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 7, hasAudio: false };
+      });
+      await assert.rejects(pollJob(async (path, init) => {
+        const response = await handle.app.request(standaloneApiPrefix + path, init);
+        return response.json();
+      }, `/projects/${project.id}/canvases/${canvas.id}/stitch`, {
+        method: 'POST', body: JSON.stringify({ clipPaths: [image.relativePath] }),
+      }), JobCancelledError);
+      assert.equal(files.length, 2);
+      assert.ok(files.every(file => !existsSync(file)));
+      assert.equal(register.mock.callCount(), 0);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('cancels queued operations and rejects cancellation after the persistence boundary', async () => {
+    const root = await makeTempDir('opentv-cancel-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Cancellation' });
+    const base = `/api/projects/${project.id}`;
+    const route = base + '/canvases/' + canvas.id;
+    let accepted: boolean | undefined;
+    const unsubscribe = eventBus.subscribe(event => {
+      const job = event.payload?.job as WorkflowJob | undefined;
+      if (job?.projectId === project.id && job.status === 'running' && job.cancellable === false) {
+        accepted = handle.executor.cancelJob(job.id);
+      }
+    });
+    try {
+      for (const [path, body] of [
+        [route + '/run', { all: true }],
+        [route + '/stitch', {}],
+        [base + '/3d/sculta/build', { code: 'box()' }],
+        [base + '/3d/sculta/render', { glbRelativePath: 'missing.glb' }],
+      ] as const) {
+        const response = await handle.app.request(path, {
+          method: 'POST', body: JSON.stringify(body),
+        });
+        assert.equal(response.status, 202);
+        const { job } = await response.json() as { job: WorkflowJob };
+        assert.equal(handle.executor.cancelJob(job.id), true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(handle.executor.getJob(job.id)?.status, 'cancelled');
+      }
+      handle.providers.generateText = async () => ({
+        modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [], content: '[]',
+      });
+      const { url } = await handle.listen(0);
+      const res = await fetch(url + base + '/extract-entities', { method: 'POST' });
+      const { job } = await res.json() as { job: WorkflowJob };
+      await poll(url, job);
+      assert.equal(accepted, false);
+    } finally {
+      unsubscribe();
+      await handle.close();
     }
   });
 
@@ -691,7 +1381,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         '-y',
         '-f', 'lavfi',
         '-i', 'color=c=#203050:s=1280x720:d=1.2:r=24',
-        '-c:v', 'libx264',
+        ...await videoEncoderArgs(ffmpeg, 1280, 720, 24),
         '-pix_fmt', 'yuv420p',
         clipPath,
       ]);
@@ -702,7 +1392,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         wavPath,
       ]);
 
-      const clipUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets`, {
+      const clipUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -715,7 +1405,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.equal(clipUploadRes.status, 201);
       const uploadedClip = (await clipUploadRes.json()) as { asset: { relativePath: string } };
 
-      const audioUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets`, {
+      const audioUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -730,7 +1420,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const uploadedAudio = (await audioUploadRes.json()) as { asset: { relativePath: string } };
 
       const stitchRes = await fetch(
-        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
+        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch?wait=1`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -759,6 +1449,16 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.equal(probed.videoCodec, 'h264');
       assert.equal(probed.audioCodec, 'aac');
       assert.ok(probed.durationSec >= 1.0);
+
+      const asyncStitch = await fetch(
+        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
+        { method: 'POST', body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
+      );
+      assert.equal(asyncStitch.status, 202);
+      const { jobId } = await asyncStitch.json() as { jobId: string };
+      const completed = await poll<{ job: WorkflowJob; asset: { relativePath: string } }>(baseUrl, { id: jobId, projectId: projOut.project.id });
+      assert.equal(completed.job.id, jobId);
+      assert.match(completed.asset.relativePath, /\.mp4$/);
     } finally {
       await handle.close();
     }
@@ -1141,7 +1841,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     // Electron runtime fallback includes explicit ELECTRON_RUN_AS_NODE=1 when no system node is found
     const electronFallback = resolveExternalNodeRuntime({
       isElectron: true,
-      execPath: '/Applications/OpenTV.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper',
+      execPath: '/Applications/OpenDesign TV.app/Contents/Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper',
       env: { PATH: '/nonexistent-dir-only' },
       platform: 'win32',
     });
@@ -1178,13 +1878,14 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       projectsDir,
       configPath,
       templatesPath,
+      skills: { homeDir: path.join(tmpRoot, 'opentv-home'), sourceMode: 'repository' },
       enableWatcher: false,
     });
 
     try {
       const { url } = await handle.listen(0, '127.0.0.1');
 
-      // 1. /api/mcp/config returns full 33-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3 + 1 Preview), 5 resources, and expanded hosts
+      // 1. /api/mcp/config returns the published tool catalog, 5 resources, and expanded hosts
       const cfgRes = await fetch(`${url}/api/mcp/config`);
       assert.equal(cfgRes.status, 200);
       const cfg = (await cfgRes.json()) as {
@@ -1194,14 +1895,22 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         resources: Array<{ uri: string }>;
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
-      assert.equal(cfg.tools.length, 33);
-      assert.equal(cfg.resources.length, 5);
+      assert.equal(cfg.tools.length, Object.keys(publishedTools).length);
+      assert.ok(cfg.resources.length >= 18, `Expected >= 18 MCP resources (catalog skills + static resources), got ${cfg.resources.length}`);
+      assert.ok(
+        cfg.resources.some((r) => r.uri === 'opentv://skills/drama-adaptation'),
+        'Expected opentv://skills/drama-adaptation MCP resource',
+      );
+      assert.ok(cfg.resources.some((r) => r.uri === 'opentv://skills/director'));
+      assert.ok(cfg.resources.some((r) => r.uri === 'opentv://skills/sculta-3d'));
       const clientIds = new Set(cfg.clients.map((c) => c.id));
       for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'claude-desktop', 'vscode', 'dsh', 'opencode', 'workbuddy', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
       }
       assert.equal(clientIds.has('deepseek'), false, 'Duplicate deepseek tab should be unified under dsh');
       const toolCat = new Map(cfg.tools.map((t) => [t.name, t.category]));
+      assert.equal(toolCat.get('opentv_account_login'), 'project');
+      assert.equal(toolCat.get('opentv_account_status'), 'project');
       assert.equal(toolCat.get('opentv_open_preview'), 'project');
       assert.equal(toolCat.get('opentv_local_h3_status'), 'execution');
       assert.equal(toolCat.get('opentv_build_3d_sculta'), 'asset');
@@ -1234,11 +1943,16 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
-      assert.equal(doc.mcp.toolCount, 33);
-      assert.equal(doc.mcp.resourceCount, 5);
+      assert.equal(doc.mcp.toolCount, cfg.tools.length);
+      assert.equal(doc.mcp.resourceCount, cfg.resources.length);
+      assert.ok(doc.mcp.resourceCount >= 6);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
-      assert.ok((doc.modelsSummary?.total ?? 0) > 0);
+      assert.ok((doc.modelsSummary?.catalogTotal ?? 0) > 0);
+      assert.equal(
+        (doc.modelsSummary?.total ?? 0) + (doc.modelsSummary?.unavailable ?? 0),
+        doc.modelsSummary?.catalogTotal,
+      );
       for (const p of doc.providers as Array<Record<string, unknown>>) {
         assert.equal('apiKey' in p, false, 'opentv_doctor must never leak apiKey');
       }
@@ -1252,6 +1966,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.notEqual(modelsCall.isError, true);
       const videoModels = modelsCall.structuredContent!.models as Array<any>;
       assert.ok(videoModels.length > 0);
+      assert.equal(typeof videoModels[0].available, 'boolean');
       assert.equal(videoModels[0].inputContract.supportsReferenceImages, true);
       assert.equal(videoModels[0].inputContract.modality, 'video');
 
@@ -1316,8 +2031,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         'lavfi',
         '-i',
         'sine=frequency=440:duration=1.2',
-        '-c:v',
-        'libx264',
+        ...await videoEncoderArgs(ffmpeg, 320, 180, 24),
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -1418,6 +2132,19 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.equal(inspectedByNode.structuredContent!.allPlayable, true);
       assert.equal(inspectedByNode.structuredContent!.assetCount, 1);
 
+      // 7b. opentv_analyze_reference extracts shots, frames, audio & portable manifest
+      const analyzed = await mcpCall('opentv_analyze_reference', {
+        projectId,
+        canvasId,
+        relativePath: importedAsset.relativePath,
+      });
+      assert.notEqual(analyzed.isError, true);
+      assert.equal(analyzed.structuredContent!.ok, true);
+      assert.ok(Number(analyzed.structuredContent!.shotCount) >= 1);
+      assert.equal(analyzed.structuredContent!.manifestPath, 'sessions/adaptation/reference-shots.json');
+      assert.ok(Array.isArray(analyzed.structuredContent!.shots));
+      assert.ok(String(analyzed.structuredContent!.shots[0].frameRelativePath).startsWith('assets/'));
+
       // 8. opentv_list_jobs & opentv_get_job work cleanly
       const jobsList = await mcpCall('opentv_list_jobs', { projectId });
       assert.notEqual(jobsList.isError, true);
@@ -1457,6 +2184,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       projectsDir,
       configPath,
       templatesPath,
+      skills: { homeDir: path.join(tmpRoot, 'opentv-home'), sourceMode: 'repository' },
       enableWatcher: false,
     });
 
@@ -1672,6 +2400,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       // 5. opentv_update_node rejects out-of-bounds data.activeTakeIndex and syncs take metadata
       await handle.store.updateNode(projectId, canvasId, nodeId, {
         data: {
+          model: 'next-image-model',
           takeHistory: [
             {
               id: 't1',
@@ -1710,7 +2439,9 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         activeTakeIndex: 0,
       });
       assert.notEqual(syncedTake.isError, true);
-      assert.equal(syncedTake.structuredContent?.node.data.model, 'model-take-1');
+      assert.equal(syncedTake.structuredContent?.node.data.model, 'next-image-model');
+      assert.equal(syncedTake.structuredContent?.node.data.activeTakeIndex, 0);
+      assert.equal(syncedTake.structuredContent?.node.data.takeHistory?.[0]?.modelId, 'model-take-1');
       assert.equal(syncedTake.structuredContent?.node.data.lastCostUsd, 0.12);
       assert.equal(syncedTake.structuredContent?.node.data.lastDurationMs, 2400);
 
@@ -1736,24 +2467,24 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
   it('supports desktop auto-sync, macOS Helper/Translocation guards, status matrix, clean uninstall, deeplinks, and 2026 plugin manifests', async () => {
     // 1. macOS Helper.app fallback avoids spawning a second Dock icon when system node is absent
     const helperExec =
-      '/Applications/OpenTV.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper';
+      '/Applications/OpenDesign TV.app/Contents/Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper';
     const macHelperRuntime = resolveExternalNodeRuntime({
       platform: 'darwin',
-      execPath: '/Applications/OpenTV.app/Contents/MacOS/OpenTV',
+      execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenTV',
       isElectron: true,
       env: { PATH: '' },
-      exists: (candidate) => candidate === helperExec,
+      exists: (candidate) => candidate === helperExec || candidate === helperExec.replaceAll('OpenDesign TV Helper', 'OpenTV Helper'),
     });
     assert.equal(macHelperRuntime.command, helperExec);
     assert.deepEqual(macHelperRuntime.env, { ELECTRON_RUN_AS_NODE: '1' });
 
     // 2. macOS App Translocation detection blocks writing fragile temp paths
     const translocatedRoot =
-      '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/Resources/app-server';
+      '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenDesign TV.app/Contents/Resources/app-server';
     assert.equal(
       isMacAppTranslocated({
         platform: 'darwin',
-        execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/MacOS/OpenTV',
+        execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenDesign TV.app/Contents/MacOS/OpenDesign TV',
         repoRoot: translocatedRoot,
       }),
       true,
@@ -1784,7 +2515,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
           home,
           projectsDir,
           platform: 'darwin',
-          execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/MacOS/OpenTV',
+          execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenDesign TV.app/Contents/MacOS/OpenDesign TV',
           env: isolatedEnv,
         }),
       (err: any) => err?.code === 'MCP_APP_TRANSLOCATED' && err?.statusCode === 409,
@@ -1892,7 +2623,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       projectsDir,
       appVersion: '0.2.0',
       platform: 'darwin',
-      execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/MacOS/OpenTV',
+      execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenDesign TV.app/Contents/MacOS/OpenDesign TV',
       env: isolatedEnv,
     });
     assert.equal(translocatedSync.synced, false);
@@ -2110,9 +2841,9 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     assert.equal(isAllowedExternalUrl(cursorCfg!.httpDeeplinkUrl!), true);
     assert.equal(isAllowedExternalUrl(vscodeCfg!.stdioDeeplinkUrl!), true);
     assert.equal(isAllowedExternalUrl(vscodeCfg!.httpDeeplinkUrl!), true);
-    assert.equal(isAllowedExternalUrl('https://github.com/nexu-io/opentv'), true);
+    assert.equal(isAllowedExternalUrl('https://github.com/nexu-io/opendesign-tv'), true);
     // Web-only allowlist (setWindowOpenHandler) must reject cursor:/vscode:
-    assert.equal(isAllowedWebExternalUrl('https://github.com/nexu-io/opentv'), true);
+    assert.equal(isAllowedWebExternalUrl('https://github.com/nexu-io/opendesign-tv'), true);
     assert.equal(isAllowedWebExternalUrl(cursorCfg!.stdioDeeplinkUrl!), false);
     assert.equal(isAllowedWebExternalUrl(vscodeCfg!.stdioDeeplinkUrl!), false);
     // Security bypass attempts must all be rejected
@@ -2241,18 +2972,23 @@ describe('Release agent choices and one-shot CLI execution', () => {
     for (const id of ['hermes', 'dsh']) {
       await writeFile(path.join(dir, id), `#!${process.execPath}
 const args = process.argv.slice(2);
+if (args.includes('--dump-config')) {
+  if (args.join(' ') !== '--profile ' + (process.env.OPENTV_DSH_PROFILE || 'headless') + ' --dump-config') process.exit(2);
+  console.log('- id: agent-default-model\\n  config: {provider: opencode-go, model: old}');
+  process.exit(0);
+}
 if (args.includes('--patch')) {
   if (args.filter(arg => arg === '--patch').length !== 1) process.exit(2);
   const entries = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
   const patch = entries.find(entry => entry.id === 'agent-default-model');
-  if (patch?.config.model !== 'deepseek-flash') process.exit(2);
+  if (patch?.config.model !== 'deepseek-flash' || patch.config.provider !== 'opencode-go') process.exit(2);
   if (process.env.OPENTV_DSH_PATCH && (entries.length !== 2 || entries[0].insert[0].id !== 'fixture' ||
       patch.config.temperature !== 0.5)) process.exit(2);
 }
 if (args.at(-1).includes('FAIL')) {
   console.log('Error: another diagnostic');
   process.stderr.write('MISSING_CREDENTIAL invalid choice ' + 'x'.repeat(9000) + args, () => process.exit(1));
-} else if (args.at(-1).endsWith('INDENT')) {
+} else if (args.at(-1).includes('<user_query>INDENT</user_query>')) {
   console.log('    indented   ');
 } else {
   console.log(JSON.stringify(args));
@@ -2281,7 +3017,9 @@ if (args.at(-1).includes('FAIL')) {
       const result = await runtime.sendMessage(project.id, session.id, { content });
       assert.equal(result.agentId, agentId);
       const args = JSON.parse(result.messages.at(-1)!.content) as string[];
-      assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
+      assert.ok(args.at(-1)?.endsWith('<user_query>' + content + '</user_query>\n</user_request>\n</opentv_turn>'));
+      assert.ok(args.at(-1)?.includes('<project_context>'));
+      assert.equal(args.filter(arg => arg.includes(content)).length, 1);
       const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
       await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
       const overlay = path.join(dir, 'profile.patch.yml');
@@ -2297,9 +3035,9 @@ if (args.at(-1).includes('FAIL')) {
       assert.ok(prompt.includes('**User**: ' + content));
       assert.ok(prompt.includes('**Assistant (' + agentId + ')**: ' + result.messages.at(-1)!.content.slice(0, 80)));
       assert.equal(prompt.split('Use option two').length, 2);
-      assert.ok(prompt.endsWith('User request:\nUse option two'));
+      assert.ok(prompt.endsWith('<user_query>Use option two</user_query>\n</user_request>\n</opentv_turn>'));
       if (agentId === 'hermes') {
-        assert.deepEqual(args.slice(0, -1), ['-z']);
+        assert.deepEqual(args.slice(0, -1), ['--toolsets', 'opentv', '-z']);
         const indented = await runtime.sendMessage(project.id, session.id, { content: 'INDENT' });
         assert.equal(indented.messages.at(-1)?.content, '    indented');
         const model = 'provider/switched';
@@ -2337,7 +3075,7 @@ if (args.at(-1).includes('FAIL')) {
 
       // Discovery still has a cached path when the CLI disappears before spawn.
       await rm(path.join(dir, agentId));
-      const expected = agentId === 'hermes' ? /hermes setup/ : /本地 Agent 执行失败/;
+      const expected = agentId === 'hermes' ? /hermes setup/ : /DSH installation/;
       await assert.rejects(runtime.sendMessage(project.id, session.id, { content }), expected);
       const failed = await runtime.getSession(project.id, session.id);
       assert.match(failed!.error!, expected);
@@ -2368,4 +3106,842 @@ if (args.at(-1).includes('FAIL')) {
     assert.equal(calls, 3);
     stop();
   });
+
+  it('OPEND-7116, OPEND-7120 & OPEND-7080: credential-aware model availability, Agent/MCP OpenDesign auto-binding, executor routing, empty-modality guard, and BYOK preservation', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-od-routing-'));
+    const projectsDir = path.join(tmpRoot, 'projects');
+    const cfgDir = path.join(tmpRoot, 'cfg');
+    const amrDir = path.join(tmpRoot, '.amr');
+    await mkdir(projectsDir, { recursive: true });
+    await mkdir(cfgDir, { recursive: true });
+    await mkdir(amrDir, { recursive: true });
+
+    const prevEnv = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      AMR_HOME: process.env.AMR_HOME,
+      OPENTV_VELA_BIN: process.env.OPENTV_VELA_BIN,
+      ATLASCLOUD_API_KEY: process.env.ATLASCLOUD_API_KEY,
+      FAL_API_KEY: process.env.FAL_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      OPENAI_COMPATIBLE_BASE_URL: process.env.OPENAI_COMPATIBLE_BASE_URL,
+      OPENAI_COMPATIBLE_API_KEY: process.env.OPENAI_COMPATIBLE_API_KEY,
+    };
+    t.after(async () => {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      clearOpenDesignCaches();
+      await rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    process.env.HOME = tmpRoot;
+    process.env.USERPROFILE = tmpRoot;
+    process.env.AMR_HOME = amrDir;
+    process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
+    delete process.env.ATLASCLOUD_API_KEY;
+    delete process.env.FAL_API_KEY;
+    delete process.env.WAVESPEED_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    delete process.env.OPENAI_COMPATIBLE_API_KEY;
+    clearOpenDesignCaches();
+
+    const submittedCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const mockState = {
+      mediaModels: [
+        {
+          model: 'nano-banana-3',
+          kind: 'image',
+          display_name: 'Nano Banana 3',
+          enabled: true,
+          capabilities: {
+            edits: true,
+            sizes: { values: ['1K', '2K'], default: '1K' },
+            profiles: {
+              generations: {
+                profiles: [
+                  { aspect_ratio: '9:16', resolution: '1K' },
+                  { aspect_ratio: '16:9', resolution: '1K' },
+                ],
+                default: { aspect_ratio: '16:9', resolution: '1K' },
+              },
+            },
+          },
+        },
+        {
+          model: 'happywan',
+          kind: 'video',
+          display_name: 'HappyWan',
+          enabled: true,
+          capabilities: {
+            durations: { values: [5], default: 5 },
+            resolutions: { values: ['720p', '1080p'], default: '720p' },
+            ratios: { values: ['16:9', '9:16'], default: '16:9' },
+            max_input_images: 1,
+          },
+        },
+        {
+          model: 'magi-2',
+          kind: 'video',
+          display_name: 'Magi-2',
+          enabled: true,
+          capabilities: {
+            durations: { values: [5], default: 5 },
+            resolutions: { values: ['1080p'], default: '1080p' },
+            ratios: { values: ['16:9', '9:16'], default: '16:9' },
+            max_input_images: 2,
+          },
+        },
+        {
+          model: 'byteplus-tts-2',
+          kind: 'audio_speech',
+          display_name: 'BytePlus Seed Speech',
+          enabled: true,
+          capabilities: {},
+          input_schema: { required: ['voice'], properties: { voice: { enum: ['bp1', 'bp2'] } } },
+        },
+      ] as Array<Record<string, unknown>>,
+      linkModels: [
+        {
+          id: 'deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash',
+          default: true,
+          enabled: true,
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+        },
+      ] as Array<Record<string, unknown>>,
+    };
+
+    let apiBaseUrl = '';
+    let videoTaskId = 0;
+    const mockOdServer = createHttpServer(async (req, res) => {
+      const urlPath = req.url ?? '';
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const parsedBody =
+        rawBody && req.headers['content-type']?.includes('json')
+          ? (JSON.parse(rawBody) as Record<string, unknown>)
+          : {};
+
+      if (urlPath === '/api/v1/media/models?include_audio=true&expand=schema') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: mockState.mediaModels }));
+        return;
+      }
+      if (urlPath === '/link/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: mockState.linkModels }));
+        return;
+      }
+      if (urlPath === '/link/v1/chat/completions') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-1',
+            model: 'deepseek-v4.1-flash',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({
+                    characters: [
+                      {
+                        name: '林夜',
+                        description: '雨夜侦探，黑色风衣',
+                        promptAnchor: 'detective Lin Ye in black trench coat',
+                      },
+                    ],
+                    shots: [
+                      {
+                        index: 1,
+                        title: '雨夜开场',
+                        scene: '霓虹雨夜街头',
+                        visualPrompt: 'Cyberpunk rain street at night, neon reflections',
+                        motionPrompt: 'Slow cinematic dolly forward',
+                        dialogue: '雨停了，但故事才刚刚开始。',
+                        durationSec: 5,
+                      },
+                    ],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 20 },
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/api/v1/media/uploads') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            asset_id: 'upload-1',
+            upload_url: `${apiBaseUrl}/upload-put`,
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/upload-put') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (urlPath === '/api/v1/media/uploads/upload-1/commit') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/images/generations' || urlPath === '/api/v1/media/images/edits') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'img-task-1' }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/images/tasks/img-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'succeeded',
+            assets: [{ url: `${apiBaseUrl}/files/out.png` }],
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/api/v1/media/videos/tasks') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: `video-${++videoTaskId}` }));
+        return;
+      }
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}`) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded' }));
+        return;
+      }
+      if (urlPath === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(Buffer.from('fake-mp4-bytes'));
+        return;
+      }
+      if (urlPath === '/api/v1/media/audio/speech') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'aud-task-1' }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/audio/tasks/aud-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'succeeded',
+            assets: [{ url: `${apiBaseUrl}/files/out.mp3` }],
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/files/out.png') {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(
+          Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+            'base64',
+          ),
+        );
+        return;
+      }
+      if (urlPath === '/files/out.mp3') {
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+        res.end(Buffer.from('ID3fake-mp3-bytes'));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise<void>((resolve) => mockOdServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => mockOdServer.close(() => resolve())));
+    const odAddr = mockOdServer.address();
+    assert.ok(odAddr && typeof odAddr === 'object');
+    apiBaseUrl = `http://127.0.0.1:${odAddr.port}`;
+
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir,
+      configPath: path.join(cfgDir, 'config.json'),
+      templatesPath: path.join(cfgDir, 'templates.json'),
+      enableWatcher: false,
+    });
+    t.after(async () => {
+      await handle.close();
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+
+    const mcpCall = async (toolName: string, args: Record<string, unknown>) => {
+      const res = await fetch(`${url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: randomUUID(),
+          method: 'tools/call',
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        result?: { isError?: boolean; structuredContent?: Record<string, any> };
+      };
+      return body.result!;
+    };
+
+    // --- 1. OPEND-7120: Signed out + no BYOK key -> AtlasCloud models marked unavailable ---
+    const signedOutModels = await mcpCall('opentv_list_models', { limit: 100 });
+    assert.notEqual(signedOutModels.isError, true);
+    const signedOutSC = signedOutModels.structuredContent!;
+    assert.equal(signedOutSC.availableCount, 0);
+    assert.ok(signedOutSC.unavailableCount > 0);
+    const signedOutAtlas = (signedOutSC.models as Array<any>).filter((m) => m.providerId === 'atlascloud');
+    assert.ok(signedOutAtlas.length > 0);
+    assert.ok(signedOutAtlas.every((m) => m.available === false && typeof m.unavailableReason === 'string' && m.unavailableReason.length > 0));
+
+    const signedOutDoctor = await mcpCall('opentv_doctor', { includeModelsSummary: true });
+    assert.equal(signedOutDoctor.structuredContent!.modelsSummary.total, 0);
+    assert.ok(signedOutDoctor.structuredContent!.modelsSummary.unavailable > 0);
+    assert.ok(signedOutDoctor.structuredContent!.modelsSummary.catalogTotal > 0);
+
+    // --- 2. Sign into OpenDesign (no AtlasCloud key) ---
+    await writeFile(
+      path.join(amrDir, 'config.json'),
+      JSON.stringify({
+        profiles: {
+          prod: {
+            apiUrl: apiBaseUrl,
+            controlKey: 'od-control-key',
+            runtimeKey: 'od-runtime-key',
+            linkBaseUrl: `${apiBaseUrl}/link`,
+            user: { id: 'u-od', email: 'od@example.com' },
+          },
+        },
+      }),
+    );
+    clearOpenDesignCaches();
+
+    const accountStatus = await handle.providers.getAccountStatus(true);
+    assert.equal(accountStatus.signedIn, true);
+    assert.equal(accountStatus.mode, 'opendesign');
+
+    // OPEND-7120: OpenDesign models are available: true and listed first; keyless AtlasCloud stays available: false
+    const odOnlyModelsCall = await mcpCall('opentv_list_models', { limit: 100 });
+    const odOnlySC = odOnlyModelsCall.structuredContent!;
+    assert.ok(odOnlySC.availableCount >= 5);
+    const allListed = odOnlySC.models as Array<any>;
+    const firstNonAvailableIdx = allListed.findIndex((m) => m.available === false);
+    assert.ok(firstNonAvailableIdx > 0, 'Available OpenDesign models must sort ahead of unavailable BYOK models');
+    assert.ok(allListed.slice(0, firstNonAvailableIdx).every((m) => m.providerId === 'opendesign-account' && m.available === true));
+    assert.ok(
+      allListed
+        .filter((m) => m.providerId === 'atlascloud')
+        .every((m) => m.available === false && typeof m.unavailableReason === 'string' && /API key|密钥/i.test(m.unavailableReason)),
+    );
+
+    // --- 3. Agent / MCP auto-binding to OpenDesign (no manual per-node switching) ---
+    const createdProj = await mcpCall('opentv_create_project', { name: 'OD Auto-Bind Project' });
+    const projectId = createdProj.structuredContent!.project.id as string;
+    const canvasId = createdProj.structuredContent!.canvas.id as string;
+
+    // 3a. MCP opentv_add_node: omitted model, hardcoded keyless AtlasCloud models (H3 Dev, Magi-2, TTS), BGM strict guard, passive text
+    const addedImg = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'image',
+      prompt: 'Neon alleyway in rain',
+      aspectRatio: '9:16',
+      resolution: '720p',
+    });
+    assert.equal(addedImg.structuredContent!.node.data.model, 'opendesign:nano-banana-3');
+    assert.equal(addedImg.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    const addedH3Vid = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      prompt: 'Camera dolly forward',
+      model: 'minimax/h3-developer/image-to-video',
+      aspectRatio: '9:16',
+    });
+    assert.equal(addedH3Vid.structuredContent!.node.data.model, 'opendesign:happywan');
+    assert.equal(addedH3Vid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    const addedMagiVid = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      prompt: 'Slow cinematic orbit',
+      model: 'sand-ai/magi-2/image-to-video',
+    });
+    assert.equal(addedMagiVid.structuredContent!.node.data.model, 'opendesign:magi-2');
+    assert.equal(addedMagiVid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    const addedTts = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'audio',
+      prompt: '雨停了，但故事才刚刚开始。',
+      model: 'google/gemini-2.5-flash-tts',
+    });
+    assert.equal(addedTts.structuredContent!.node.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(addedTts.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    // Strict sub-modalities absent from OpenDesign (BGM, image upscale, video-extend) must NOT misbind unrelated models
+    const addedBgm = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'audio',
+      prompt: 'Dark synthwave underscore',
+      audioTrackKind: 'bgm',
+    });
+    assert.notEqual(addedBgm.structuredContent!.node.data.model, 'opendesign:byteplus-tts-2');
+
+    const addedImgUpscale = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'image',
+      mode: 'upscale',
+      model: 'atlascloud/image-upscaler',
+    });
+    assert.notEqual(addedImgUpscale.structuredContent!.node.data.model, 'opendesign:nano-banana-3');
+
+    const addedVidExtend = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      mode: 'video-extend',
+      prompt: 'Extend shot',
+    });
+    assert.notEqual(addedVidExtend.structuredContent!.node.data.model, 'opendesign:happywan');
+
+    // Passive text node without model/mode='llm' stays model-less
+    const addedPassiveText = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'text',
+      prompt: 'Static prompt seed',
+    });
+    assert.equal(addedPassiveText.structuredContent!.node.data.model, undefined);
+
+    // 3b. MCP opentv_update_node rewrites keyless AtlasCloud model to OpenDesign
+    const updatedVid = await mcpCall('opentv_update_node', {
+      projectId,
+      canvasId,
+      nodeId: addedMagiVid.structuredContent!.node.id,
+      model: 'alibaba/happywan/image-to-video',
+    });
+    assert.equal(updatedVid.structuredContent!.node.data.model, 'opendesign:happywan');
+    assert.equal(updatedVid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    // 3c. MCP opentv_batch_build_workflow auto-binds media nodes while keeping passive text model-less
+    const batchRes = await mcpCall('opentv_batch_build_workflow', {
+      projectId,
+      canvasId,
+      replaceExisting: true,
+      nodes: [
+        { key: 'seed', type: 'text', label: 'Prompt', prompt: 'Cyberpunk rain' },
+        { key: 'img', type: 'image', label: 'Hero Frame', prompt: 'Hero standing on rooftop', model: 'google/nano-banana-3/text-to-image' },
+        { key: 'vid', type: 'video', label: 'Hero Clip', prompt: 'Slow push-in', model: 'minimax/h3-developer/image-to-video' },
+        { key: 'aud', type: 'audio', label: 'VO', prompt: '我们出发吧' },
+      ],
+      edges: [{ sourceKey: 'img', targetKey: 'vid' }],
+    });
+    assert.notEqual(batchRes.isError, true);
+    const batchCanvas = await handle.store.getCanvas(projectId, canvasId);
+    const seedNode = batchCanvas.nodes.find((n) => n.data.label === 'Prompt')!;
+    const heroImg = batchCanvas.nodes.find((n) => n.data.label === 'Hero Frame')!;
+    const heroVid = batchCanvas.nodes.find((n) => n.data.label === 'Hero Clip')!;
+    const heroAud = batchCanvas.nodes.find((n) => n.data.label === 'VO')!;
+    assert.equal(seedNode.data.model, undefined);
+    assert.equal(heroImg.data.model, 'opendesign:nano-banana-3');
+    assert.equal(heroImg.data.providerId, 'opendesign-account');
+    assert.equal(heroVid.data.model, 'opendesign:happywan');
+    assert.equal(heroVid.data.providerId, 'opendesign-account');
+    assert.equal(heroAud.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(heroAud.data.providerId, 'opendesign-account');
+
+    // 3d. Native AgentRuntime tools + channel guidance prompt
+    const nativeSession = await handle.agentRuntime.createSession(projectId, { canvasId });
+    const nativeModels = (await handle.agentRuntime.executeNativeTool(nativeSession, 'list_models', {})) as Array<any>;
+    assert.ok(nativeModels.length >= 5);
+    assert.ok(nativeModels.every((m) => m.providerId === 'opendesign-account' && m.available === true));
+
+    const nativeAdd = (await handle.agentRuntime.executeNativeTool(nativeSession, 'add_node', {
+      type: 'video',
+      label: 'Native Video',
+      prompt: 'Drone reveal',
+      model: 'minimax/h3-developer/image-to-video',
+    })) as { addedNode: Record<string, unknown> };
+    assert.equal(nativeAdd.addedNode.model, 'opendesign:happywan');
+    assert.equal(nativeAdd.addedNode.providerId, 'opendesign-account');
+
+    const superCreate = (await handle.agentRuntime.executeNativeTool(nativeSession, 'create_canvas_node', {
+      type: 'video',
+      title: 'Super Agent Video',
+      prompt: 'Slow pan over neon skyline',
+    })) as { nodeId: string; model?: string; providerId?: string };
+    assert.equal(superCreate.model, 'opendesign:happywan');
+    assert.equal(superCreate.providerId, 'opendesign-account');
+
+    const superUpdate = (await handle.agentRuntime.executeNativeTool(nativeSession, 'update_canvas_node', {
+      nodeId: superCreate.nodeId,
+      model: 'sand-ai/magi-2/image-to-video',
+    })) as { nodeId: string; model?: string; providerId?: string };
+    assert.equal(superUpdate.model, 'opendesign:magi-2');
+    assert.equal(superUpdate.providerId, 'opendesign-account');
+
+    const nativeGuidance = await handle.agentRuntime.buildChannelModelGuidance('native');
+    assert.match(nativeGuidance, /OpenDesign/i);
+    assert.match(nativeGuidance, /opendesign:happywan/);
+    assert.doesNotMatch(nativeGuidance, /minimax\/h3-developer/);
+
+    const mcpGuidance = await handle.agentRuntime.buildChannelModelGuidance('mcp');
+    assert.match(mcpGuidance, /opentv_list_models/);
+    assert.doesNotMatch(mcpGuidance, /minimax\/h3-developer/);
+
+    // --- 4. OPEND-7116: Running image / video (T2V, I2V, FLF) / audio nodes with NO model set ---
+    const execCanvas = await handle.store.createCanvas(projectId, { name: 'Model-less Exec' });
+    const { node: bareImg } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'image',
+      data: { label: 'Bare Image', prompt: 'Portrait of a detective' },
+    });
+    const { node: bareImgEnd } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'image',
+      data: { label: 'Bare End Image', prompt: 'Detective turns away' },
+    });
+    const { node: bareT2v } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'video',
+      data: { label: 'Bare T2V', prompt: 'Rain falls over skyline' },
+    });
+    const { node: bareFlf } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'video',
+      data: { label: 'Bare FLF', mode: 'first_last_frame', prompt: 'Smooth turn transition' },
+    });
+    const { node: bareAud } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'audio',
+      data: { label: 'Bare TTS', prompt: '你好，欢迎来到 OpenDesign TV。' },
+    });
+    await handle.store.connectNodes(projectId, execCanvas.id, { source: bareImg.id, target: bareFlf.id, targetHandle: 'first_frame' });
+    await handle.store.connectNodes(projectId, execCanvas.id, { source: bareImgEnd.id, target: bareFlf.id, targetHandle: 'last_frame' });
+
+    const executor = new WorkflowExecutor(handle.store, createWorkflowProviderAdapter(handle.providers));
+    const imgRun = await executor.runNode(projectId, execCanvas.id, bareImg.id);
+    assert.equal(imgRun.node.data.status, 'completed');
+    assert.equal(imgRun.node.data.model, 'opendesign:nano-banana-3');
+    assert.equal(imgRun.node.data.providerId, 'opendesign-account');
+
+    await executor.runNode(projectId, execCanvas.id, bareImgEnd.id);
+
+    const t2vRun = await executor.runNode(projectId, execCanvas.id, bareT2v.id);
+    assert.equal(t2vRun.node.data.status, 'completed');
+    assert.equal(t2vRun.node.data.model, 'opendesign:happywan');
+    assert.equal(t2vRun.node.data.providerId, 'opendesign-account');
+
+    const flfRun = await executor.runNode(projectId, execCanvas.id, bareFlf.id);
+    assert.equal(flfRun.node.data.status, 'completed');
+    // magi-2 has max_input_images: 2 (supportsFirstLastFrame), proving capability-based FLF selection
+    assert.equal(flfRun.node.data.model, 'opendesign:magi-2');
+    assert.equal(flfRun.node.data.providerId, 'opendesign-account');
+
+    // P0 regression: template text node with AtlasCloud model & no providerId runs cleanly twice without corrupting providerId
+    const { node: templateTextNode } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'script',
+      data: { label: 'Template Script', prompt: 'Write a short scene', model: 'deepseek-ai/deepseek-v4.1-flash' },
+    });
+    const scriptRun1 = await executor.runNode(projectId, execCanvas.id, templateTextNode.id);
+    assert.equal(scriptRun1.node.data.status, 'completed');
+    assert.equal(scriptRun1.node.data.model, 'deepseek-ai/deepseek-v4.1-flash');
+    assert.notEqual(scriptRun1.node.data.providerId, 'opendesign-account');
+    const scriptRun2 = await executor.runNode(projectId, execCanvas.id, templateTextNode.id);
+    assert.equal(scriptRun2.node.data.status, 'completed');
+
+    // P1 regression: disabling atlascloud still resolves legacy pinned image nodes via OpenDesign; disabling opendesign rejects opendesign:* cleanly
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: false, apiKey: '' });
+    const resolvedWithDisabledAtlas = await handle.providers.resolveModel(
+      'google/nano-banana-3/text-to-image',
+      'image',
+      'atlascloud',
+    );
+    assert.equal(resolvedWithDisabledAtlas.provider.kind, 'opendesign-account');
+    assert.equal(resolvedWithDisabledAtlas.model.id, 'opendesign:nano-banana-3');
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
+
+    await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: false });
+    await assert.rejects(
+      () => handle.providers.resolveModel('opendesign:happywan', 'video'),
+      MissingProviderCredentialsError,
+    );
+    await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
+
+    await assert.rejects(executor.runNode(projectId, execCanvas.id, bareAud.id), /choose a supported voice/);
+    assert.equal(submittedCalls.some(call => call.path === '/api/v1/media/audio/speech'), false);
+    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id, { overrides: { voiceId: 'bp1' } });
+    assert.equal(audRun.node.data.takeHistory?.at(-1)?.voiceId, 'bp1');
+    assert.equal(audRun.node.data.status, 'completed');
+    assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(audRun.node.data.providerId, 'opendesign-account');
+    assert.deepEqual(submittedCalls.filter(call => call.path === '/api/v1/media/audio/speech').map(call => call.body), [
+      { model: 'byteplus-tts-2', voice: 'bp1', parameters: { text: '你好，欢迎来到 OpenDesign TV。' } },
+    ]);
+
+    // Entity extraction with createCharacterNodes also binds OpenDesign image model
+    const extracted = await extractProjectEntities(
+      handle.store,
+      createWorkflowProviderAdapter(handle.providers),
+      projectId,
+      {
+        text: '侦探林夜穿着黑色风衣站在雨夜街头。',
+        canvasId: execCanvas.id,
+        createCharacterNodes: true,
+      },
+    );
+    assert.ok(extracted.createdNodes.length >= 1);
+    assert.equal(extracted.createdNodes[0]!.data.model, 'opendesign:nano-banana-3');
+    assert.equal(extracted.createdNodes[0]!.data.providerId, 'opendesign-account');
+
+    // --- 5. OPEND-7080: Empty OpenDesign modality catalog must NOT fall through to AtlasCloud key missing ---
+    mockState.mediaModels = [
+      {
+        model: 'magi-2',
+        kind: 'video',
+        display_name: 'Magi-2',
+        enabled: true,
+        capabilities: { durations: { values: [5], default: 5 } },
+      },
+    ];
+    clearOpenDesignCaches();
+
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'image'),
+      (err: unknown) => {
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
+        assert.match(err.message, /OpenDesign/);
+        assert.doesNotMatch(err.message, /AtlasCloud API key is missing/i);
+        return true;
+      },
+    );
+
+    const { node: emptyModalityImg } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'image',
+      data: { label: 'Go Plan Image', prompt: 'Mountain sunrise' },
+    });
+    const runEmptyRes = await fetch(
+      `${url}${standaloneApiPrefix}/projects/${projectId}/canvases/${execCanvas.id}/nodes/${emptyModalityImg.id}/run?wait=1`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(runEmptyRes.status, 400);
+    const runEmptyBody = (await runEmptyRes.json()) as { error?: string; code?: string; modality?: string };
+    assert.equal(runEmptyBody.code, 'no_account_model_for_modality');
+    assert.equal(runEmptyBody.modality, 'image');
+    assert.match(runEmptyBody.error ?? '', /OpenDesign/);
+    assert.doesNotMatch(runEmptyBody.error ?? '', /AtlasCloud API key is missing/i);
+
+    // Also when all OpenDesign image models exist in catalog but are disabled for the current plan
+    mockState.mediaModels = [
+      {
+        model: 'nano-banana-3',
+        kind: 'image',
+        display_name: 'Nano Banana 3',
+        enabled: false,
+        disabled_reason: 'Requires Pro plan',
+      },
+      {
+        model: 'magi-2',
+        kind: 'video',
+        display_name: 'Magi-2',
+        enabled: true,
+      },
+    ];
+    clearOpenDesignCaches();
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'image'),
+      (err: unknown) => {
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
+        assert.match(err.message, /OpenDesign/);
+        assert.doesNotMatch(err.message, /AtlasCloud API key is missing/i);
+        return true;
+      },
+    );
+
+    // Also verify text-only openai-compatible provider does NOT hijack empty OpenDesign image modality (OPEND-7080)
+    await handle.providers.upsertProvider({
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'ds-text-only-key',
+      enabled: true,
+    });
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'image'),
+      (err: unknown) => {
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
+        assert.match(err.message, /OpenDesign/);
+        return true;
+      },
+    );
+    await handle.providers.upsertProvider({
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      enabled: false,
+      apiKey: '',
+    });
+
+    // --- 6. BYOK preservation & hybrid update switching ---
+    await handle.providers.upsertProvider({
+      id: 'atlascloud',
+      kind: 'atlascloud',
+      enabled: true,
+      apiKey: 'atlas-live-byok-key',
+    });
+    const hybridStatus = await handle.providers.getAccountStatus(true);
+    assert.equal(hybridStatus.mode, 'hybrid');
+
+    const hybridModelsCall = await mcpCall('opentv_list_models', { providerId: 'atlascloud', limit: 20 });
+    const hybridAtlas = hybridModelsCall.structuredContent!.models as Array<any>;
+    assert.ok(hybridAtlas.length > 0);
+    assert.ok(hybridAtlas.every((m) => m.available === true && m.unavailableReason === undefined));
+
+    const byokVid = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      prompt: 'Explicit AtlasCloud BYOK video',
+      model: 'minimax/h3-developer/image-to-video',
+    });
+    assert.equal(byokVid.structuredContent!.node.data.model, 'minimax/h3-developer/image-to-video');
+    assert.notEqual(byokVid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    // P1 regression: updating an OpenDesign-pinned node to an AtlasCloud model in hybrid mode clears stale opendesign-account providerId
+    const switchedToByok = await mcpCall('opentv_update_node', {
+      projectId,
+      canvasId,
+      nodeId: heroVid.id,
+      model: 'minimax/h3-developer/image-to-video',
+    });
+    assert.equal(switchedToByok.structuredContent!.node.data.model, 'minimax/h3-developer/image-to-video');
+    assert.equal(switchedToByok.structuredContent!.node.data.providerId, 'atlascloud');
+    const resolvedSwitched = await handle.providers.resolveModel(
+      switchedToByok.structuredContent!.node.data.model,
+      'video',
+      switchedToByok.structuredContent!.node.data.providerId,
+    );
+    assert.equal(resolvedSwitched.provider.kind, 'atlascloud');
+
+    // Switching back from AtlasCloud-pinned node to opendesign:* re-pins canonical opendesign-account providerId
+    const switchedToOd = await mcpCall('opentv_update_node', {
+      projectId,
+      canvasId,
+      nodeId: heroVid.id,
+      model: 'opendesign:magi-2',
+    });
+    assert.equal(switchedToOd.structuredContent!.node.data.model, 'opendesign:magi-2');
+    assert.equal(switchedToOd.structuredContent!.node.data.providerId, 'opendesign-account');
+  });
+});
+
+describe('desktop rename and managed MCP startup sync', () => {
+  it('accepts the renamed Mac binaries in Cursor and VS Code links with only the managed argument', () => {
+    const contents = '/Applications/OpenDesign TV.app/Contents/';
+    for (const binary of ['MacOS/OpenTV', 'MacOS/OpenDesign TV', 'Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper']) {
+      const entry = { command: contents + binary, args: ['/Users/me/.opentv/run-mcp.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } };
+      assert.ok(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', entry)));
+      assert.ok(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'stdio', ...entry })));
+      assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', { ...entry, args: ['other.mjs'] })), false);
+    }
+  });
+
+  it('refreshes an installer-generated launcher prepared for a deep link without claiming host files', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-deeplink-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { home: path.join(root, '.opentv'), projectsDir: root, env: { HOME: root, USERPROFILE: root } };
+    const previous = path.join(root, 'OpenTV.app', 'Contents', 'Resources', 'app-server');
+    const repoRoot = previous.replace('OpenTV.app', 'OpenDesign TV.app');
+    const { launcherPath } = await setupMcpHost({ ...options, host: 'cursor', launcherOnly: true, repoRoot: previous });
+    const result = await syncInstalledMcpHosts({ ...options, repoRoot });
+    assert.equal(result.launcherUpdated, true);
+    assert.deepEqual(result.updatedHosts, []);
+    assert.ok((await readFile(launcherPath, 'utf8')).includes(JSON.stringify(repoRoot)));
+    await writeFile(launcherPath, '// custom');
+    assert.equal((await syncInstalledMcpHosts({ ...options, repoRoot: previous })).synced, false);
+    assert.equal(await readFile(launcherPath, 'utf8'), '// custom');
+  });
+
+  for (const bundle of ['OpenDesign TV.app', 'OpenTV.app', 'My TV.app', 'Windows']) {
+    it(`repairs only registered launchers using the runtime in ${bundle}`, async t => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-migration-'));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const home = path.join(root, '.opentv');
+      const env = { HOME: root, USERPROFILE: root, PATH: '' };
+      const win = bundle === 'Windows';
+      const platform = win ? 'win32' : 'darwin';
+      const install = path.join(root, 'OpenTV');
+      const contents = path.join(root, bundle, 'Contents');
+      const oldContents = path.join(root, 'OpenTV.app', 'Contents');
+      const helper = (dir: string, name: string) =>
+        path.join(dir, 'Frameworks', name + ' Helper.app', 'Contents', 'MacOS', name + ' Helper');
+      const old = win ? path.join(install, 'OpenTV.exe') : helper(oldContents, 'OpenTV');
+      const current = win ? old : helper(contents, 'OpenDesign TV');
+      const repoRoot = win ? path.join(install, 'resources', 'app-server') : path.join(contents, 'Resources', 'app-server');
+      const previous = win ? repoRoot : path.join(oldContents, 'Resources', 'app-server');
+      await mkdir(path.dirname(current), { recursive: true });
+      await writeFile(current, '');
+      if (bundle === 'OpenDesign TV.app' || bundle === 'OpenTV.app') {
+        // A manual drag can leave both apps. An in-place update ships both Helpers.
+        await mkdir(path.dirname(old), { recursive: true });
+        await writeFile(old, '');
+      }
+      const options = { home, env, platform, appVersion: '0.1.0', projectsDir: path.join(root, 'projects') } as const;
+      const hosts = ['codex', 'cursor', 'opencode', 'claude-desktop'];
+      for (const host of hosts) {
+        await setupMcpHost({
+          ...options, host, configFile: path.join(root, host), nodeBinary: old,
+          repoRoot: previous, installSkills: false,
+        });
+      }
+      const launcher = path.join(home, 'run-mcp.mjs');
+      const custom = JSON.stringify({ mcpServers: { opentv: {
+        command: old, args: ['my-launcher'], env: { COMMENT: launcher },
+      } } });
+      await writeFile(path.join(root, 'claude-desktop'), custom);
+      const sync = () => syncInstalledMcpHosts({ ...options, repoRoot, execPath: current, nodeBinary: current });
+      const result = await sync();
+      assert.deepEqual(result.updatedHosts, win ? [] : ['codex', 'cursor', 'opencode']);
+      assert.equal(result.launcherUpdated, previous !== repoRoot);
+      assert.ok((await readFile(launcher, 'utf8')).includes(JSON.stringify(repoRoot)));
+      assert.equal(await readFile(path.join(root, 'claude-desktop'), 'utf8'), custom);
+      const cursor = JSON.parse(await readFile(path.join(root, 'cursor'), 'utf8')).mcpServers.opentv;
+      assert.deepEqual(cursor, { command: current, args: [launcher], env: { ELECTRON_RUN_AS_NODE: '1' } });
+      const openCode = JSON.parse(await readFile(path.join(root, 'opencode'), 'utf8')).mcp.opentv;
+      assert.deepEqual(openCode.command, [current, launcher]);
+      assert.ok((await readFile(path.join(root, 'codex'), 'utf8')).includes('command = ' + JSON.stringify(current)));
+      assert.equal((await sync()).synced, false);
+    });
+  }
 });

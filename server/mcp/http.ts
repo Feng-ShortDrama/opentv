@@ -4,11 +4,15 @@ import {
   buildCursorMcpDeeplink,
   buildVsCodeMcpDeeplink,
 } from '../../shared/external-urls.ts';
+import { closeEventStreamOnAbort } from '../events.ts';
 import { mcpArgs } from '../paths.ts';
+import type { AgentRuntime } from '../agents/runtime.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import type { ProviderService } from '../providers/store.ts';
+import type { SkillStore } from '../skills/store.ts';
 import type { WorkflowExecutor } from '../workflows/executor.ts';
+import type { AdaptService } from '../remake/adapt.ts';
 import {
   DEFAULT_MCP_TOOL_TIMEOUT_SEC,
   isMacAppTranslocated,
@@ -21,11 +25,11 @@ import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.t
 import {
   callOpenTvMcpTool,
   listMcpResourceCatalog,
+  listMcpResourceCatalogAsync,
   listMcpToolCatalog,
   listMcpToolSchemas,
   OPENTV_MCP_INSTRUCTIONS,
-  OPENTV_MCP_RESOURCE_MAP,
-  OPENTV_MCP_RESOURCES,
+  readMcpResourceByUri,
   type McpDeps,
   type McpResourceCatalogEntry,
   type McpSessionState,
@@ -87,6 +91,7 @@ export interface McpClientConfigsResult {
 export function getClientConfigs(
   baseUrl: string,
   repoDir: string,
+  resourcesOverride?: McpResourceCatalogEntry[],
 ): McpClientConfigsResult {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
   const endpoint = `${normalizedBase}/mcp`;
@@ -374,7 +379,7 @@ export function getClientConfigs(
       stdioSetupCommand: 'npm run setup -- --host claude',
       httpSetupCommand: 'npm run setup -- --host claude --transport http',
       pluginInstallCommand:
-        'claude plugin marketplace add nexu-io/opentv && claude plugin install opentv@opentv',
+        'claude plugin marketplace add nexu-io/opendesign-tv && claude plugin install opentv@opentv',
       supportsOneClickSetup: true,
       configText: claudeStdio,
       stdioConfigText: claudeStdio,
@@ -390,7 +395,7 @@ export function getClientConfigs(
       stdioSetupCommand: 'npm run setup -- --host codex',
       httpSetupCommand: 'npm run setup -- --host codex --transport http',
       pluginInstallCommand:
-        'codex plugin marketplace add https://github.com/nexu-io/opentv && codex plugin add opentv@opentv',
+        'codex plugin marketplace add https://github.com/nexu-io/opendesign-tv && codex plugin add opentv@opentv',
       supportsOneClickSetup: true,
       configText: codexStdio,
       stdioConfigText: codexStdio,
@@ -474,7 +479,7 @@ export function getClientConfigs(
       nativePlugin: {
         pathHint: '~/.dsh/profiles/web/cordis.patch.yml (or integrations/dsh/)',
         startCommand: `node --experimental-strip-types ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh', 'start.ts'))}`,
-        configText: `# 1) Install the native OpenTV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
+        configText: `# 1) Install the native OpenDesign TV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
 # npm run pack --prefix ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh'))}
 # dsh plugin --profile web add ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh', 'dist', 'opentv-dsh-0.1.0.tgz'))}
 #
@@ -539,13 +544,14 @@ export function getClientConfigs(
     appVersion: OPENTV_INSTALLER_APP_VERSION,
     clients,
     tools: listMcpToolCatalog(),
-    resources: listMcpResourceCatalog(),
+    resources: resourcesOverride ?? listMcpResourceCatalog(),
   };
 }
 
 interface HttpSessionRecord {
   id: string;
   lastActiveAt: number;
+  turnKey?: string;
   state: McpSessionState;
 }
 
@@ -725,7 +731,7 @@ async function handleJsonRpcMessage(
 
     case 'tools/list':
       return ok({
-        tools: listMcpToolSchemas(),
+        tools: listMcpToolSchemas(Boolean(deps.turn)),
       });
 
     case 'tools/call': {
@@ -738,15 +744,22 @@ async function handleJsonRpcMessage(
       return ok(result);
     }
 
-    case 'resources/list':
+    case 'resources/list': {
+      const resources = await listMcpResourceCatalogAsync(deps.skillStore);
+      return ok({ resources });
+    }
+
+    case 'resources/templates/list':
       return ok({
-        resources: OPENTV_MCP_RESOURCES.map((res) => ({
-          uri: res.uri,
-          name: res.name,
-          title: res.title,
-          description: res.description,
-          mimeType: res.mimeType,
-        })),
+        resourceTemplates: [
+          {
+            uriTemplate: 'opentv://skills/{slug}',
+            name: 'opentv-skills',
+            title: 'OpenDesign TV Skill Playbooks',
+            description: 'Dynamic OpenDesign TV skill playbooks (SKILL.md) enabled in the Skill Marketplace.',
+            mimeType: 'text/markdown',
+          },
+        ],
       });
 
     case 'resources/read': {
@@ -754,18 +767,17 @@ async function handleJsonRpcMessage(
       if (typeof uri !== 'string' || !uri) {
         return err(-32602, 'Invalid params: resource uri is required');
       }
-      const resource = OPENTV_MCP_RESOURCE_MAP.get(uri);
-      if (!resource) {
-        return err(-32602, `Resource not found: ${uri}`);
-      }
       try {
-        const text = await resource.read(deps);
+        const resolved = await readMcpResourceByUri(uri, deps);
+        if (!resolved) {
+          return err(-32602, `Resource not found: ${uri}`);
+        }
         return ok({
           contents: [
             {
-              uri: resource.uri,
-              mimeType: resource.mimeType,
-              text,
+              uri: resolved.uri,
+              mimeType: resolved.mimeType,
+              text: resolved.text,
             },
           ],
         });
@@ -785,11 +797,16 @@ async function handleJsonRpcMessage(
 export async function handleMcpHttp(
   req: Request,
   serverDeps: {
+    eventsShutdown?: AbortSignal;
     store: ProjectStore;
+    canAccessProject?: McpDeps['canAccessProject'];
     executor: WorkflowExecutor;
     providers: ProviderService;
     templateStore?: TemplateStore;
-    agentRuntime?: unknown;
+    adaptService?: AdaptService;
+    onProjectCreated?: (projectId: string) => void | Promise<void>;
+    skillStore?: SkillStore;
+    agentRuntime?: Pick<AgentRuntime, 'getMcpTurn'>;
     tracker?: OpenTvTracker;
   },
 ): Promise<Response> {
@@ -814,6 +831,12 @@ export async function handleMcpHttp(
 
   const sessionHeader = req.headers.get('mcp-session-id')?.trim() || '';
 
+  const turnKey = new URL(req.url).searchParams.get('turn') ?? undefined;
+  const turn = turnKey ? serverDeps.agentRuntime?.getMcpTurn(turnKey) : undefined;
+  if ((turnKey !== undefined && !turn) || (sessionHeader && sessions.get(sessionHeader)?.turnKey !== turnKey)) {
+    return jsonResponse(404, { error: 'Invalid or expired Studio turn.' }, allowedOrigin);
+  }
+
   if (req.method === 'DELETE') {
     if (!sessionHeader || !sessions.has(sessionHeader)) {
       return new Response(null, { status: 404, headers: corsHeaders(allowedOrigin) });
@@ -832,8 +855,15 @@ export async function handleMcpHttp(
       session.lastActiveAt = Date.now();
     }
 
+    if (serverDeps.eventsShutdown?.aborted) {
+      return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
+    }
     const encoder = new TextEncoder();
     let pingTimer: ReturnType<typeof setInterval> | undefined;
+    const cleanup = () => {
+      clearInterval(pingTimer);
+      pingTimer = undefined;
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -848,13 +878,12 @@ export async function handleMcpHttp(
           try {
             controller.enqueue(encoder.encode(': ping\n\n'));
           } catch {
-            if (pingTimer) clearInterval(pingTimer);
+            cleanup();
           }
         }, 20_000);
+        closeEventStreamOnAbort(req.signal, serverDeps.eventsShutdown, controller, cleanup);
       },
-      cancel() {
-        if (pingTimer) clearInterval(pingTimer);
-      },
+      cancel: cleanup,
     });
 
     return new Response(stream, {
@@ -948,17 +977,24 @@ export async function handleMcpHttp(
     )
   ) {
     session = createSession();
+    session.turnKey = turnKey;
   }
 
   const mcpDeps: McpDeps = {
     projectStore: serverDeps.store,
+    canAccessProject: serverDeps.canAccessProject,
     executor: serverDeps.executor,
     providers: serverDeps.providers,
     templateStore: serverDeps.templateStore,
-    state: session ? session.state : fallbackState,
+    ...(serverDeps.adaptService ? { adaptService: serverDeps.adaptService } : {}),
+    ...(serverDeps.onProjectCreated ? { onProjectCreated: serverDeps.onProjectCreated } : {}),
+    skillStore: serverDeps.skillStore,
+    turn,
+    state: session?.state ?? (turn ? {} : fallbackState),
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),
     transport: 'http',
-    trackingContext: extractRequestTrackingContext(req, 'external_mcp'),
+    locale: req.headers.get('accept-language')?.split(',')[0]?.trim(),
+    trackingContext: turn?.trackingContext ?? extractRequestTrackingContext(req, 'external_mcp'),
   };
 
   const responses: Array<Record<string, unknown>> = [];

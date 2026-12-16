@@ -1,23 +1,40 @@
 /// <reference types="vite/client" />
+import { rechargeIntentUrl } from '@shared/link-billing';
+import {
+  buildFallbackPricingConfig,
+  DEFAULT_FIRST_TOPUP_BONUS_PERCENT,
+  DEFAULT_PRESETS_USD,
+  DEFAULT_MIN_CUSTOM_USD,
+  type OpenTvPricingCmsConfig,
+  type RepeatBonusTier,
+} from '@shared/prism-pricing';
+import { apiFetch } from '../../api/transport';
+import { external, getHost } from '../../host';
+import { isHostChromeMode } from '../../utils/hostChrome';
+import { createBalancePolling } from './balancePolling';
 import { pricingText } from '../../i18n/pricing';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Info } from 'lucide-react';
+import RiInformationLine from 'open-design-ui/icons/information-line';
 import { useAppStore } from '../../store/useAppStore';
 import { repeatPercent } from './bonus';
-import './billing.css';
 
-export const amounts = [20, 40, 100, 200, 400];
+export const amounts = [...DEFAULT_PRESETS_USD];
 export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing';
-export const pricingEnabled = preview || import.meta.env.VITE_OPENTV_PRICING === 'true';
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+export function canOpenPricingPage(standalone: boolean, hostChrome = false) {
+  return !mounted && standalone && !hostChrome && (preview || import.meta.env.VITE_OPENTV_PRICING === 'true') && !isHostChromeMode();
+}
 export const usd = (value: number) => '$' + value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 type Wallet = {
   workspaceId: string;
   workspaceName: string;
   balanceCents: number;
-  firstTopUp: boolean;
+  firstTopUp?: boolean;
+  canRecharge?: boolean;
   repeatCampaign?: { startsAt: string; endsBefore: string };
   firstRechargeMaxUsd?: number;
-  bonusCents: Record<number, number>;
+  bonusCents?: Record<number, number>;
 };
 const scenario = preview ? new URLSearchParams(window.location.search).get('account') : null;
 const guestPreview = scenario === 'guest';
@@ -27,9 +44,16 @@ const sample: Wallet = {
   repeatCampaign: scenario === 'repeat' ? { startsAt: '2000-01-01T00:00:00Z', endsBefore: '2100-01-01T00:00:00Z' } : undefined,
 };
 
-export function useOffers(wallet?: Wallet) {
+export interface OfferOptions {
+  firstBonusPercent?: number;
+  repeatTiers?: readonly RepeatBonusTier[];
+}
+
+export function useOffers(wallet?: Wallet, options?: OfferOptions) {
   const [now, setNow] = useState(Date.now);
   const campaign = wallet?.repeatCampaign;
+  const firstBonusPercent = options?.firstBonusPercent ?? DEFAULT_FIRST_TOPUP_BONUS_PERCENT;
+  const activeRepeatTiers = options?.repeatTiers;
   useEffect(() => {
     if (!campaign) return;
     setNow(Date.now());
@@ -42,80 +66,161 @@ export function useOffers(wallet?: Wallet) {
     if (!wallet) return undefined;
     if (wallet.firstTopUp && wallet.firstRechargeMaxUsd != null && amount > wallet.firstRechargeMaxUsd) return undefined;
     if (campaign && !repeat && !wallet.firstTopUp) return 0;
-    const quoted = wallet.bonusCents[amount];
+    const quoted = wallet.bonusCents?.[amount];
     if (quoted != null) return quoted;
-    if (repeat) return amount * repeatPercent(amount);
-    if (wallet.firstTopUp && (preview || wallet.firstRechargeMaxUsd != null)) return amount * 50;
+    if (repeat) return Math.round(amount * repeatPercent(amount, activeRepeatTiers));
+    if (wallet.firstTopUp && (preview || wallet.firstRechargeMaxUsd != null)) {
+      return Math.round(amount * firstBonusPercent);
+    }
     return wallet.firstTopUp ? undefined : 0;
   }
   return { repeat, bonusFor };
 }
 
+export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
+  const [loaded, setLoaded] = useState<{ locale: string; config: OpenTvPricingCmsConfig }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch(`/pricing/config?locale=${encodeURIComponent(locale)}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: OpenTvPricingCmsConfig | null) => {
+        if (!controller.signal.aborted && data && Array.isArray(data.presetsUsd) && data.presetsUsd.length > 0) {
+          setLoaded({ locale, config: data });
+        }
+      })
+      .catch(() => {
+        // fail-open: keep bundled fallback defaults when local server or Prism CMS is offline.
+      });
+    return () => controller.abort();
+  }, [locale]);
+  return loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale);
+}
+
 function useWallet() {
   const account = useAppStore(s => s.accountStatus);
+  const standalone = useAppStore(s => s.standalone);
   const toast = useAppStore(s => s.pushToast);
   const locale = useAppStore(s => s.locale);
   const t = pricingText(locale);
-  const [result, setResult] = useState<{ account: typeof account; wallet: Wallet }>();
+  const enabled = canOpenPricingPage(standalone);
+  const signedIn = preview ? !guestPreview : !!account?.signedIn;
+  const workspaceConfirmationRequired = !preview && Boolean(account?.workspaceConfirmationRequired);
+  const scope = signedIn ? account?.accountScope : undefined;
+  const workspaceId = account?.workspaceId;
+  const [result, setResult] = useState<{ scope: string; wallet?: Wallet; stale: boolean }>();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  const signedIn = preview ? !guestPreview : !!account?.signedIn;
-  const wallet = preview ? (guestPreview ? undefined : sample) : result?.account === account ? result?.wallet : undefined;
+  const polling = useRef<ReturnType<typeof createBalancePolling> | null>(null);
+  const cached = !workspaceConfirmationRequired && scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId
+    ? result.wallet
+    : undefined;
+  const wallet = preview ? (guestPreview ? undefined : sample) : cached;
+  const stale = !preview && signedIn && (workspaceConfirmationRequired || !scope || !workspaceId || (result?.scope === scope && result?.stale === true));
   useEffect(() => {
-    if (!pricingEnabled || preview || !account?.signedIn) return;
-    let controller: AbortController;
-    async function refresh() {
-      controller?.abort();
-      const { signal } = controller = new AbortController();
-      try {
-        const res = await fetch('/api/billing/balance?product=tv', { signal, headers: { 'Accept-Language': locale }, cache: 'no-store' });
-        if (!res.ok) throw Error();
-        const data: Wallet = await res.json();
-        if (!data.workspaceId || !Number.isSafeInteger(data.balanceCents) || !data.bonusCents) throw Error();
-        if (!signal.aborted) setResult({ account, wallet: data });
-      } catch {
-        if (!signal.aborted) setResult(undefined);
-      }
-    }
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => { controller.abort(); window.removeEventListener('focus', refresh); };
-  }, [account, locale]);
+    setResult(undefined);
+    if (!enabled || preview || !scope || !workspaceId || workspaceConfirmationRequired) return;
+    const controller = createBalancePolling({
+      window, document,
+      async refresh(signal) {
+        try {
+          const res = await apiFetch('/billing/balance', {
+            signal, headers: { 'X-OpenTV-Account-Scope': scope }, cache: 'no-store',
+          });
+          if (signal.aborted) return;
+          if ([401, 403, 409].includes(res.status)) {
+            setResult({ scope, stale: true });
+            return;
+          }
+          if (!res.ok) throw Error();
+          const data: Wallet = await res.json();
+          if (signal.aborted) return;
+          if (data.workspaceId !== workspaceId || !Number.isSafeInteger(data.balanceCents)) {
+            setResult({ scope, stale: true });
+            return;
+          }
+          setResult({ scope, wallet: data, stale: false });
+          return data.balanceCents;
+        } catch {
+          if (!signal.aborted) setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined, stale: true }));
+        }
+      },
+    });
+    polling.current = controller;
+    return () => {
+      controller.dispose();
+      polling.current = null;
+    };
+  }, [enabled, scope, workspaceId, workspaceConfirmationRequired]);
 
   async function checkout(amount: number) {
-    if (!pricingEnabled || lock.current || !Number.isSafeInteger(Math.round(amount * 100)) || amount < 10) return;
+    if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < DEFAULT_MIN_CUSTOM_USD) return;
     if (guestPreview) return toast(t.guest);
-    if (preview) {
-      toast(t.demo.replace('{amount}', usd(amount)));
-      return;
-    }
-    if (!account?.signedIn) return useAppStore.getState().loginOpenDesign();
-    if (!wallet) return toast(t.unavailable, 'error');
+    if (preview) return toast(t.demo.replace('{amount}', usd(amount)));
+    if (!signedIn) return useAppStore.getState().loginOpenDesign({ hookId: 'pricing_modal_signin' });
+    if (!wallet?.canRecharge || !scope || stale || workspaceConfirmationRequired) return toast(t.unavailable, 'error');
     lock.current = true;
     setBusy(true);
+    const controller = polling.current;
+    let tab: Window | null = null;
     try {
-      const res = await fetch('/api/billing/checkout', {
-        method: 'POST', headers: { 'Accept-Language': locale, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ locale, product: 'tv', channel: 'desktop', workspaceId: wallet.workspaceId,
-          amountCents: Math.round(amount * 100), currency: 'USD' }),
+      const host = getHost();
+      const native = host.available(external);
+      if (!native) {
+        // Reserve the tab while the click still has transient user activation.
+        tab = window.open('about:blank', '_blank');
+        if (!tab) throw new Error('Top-up tab blocked');
+        tab.opener = null;
+        const meta = tab.document.createElement('meta');
+        meta.name = 'referrer';
+        meta.content = 'no-referrer';
+        tab.document.head.append(meta);
+      }
+      const res = await apiFetch('/billing/recharge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
+        body: JSON.stringify({ workspaceId: wallet.workspaceId, amountUsd: amount }),
       });
-      if (!res.ok) throw Error();
-      const url = new URL((await res.json()).url);
-      if (url.origin !== 'https://checkout.stripe.com') throw Error();
-      window.open(url.href, '_blank', 'noopener,noreferrer');
+      if (!res.ok) {
+        if (controller === polling.current) {
+          setResult({ scope, stale: true });
+          controller?.refresh();
+        }
+        throw Error();
+      }
+      const { intentId, loginBaseUrl } = await res.json();
+      if (!controller || controller !== polling.current) return;
+      if (typeof intentId !== 'string' || !intentId.trim()) throw Error();
+      const url = rechargeIntentUrl(intentId, typeof loginBaseUrl === 'string' ? loginBaseUrl : undefined);
+      if (native) {
+        const opened = await host.invoke<{ ok: boolean }>(external, 'openExternal', { url });
+        if (!opened.ok || !opened.data.ok) throw Error();
+      } else {
+        if (!tab || tab.closed || tab.location.href !== 'about:blank') throw new Error('Top-up tab unavailable');
+        tab.location.replace(url);
+        tab = null;
+      }
+      controller.markCheckout();
     } catch {
-      toast(t.failed, 'error');
+      if (controller === polling.current) toast(t.unavailable, 'error');
     } finally {
+      tab?.close();
       lock.current = false;
       setBusy(false);
     }
   }
-  return { wallet, busy: busy || !pricingEnabled, checkout, locale, t, signedIn };
+  return { wallet, busy: busy || !enabled, checkout, locale, t, signedIn, stale, refresh: () => polling.current?.refresh() };
 }
 
 const Billing = createContext<ReturnType<typeof useWallet> | null>(null);
-export function BillingProvider({ children }: { children: ReactNode }) {
+function StandaloneBilling({ children }: { children: ReactNode }) {
   return <Billing.Provider value={useWallet()}>{children}</Billing.Provider>;
+}
+
+export function BillingProvider({ children }: { children: ReactNode }) {
+  return mounted ? children : <StandaloneBilling>{children}</StandaloneBilling>;
+}
+
+export function useDisplayedWallet() {
+  return useContext(Billing)?.wallet;
 }
 export function useBilling() {
   const billing = useContext(Billing);
@@ -123,14 +228,16 @@ export function useBilling() {
   return billing;
 }
 
-export function WalletBalance() {
+export const WalletBalance = mounted ? () => null : StandaloneWalletBalance;
+
+function StandaloneWalletBalance() {
   const { wallet, t, signedIn } = useBilling();
   const hint = t.balanceHint;
   return <div className="tv-balance">
     <strong tabIndex={0}>
       <span>{t.balance} · </span>
       {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}
-      <Info size={14} />
+      <RiInformationLine size={14} />
       <small role="tooltip">{signedIn ? hint : (t.signIn)}</small>
     </strong>
   </div>;

@@ -1,29 +1,43 @@
-import { lazy } from 'react';
+import { lazy, Suspense, use } from 'react';
+import { PortalContainer } from '../productRoot';
+import { isHostChromeMode } from '../utils/hostChrome';
 import {
   Navigate,
   createBrowserRouter,
   useParams,
   type RouteObject,
 } from 'react-router';
-import { HomeShell } from '../components/home/HomeShell';
-import { RootLayout } from '../layouts/RootLayout';
 import { useAppStore } from '../store/useAppStore';
+import { loadModuleWithRetry } from '../utils/lazyWithRetry';
+import {
+  AssetsPage,
+  CanvasPage,
+  CommunityPage,
+  HomePage,
+  HomeShell,
+  McpPage,
+  NotFoundPage,
+  PluginsPage,
+  PricingPage,
+  ProjectsPage,
+  RemakePage,
+  SettingsPage,
+  SkillsPage,
+  StoryboardPage,
+  UsagePage,
+  WorkspaceLayout,
+} from './lazyPages';
 import { buildWorkspacePath } from './paths';
 
-const HomePage = lazy(() => import('../pages/HomePage'));
-const ProjectsPage = lazy(() => import('../pages/ProjectsPage'));
-const AssetsPage = lazy(() => import('../pages/AssetsPage'));
-const McpPage = lazy(() => import('../pages/McpPage'));
-const PluginsPage = lazy(() => import('../pages/PluginsPage'));
-const PricingPage = lazy(() => import('../pages/PricingPage'));
-const UsagePage = lazy(() => import('../pages/UsagePage'));
-const CommunityPage = lazy(() => import('../pages/CommunityPage'));
-const SettingsPage = lazy(() => import('../pages/SettingsPage'));
-const NotFoundPage = lazy(() => import('../pages/NotFoundPage'));
+const LazyRootRouteErrorBoundary = lazy(() =>
+  import('../components/common/RootRouteErrorBoundary').then((m) => ({
+    default: m.RootRouteErrorBoundary,
+  })),
+);
 
-const WorkspaceLayout = lazy(() => import('../layouts/WorkspaceLayout'));
-const CanvasPage = lazy(() => import('../pages/CanvasPage'));
-const StoryboardPage = lazy(() => import('../pages/StoryboardPage'));
+function PricingRoute() {
+  return use(PortalContainer) || isHostChromeMode() ? <NotFoundPage /> : <PricingPage />;
+}
 
 function ProjectIndexRedirect() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -37,10 +51,21 @@ function ProjectIndexRedirect() {
   return <Navigate to={buildWorkspacePath(projectId, 'canvas', defaultCanvasId)} replace />;
 }
 
+function RootRouteErrorBoundary() {
+  return (
+    <Suspense fallback={<div className="otv-route-error" role="alert" data-testid="root-route-error-boundary" />}>
+      <LazyRootRouteErrorBoundary />
+    </Suspense>
+  );
+}
+
 export const appRoutes: RouteObject[] = [
   {
     path: '/',
-    element: <RootLayout />,
+    lazy: async () => ({
+      Component: (await loadModuleWithRetry(() => import('../layouts/RootLayout'))).RootLayout,
+    }),
+    ErrorBoundary: RootRouteErrorBoundary,
     children: [
       {
         path: 'settings/:section?',
@@ -59,15 +84,17 @@ export const appRoutes: RouteObject[] = [
         element: <HomeShell />,
         children: [
           { index: true, element: <HomePage /> },
+          { path: 'remake', element: <RemakePage /> },
           { path: 'projects', element: <ProjectsPage /> },
           { path: 'assets', element: <AssetsPage /> },
           { path: 'mcp-hub', element: <McpPage /> },
           { path: 'plugins', element: <PluginsPage /> },
-          { path: 'pricing', element: <PricingPage /> },
+          { path: 'pricing', element: <PricingRoute /> },
           { path: 'usage', element: <UsagePage /> },
           { path: 'academy', element: <CommunityPage mode="academy" /> },
           { path: 'featured', element: <CommunityPage mode="featured" /> },
           { path: 'challenge', element: <CommunityPage mode="challenge" /> },
+          { path: 'skills', element: <SkillsPage /> },
           { path: '*', element: <NotFoundPage /> },
         ],
       },
@@ -75,6 +102,6 @@ export const appRoutes: RouteObject[] = [
   },
 ];
 
-export function createAppRouter() {
-  return createBrowserRouter(appRoutes);
+export function createAppRouter(basename?: string) {
+  return createBrowserRouter(appRoutes, { basename });
 }

@@ -6,7 +6,11 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
+import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
+import { eventBus } from '../server/events.ts';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -38,7 +42,61 @@ const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-describe('OpenTV History Router & SPA Fallback Tests', () => {
+describe('Desktop project shortcuts', () => {
+  const ctrl = {
+    ctrlKey: true, altKey: false, metaKey: false, shiftKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false,
+  };
+  const body = { tagName: 'BODY', isContentEditable: false };
+
+  const idle = { modal: null, filePreview: null };
+  const empty = { querySelectorAll: () => [] };
+
+  it('maps Ctrl+N and Ctrl+O to the existing project menu actions', () => {
+    assert.equal(projectShortcut({ ...ctrl, key: 'n' }, body, idle, empty), 'new-project');
+    assert.equal(projectShortcut({ ...ctrl, key: 'O' }, body, idle, empty), 'link-folder');
+    assert.equal(projectShortcut({ ...ctrl, key: 's' }, body, idle, empty), null);
+  });
+
+  it('ignores both shortcuts during file preview or while a menu or popover is visible', () => {
+    const preview = { ...idle, filePreview: { projectId: 'p', path: 'notes.txt' } };
+    for (const key of ['n', 'o']) {
+      const event = { ...ctrl, key };
+      assert.equal(projectShortcut(event, body, preview, empty), null);
+      for (const selector of [
+        '[role="menu"]', '[role="listbox"]', '.otv-od-positioner', '.otv-picker-popover', '.otv-dock-popover',
+      ]) {
+        let visible = true;
+        const root = {
+          querySelectorAll: (query: string) =>
+            query.split(', ').includes(selector) ? [{ checkVisibility: () => visible }] : [],
+        };
+        assert.equal(projectShortcut(event, body, idle, root), null, selector);
+        visible = false;
+        assert.equal(projectShortcut(event, body, idle, root), key === 'n' ? 'new-project' : 'link-folder');
+      }
+    }
+  });
+
+  it('leaves editing, dialogs, repeated keys and other shortcuts alone', () => {
+    for (const key of ['n', 'o']) {
+      const event = { ...ctrl, key };
+      for (const tagName of ['INPUT', 'SELECT', 'TEXTAREA']) {
+        assert.equal(projectShortcut(event, { ...body, tagName }, idle, empty), null);
+      }
+      assert.equal(projectShortcut(event, { ...body, isContentEditable: true }, idle, empty), null);
+      assert.equal(projectShortcut(event, body, { ...idle, modal: { kind: 'help' } }, empty), null);
+      for (const change of [
+        { ctrlKey: false }, { altKey: true }, { metaKey: true }, { shiftKey: true },
+        { repeat: true }, { isComposing: true }, { defaultPrevented: true },
+      ]) {
+        assert.equal(projectShortcut({ ...event, ...change }, body, idle, empty), null);
+      }
+    }
+  });
+});
+
+describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -51,6 +109,44 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('retries only transient job reads, stops on abort and removes expired jobs', async () => {
+    const job = {
+      id: 'jid', projectId: 'project name', canvasId: 'canvas', kind: 'node',
+      status: 'running', progress: 10, startedAt: new Date().toISOString(),
+    };
+    const ticket = { jobId: job.id, job };
+    const calls: string[] = [];
+    const send = async <T>(url: string): Promise<T> => {
+      calls.push(url);
+      if (calls.length === 1) return ticket as T;
+      if (calls.length === 2) throw new ApiError('Transient', 503);
+      return { job: { ...job, status: 'completed' }, result: 'ok' } as T;
+    };
+    assert.equal(await pollJob(send, '/submit'), 'ok');
+    const path = '/jobs/jid?projectId=project%20name';
+    assert.deepEqual(calls, ['/submit', path, path]);
+    for (const error of [new DOMException('Account changed', 'AbortError'), new ApiError('Gone', 404)]) {
+      let reads = 0;
+      let removed = false;
+      await assert.rejects(pollJob(async <T>(url: string) => {
+        if (url === '/submit') return ticket as T;
+        reads++;
+        throw error;
+      }, '/submit', {}, (_, expired) => { removed = !!expired; }), error);
+      assert.equal(reads, 1);
+      assert.equal(removed, error instanceof ApiError);
+    }
+    const controller = new AbortController();
+    for (const abort of [() => abortJobRequests(), () => controller.abort()]) {
+      const pending = pollJob(async <T>(url: string) => {
+        assert.equal(url, '/submit');
+        return ticket as T;
+      }, '/submit', { signal: controller.signal }, () => queueMicrotask(abort));
+      await assert.rejects(pending, { name: 'AbortError' });
+    }
+    await assert.rejects(pollJob(async <T>() => ticket as T, '/submit', {}, undefined, 5), { name: 'TimeoutError' });
   });
 
   it('maps home tabs and workspace paths cleanly using History API paths without hash', () => {
@@ -141,11 +237,13 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // All valid frontend routes (including /assets and deep workspace routes) must serve index.html
       const spaRoutes = [
         '/',
+        '/index.html',
         '/projects',
         '/assets',
         '/assets/',
         '/mcp-hub',
         '/plugins',
+        '/skills',
         '/usage',
         '/pricing',
         '/academy',
@@ -167,7 +265,11 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           /text\/html/,
           `Expected text/html for SPA route ${route}`,
         );
-        assert.equal(res.headers.get('cache-control'), 'no-cache');
+        assert.equal(
+          res.headers.get('cache-control'),
+          'no-store, no-cache, must-revalidate',
+          `Expected no-store Cache-Control for SPA route ${route}`,
+        );
         assert.ok(body.includes('<div id="root">SPA</div>'), `Expected index.html for ${route}`);
       }
 
@@ -185,6 +287,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // Missing /assets/* static files MUST return 404 (not index.html)
       for (const missingAsset of [
         '/assets/missing-chunk-xyz.js',
+        '//assets/missing-chunk-xyz.js',
         '/assets/missing-style.css',
         '/assets/nested/missing.js',
         '/assets/..%5cindex.html',
@@ -253,6 +356,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       'Expected lazy SettingsCenter chunk',
     );
     assert.ok(
+      jsFiles.some((f) => f.startsWith('HelpModal-')),
+      'Expected lazy HelpModal chunk',
+    );
+    assert.ok(
       jsFiles.some((f) => f.startsWith('PricingModal-')),
       'Expected lazy PricingModal chunk',
     );
@@ -270,6 +377,56 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('stages video attachments together and submits only the checked adaptation source', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-adapt-files-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(url + '/remake');
+    await page.locator('.adp-composer [role="tab"]:last-of-type').click();
+    await page.waitForSelector('.adp-drop-wrap');
+    const drop = (...names: string[]) => page.$eval('.adp-drop-wrap', (el, files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(new File([file], file, { type: 'video/mp4' }));
+      el.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
+    }, names);
+    const selected = () => page.$$eval('.otv-att-chip-main', chips => chips.map(chip => chip.ariaPressed));
+    await drop('one.mp4');
+    assert.deepEqual(await selected(), ['true']);
+    await page.click('.otv-att-chip-remove');
+    await drop('one.mp4', 'two.mp4');
+    assert.deepEqual(await selected(), ['true', 'false']);
+    await page.click('.otv-att-chip-main[aria-label="two.mp4"]');
+    assert.deepEqual(await selected(), ['false', 'true']);
+
+    // Capture the actual multipart payload without sending a video to a provider.
+    await page.evaluate(() => {
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (body) {
+        if (!(body instanceof FormData) || !body.has('video')) return send.call(this, body);
+        const names = body.getAll('video').map(value => (value as File).name);
+        document.body.dataset.uploads = JSON.stringify(names);
+        this.dispatchEvent(new Event('abort'));
+      };
+    });
+    await page.click('[data-testid="adapt-analyze-btn"]');
+    assert.equal(await page.evaluate(() => document.body.dataset.uploads), '["two.mp4"]');
+    await page.click('.otv-att-chip:nth-child(2) .otv-att-chip-remove');
+    assert.deepEqual(await selected(), ['true']);
+  });
+
   it('shows covers for templates and projects, including empty projects and missing images', async (t) => {
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !existsSync(CHROME_PATH)) {
       t.skip('Requires built web/dist and local Chrome binary');
@@ -280,6 +437,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
       templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR,
       enableWatcher: false,
       writeRuntimeState: false,
@@ -287,18 +445,36 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--no-sandbox'] });
     try {
       for (const id of ['empty', 'missing', 'original']) {
-        await handle.store.createProject({ id, name: id });
+        await handle.store.createProject({ id, name: id === 'original' ? id : 'Same title' });
       }
       await handle.store.updateProject('missing', { coverAssetPath: 'assets/images/missing.jpg' });
-      const asset = await handle.store.saveAssetBuffer('original', {
+      await handle.store.saveAssetBuffer('original', {
         buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'neon-rain.webp')),
         filename: 'original.webp',
         kind: 'image',
       });
-      await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const generated = await handle.store.saveAssetBuffer('original', {
+        buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'project-film.webp')),
+        filename: 'generated.webp',
+        kind: 'image',
+        source: 'generated',
+      });
+      const saved = await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const prism = { ...saved, source: 'prism', category: 'short-drama' };
+      t.mock.method(handle.templateStore, 'listTemplates', async () => [
+        saved,
+        { ...prism, id: 'repeat', name: 'Second cut', coverImageUrl: '/covers/neon-rain.jpg' },
+        { ...prism, id: 'repeat-title', name: 'Second cut', coverImageUrl: '/stills/neon-rain.webp' },
+        { ...prism, id: 'other-cat', name: 'Other scene', category: 'mv', coverImageUrl: '/stills/cyber-changan.webp' },
+        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
+      ]);
       const { url } = await handle.listen(0, '127.0.0.1');
       const page = await browser.newPage();
+      await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
       await page.setViewport({ width: 1440, height: 1550 });
+      const waitForGenerated = () => page.waitForFunction(src =>
+        document.querySelector('[data-testid="project-card-original"] img')?.getAttribute('src') === src,
+      {}, generated.url);
       const covers = async (selector: string, count: number) => {
         await page.waitForFunction((query, expected) => {
           const images = [...document.querySelectorAll<HTMLImageElement>(query)];
@@ -307,34 +483,756 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         return page.$$eval(selector, (images) => images.map((img) => img.getAttribute('src')!).sort());
       };
       await page.goto(url);
+      await page.waitForSelector('[data-testid="nav-projects"]');
       await page.click('[data-testid="nav-projects"]');
+      await waitForGenerated();
       const projects = await covers('.otv-media-stage img', 3);
-      assert.ok(projects.includes(asset.url!));
+      assert.ok(projects.includes(generated.url!));
+      assert.equal(await page.$('.otv-project-open :is(button, a)'), null);
+      assert.equal(await page.$$eval('.otv-project-open time[datetime][title]', times => times.length), 3);
+      await page.focus('.otv-project-open');
+      for (const selector of ['button[aria-label^="Export project "]', 'button[aria-label^="Delete "]']) {
+        await page.keyboard.press('Tab');
+        assert.ok(await page.evaluate(s => document.activeElement?.matches('.otv-project-actions ' + s), selector));
+      }
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
       await page.click('[data-testid="nav-home"]');
-      const featured = await covers('.otv-featured-card img', 8);
-      assert.equal(new Set(featured).size, featured.length);
+      await page.waitForFunction(src =>
+        document.querySelector('.otv-recent-project[href*="/original/"] img')?.getAttribute('src') === src,
+      {}, generated.url);
+      assert.deepEqual(await covers('.otv-recent-project img', 3), projects);
+      const dates = await page.$$eval('.otv-recent-project time', times => times.map(time => time.dateTime));
+      assert.deepEqual(dates, [...dates].sort().reverse());
+      const hero = async () => page.evaluate(() => {
+        const [create, upload] = [...document.querySelectorAll('.otv-hero-card')].map(el => el.getBoundingClientRect());
+        const track = document.querySelector('.otv-recent-track')!;
+        const [first, second] = [...track.children].map(el => el.getBoundingClientRect());
+        return {
+          fixed: [create.x, upload.x], create: create.width, upload: upload.width, project: first.width,
+          height: [create.height, upload.height, first.height],
+          visible: (track.clientWidth - 2 * (second.left - first.right)) / first.width,
+        };
+      });
+      const wide = await hero();
+      assert.ok(wide.create > wide.upload && wide.create > wide.project);
+      assert.ok(Math.abs(wide.visible - 2.5) < 0.01);
+      assert.equal(new Set(wide.height).size, 1);
+      await page.locator('.otv-recent-arrow.is-right').click();
+      await page.waitForSelector('.otv-recent-track:not([data-fade-right])');
+      assert.deepEqual((await hero()).fixed, wide.fixed);
+      await page.setViewport({ width: 820, height: 900 });
+      const narrow = await hero();
+      assert.ok(narrow.create > narrow.upload && narrow.create > narrow.project);
+      assert.equal(new Set(narrow.height).size, 1);
+      await page.setViewport({ width: 1440, height: 1550 });
+      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 4);
+      assert.equal(await page.$('[data-testid="featured-case-case-xianxia-sword"]'), null);
+      assert.equal(await page.$('[data-testid="featured-case-case-cyber-changan"]'), null);
+      assert.equal(new Set(featured).size, featured.length - 1);
+      const sources = await page.$$eval('.otv-featured-card img:not(.otv-cover-blur)', (imgs) =>
+        imgs.map((img) => img.getAttribute('src')),
+      );
+      assert.ok(sources.every((src, i) => i === 0 || src !== sources[i - 1]));
       assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
-      const captions = await page.$$eval('.otv-featured-copy', (cards) =>
-        cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
+      const captions = await page.$$eval('.otv-featured-card', (cards) =>
+        cards.map((card) => ({
+          mode: card.getAttribute('data-mode'),
+          title: card.querySelector('.otv-featured-copy h3')?.textContent,
+          details: card.querySelector('.otv-featured-meta-text')?.textContent,
+        })),
       );
       assert.equal(captions.length, featured.length);
-      for (const { title, details } of captions) {
+      const neonTitle = await page.$eval(
+        '[data-testid="featured-case-case-neon-rain"]',
+        (el) => el.closest('article')?.querySelector('.otv-featured-copy h3')?.textContent,
+      );
+      assert.match(neonTitle ?? '', /^Neon Rain/);
+      assert.equal(captions.some((card) => card.title === '都市悬疑短剧'), false);
+      assert.equal(captions.filter((card) => card.title === 'Second cut').length, 2);
+      assert.ok(captions.every((card, i) => i === 0 || card.title !== captions[i - 1].title));
+      for (const { mode, title, details } of captions) {
         assert.ok(title?.trim());
-        assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
+        if (mode === 'agent-remix') {
+          assert.match(details ?? '', /^(AI 复刻|AI Remix) · .+ · .+/);
+        } else {
+          assert.match(details ?? '', /^(含画布|Canvas) · \d+ (节点|nodes) · .+/);
+        }
       }
       await page.click('.otv-featured-tab:last-child');
-      assert.equal((await covers('.otv-featured-card img', 2)).length, 2);
+      assert.equal((await covers('.otv-featured-card img:not(.otv-cover-blur)', 1)).length, 1);
       await page.click('.otv-featured-header > button');
       await page.waitForSelector('[data-testid="remix-template-saved"]');
-      const library = await covers('.otv-featured-card img', featured.length);
+      const library = await covers('.otv-featured-card img:not(.otv-cover-blur)', featured.length);
       assert.deepEqual(library, featured);
       await page.goto(`${url}/projects`);
+      await waitForGenerated();
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
     } finally {
       await browser.close();
       await handle.close();
     }
+  });
+
+  async function eventServer() {
+    const dir = await makeTempDir('opentv-sse-shutdown-');
+    return createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      enableWatcher: false, writeRuntimeState: false,
+    });
+  }
+
+  it('immediately releases an event subscription if the client already aborted', async () => {
+    const handle = await eventServer();
+    const initial = eventBus.subscriberCount;
+    const response = await handle.app.request(`${standaloneApiPrefix}/events`, { signal: AbortSignal.abort() });
+    try {
+      assert.equal(response.status, 200);
+      assert.equal(eventBus.subscriberCount, initial);
+      assert.match(await response.text(), /event: connected/);
+    } finally {
+      if (!response.bodyUsed) await response.body?.cancel();
+      await handle.close();
+    }
+  });
+
+  async function assertShutdownWithStreams(
+    handle: Awaited<ReturnType<typeof eventServer>>, endpoints: string[],
+  ) {
+    const clients = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { url } = await handle.listen();
+      const readers = await Promise.all(endpoints.map(async endpoint => {
+        const response = await fetch(url + endpoint, { signal: clients.signal });
+        assert.equal(response.status, 200);
+        const reader = response.body!.getReader();
+        assert.ok(!(await reader.read()).done);
+        return reader;
+      }));
+      // A hidden Electron window keeps its HTTP streams open until after
+      // shutdown. They must finish before the 3.5 s forced-stop deadline.
+      await Promise.race([
+        Promise.all([handle.close(), ...readers.map(async reader => {
+          while (!(await reader.read()).done) { /* drain queued events */ }
+        })]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('SSE delayed shutdown')), 2500);
+        }),
+      ]);
+      assert.equal(handle.server.listening, false);
+    } finally {
+      clearTimeout(timer);
+      clients.abort();
+      if (handle.server.listening) await handle.close();
+    }
+  }
+
+  it('stops the sidecar with project and session event streams still open', async () => {
+    const handle = await eventServer();
+    const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+    await assertShutdownWithStreams(handle, [standaloneApiPrefix, hostedApiPrefix].flatMap(prefix => [
+      `${prefix}/events`, `${prefix}/projects/${project.id}/agent/sessions/${session.id}/events`,
+    ]));
+  });
+
+  it('stops the sidecar with an external MCP event stream still open', async () => {
+    await assertShutdownWithStreams(await eventServer(), ['/mcp']);
+  });
+
+  it('filters sibling subtitles and opens only the chosen asset preview (OPEND-7326)', async context => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return context.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-asset-browser-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      enableWatcher: false, writeRuntimeState: false, prismCatalog: { env: 'off' },
+    });
+    context.after(() => handle.close());
+    const { project } = await handle.store.createProject({ name: 'Gallery' });
+    const assets = path.join(project.rootDir, 'assets');
+    await writeFile(path.join(assets, 'images/zoom.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>');
+    const image = await handle.store.registerExistingAsset(project.id, 'assets/images/zoom.svg', {
+      createdAt: '2020-01-01T00:00:00Z', width: 40, height: 30,
+    });
+    for (const name of ['final-01.srt', 'final-02.srt']) {
+      await writeFile(path.join(assets, 'videos', name), name);
+      await handle.store.registerExistingAsset(project.id, `assets/videos/${name}`, {
+        id: 'legacy-shared-id',
+      });
+    }
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    context.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.goto(url + '/assets');
+    const view = '[data-testid="assets-view"]';
+    const search = `${view} input`;
+    const names = () => page.$$eval(`${view} .otv-asset-body > [title]`, elements =>
+      elements.map(element => element.getAttribute('title')));
+    await page.waitForSelector(`${view} img`);
+    await page.type(search, 'zzznonexistent999');
+    await page.waitForSelector(`${view} .otv-card-pad`);
+    assert.deepEqual(await names(), []);
+    await page.$eval(search, element => (element as HTMLInputElement).select());
+    await page.keyboard.press('Backspace');
+    await page.$$eval(`${view} [role="tab"]`, tabs => {
+      const images = tabs.find(tab => tab.textContent?.includes('图片'));
+      if (!(images instanceof HTMLElement)) throw new Error('Missing Images tab');
+      images.click();
+    });
+    await page.waitForSelector(`${view} img`);
+    assert.deepEqual(await names(), [image.name]);
+    await page.click(`${view} img`);
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('[role="dialog"] img')?.naturalWidth === 40);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[role="dialog"]', { hidden: true });
+    assert.deepEqual(await names(), [image.name]);
+  });
+
+  it('renames only the chosen canvas and requires a fresh choice after each conflict (OPEND-7145)', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-rename-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', enableWatcher: false, webDistDir: WEB_DIST_DIR,
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'First project' });
+    const other = await handle.store.createCanvas(project.id, { name: 'Second' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(async () => {
+      await browser.close();
+      await handle.close();
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.setViewport({ width: 1400, height: 900 });
+    await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+    const input = '[data-testid="canvas-name-input"]';
+    const save = '[data-testid="rename-save"]';
+    const open = async (name: string) => {
+      await page.locator('[data-testid="canvas-switcher-btn"]').click();
+      await page.locator(`[data-testid="rename-canvas-btn-${other.id}"]`).click();
+      await page.waitForFunction((sel, expected) =>
+        document.querySelector<HTMLInputElement>(sel)?.value === expected, {}, input, name);
+    };
+    const fill = async (value: string) => {
+      await page.$eval(input, el => (el as HTMLInputElement).select());
+      await page.keyboard.type(value);
+    };
+    const closed = () => page.waitForSelector(input, { hidden: true });
+    const conflict = async (name: string) => {
+      await handle.store.updateCanvas(project.id, other.id, { name });
+      await page.locator(save).click();
+      await page.waitForFunction(current =>
+        document.querySelector('[data-testid="rename-canvas"]')?.textContent?.includes(current), {}, name);
+      assert.equal(await page.$eval(input, el => (el as HTMLInputElement).value), 'Mine');
+    };
+    await open('Second');
+    await fill('   ');
+    assert.equal(await page.$eval(save, el => (el as HTMLButtonElement).disabled), true);
+    await page.keyboard.press('Escape');
+    await closed();
+    await open('Second');
+    await fill('Mine');
+    await conflict('Other');
+    await page.locator('[data-testid="rename-cancel"]').click();
+    await closed();
+    await open('Other');
+    await fill('Mine');
+    await conflict('Newer');
+    await conflict('Latest');
+    await page.focus(input);
+    await page.keyboard.press('Enter');
+    await closed();
+    assert.equal((await handle.store.getProject(project.id)).name, project.name);
+    assert.equal((await handle.store.getCanvas(project.id, canvas.id)).name, canvas.name);
+    assert.equal((await handle.store.getCanvas(project.id, other.id)).name, 'Mine');
+    await page.reload();
+    await open('Mine');
+  });
+
+  it('protects a failed canvas edit on switch, reload and close until retry succeeds', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-save-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1',
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Save test' });
+    await handle.store.addNode(project.id, canvas.id, {
+      type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'Local test' },
+    });
+    const other = await handle.store.createCanvas(project.id, { name: 'Second' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({
+      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-gpu'],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1520, height: 900 });
+      const path = buildWorkspacePath(project.id, 'canvas', canvas.id);
+      const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
+      await page.evaluateOnNewDocument(() => {
+        Object.assign(window, {
+          __OPENTV_DESKTOP__: {
+            subscribeMenuActions(callback: (action: string) => void) {
+              const listener = (event: Event) => callback((event as CustomEvent).detail);
+              window.addEventListener('test-menu', listener);
+              return () => window.removeEventListener('test-menu', listener);
+            },
+          },
+        });
+      });
+      const menu = (detail: string) => page.evaluate(action => {
+        window.dispatchEvent(new CustomEvent('test-menu', { detail: action }));
+      }, detail);
+      let failRead = false;
+      let failCreate = false;
+      let offline = true;
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (failRead && request.method() === 'GET' && request.url().endsWith(endpoint)) {
+          return void request.respond({ status: 503, body: '{}' });
+        }
+        if (failCreate && request.method() === 'POST' && request.url().endsWith(`${standaloneApiPrefix}/projects`)) {
+          return void request.respond({ status: 503, body: '{}' });
+        }
+        if (offline && request.method() === 'PUT' && request.url().endsWith(endpoint)) {
+          void request.respond({ status: 503, body: '{}' });
+        } else void request.continue();
+      });
+      const prompts: string[] = [];
+      const expectPrompt = async (action: () => Promise<unknown>) => {
+        const dismissed = Promise.withResolvers<void>();
+        const timer = setTimeout(() => dismissed.reject(new Error('Missing leave prompt')), 5000);
+        page.once('dialog', dialog => {
+          prompts.push(dialog.type());
+          void dialog.dismiss().then(dismissed.resolve, dismissed.reject);
+        });
+        try {
+          await Promise.all([action(), dismissed.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const input = '.otv-node-clean-textarea';
+      const retry = '[data-testid="retry-canvas-save"]';
+      const switchTab = async () => {
+        await page.locator('[data-testid="canvas-switcher-btn"]').click();
+        await page.locator('.otv-canvas-switcher-item:not([aria-current])').click();
+      };
+      await page.goto(url + path);
+      await page.waitForSelector(input);
+      await page.click(input);
+      await page.$eval(input, e => (e as HTMLTextAreaElement).select());
+      await page.keyboard.type('QA CHANGED');
+      await page.waitForSelector(retry);
+      // Cancelling the save prompt after confirming deletion must leave
+      // the active canvas and its pending edit intact.
+      await page.click('[data-testid="canvas-switcher-btn"]');
+      const deleteButton = `[data-testid="delete-canvas-btn-${canvas.id}"]`;
+      await page.waitForSelector(deleteButton);
+      await page.click(deleteButton);
+      const confirmDelete = '[data-testid="delete-canvas-confirm-dialog-confirm"]';
+      await page.waitForSelector(confirmDelete);
+      await expectPrompt(() => page.click(confirmDelete));
+      await page.waitForSelector(confirmDelete, { hidden: true });
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      assert.equal((await handle.store.getCanvas(project.id, canvas.id)).id, canvas.id);
+      await expectPrompt(switchTab);
+      await expectPrompt(async () => {
+        await page.keyboard.down('Control');
+        await page.keyboard.press(',');
+        await page.keyboard.up('Control');
+      });
+      await expectPrompt(() => menu('open-settings'));
+      await expectPrompt(() => menu('new-project'));
+      await menu('link-folder');
+      await page.waitForSelector('[data-testid="link-folder-modal"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="link-folder-modal"]', { hidden: true });
+      assert.equal(new URL(page.url()).pathname, path);
+      await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
+      await expectPrompt(() => page.evaluate(() => location.reload()));
+      await expectPrompt(() => page.close({ runBeforeUnload: true }));
+      let discard = false;
+      page.on('dialog', dialog => {
+        prompts.push(dialog.type());
+        void (discard ? dialog.accept() : dialog.dismiss());
+      });
+      assert.deepEqual(prompts, [...Array(6).fill('confirm'), 'beforeunload', 'beforeunload']);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      offline = false;
+      await page.click(retry);
+      await page.waitForSelector(retry, { hidden: true });
+      await switchTab();
+      await page.waitForFunction(id => location.pathname.endsWith('/' + id), {}, other.id);
+      await page.waitForSelector(input, { hidden: true });
+      await switchTab();
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      // A healthy navigation must flush immediately, even before debounce.
+      await page.click(input);
+      await page.$eval(input, e => (e as HTMLTextAreaElement).select());
+      await page.keyboard.type('final');
+      await switchTab();
+      await page.waitForSelector(input, { hidden: true });
+      const persisted = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(persisted.nodes[0].data.prompt, 'final');
+      assert.equal(prompts.length, 8);
+
+      // Closing the newly created project reactivates the old tab from cache.
+      await switchTab();
+      await page.waitForSelector(input);
+      await page.click(input);
+      offline = true;
+      await page.keyboard.type('discard me');
+      await page.waitForSelector(retry);
+      discard = true;
+      failCreate = true;
+      const failed = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`) && r.status() === 503);
+      await menu('new-project');
+      await failed;
+      await page.waitForFunction(() =>
+        document.querySelector<HTMLTextAreaElement>('.otv-node-clean-textarea')?.value === 'final');
+      assert.equal(new URL(page.url()).pathname, path);
+      failCreate = false;
+      await page.click(input);
+      await page.keyboard.type('discard again');
+      await page.waitForSelector(retry);
+      const creating = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`)
+        && r.request().method() === 'POST' && r.ok());
+      await page.click('[data-testid="tab-switcher-btn"]');
+      await page.locator('[data-testid="tab-add-project-btn"]').click();
+      const { project: created } = await (await creating).json();
+      await page.waitForFunction(({ id, name }) => location.pathname.includes('/' + id + '/')
+        && document.querySelector('.otv-tab-pill.active')?.getAttribute('title') === name,
+      {}, { id: created.id, name: created.name });
+      await page.waitForSelector('.otv-tab-pill:not(.active)');
+      await page.waitForSelector(input, { hidden: true });
+      await page.waitForFunction(id => !location.pathname.includes('/' + id + '/'), {}, project.id);
+      await page.click('.otv-tab-pill.active .otv-tab-close');
+      await page.waitForFunction(id => location.pathname.includes('/' + id + '/'), {}, project.id);
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
+      assert.deepEqual(prompts.slice(8), ['confirm', 'confirm']);
+
+      // Settings keeps the same active ids. A failed discard GET must not
+      // resurrect the rejected edit on back navigation.
+      await page.click(input);
+      await page.keyboard.type('discard settings');
+      await page.waitForSelector(retry);
+      failRead = true;
+      const rejected = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'GET' && r.status() === 503);
+      await menu('open-settings');
+      await rejected;
+      await page.waitForFunction(() => location.pathname.startsWith('/settings'));
+      await page.waitForSelector(input, { hidden: true });
+      failRead = false;
+      await page.goBack();
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  it('serializes overlapping edits, automatically recovers after 1/2/4 s and closes silently', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-interleave-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR, enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Interleaved edits' });
+    await handle.store.addNode(project.id, canvas.id, {
+      type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'old' },
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
+    const release = Promise.withResolvers<void>();
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1520, height: 900 });
+      const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
+      const attempts: string[] = [];
+      const timestamps: number[] = [];
+      const dialogs: string[] = [];
+      page.on('dialog', dialog => {
+        dialogs.push(dialog.type());
+        void dialog.accept();
+      });
+      await page.setRequestInterception(true);
+      page.on('request', async request => {
+        if (request.method() !== 'PUT' || !request.url().endsWith(endpoint)) {
+          return void request.continue();
+        }
+        const attempt = attempts.push(JSON.parse(request.postData()!).nodes[0].data.prompt);
+        timestamps.push(Date.now());
+        if (attempt === 1) return void release.promise.then(() => request.continue());
+        if (attempt > 1 && attempt < 5) await request.respond({ status: 503, body: '{}' });
+        else await request.continue();
+      });
+      await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+      const input = '.otv-node-clean-textarea';
+      await page.waitForSelector(input);
+      await page.click(input);
+      const edit = async (value: string) => {
+        await page.$eval(input, el => (el as HTMLTextAreaElement).select());
+        await page.keyboard.type(value);
+      };
+      const first = page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith(endpoint));
+      await edit('first');
+      await first;
+      await edit('intermediate');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await edit('latest');
+      assert.deepEqual(attempts, ['first']);
+      release.resolve();
+      const retry = '[data-testid="retry-canvas-save"]';
+      await page.waitForSelector(retry);
+      await page.waitForSelector(retry, { hidden: true });
+      assert.deepEqual(attempts, ['first', 'latest', 'latest', 'latest', 'latest']);
+      for (const [i, delay] of [1000, 2000, 4000].entries()) {
+        assert.ok(timestamps[i + 2] - timestamps[i + 1] >= delay - 100);
+      }
+      assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'latest');
+      const persisted = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(persisted.nodes[0].data.prompt, 'latest');
+
+      // The server advances independently of SSE before the next PUT. The
+      // existing revision check must preserve both local text and job output.
+      const base = persisted.nodes[0];
+      await handle.store.updateCanvas(project.id, canvas.id, { nodes: [
+        { ...base, data: { ...base.data, outputText: 'job output' } },
+        { ...base, id: 'agent-added', position: { x: 720, y: 175 } },
+      ] });
+      const conflict = page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 409);
+      const recovered = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'PUT' && r.ok());
+      await edit('local text');
+      await conflict;
+      await recovered;
+      await page.waitForFunction(() => document.querySelectorAll('.otv-node-clean-textarea').length === 2);
+      const merged = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(merged.nodes[0].data.prompt, 'local text');
+      assert.equal(merged.nodes[0].data.outputText, 'job output');
+      assert.equal(merged.nodes[1].id, 'agent-added');
+      const closed = new Promise<void>(resolve => page.once('close', () => resolve()));
+      await page.close({ runBeforeUnload: true });
+      await closed;
+      assert.deepEqual(dialogs, []);
+    } finally {
+      release.resolve();
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  it('aligns the sidebar, resets section scroll and exposes project import help without motion', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-home-navigation-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    for (let i = 0; i < 6; i++) await handle.store.createProject({ name: 'Example ' + i });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewport({ width: 928, height: 500 });
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.otv-recent-project');
+    const layout = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return {
+        divider: rect('.otv-row1-start').right === rect('.otv-home-sidebar').right,
+        logo: rect('.otv-brand-lockup-mark').left === rect('[data-testid="nav-home"] svg').left,
+        animation: getComputedStyle(document.querySelector('.otv-home-hero-grid')!).animationName,
+      };
+    });
+    assert.deepEqual(layout, { divider: true, logo: true, animation: 'none' });
+    const rail = '.otv-composer-rail-track';
+    await page.waitForSelector(rail + '[data-fade-right]');
+    assert.equal(await page.$('[data-testid^="home-query-rail-"]'), null);
+    await page.hover(rail);
+    await page.mouse.wheel({ deltaY: 240 });
+    await page.waitForSelector(rail + '[data-fade-left]');
+    assert.ok(await page.$eval(rail, el => el.scrollLeft > 0));
+    await page.mouse.wheel({ deltaX: -480 });
+    await page.waitForFunction(selector => document.querySelector(selector)?.scrollLeft === 0, {}, rail);
+    await page.$eval('.otv-home-main', el => { el.scrollTop = 180; });
+    assert.ok(await page.$eval('.otv-home-main', el => el.scrollTop > 0));
+    await page.click('[data-testid="nav-projects"]');
+    await page.waitForSelector('.otv-project-open');
+    assert.equal(await page.$eval('.otv-home-main', el => el.scrollTop), 0);
+
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.focus('[data-testid="projects-new-btn"]');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Tab');
+    await page.keyboard.up('Shift');
+    await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('.opendesign-tv.zip'), {}, tip);
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Import');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$(tip), null);
+  });
+
+  it('keeps GitHub stars legible and the reused tooltip clear of the announcement', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-star-tooltip-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.evaluateOnNewDocument(() => {
+      localStorage.setItem('opentv.locale', 'zh-CN');
+      localStorage.setItem('opentv.theme', 'light');
+      localStorage.setItem('opentv.github-stars', JSON.stringify({ count: 12345, at: Date.now() }));
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const stars = '[data-testid="github-stars-link"]';
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.waitForSelector(stars, { visible: true });
+    const colors = await page.$eval(stars, link => ({
+      primary: getComputedStyle(document.body).color,
+      count: getComputedStyle(link.querySelector('.otv-github-stars-count')!).color,
+      icon: getComputedStyle(link.querySelector('svg')!).fill,
+    }));
+    await page.hover('[data-testid="dismiss-banner"]');
+    await page.waitForSelector(tip);
+    await page.hover(stars);
+    await page.waitForSelector(tip);
+    const layout = await page.$eval(tip, (element, selector) => {
+      const link = document.querySelector(selector)!;
+      const rect = element.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return {
+        fullLabel: element.textContent === link.getAttribute('aria-label') && element.textContent.includes('12,345'),
+        lines: text.getClientRects().length,
+        below: rect.top > link.getBoundingClientRect().bottom,
+        rightGap: window.innerWidth - rect.right,
+        clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
+      };
+    }, stars);
+    assert.deepEqual(layout, { fullLabel: true, lines: 1, below: true, rightGap: 6, clipped: false });
+    assert.equal(colors.count, colors.primary);
+    assert.equal(colors.icon, colors.primary);
+
+    await page.mouse.move(100, 100);
+    await page.setViewport({ width: 320, height: 800 });
+    await page.$eval(stars, link => link.setAttribute('data-icon-tooltip', 'OpenDesign'.repeat(12)));
+    await page.hover(stars);
+    await page.waitForSelector(tip);
+    assert.ok(await page.$eval(tip, element => {
+      const rect = element.getBoundingClientRect();
+      return rect.left >= 6 && rect.right <= window.innerWidth - 6 && element.scrollWidth <= element.clientWidth;
+    }));
+  });
+
+  it('shows canvas tooltips for collapsed labels and hides them when labels return', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-tooltips-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Tooltips' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(async () => {
+      await browser.close();
+      await handle.close();
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.setViewport({ width: 1320, height: 800 });
+    await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+    await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id), { waitUntil: 'domcontentloaded' });
+    const jobs = '.otv-subbar-jobs-pill';
+    const moreBtn = '[data-testid="canvas-subbar-more-btn"]';
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.waitForSelector(jobs, { visible: true });
+    for (const [selector, label] of [
+      ['.otv-row1-right [data-odui-component="icon-button"]', 'Feedback'],
+      ['.otv-subbar-sync-pill', 'Synced'],
+      [jobs, 'Activity'],
+      ['.otv-row1-right [data-odui-component="avatar"]', 'Account menu'],
+    ]) {
+      await page.hover(selector);
+      await page.waitForSelector(tip);
+      assert.equal(await page.$eval(tip, el => el.textContent), label);
+    }
+    await page.mouse.move(0, 0);
+    // Export immediately precedes More in the standalone canvas toolbar.
+    await page.focus('[data-testid="export-settings-btn"]');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.$eval(moreBtn, el => el === document.activeElement), true);
+    await page.waitForSelector(tip);
+    assert.equal(await page.$eval(tip, el => el.textContent), 'More actions');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$(tip), null);
+    assert.ok(await page.$(moreBtn));
+
+    await page.setViewport({ width: 1321, height: 800 });
+    await page.hover(jobs);
+    assert.equal(await page.$eval(jobs, el => (el as HTMLElement).innerText), 'Activity');
+    // Native titles are suppressed immediately while a delegated tooltip is pending.
+    assert.equal(await page.$eval(jobs, el => el.getAttribute('title')), 'Activity');
+    assert.equal(await page.$(tip), null);
   });
 
   it('supports deep-link reload, browser back/forward, lazy chunk loading, and 404 in headless Chrome', async (t) => {
@@ -472,24 +1370,45 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('.react-flow__node', { timeout: 15_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
+      const titleSelector = '.otv-tab-pill.active [data-testid="project-title-input"]';
+      assert.ok(await page.$('.otv-row1-tabs + [data-testid="tab-switcher-btn"]'));
+      assert.ok(await page.$('.otv-current-canvas + [data-testid="add-canvas-btn"] + [data-testid="canvas-switcher-btn"]'));
+      assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
+      assert.equal(await page.$$eval('[data-testid="project-title-input"]', items => items.length), 1);
+      await page.type(titleSelector, ' draft');
+      await page.keyboard.press('Escape');
       const titleVal = await page.$eval(
-        '[data-testid="project-title-input"]',
+        titleSelector,
         (el) => (el as HTMLInputElement).value,
       );
       assert.equal(titleVal, 'Router Test Drama');
 
+      // Verify the standalone UI follows 202 -> polling -> attachment, without navigation.
+      const downloadPath = await makeTempDir('opentv-download-');
+      const client = await page.createCDPSession();
+      await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+      await page.click('[data-testid="export-settings-btn"]');
+      await page.waitForSelector('[data-testid="export-tab-bundle"]');
+      await page.click('[data-testid="export-tab-bundle"]');
+      await page.waitForSelector('[data-testid="export-bundle-download"]');
+      const polled = page.waitForResponse(r => r.url().startsWith(url + '/api/jobs/') && r.status() === 200);
+      const exported = page.waitForResponse(r => r.url().endsWith('/export') && r.status() === 202);
+      await page.click('[data-testid="export-bundle-download"]');
+      const { jobId } = await (await exported).json() as { jobId: string };
+      assert.equal((await polled).url(), `${url}/api/jobs/${jobId}?projectId=${project.id}`);
+      const zipPath = path.join(downloadPath, 'router-test-drama.opendesign-tv.zip');
+      for (let i = 0; i < 100 && !existsSync(zipPath); i++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal((await readFile(zipPath)).subarray(0, 2).toString(), 'PK');
+      assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
+      await page.click('[data-testid="export-modal"] .otv-modal-header button');
+
       // 5. Switch to Storyboard via CanvasBottomBar -> URL updates, reload works, Back/Forward syncs!
-      await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('.otv-canvas-bottom-bar button')];
-        const switcher = btns.find((b) => (b.textContent || '').includes('节点画布'));
-        (switcher as HTMLButtonElement | undefined)?.click();
-      });
-      await page.waitForSelector('.otv-canvas-bottom-bar .otv-popover', { timeout: 5_000 });
-      await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('.otv-canvas-bottom-bar .otv-popover button')];
-        const sb = btns.find((b) => (b.textContent || '').includes('故事板'));
-        (sb as HTMLButtonElement | undefined)?.click();
-      });
+      await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-view-label)');
+      const otherView = '.otv-canvas-bottom-bar .otv-popover button.otv-mention-item:not(.active)';
+      await page.waitForSelector(otherView, { visible: true, timeout: 5_000 });
+      await page.click(otherView);
       await page.waitForSelector('.otv-storyboard', { timeout: 10_000 });
       const storyboardPath = `/projects/${project.id}/storyboard/${canvas2.id}`;
       assert.equal(await page.evaluate(() => window.location.pathname), storyboardPath);
@@ -499,17 +1418,37 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('.otv-storyboard', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), storyboardPath);
 
+      // The back button must stay outside both scroll regions as the layout stacks.
+      await page.waitForSelector('.otv-sb-back-pill');
+      for (const width of [680, 1366]) {
+        await page.setViewport({ width, height: 860 });
+        const layout = await page.evaluate(() => {
+          const back = document.querySelector('.otv-sb-back-pill')!;
+          const button = back.getBoundingClientRect();
+          const regions = document.querySelectorAll('.otv-sb-overview-audio, .otv-sb-overview-media');
+          return {
+            clear: [...regions].every(region => {
+              const rect = region.getBoundingClientRect();
+              return rect.bottom <= button.top || rect.left >= button.right;
+            }),
+            centered: [...back.children].every(child => {
+              const rect = child.getBoundingClientRect();
+              return Math.abs(rect.top + rect.height / 2 - button.top - button.height / 2) < 1;
+            }),
+          };
+        });
+        assert.ok(layout.clear, `Back button overlaps storyboard content at ${width}px`);
+        assert.ok(layout.centered, `Back button icon and label misaligned at ${width}px`);
+      }
+
       // Navigate back to Canvas via browser History back -> store & view sync cleanly
       await page.evaluate(() => window.history.back());
       await page.waitForSelector('.react-flow__node', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
 
-      // Switch to Canvas 1 via CanvasSubBar tab, then verify Back/Forward restores Canvas 2 & Canvas 1 nodes
-      await page.evaluate(() => {
-        const tabs = [...document.querySelectorAll('.otv-canvas-tab')];
-        const firstTab = tabs.find((el) => !el.classList.contains('active'));
-        (firstTab as HTMLButtonElement | undefined)?.click();
-      });
+      // Switch via the canvas list, then verify Back/Forward restores both canvases.
+      await page.locator('[data-testid="canvas-switcher-btn"]').click();
+      await page.locator(`[data-testid="canvas-menu-item-${canvas1.id}"]`).click();
       await page.waitForFunction(
         (expected) => window.location.pathname === expected,
         { timeout: 10_000 },
@@ -557,42 +1496,16 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.click('[data-testid="settings-go-back"]');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      await page.click('[data-testid="sidebar-pricing-btn"]');
-      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-      assert.ok(requestedAssets.some(p => p.includes('PricingModal')));
+      // Also verify lazy overlay modal (HelpModal) loads on demand
+      await page.click('[data-testid="nav-home"]');
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+      await page.click('.otv-home-help-fab');
+      await page.waitForSelector('.otv-modal', { timeout: 10_000 });
+      assert.ok(
+        requestedAssets.some((p) => p.includes('HelpModal')),
+        'Expected HelpModal chunk to load lazily when opened',
+      );
       await page.keyboard.press('Escape');
-
-      // Test the bundled fallback without depending on the public catalog or CDN.
-      await page.setRequestInterception(true);
-      page.on('request', req => {
-        const target = new URL(req.url());
-        if (target.pathname === '/api/pricing/go') {
-          void req.respond({ contentType: 'application/json', body: '[]' });
-        } else if (target.hostname === 'go.open-design.ai' || target.hostname === 'r.open-design.ai') {
-          void req.abort();
-        } else {
-          void req.continue();
-        }
-      });
-      await page.goto(url + '/pricing', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('.tv-estimates b', { visible: true });
-      assert.equal(await page.evaluate(() => location.pathname), '/pricing');
-      assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
-      assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
-      assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
-      assert.equal(await page.$eval('#tv-amount', input => (input as HTMLInputElement).value), '10');
-      assert.equal(await page.$$eval('.tv-rates th', cells => cells.length), 2);
-      for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
-        await page.click('.tv-categories button:nth-child(' + button + ')');
-        await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
-      }
-      const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
-      assert.ok(names.includes('Kling 4.5'));
-      assert.equal(await page.$('.tv-rates a, .tv-caption, .tv-rate-heading a'), null);
-      assert.deepEqual(names.slice(10, 12), ['GPT Image 2.6', 'GPT Image 2.6 Sunburst']);
-      assert.deepEqual(names.slice(7, 10), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
-      assert.ok(names.slice(10, 13).every(name => name?.startsWith('GPT Image')));
-      assert.ok(names.slice(13, 17).every(name => name?.startsWith('Seedream')));
 
       // 7. Unknown route renders friendly 404 page and links back to `/`
       await page.goto(`${url}/does/not/exist/route`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -617,6 +1530,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // 9. Closing the only open project tab returns cleanly to `/`
       await page.goto(`${url}${canvas2Path}`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('.react-flow__node', { timeout: 15_000 });
+      await page.locator(titleSelector).fill('Renamed project');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.otv-tab-pill.active[title="Renamed project"]');
       await page.click('.otv-row1-tabs [role="tab"] .otv-tab-close');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), '/');
@@ -629,7 +1545,68 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  it('OPEND-7064: keeps PricingModal cost banner and scrollable modal cards unclipped across locales and viewports', async (t) => {
+  it('loads standalone pricing lazily with a localized offline catalog and keeps the host route private', async (t) => {
+    const chromeBinary = resolveChromeBinary();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromeBinary) {
+      return t.skip('Requires built web/dist and local Chrome/Chromium binary');
+    }
+    const dir = await makeTempDir('opentv-pricing-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), webDistDir: WEB_DIST_DIR, enableWatcher: false,
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({
+      executablePath: chromeBinary, headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    });
+    try {
+      const page = await browser.newPage();
+      const requestedAssets: string[] = [];
+      page.on('request', req => requestedAssets.push(req.url()));
+      await page.goto(`${url}/pricing?hostChrome=1`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="not-found-page"]');
+      assert.ok(!requestedAssets.some(p => p.includes('PricingPage') || p.includes('/api/pricing/go')));
+
+      // Test the bundled fallback without depending on the public catalog or CDN.
+      await page.setRequestInterception(true);
+      page.on('request', req => {
+        const target = new URL(req.url());
+        if (target.pathname === '/api/pricing/go') {
+          void req.respond({ contentType: 'application/json', body: '[]' });
+        } else if (target.hostname === 'go.open-design.ai' || target.hostname === 'r.open-design.ai') {
+          void req.abort();
+        } else {
+          void req.continue();
+        }
+      });
+      await page.goto(`${url}/pricing?lang=ja`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.tv-estimates b', { visible: true });
+      assert.equal(await page.evaluate(() => location.pathname), '/pricing');
+      assert.equal(await page.title(), '料金 · OpenDesign TV');
+      assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
+      assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
+      assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
+      assert.equal(await page.$eval('#tv-amount', input => (input as HTMLInputElement).value), '10');
+      assert.equal(await page.$$eval('.tv-rates th', cells => cells.length), 2);
+      for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
+        await page.click('.tv-categories button:nth-child(' + button + ')');
+        await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
+      }
+      const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
+      assert.ok(names.includes('Kling 4.5'));
+      assert.equal(await page.$('.tv-rates a, .tv-caption, .tv-rate-heading a'), null);
+      assert.deepEqual(names.slice(10, 12), ['GPT Image 2.6', 'GPT Image 2.6 Sunburst']);
+      assert.deepEqual(names.slice(7, 10), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
+      assert.ok(names.slice(10, 13).every(name => name?.startsWith('GPT Image')));
+      assert.ok(names.slice(13, 17).every(name => name?.startsWith('Seedream')));
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  it('keeps HelpModal cards unclipped in short viewports and verifies restored community & pricing entries', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     const chromeBinary = resolveChromeBinary();
     if (!existsSync(indexPath) || !chromeBinary) {
@@ -637,8 +1614,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       return;
     }
 
-    const projectsRoot = await makeTempDir('opentv-pricing-banner-proj-');
-    const cfgDir = await makeTempDir('opentv-pricing-banner-cfg-');
+    const projectsRoot = await makeTempDir('opentv-help-modal-proj-');
+    const cfgDir = await makeTempDir('opentv-help-modal-cfg-');
 
     const handle = await createServer({
       port: 0,
@@ -658,156 +1635,55 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
 
     try {
       const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 760 });
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      const cases: Array<{
-        locale: 'zh-CN' | 'en-US';
-        width: number;
-        height: number;
-        expectedTitle: string;
-        expectedDesc: string;
-      }> = [
-        {
-          locale: 'zh-CN',
-          width: 1280,
-          height: 760,
-          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
-          expectedDesc: '智能优选 MiniMax H3',
-        },
-        {
-          locale: 'zh-CN',
-          width: 1280,
-          height: 580,
-          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
-          expectedDesc: '大幅降低每一集的创作预算',
-        },
-        {
-          locale: 'en-US',
-          width: 1280,
-          height: 760,
-          expectedTitle: 'Cinema-grade AI short dramas at 1/10th the cost',
-          expectedDesc: 'Smart routing across MiniMax H3',
-        },
-        {
-          locale: 'zh-CN',
-          width: 720,
-          height: 640,
-          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
-          expectedDesc: 'HappyWan 与 Nano Banana 3',
-        },
-      ];
+      // Restored community & commercialization entries must render in sidebar and user popover
+      for (const restoredTestId of [
+        'nav-academy',
+        'nav-challenge',
+        'nav-usage',
+        process.env.VITE_OPENTV_PRICING === 'true' ? 'nav-pricing' : 'sidebar-pricing-btn',
+      ]) {
+        assert.ok(
+          await page.$(`[data-testid="${restoredTestId}"]`),
+          `Expected ${restoredTestId} to be present`,
+        );
+      }
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-settings-btn"]', { timeout: 10_000 });
+      assert.ok(
+        await page.$('[data-testid="sidebar-membership-btn"]'),
+        'Expected sidebar-membership-btn to be present in user popover',
+      );
+      await page.keyboard.press('Escape');
 
-      for (const tc of cases) {
-        await page.setViewport({ width: tc.width, height: tc.height });
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-        await page.evaluate((loc) => {
-          localStorage.setItem('opentv.locale', loc);
-        }, tc.locale);
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
-        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-
-        if (tc.width <= 720) {
-          // Compact navigation keeps Membership in the user menu.
-          await page.click('[data-testid="sidebar-user-btn"]');
-          await page.click('[data-testid="sidebar-membership-btn"]');
-        } else {
-          await page.click('[data-testid="sidebar-pricing-btn"]');
-        }
+      if (process.env.VITE_OPENTV_PRICING === 'true') {
+        await page.click('[data-testid="nav-pricing"]');
+        await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
+        assert.equal(new URL(page.url()).pathname, '/pricing');
+      } else {
+        await page.click('[data-testid="sidebar-pricing-btn"]');
         await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-
-        const perks = await page.$$eval('[data-testid="pricing-modal"] .otv-plan-perks', (lists) =>
-          lists.map((list) => [...list.querySelectorAll('li')].map((item) => item.textContent ?? '')),
-        );
-        assert.deepEqual(perks.map((list) => list.length), [3, 3]);
-        for (const perk of perks.flat()) {
-          assert.ok(perk.trim());
-          assert.equal(/\p{Script=Han}/u.test(perk), tc.locale === 'zh-CN', perk);
-        }
-
-        const result = await page.evaluate(() => {
-          const body = document.querySelector<HTMLElement>('[data-testid="pricing-modal"] .otv-modal-body');
-          if (!body) return null;
-          const banner = body.querySelector<HTMLElement>('.otv-member-pass');
-          if (!banner) return null;
-          const titleRow = banner.querySelector('.otv-member-pass-title');
-          const desc = banner.querySelector('.otv-member-pass-desc');
-          const icon = banner.querySelector('.otv-member-eyebrow svg');
-          const bRect = banner.getBoundingClientRect();
-          const tRect = titleRow?.getBoundingClientRect();
-          const dRect = desc?.getBoundingClientRect();
-          const iRect = icon?.getBoundingClientRect();
-
-          // Verify scrolling works and restores banner cleanly
-          const initialScrollH = body.scrollHeight;
-          const initialClientH = body.clientHeight;
-          body.scrollTop = body.scrollHeight;
-          const scrolledTop = body.scrollTop;
-          body.scrollTop = 0;
-
-          const planCards = [...body.querySelectorAll('.otv-plan-grid .otv-plan-card')].map((el) => ({
-            clientH: (el as HTMLElement).clientHeight,
-            scrollH: (el as HTMLElement).scrollHeight,
-          }));
-
-          return {
-            bodyClientH: initialClientH,
-            bodyScrollH: initialScrollH,
-            scrolledTop,
-            bannerClientH: banner.clientHeight,
-            bannerScrollH: banner.scrollHeight,
-            bannerTop: bRect.top,
-            bannerBottom: bRect.bottom,
-            titleText: titleRow?.textContent ?? '',
-            descText: desc?.textContent ?? '',
-            titleTop: tRect?.top ?? 0,
-            titleBottom: tRect?.bottom ?? 0,
-            descTop: dRect?.top ?? 0,
-            descBottom: dRect?.bottom ?? 0,
-            descHeight: dRect?.height ?? 0,
-            iconWidth: iRect?.width ?? 0,
-            planCards,
-          };
-        });
-
-        assert.ok(result, `Expected PricingModal banner metrics for ${tc.locale} ${tc.width}x${tc.height}`);
-        assert.ok(
-          result.titleText.includes(tc.expectedTitle),
-          `Expected title "${tc.expectedTitle}", got "${result.titleText}"`,
-        );
-        assert.ok(
-          result.descText.includes(tc.expectedDesc),
-          `Expected description "${tc.expectedDesc}", got "${result.descText}"`,
-        );
-        assert.ok(
-          result.bannerClientH >= result.bannerScrollH - 1,
-          `Pricing banner is clipped (${tc.locale} ${tc.width}x${tc.height}): clientHeight=${result.bannerClientH}, scrollHeight=${result.bannerScrollH}`,
-        );
-        assert.ok(
-          result.titleTop >= result.bannerTop + 8 && result.titleBottom <= result.bannerBottom - 8,
-          `Pricing banner title is misaligned or clipped (${tc.locale} ${tc.width}x${tc.height})`,
-        );
-        assert.ok(
-          result.descHeight > 12 && result.descTop >= result.titleBottom && result.descBottom <= result.bannerBottom - 8,
-          `Pricing banner explanation is clipped or hidden (${tc.locale} ${tc.width}x${tc.height}): desc=[${result.descTop},${result.descBottom}], banner=[${result.bannerTop},${result.bannerBottom}]`,
-        );
-        assert.ok(result.iconWidth >= 12, `Banner icon collapsed horizontally: width=${result.iconWidth}`);
-        assert.ok(
-          result.bodyScrollH > result.bodyClientH && result.scrolledTop > 0,
-          `Expected PricingModal body to scroll at ${tc.width}x${tc.height}: scrollH=${result.bodyScrollH}, clientH=${result.bodyClientH}, scrolledTop=${result.scrolledTop}`,
-        );
-        assert.equal(result.planCards.length, 2);
-        for (const card of result.planCards) {
-          assert.ok(
-            card.clientH >= card.scrollH - 1,
-            `Plan card clipped inside PricingModal: clientH=${card.clientH}, scrollH=${card.scrollH}`,
-          );
-        }
-
         await page.keyboard.press('Escape');
       }
 
-      // At 420px the help cards can fit without scrolling when CJK fonts are absent.
-      // Force overflow even with short fallback glyphs and check that the body really scrolls.
+      // Direct navigation to restored routes renders their views cleanly
+      for (const [restoredRoute, expectedSelector] of [
+        ['/academy', 'main h1.otv-page-title'],
+        ['/challenge', 'main h1.otv-page-title'],
+        ['/usage', '[data-testid="usage-view"]'],
+      ] as const) {
+        await page.goto(`${url}${restoredRoute}`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector(expectedSelector, { timeout: 10_000 });
+        assert.equal(await page.$('[data-testid="not-found-page"]'), null);
+      }
+
+      // Also verify modal cards (HelpModal) do not get vertically crushed in short viewports.
+      // At 420px the help cards can fit without scrolling when CJK fonts are absent; force overflow at 320px.
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
       await page.setViewport({ width: 1280, height: 320 });
       await page.click('.otv-home-help-fab');
       await page.waitForSelector('.otv-modal .otv-modal-body .otv-card', { timeout: 10_000 });

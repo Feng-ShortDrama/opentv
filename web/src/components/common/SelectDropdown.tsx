@@ -1,5 +1,7 @@
-import type { CSSProperties, ReactNode } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { PortalContainer } from '../../productRoot';
+import { use, type CSSProperties, type ReactNode } from 'react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
 import { Button, type ButtonSize } from 'open-design-ui/button';
 import { ModelPicker } from './ModelPicker';
 import { cn } from 'open-design-ui/cn';
@@ -15,11 +17,13 @@ export interface SelectDropdownOption {
   value: string;
   label: string;
   shortLabel?: string;
+  provider?: string;
   disabled?: boolean;
+  icon?: ReactNode;
 }
 
 export interface SelectDropdownProps {
-  searchableModel?: boolean;
+  searchableModel?: { defaultId: string; historyKey: string; collapseUnavailable?: boolean };
   onOpen?: () => void;
   value: string;
   options: ReadonlyArray<SelectDropdownOption>;
@@ -60,7 +64,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
   const trigger = (
     <Button
       type="button"
-      icon={icon}
+      icon={selected?.icon ?? icon}
       variant={variant}
       size={size}
       disabled={disabled}
@@ -72,16 +76,17 @@ export function SelectDropdown(props: SelectDropdownProps) {
       data-value={value}
     >
       <span className="otv-select-trigger-label">{selected?.shortLabel ?? displayLabel}</span>
-      <ChevronDown size={13} className="otv-select-trigger-chevron" aria-hidden="true" />
+      <RiArrowDownSLine size={13} className="otv-select-trigger-chevron" aria-hidden="true" />
     </Button>
   );
 
-  if (props.searchableModel) return <ModelPicker {...props} trigger={trigger} />;
+  if (props.searchableModel) return <ModelPicker key={props.searchableModel.historyKey} {...props} {...props.searchableModel} trigger={trigger} />;
 
   return (
     <Dropdown onOpenChange={open => { if (open) props.onOpen?.(); }}>
       <DropdownTrigger render={trigger} />
       <DropdownContent
+        container={use(PortalContainer)}
         placement={placement}
         sideOffset={4}
         positionerClassName="otv-od-positioner"
@@ -105,8 +110,13 @@ export function SelectDropdown(props: SelectDropdownProps) {
                 }
               }}
             >
+              {opt.icon && (
+                <span className="otv-select-option-icon" aria-hidden="true">
+                  {opt.icon}
+                </span>
+              )}
               <span className="otv-select-option-label">{opt.label}</span>
-              <Check
+              <RiCheckLine
                 size={13}
                 aria-hidden="true"
                 className="otv-select-option-check"

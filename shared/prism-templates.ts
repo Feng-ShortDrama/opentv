@@ -1,11 +1,13 @@
-import type {
-  AspectRatio,
-  CanvasEdge,
-  CanvasNode,
-  ProjectMetadata,
-  WorkflowTemplate,
-  WorkflowTemplateCategory,
-  WorkflowTemplateLocalization,
+import {
+  WORKFLOW_TEMPLATE_CATEGORIES,
+  type AspectRatio,
+  type CanvasEdge,
+  type CanvasNode,
+  type ProjectMetadata,
+  type TemplateBeat,
+  type WorkflowTemplate,
+  type WorkflowTemplateCategory,
+  type WorkflowTemplateLocalization,
 } from './types.ts';
 
 export const DEFAULT_PRISM_OPENTV_RESOURCE_ID = '59e8f943-a7b5-4279-a93e-63230b575004';
@@ -15,6 +17,7 @@ export const OPENTV_R2_PUBLIC_ORIGIN = 'https://releases.open-design.ai';
 export const OPENTV_R2_BUNDLE_PREFIX = 'open-tv/templates/objects/';
 export const OPENTV_R2_MEDIA_PREFIX = 'open-tv/templates/media/';
 export const MAX_TEMPLATE_BUNDLE_BYTES = 50 * 1024 * 1024;
+export const MAX_TEMPLATE_CREATION_PROMPT_CHARS = 8000;
 
 export const TEMPLATE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -61,6 +64,13 @@ export interface PrismTemplateRawCard {
   bundleSha256?: string;
   bundleBytes?: number;
   creationPrompt?: string;
+  durationLabel?: string;
+  episodesLabel?: string;
+  sourceUrl?: string;
+  models?: string[];
+  beats?: TemplateBeat[];
+  workflowMode?: 'canvas' | 'agent-remix';
+  featured?: boolean;
   workflow?: {
     nodes?: CanvasNode[];
     edges?: CanvasEdge[];
@@ -145,15 +155,60 @@ export function isTrustedHttpsUrl(rawUrl: unknown, allowedOrigins: Set<string>):
   return allowedOrigins.has(parsed.origin);
 }
 
-const VALID_CATEGORIES = new Set<WorkflowTemplateCategory>([
-  'short-drama',
-  'comic-drama',
-  'lipsync',
-  'commercial',
-  '3d-stage',
-  'mv',
-  'custom',
-]);
+export function sanitizeExternalHttpUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    // fail-open: invalid external URL is discarded as undefined
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  return parsed.href;
+}
+
+export function sanitizeShortText(raw: unknown, maxLen = 120): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+export function sanitizeStringList(raw: unknown, maxItems = 16, maxLen = 80): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = sanitizeShortText(item, maxLen);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function sanitizeBeats(raw: unknown): TemplateBeat[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: TemplateBeat[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Partial<TemplateBeat>;
+    const title = sanitizeShortText(obj.title, 80);
+    const description = sanitizeShortText(obj.description, 320);
+    if (!title || !description) continue;
+    const time = sanitizeShortText(obj.time, 32);
+    out.push(time ? { time, title, description } : { title, description });
+    if (out.length >= 12) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+const VALID_CATEGORIES = new Set<WorkflowTemplateCategory>(WORKFLOW_TEMPLATE_CATEGORIES);
 
 const VALID_ASPECT_RATIOS = new Set<AspectRatio>(['9:16', '16:9', '1:1', '4:3', '3:4']);
 
@@ -280,6 +335,16 @@ export function mapPrismPublicationToTemplates(
     const previewVideoUrl = isTrustedHttpsUrl(primary.previewVideoUrl, trustedOrigins)
       ? primary.previewVideoUrl
       : undefined;
+    const sourceUrl = sanitizeExternalHttpUrl(primary.sourceUrl);
+    const durationLabel = sanitizeShortText(primary.durationLabel, 48);
+    const episodesLabel = sanitizeShortText(primary.episodesLabel, 64);
+    const models = sanitizeStringList(primary.models, 16, 80);
+    const beats = sanitizeBeats(primary.beats);
+    const workflowMode =
+      primary.workflowMode === 'canvas' || primary.workflowMode === 'agent-remix'
+        ? primary.workflowMode
+        : undefined;
+    const featured = primary.featured === true ? true : undefined;
 
     results.push({
       id,
@@ -293,7 +358,7 @@ export function mapPrismPublicationToTemplates(
         : [],
       builtin: true,
       source: 'prism',
-      author: primary.author || 'OpenTV',
+      author: primary.author || 'OpenDesign TV',
       badge: primary.badge,
       estCost: primary.estCost,
       nodeCount: primary.nodeCount ?? nodes.length,
@@ -303,7 +368,14 @@ export function mapPrismPublicationToTemplates(
       posterGradient: primary.posterGradient,
       posterAccent: primary.posterAccent,
       posterTag: primary.posterTag,
-      creationPrompt: primary.creationPrompt,
+      creationPrompt: sanitizeShortText(primary.creationPrompt, MAX_TEMPLATE_CREATION_PROMPT_CHARS),
+      ...(durationLabel ? { durationLabel } : {}),
+      ...(episodesLabel ? { episodesLabel } : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(models ? { models } : {}),
+      ...(beats ? { beats } : {}),
+      ...(workflowMode ? { workflowMode } : {}),
+      ...(featured ? { featured } : {}),
       bundleUrl,
       bundleSha256,
       bundleBytes,

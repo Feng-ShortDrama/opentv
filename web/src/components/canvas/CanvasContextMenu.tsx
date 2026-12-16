@@ -1,24 +1,38 @@
 import React, { useEffect, useRef } from 'react';
-import {
-  ClipboardPaste,
-  Copy,
-  FastForward,
-  GitBranch,
-  Layers,
-  LayoutGrid,
-  Maximize2,
-  Play,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
+import RiClipboardLine from 'open-design-ui/icons/clipboard-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiSpeedLine from 'open-design-ui/icons/speed-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import type { NodeType } from '@shared/types';
+import { getTranslations } from '@/i18n';
 import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
 
 export type CanvasContextMenuTarget =
-  | { kind: 'pane'; screenX: number; screenY: number; flowX: number; flowY: number }
-  | { kind: 'node'; screenX: number; screenY: number; nodeId: string; nodeLabel: string; isStale?: boolean }
+  | {
+      kind: 'pane';
+      screenX: number;
+      screenY: number;
+      flowX: number;
+      flowY: number;
+      runStaleDisabledReason?: string;
+    }
+  | {
+      kind: 'node';
+      screenX: number;
+      screenY: number;
+      nodeId: string;
+      nodeLabel: string;
+      isStale?: boolean;
+      runDisabledReason?: string;
+      runFromNodeDisabledReason?: string;
+    }
   | { kind: 'edge'; screenX: number; screenY: number; edgeId: string };
 
 export interface CanvasContextMenuProps {
@@ -74,6 +88,8 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
   onDeleteEdge,
   onClose,
 }) => {
+  const { workspace } = getTranslations(isZh ? 'zh-CN' : 'en-US');
+  const showBatchRegenerate = staleCount > 1;
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -101,7 +117,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
 
   const estimatedHeight =
     target.kind === 'pane'
-      ? 340 + (hasClipboard ? 32 : 0) + (staleCount > 0 ? 32 : 0)
+      ? 340 + (hasClipboard ? 32 : 0) + (showBatchRegenerate ? 32 : 0)
       : target.kind === 'node'
         ? 250
         : 84;
@@ -158,7 +174,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
               onClick={() => runAndClose(() => onPaste(target.flowX, target.flowY))}
             >
               <span className="otv-ctx-item-main">
-                <ClipboardPaste size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+                <RiClipboardLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
                 <span>{isZh ? '粘贴节点' : 'Paste'}</span>
               </span>
               <span className="otv-ctx-shortcut">⌘V</span>
@@ -173,9 +189,10 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(onAutoLayout)}
           >
             <span className="otv-ctx-item-main">
-              <LayoutGrid size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiLayoutGridLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '自动整理布局' : 'Auto-Layout'}</span>
             </span>
+            <span className="otv-ctx-shortcut">⇧L</span>
           </Button>
 
           <Button
@@ -186,13 +203,13 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(onFitView)}
           >
             <span className="otv-ctx-item-main">
-              <Maximize2 size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiExpandDiagonalLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '适应画布视图' : 'Fit View'}</span>
             </span>
             <span className="otv-ctx-shortcut">⌘0</span>
           </Button>
 
-          {staleCount > 0 && (
+          {showBatchRegenerate && (
             <>
               <Divider hairline="subtle" className="otv-ctx-divider" />
               <Button
@@ -200,13 +217,12 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
                 role="menuitem"
                 variant="plain"
                 className="otv-ctx-item warning"
+                disabled={Boolean(target.runStaleDisabledReason)}
+                title={target.runStaleDisabledReason}
                 onClick={() => runAndClose(onRunStale)}
               >
                 <span className="otv-ctx-item-main">
-                  <RefreshCw size={13} className="otv-ctx-item-icon" aria-hidden="true" />
-                  <span>
-                    {isZh ? `刷新过期节点 (${staleCount})` : `Refresh Stale (${staleCount})`}
-                  </span>
+                  <span>{workspace.regenerateNodes(staleCount)}</span>
                 </span>
               </Button>
             </>
@@ -220,11 +236,6 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             <span className="otv-ctx-header-title" title={target.nodeLabel}>
               {target.nodeLabel}
             </span>
-            {target.isStale && (
-              <span className="otv-badge otv-badge-stale otv-ctx-stale-pill">
-                {isZh ? '需刷新' : 'Stale'}
-              </span>
-            )}
           </div>
 
           <Button
@@ -232,11 +243,13 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             role="menuitem"
             variant="plain"
             className="otv-ctx-item"
+            disabled={Boolean(target.runDisabledReason)}
+            title={target.runDisabledReason}
             onClick={() => runAndClose(() => onRunNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <Play size={13} className="otv-ctx-item-icon" aria-hidden="true" />
-              <span>{isZh ? '运行此节点' : 'Run This Node'}</span>
+              {!target.isStale && <RiPlayLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />}
+              <span>{target.isStale ? workspace.regenerate : isZh ? '运行此节点' : 'Run This Node'}</span>
             </span>
           </Button>
 
@@ -245,10 +258,12 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             role="menuitem"
             variant="plain"
             className="otv-ctx-item"
+            disabled={Boolean(target.runFromNodeDisabledReason)}
+            title={target.runFromNodeDisabledReason}
             onClick={() => runAndClose(() => onRunFromNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <FastForward size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiSpeedLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '运行此节点及下游' : 'Run Node & Downstream'}</span>
             </span>
           </Button>
@@ -261,7 +276,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(() => onBranchNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <GitBranch size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiGitBranchLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? 'A/B 分支对比' : 'Branch A/B Compare'}</span>
             </span>
           </Button>
@@ -276,7 +291,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(() => onCopyNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <Copy size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiFileCopyLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '复制' : 'Copy'}</span>
             </span>
             <span className="otv-ctx-shortcut">⌘C</span>
@@ -290,7 +305,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(() => onDuplicateNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <Layers size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiStackLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '创建副本' : 'Duplicate'}</span>
             </span>
             <span className="otv-ctx-shortcut">⌘D</span>
@@ -306,7 +321,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(() => onDeleteNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <Trash2 size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiDeleteBinLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '删除节点' : 'Delete'}</span>
             </span>
             <span className="otv-ctx-shortcut">Del</span>
@@ -328,7 +343,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(() => onDeleteEdge(target.edgeId))}
           >
             <span className="otv-ctx-item-main">
-              <Trash2 size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <RiDeleteBinLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '删除连线' : 'Delete Connection'}</span>
             </span>
             <span className="otv-ctx-shortcut">Del</span>

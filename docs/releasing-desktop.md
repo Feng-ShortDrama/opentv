@@ -1,0 +1,134 @@
+# OpenDesign TV 桌面端正式发版
+
+以下用 `0.1.1` 举例。换版本时，把示例中的 `0.1.1` 改成目标版本。命令从仓库根目录执行，使用已登录且有仓库权限的 GitHub CLI。安装包由 GitHub Actions 构建、整理和上传。
+
+## 1. 通过普通 PR 改桌面端版本
+
+从最新的 `main` 新建分支，执行以下命令。
+
+```sh
+(cd desktop && npm version 0.1.1 --no-git-tag-version)
+git diff -- desktop/package.json desktop/package-lock.json
+```
+
+确认 `desktop/package.json` 的 `version`、`desktop/package-lock.json` 的顶层 `version` 和 `packages[""].version` 一致。把两个文件提交到同一个 PR。合入 `main` 后再打包，记下要发布的提交 SHA。此时不要创建 tag。
+
+## 2. 在 main 上打候选包
+
+```sh
+gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref main -f include_mac_x64=true
+```
+
+[Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
+
+用下面的命令找到刚触发的构建。核对 `headSha` 和运行链接，等 `conclusion` 为 `success`，复制该行的 `databaseId` 作为候选构建的 run ID。
+
+```sh
+gh run list -R github.com/nexu-io/opendesign-tv --workflow desktop-candidate.yml --branch main \
+  --limit 5 --json databaseId,headSha,conclusion,url
+```
+
+## 3. 从候选包创建草稿
+
+运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。只想预演时改用 `-f dry_run=true`，不会创建草稿。
+
+```sh
+printf 'Desktop candidates run ID: '
+read -r RUN_ID
+gh workflow run desktop-release.yml -R github.com/nexu-io/opendesign-tv --ref main \
+  -f candidate_run_id="$RUN_ID" -f tag=v0.1.1 -f prerelease=false -f dry_run=false
+```
+
+等[创建草稿的工作流](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-release.yml)成功，在 [Releases](https://github.com/nexu-io/opendesign-tv/releases) 打开草稿。核对 tag、候选构建的目标提交和发布说明。默认不构建 Linux 时，应有以下 11 个资产。
+
+```text
+OpenDesign-TV-0.1.1-mac-arm64.dmg
+OpenDesign-TV-0.1.1-mac-arm64.zip
+OpenDesign-TV-0.1.1-mac-arm64.zip.blockmap
+OpenDesign-TV-0.1.1-mac-x64.dmg
+OpenDesign-TV-0.1.1-mac-x64.zip
+OpenDesign-TV-0.1.1-mac-x64.zip.blockmap
+OpenDesign-TV-0.1.1-win-x64-setup.exe
+OpenDesign-TV-0.1.1-win-x64-setup.exe.blockmap
+latest-mac.yml
+latest.yml
+SHA256SUMS.txt
+```
+
+草稿和刚发布的 Release 暂时保留全套文件，供同步工作流下载和校验。**已安装原版 0.1.0 的用户仍从 GitHub 检查更新。清理更新文件后，原版 0.1.0 无法再自动升级，请从 [Releases](https://github.com/nexu-io/opendesign-tv/releases/latest) 手动下载安装新版。** 从 0.1.1 起，客户端只从 R2 检查更新。
+
+## 4. 人工发布并确认 R2 同步
+
+在草稿中勾选「Set as the latest release」，确认未勾选预发布，再点「Publish release」。发布会自动触发 [Sync desktop release](https://github.com/nexu-io/opendesign-tv/actions/workflows/release-sync.yml)。
+
+确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.1/`。同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下的三个固定下载地址。
+
+正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新），再删除 GitHub 上的更新文件和校验清单。核对 GitHub 附件只剩 Apple 芯片 DMG、Intel DMG、Windows setup.exe，以及构建 Linux 时的 AppImage。
+
+若 R2 同步跳过、校验或写入失败，工作流不会改动 GitHub。仓库 Actions 变量 `DESKTOP_RELEASE_PRUNE=false` 可关闭自动发布和手动同步时的正文更新与清理。手动同步也可单次传 `-f prune_github=false`。两处默认均开启。
+
+### 预演、重跑与补写
+
+先用以下命令预演，在运行摘要核对从 R2 补取的文件和计划从 GitHub 删除的附件。预演不会写入 R2、修改 Release 或发送通知。确认后将 `dry_run` 改为 `false` 重跑。
+
+```sh
+gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main \
+  -f tag=v0.1.1 -f dry_run=true -f notify=false
+```
+
+清理中断也可重跑。工作流从 GitHub 读取仍在的附件，从 R2 对应版本目录补取缺少的校验清单和更新文件，并按 `SHA256SUMS.txt` 校验全套文件。若版本目录缺少所需文件或校验失败，先查明原因并从原候选构建恢复缺失文件。补写历史版本不会把较新的渠道指针退回。
+
+## 5. 从公网验证更新源和下载地址
+
+在同一个终端中依次执行。两份清单都应返回 HTTP 200 和 `Cache-Control: no-cache`。核对 `version` 为 `0.1.1`，每个 `url` 和顶层 `path` 都以 `0.1.1/` 开头。Mac 清单应先列 x64 ZIP，再列 arm64 ZIP。
+
+```sh
+base=https://releases.open-design.ai/opentv/desktop/stable
+version=0.1.1
+for feed in latest-mac.yml latest.yml; do
+  curl --suppress-connect-headers -fsSi "$base/$feed" | grep -Ei '^(HTTP/|cache-control:|version:|path:| *- url:)'
+done
+```
+
+三个固定地址都应返回 HTTP 200。核对 `Content-Disposition` 中的文件名包含目标版本，例如 `OpenDesign-TV-0.1.1-mac-arm64.dmg`。
+
+```sh
+for suffix in mac-arm64.dmg mac-x64.dmg win-x64-setup.exe; do
+  curl --suppress-connect-headers -fsSI "$base/latest/OpenDesign-TV-$suffix" | grep -Ei '^(HTTP/|content-disposition:)'
+done
+```
+
+分别请求两个 ZIP 的第一个字节。应返回 HTTP 206 和 `Content-Range: bytes 0-0/文件总字节数`。如果返回 200，说明服务器没有按范围响应。
+
+```sh
+for arch in arm64 x64; do
+  curl --suppress-connect-headers -fsS --range 0-0 --max-filesize 1024 -D - -o /dev/null \
+    "$base/$version/OpenDesign-TV-$version-mac-$arch.zip" | grep -Ei '^(HTTP/|content-range:)'
+done
+```
+
+## 6. 在 Mac 上验证自动升级
+
+将已签名、版本号低于目标版本且使用 R2 的正式包放到「应用程序」目录。按 ⌘Q 完全退出后，联网重新打开。原版 0.1.0 需先手动升级，无法用于这项验证。
+
+客户端从 R2 后台下载。打开项目并编辑画布，记下改动。看到更新就绪的静音通知后忽略它，按 ⌘Q 完全退出（仅关闭窗口不会退出）。等安装完成后重新打开，在「关于」中核对版本，再回到原画布确认改动已保存。
+
+未授权通知时，后台更新就绪后，打开应用菜单，确认「重启以安装」和目标版本只出现一次。也可用「检查更新」确认已就绪，选择「稍后」再退出。若没有发现更新，核对当前版本、正式包标识、对应更新源和 ZIP 是否可访问。
+
+## 同版本重出
+
+[#333](https://github.com/nexu-io/opendesign-tv/pull/333) 已合入。仅在明确批准覆盖已发布的 Latest 版本时使用 `replace_existing=true`。先用 `dry_run=true` 预演并核对新旧 SHA 和资产清单。实际替换会强制移动 tag 并删除旧资产，下载可能短暂中断。相同版本号不会触发客户端自动升级。
+
+即使旧 Release 已清理，替换流程也会用新候选构建重新生成并校验全套文件，临时上传到 GitHub。替换成功后不会触发新的发布事件。核对 GitHub 资产后，手动同步对应 tag 到 R2，确认正文校验值已更新、附件已清理，随后重复第 5 步。若替换中断，先按日志核对 tag 和缺失的资产，修复后再同步。
+
+```sh
+gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main \
+  -f tag=v0.1.1 -f dry_run=false -f notify=false
+```
+
+## 分批推送与退回
+
+在 `release-sync.yml` 中用 `staging_percentage` 指定 1–100 的整数百分比，留空即全量。以下两种操作都只读写 R2，不修改 GitHub，也不发送通知。先用默认的 `dry_run=true` 预演，核对后再指定 `-f dry_run=false`。测试渠道传 `-f pointer_channel=test`。
+
+- 仅调整当前版本的分批比例，传 `-f feeds_only=true -f tag=v0.1.1 -f staging_percentage=10`。工作流依据当前 `latest.json` 和版本目录的 `SHA256SUMS.txt` 核对两份清单，只改渠道根目录的清单，无需下载安装包。
+- 退回已有版本，传 `-f rollback_to=0.1.0`，不传 tag 和百分比。工作流从目标版本目录下载并校验全套文件，恢复 `latest.json`、固定下载地址和全量更新清单。已升级的客户端不会自动降级，仍需发布更高版本修复。

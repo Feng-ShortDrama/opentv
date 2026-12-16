@@ -1,6 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { pollJob, ApiError } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -15,11 +17,17 @@ import {
 } from '../web/src/utils/monetization.ts';
 
 test('OpenDesignMediaError maps 402/403/401 cleanly and never attaches billing to 429/503', () => {
-  const err402 = new OpenDesignMediaError('image', 402, 'insufficient credits');
+  const err402 = new OpenDesignMediaError('image', 402, 'insufficient credits', 'ws_test');
+  assert.equal(new URL(err402.billing!.rechargeUrl).searchParams.get('workspaceId'), 'ws_test');
   assert.equal(err402.billing?.code, 'insufficient_balance');
   assert.equal(err402.authExpired, undefined);
 
-  const err403 = new OpenDesignMediaError('video', 403, 'plan tier required');
+  const err403 = new OpenDesignMediaError('video', 403, 'plan tier required', 'ws_test');
+  assert.equal(new URL(err403.billing!.rechargeUrl).searchParams.get('workspaceId'), 'ws_test');
+  assert.doesNotMatch(err402.message, /HTTP|insufficient credits/);
+  assert.doesNotMatch(err403.message, /HTTP|plan tier required/);
+  assert.match(err402.message, /workspace credits/);
+  assert.match(err403.message, /workspace plan/);
   assert.equal(err403.billing?.code, 'tier_limit_exceeded');
 
   const err401 = new OpenDesignMediaError('audio', 401, 'unauthorized');
@@ -133,6 +141,7 @@ test('media API and saved canvas agree after billing, login and transient failur
     await rm(root, { recursive: true, force: true });
   });
   const { project, canvas } = await server.store.createProject({ name: 'Media errors' });
+  (server.executor as unknown as { providers: { validateMediaBindings?: () => Promise<void> } }).providers.validateMediaBindings = async () => {};
   let status = 402;
   for (const [type, method] of [
     ['image', 'generateImage'], ['video', 'generateVideo'], ['audio', 'generateAudio'],
@@ -143,16 +152,26 @@ test('media API and saved canvas agree after billing, login and transient failur
     });
     for (const [code, expected] of [
       [402, 'insufficient_balance'], [403, 'tier_limit_exceeded'], [401, 'auth_expired'],
-      [429, undefined], [500, undefined],
+      [429, 'rate_limited'], [500, undefined],
     ] as const) {
       status = code;
-      const res = await server.app.request(
-        `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
+      await assert.rejects(pollJob(
+        async (url, init) => {
+          const res = await server.app.request(standaloneApiPrefix + url, init);
+          assert.equal(res.status, init.method === 'POST' ? 202 : 200);
+          return res.json();
+        },
+        `/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
         { method: 'POST', body: '{}' },
-      );
-      const body = await res.json() as { billing?: { code: string }; authExpired?: boolean };
-      assert.equal(res.status, code);
-      assert.equal(body.billing?.code ?? (body.authExpired ? 'auth_expired' : undefined), expected);
+      ), (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        const body = error.body as { billing?: { code: string }; authExpired?: boolean } | undefined;
+        assert.equal(error.status, code);
+        assert.equal(classifyNodeError(error), expected);
+        if (code === 429) assert.equal(body?.billing, undefined);
+        else assert.equal(body?.billing?.code ?? (body?.authExpired ? 'auth_expired' : undefined), expected);
+        return true;
+      });
       const saved = await server.store.getCanvas(project.id, canvas.id);
       assert.equal(saved.nodes.find(n => n.id === node.id)?.data.errorCode, expected);
     }

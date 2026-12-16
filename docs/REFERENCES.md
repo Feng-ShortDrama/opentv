@@ -1,12 +1,12 @@
-# OpenTV Reference Architecture & Ecosystem Parity
+# OpenDesign TV Reference Architecture & Ecosystem Parity
 
-OpenTV synthesizes the strongest architectural patterns across open-source AI canvas, short-drama, motion-comic, and dual-mode gateway projects while introducing a clean local-first, Agent-native foundation.
+OpenDesign TV synthesizes the strongest architectural patterns across open-source AI canvas, short-drama, motion-comic, and dual-mode gateway projects while introducing a clean local-first, Agent-native foundation.
 
 ---
 
 ## 1. Ecosystem Reference Matrix
 
-| Reference | Category | Key Strengths Adopted in OpenTV | OpenTV Enhancements |
+| Reference | Category | Key Strengths Adopted in OpenDesign TV | OpenDesign TV Enhancements |
 | --- | --- | --- | --- |
 | **LibTV** | Infinite AI TV Studio | Dark cinema aesthetic, Row-1 project tabs + Row-2 canvas sub-bar, 5-tab Left Tool Rail (`节点列表`/`素材广场`/`资产库`/`添加节点`/`全部功能`), empty-canvas 4-card onboarding, floating Node Param Dock, Storyboard view, docked/floating Agent panel with `@` mentions | Fully open-source, local-folder backed, BYOK + OpenDesign dual-mode, 1/10-cost models, native MCP + local CLI agents |
 | **OpenGame** | Local-First Agentic Studio | Dual-mode gateway (OpenDesign `vela` login + BYOK), `atlascloud` / `fal` / `wavespeed` / `openai-compatible` adapters, Electron sidecar + hiddenInset titlebar, Stdio + HTTP MCP + Client configs, local CLI agent discovery (`codex`, `agy`, `claude`) | Specialized for node-based video/drama DAG execution, FFmpeg timeline stitching, and Storyboard mode |
@@ -24,7 +24,7 @@ OpenTV synthesizes the strongest architectural patterns across open-source AI ca
 
 1. **Global Chrome**:
    - Row 1 (`ProjectTabBar`): Home (resets to Home Dashboard), multi-project tabs with close button, `+` new project, theme toggle (`Dark` / `Light`).
-   - Row 2 (`CanvasSubBar`): Inline-editable project title, multi-canvas tabs, Undo/Redo (`Cmd/Ctrl+Z`), `存为模板`, sync indicator, active job queue with Cancel (`×`), `1/10价模型` & cost display, `导出设置`, `发布与分享`.
+   - Row 2 (`CanvasSubBar`): Inline-editable project title, multi-canvas tabs, Undo/Redo (`Cmd/Ctrl+Z`), `存为模板`, sync indicator, active job queue with Cancel (`×`), `1/10价模型` & cost display, `分享项目包`, `导出成片`.
 2. **Home Dashboard**:
    - Left nav (`首页`, `项目`, `资产`, `插件扩展`, `学院`, `创作精选`, `创作者挑战赛`, `积分与成本`, `会员中心`, User Avatar).
    - Central Agent Creation Composer with model/agent picker and 4 quick-start pills.

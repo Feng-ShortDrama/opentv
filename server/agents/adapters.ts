@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { AgentExecutionMode } from '../../shared/types.ts';
+import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
 import type {
   AgentApproval,
   AgentFileOperation,
@@ -16,8 +17,11 @@ import type {
   AgentUsage,
 } from '../../shared/agent-types.ts';
 import {
+  classifyAgentErrorCode,
   buildUnifiedDiffPreview,
+  CANVAS_EDIT_DECLINED,
   classifyAgentTool,
+  describeAgentApproval,
   countUnifiedDiffStats,
   matchSupportedReasoning,
   normalizeOpenTvToolName,
@@ -28,6 +32,7 @@ import {
   resolveCliBinary,
   type BuiltinAgentDef,
 } from './discovery.ts';
+import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 const STALE_SESSION_RE =
   /(?:thread|session|conversation|rollout).*(?:not found|missing|does not exist|expired|invalid|unknown)|(?:no conversation found|no session found|could not resume|failed to resume|cannot resume|could not load|failed to load|cannot load|unknown session|session expired)/i;
@@ -62,7 +67,12 @@ export type ProviderAdapterCallbacks = {
   onToolFinished: (ev: AgentToolEvent, rawResult?: unknown, toolArgs?: Record<string, unknown>) => Promise<void> | void;
   onPlanUpdate: (entries: AgentPlanEntry[]) => Promise<void> | void;
   onUsageUpdate: (usage: AgentUsage) => Promise<void> | void;
-  onApprovalRequest: (kind: AgentApproval['kind'], title: string, detail: string) => Promise<boolean>;
+  onApprovalRequest: (
+    kind: AgentApproval['kind'],
+    title: string,
+    detail: string,
+    meta?: { target?: string; summary?: string; tool?: string; stepIndex?: number; stepTotal?: number },
+  ) => Promise<boolean>;
 };
 
 export interface AcpMcpServerEntry {
@@ -231,6 +241,31 @@ function buildToolEventFromClassified(
 // 1. CODEX ADAPTER (App-Server JSON-RPC + Exec JSON fallback)
 // ---------------------------------------------------------------------------
 
+// Only canvas edits in the bound project. Execution and project management stay outside this flow.
+const codexCanvasEdits = new Set([
+  'opentv_create_canvas', 'opentv_instantiate_template',
+  'opentv_batch_build_workflow', 'opentv_add_node', 'opentv_update_node', 'opentv_delete_node',
+  'opentv_connect_nodes', 'opentv_disconnect_nodes', 'opentv_import_asset', 'opentv_stage_update',
+]);
+
+// Avoid merging an HTTP turn URL into a user's persistent stdio configuration.
+function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
+  if (!url || isPlan) return [];
+  return [
+    '-c', `mcp_servers.opentv_session.url=${JSON.stringify(url)}`,
+    '-c', `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
+  ];
+}
+
+function codexNeedsLogin(message: unknown): boolean {
+  return typeof message === 'string' && (
+    classifyAgentErrorCode(message) === 'AUTH_ERROR' ||
+    /\b(?:not signed in|run [`'"]?codex login|token (?:has )?expired)\b/i.test(message)
+  );
+}
+
+const CODEX_LOGIN_REQUIRED = 'Codex is not logged in. Run codex login in your terminal.';
+
 export async function runCodexTurnAdapter(opts: {
   bin: string;
   cwd: string;
@@ -242,6 +277,7 @@ export async function runCodexTurnAdapter(opts: {
   mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
+  localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
@@ -255,6 +291,7 @@ export async function runCodexTurnAdapter(opts: {
     if (opts.signal.aborted || appServerStartedTurn) {
       throw error;
     }
+    if (error instanceof Error && codexNeedsLogin(error.message)) throw new Error(CODEX_LOGIN_REQUIRED);
     // Fallback cleanly to `codex exec --json` if app-server fails before turn begins
     await runCodexExecJsonTurn(opts);
   }
@@ -272,16 +309,14 @@ async function runCodexAppServerTurn(
     mode?: AgentExecutionMode;
     permissionMode: AgentPermissionMode;
     mcpUrl?: string;
+    localImagePaths?: string[];
     signal: AbortSignal;
     callbacks: ProviderAdapterCallbacks;
   },
   onTurnStarted: () => void,
 ): Promise<void> {
   const isPlan = opts.mode === 'plan';
-  const mcpArgs: string[] = [];
-  if (opts.mcpUrl && !isPlan) {
-    mcpArgs.push('-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`);
-  }
+  const mcpArgs = codexMcpArgs(opts.mcpUrl, isPlan);
   const command = await agentInvocation(opts.bin, ['app-server', ...mcpArgs], { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Codex');
 
@@ -289,6 +324,7 @@ async function runCodexAppServerTurn(
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl && !isPlan ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -309,6 +345,15 @@ async function runCodexAppServerTurn(
     const messagePhases = new Map<string, AgentMessagePhase>();
     const toolMeta = new Map<string, { startedAt: number; event: AgentToolEvent; args: Record<string, unknown> }>();
     const toolOutputs = new Map<string, string>();
+    let lastPhase: AgentTurnActivity['phase'] | null = null;
+    const emitPhase = async (
+      phase: AgentTurnActivity['phase'],
+      label?: string,
+      activeToolName?: string,
+    ): Promise<void> => {
+      lastPhase = phase;
+      await opts.callbacks.onStatus(phase, label, activeToolName);
+    };
 
     const cleanup = () => {
       opts.signal.removeEventListener('abort', onAbort);
@@ -376,6 +421,24 @@ async function runCodexAppServerTurn(
     const handleNotification = async (msg: any) => {
       const { method, params: p = {}, id } = msg;
 
+      // Codex asks for MCP consent via an empty form, separate from command/file approvals.
+      const meta = p?._meta;
+      if (
+        id !== undefined && method === 'mcpServer/elicitation/request' &&
+        opts.mcpUrl && !isPlan && opts.permissionMode === 'on-request' &&
+        p?.serverName === 'opentv_session' && p.mode === 'form' &&
+        p.requestedSchema?.type === 'object' && !Object.keys(p.requestedSchema.properties ?? {}).length &&
+        meta?.codex_approval_kind === 'mcp_tool_call' &&
+        codexCanvasEdits.has(meta.tool_name)
+      ) {
+        const tool = meta.tool_name;
+        const detail = previewText(meta.tool_params) ?? tool;
+        const { heading } = describeAgentApproval({ kind: 'tool', tool, title: tool, detail }, false);
+        const accepted = await opts.callbacks.onApprovalRequest('tool', heading, detail, { tool });
+        sendRaw({ jsonrpc: '2.0', id, result: accepted ? { action: 'accept', content: {} } : { action: 'decline' } });
+        return;
+      }
+
       if (id !== undefined && (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval')) {
         const kind: AgentApproval['kind'] = method.includes('commandExecution') ? 'command' : 'file';
         if (opts.permissionMode === 'auto') {
@@ -404,7 +467,7 @@ async function runCodexAppServerTurn(
 
       if (method === 'turn/started') {
         activeTurnId = typeof p.turn?.id === 'string' ? p.turn.id : activeTurnId;
-        await opts.callbacks.onStatus('thinking');
+        await emitPhase('thinking');
         return;
       }
 
@@ -418,7 +481,7 @@ async function runCodexAppServerTurn(
         const itemId = String(p.itemId || p.id || 'reasoning');
         const msgId = `reasoning:${itemId}`;
         if (!reasoningStartedAt.has(msgId)) reasoningStartedAt.set(msgId, Date.now());
-        await opts.callbacks.onStatus('thinking');
+        if (lastPhase !== 'thinking') await emitPhase('thinking');
         await opts.callbacks.onReasoningDelta(msgId, String(p.delta ?? ''));
         return;
       }
@@ -432,7 +495,7 @@ async function runCodexAppServerTurn(
         } else if (item.type === 'reasoning') {
           const msgId = `reasoning:${itemId}`;
           if (!reasoningStartedAt.has(msgId)) reasoningStartedAt.set(msgId, Date.now());
-          await opts.callbacks.onStatus('thinking');
+          await emitPhase('thinking');
         } else if (
           item.type === 'commandExecution' ||
           item.type === 'fileChange' ||
@@ -455,7 +518,7 @@ async function runCodexAppServerTurn(
           const startedAt = Date.now();
           const ev = buildToolEventFromClassified(itemId, toolName, normArgs, classified, startedAt);
           toolMeta.set(itemId, { startedAt, event: ev, args: normArgs });
-          await opts.callbacks.onStatus('tool', ev.label, ev.tool);
+          await emitPhase('tool', ev.label, ev.tool);
           await opts.callbacks.onToolStarted(ev);
         }
         return;
@@ -474,7 +537,7 @@ async function runCodexAppServerTurn(
         const itemId = String(p.itemId || 'msg-1');
         const delta = typeof p.delta === 'string' ? p.delta : '';
         if (delta) {
-          await opts.callbacks.onStatus('streaming');
+          if (lastPhase !== 'streaming') await emitPhase('streaming');
           await opts.callbacks.onMessageDelta(itemId, delta, messagePhases.get(itemId));
         }
         return;
@@ -583,14 +646,17 @@ async function runCodexAppServerTurn(
           const ev: AgentToolEvent = {
             ...baseEv,
             status: ok ? 'completed' : 'failed',
-            summary: summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
+            summary: item.server === 'opentv_session' && codexCanvasEdits.has(item.tool) &&
+              item.error?.message === 'user rejected MCP tool call'
+              ? CANVAS_EDIT_DECLINED
+              : summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
             outputPreview: previewText(rawResult, 2400),
             finishedAt,
             durationMs: typeof item.durationMs === 'number' ? item.durationMs : Math.max(0, finishedAt - startedAt),
           };
           await opts.callbacks.onToolFinished(ev, rawResult, prev?.args);
         }
-        await opts.callbacks.onStatus('thinking');
+        await emitPhase('thinking');
         return;
       }
 
@@ -611,7 +677,7 @@ async function runCodexAppServerTurn(
       if (method === 'turn/completed') {
         const turnErr = p.turn?.error?.message || (typeof p.error === 'string' ? p.error : undefined);
         if (turnErr || p.turn?.status === 'failed') {
-          fail(new Error(turnErr || 'Codex turn failed'));
+          fail(new Error(codexNeedsLogin(turnErr) ? CODEX_LOGIN_REQUIRED : turnErr || 'Codex turn failed'));
           return;
         }
         finish();
@@ -653,11 +719,13 @@ async function runCodexAppServerTurn(
     });
 
     void (async () => {
+      await emitPhase('connecting', '正在启动 Codex 服务…');
       await request('initialize', {
-        clientInfo: { name: 'opentv_studio', title: 'OpenTV Studio', version: '1.0.0' },
+        clientInfo: { name: 'opentv_studio', title: 'OpenDesign TV Studio', version: '1.0.0' },
         capabilities: { experimentalApi: true },
       });
 
+      await emitPhase('connecting', opts.threadId ? '正在恢复历史会话上下文…' : '正在建立会话与画布工具连接…');
       let threadResult: any;
       let resumedOk = false;
       if (opts.threadId) {
@@ -708,10 +776,18 @@ async function runCodexAppServerTurn(
         },
       });
 
+      await emitPhase('connecting', '正在向模型发送请求…');
       onTurnStarted();
+      const turnInput: Array<{ type: 'text'; text: string } | { type: 'localImage'; path: string }> = [
+        { type: 'text', text: opts.prompt },
+        ...(opts.localImagePaths ?? []).map((imagePath) => ({
+          type: 'localImage' as const,
+          path: imagePath,
+        })),
+      ];
       const startParams: Record<string, unknown> = {
         threadId: activeThreadId,
-        input: [{ type: 'text', text: opts.prompt }],
+        input: turnInput,
       };
       if (opts.model && opts.model !== 'default') startParams.model = opts.model;
       if (opts.reasoning && opts.reasoning !== 'default') startParams.effort = opts.reasoning;
@@ -734,12 +810,13 @@ async function runCodexExecJsonTurn(opts: {
   mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
+  localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
   const isPlan = opts.mode === 'plan';
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
-  const mcpArgs = opts.mcpUrl && !isPlan ? ['-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`] : [];
+  const mcpArgs = codexMcpArgs(opts.mcpUrl, isPlan);
   const effortArgs =
     opts.reasoning && opts.reasoning !== 'default'
       ? ['-c', `model_reasoning_effort=${JSON.stringify(opts.reasoning)}`]
@@ -776,6 +853,7 @@ async function runCodexExecJsonTurn(opts: {
         ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
         ...effortArgs,
         ...mcpArgs,
+        ...(opts.localImagePaths ?? []).flatMap((p) => ['--image', p]),
         '-',
       ];
 
@@ -786,6 +864,7 @@ async function runCodexExecJsonTurn(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl && !isPlan ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -794,6 +873,8 @@ async function runCodexExecJsonTurn(opts: {
     );
     let settled = false;
     let stderr = '';
+    let turnFailed = false;
+    let loginRequired = false;
     const msgId = randomUUID();
     let finalText = '';
     const toolStartedAt = new Map<string, number>();
@@ -829,7 +910,12 @@ async function runCodexExecJsonTurn(opts: {
         return;
       }
       queue = queue.then(async () => {
-        if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
+        // Only protocol failures describe the session. Tool output and replies
+        // may quote login errors from unrelated programs.
+        if (ev.type === 'turn.failed' || ev.type === 'error') {
+          turnFailed ||= ev.type === 'turn.failed';
+          loginRequired ||= codexNeedsLogin(ev.error?.message ?? ev.error ?? ev.message);
+        } else if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
           await opts.callbacks.onThreadId(ev.thread_id);
         } else if (ev.type === 'item.started' && ev.item) {
           const item = ev.item;
@@ -906,9 +992,13 @@ async function runCodexExecJsonTurn(opts: {
       void queue.then(() => {
         if (settled) return;
         settled = true;
-        if (code && code !== 0 && !finalText.trim()) {
+        if (turnFailed || (code && !finalText.trim())) {
+          if (loginRequired || codexNeedsLogin(stderr)) {
+            reject(agentExitError(CODEX_LOGIN_REQUIRED, code));
+            return;
+          }
           const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          reject(agentExitError(msg || `Codex exited (${code})`, code));
+          reject(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${code})`), code));
         } else {
           resolve();
         }
@@ -935,6 +1025,7 @@ export async function runClaudeStreamAdapter(opts: {
   mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
+  localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
@@ -952,7 +1043,6 @@ export async function runClaudeStreamAdapter(opts: {
     const runOnce = async (resumeId: string | undefined, promptText: string) => {
       const args = [
         '-p',
-        promptText,
         '--output-format',
         'stream-json',
         '--verbose',
@@ -980,6 +1070,7 @@ export async function runClaudeStreamAdapter(opts: {
         const child = adoptAgentProcess(
           spawn(command.bin, command.args, {
             ...command.spawnOptions,
+            env: effectiveMcpUrl ? { ...process.env, OPENTV_MCP_URL: effectiveMcpUrl } : undefined,
             cwd: opts.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
@@ -1182,7 +1273,9 @@ export async function runClaudeStreamAdapter(opts: {
             }
           });
         });
-        child.stdin.end();
+        // Keep project data and chat history off the process command line.
+        child.stdin.on('error', () => {});
+        child.stdin.end(promptText);
       }).catch(async (err) => {
         if (!sawProgress && resumeId && STALE_SESSION_RE.test(err instanceof Error ? err.message : String(err))) {
           await opts.callbacks.onStaleResume?.();
@@ -1214,16 +1307,18 @@ function flattenAcpSelectOptions(options: unknown): any[] {
   );
 }
 
-function pickAcpConfigValues(configOptions: unknown): { modelOpt?: any; thoughtOpt?: any } {
+function pickAcpConfigValues(configOptions: unknown): { modelOpt?: any; thoughtOpt?: any; modeOpt?: any } {
   if (!Array.isArray(configOptions)) return {};
   let modelOpt: any;
   let thoughtOpt: any;
+  let modeOpt: any;
   for (const opt of configOptions) {
     if (!opt || typeof opt !== 'object') continue;
     const cat = String((opt as any).category || '').toLowerCase();
     const id = String((opt as any).id || '').toLowerCase();
     const type = String((opt as any).type || '').toLowerCase();
     if (!modelOpt && (cat === 'model' || id === 'model')) modelOpt = opt;
+    if (!modeOpt && (cat === 'mode' || id === 'mode')) modeOpt = opt;
     if (
       !thoughtOpt &&
       (cat === 'thought_level' ||
@@ -1233,7 +1328,15 @@ function pickAcpConfigValues(configOptions: unknown): { modelOpt?: any; thoughtO
       thoughtOpt = opt;
     }
   }
-  return { modelOpt, thoughtOpt };
+  return { modelOpt, thoughtOpt, modeOpt };
+}
+
+function pickAcpPlanModeValue(choices: readonly string[]): string | undefined {
+  const cleaned = choices.map((c) => c.trim()).filter(Boolean);
+  return (
+    cleaned.find((c) => /^(plan|read[-_]?only|readonly|ask|chat)$/i.test(c)) ??
+    cleaned.find((c) => /\b(plan|read[-_]?only|readonly)\b/i.test(c))
+  );
 }
 
 function extractAcpDiffs(content: unknown): Array<{ path?: string; oldText?: string; newText?: string }> {
@@ -1255,11 +1358,13 @@ export async function runAcpAdapter(opts: {
   agentDef: BuiltinAgentDef;
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
   reasoning?: string;
   threadId?: string;
+  mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpServers: AcpMcpServerEntry[];
   signal: AbortSignal;
@@ -1272,7 +1377,8 @@ export async function runAcpAdapter(opts: {
     if (alt) effectiveBin = alt;
   }
   const args = [...(opts.agentDef.acpArgs ?? ['--acp'])];
-  if (opts.model && opts.model !== 'default' && opts.agentDef.modelFlag) {
+  const isAgy = opts.agentDef.id === 'agy';
+  if (!isAgy && opts.model && opts.model !== 'default' && opts.agentDef.modelFlag) {
     args.push(opts.agentDef.modelFlag, opts.model);
   }
   const command = await agentInvocation(effectiveBin, args, { allowShell: true });
@@ -1284,6 +1390,7 @@ export async function runAcpAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1458,7 +1565,7 @@ export async function runAcpAdapter(opts: {
         const options = Array.isArray(p.options) ? p.options : [];
         const allowOpt = options.find((o: any) => String(o.kind || '').includes('allow'));
         const rejectOpt = options.find((o: any) => String(o.kind || '').includes('reject'));
-        if (opts.permissionMode === 'auto') {
+        if (opts.permissionMode === 'auto' && opts.mode !== 'plan') {
           sendRaw({
             jsonrpc: '2.0',
             id,
@@ -1557,6 +1664,7 @@ export async function runAcpAdapter(opts: {
         }
       }
 
+      const newSession = !acpSessionId;
       if (!acpSessionId) {
         sessionResult = await request('session/new', {
           cwd: opts.cwd,
@@ -1564,11 +1672,49 @@ export async function runAcpAdapter(opts: {
         });
         acpSessionId = String(sessionResult?.sessionId || '');
         if (!acpSessionId) throw new Error(`${opts.agentDef.label} ACP did not return sessionId`);
-        await opts.callbacks.onThreadId(acpSessionId);
       }
 
-      const { modelOpt, thoughtOpt } = pickAcpConfigValues(sessionResult?.configOptions);
-      if (opts.model && opts.model !== 'default' && modelOpt?.id) {
+      const { modelOpt, thoughtOpt, modeOpt } = pickAcpConfigValues(sessionResult?.configOptions);
+      if (opts.mode === 'plan') {
+        if (modeOpt?.id) {
+          const modeChoices = flattenAcpSelectOptions(modeOpt.options).map((o: any) =>
+            String(o.value ?? o.id ?? ''),
+          );
+          const planValue = pickAcpPlanModeValue(modeChoices);
+          if (planValue && modeOpt.currentValue !== planValue) {
+            await request('session/set_config_option', {
+              sessionId: acpSessionId,
+              configId: modeOpt.id,
+              value: planValue,
+            });
+          }
+        } else if (Array.isArray(sessionResult?.modes?.availableModes)) {
+          const availableModeIds = (sessionResult.modes.availableModes as any[]).map((m: any) =>
+            String(m?.id ?? m?.value ?? m?.name ?? ''),
+          );
+          const planModeId = pickAcpPlanModeValue(availableModeIds);
+          if (planModeId && sessionResult.modes.currentModeId !== planModeId) {
+            await request('session/set_mode', {
+              sessionId: acpSessionId,
+              modeId: planModeId,
+            });
+          }
+        }
+      }
+      // agy acp rejects --model. Negotiate before the first prompt so a
+      // rejected selection can still fall back without replaying a turn.
+      if (isAgy && opts.model && opts.model !== 'default') {
+        const current = modelOpt?.currentValue ?? sessionResult?.models?.currentModelId;
+        if (current !== opts.model) {
+          if (modelOpt?.id) {
+            await request('session/set_config_option', {
+              sessionId: acpSessionId, configId: modelOpt.id, value: opts.model,
+            });
+          } else {
+            await request('session/set_model', { sessionId: acpSessionId, modelId: opts.model });
+          }
+        }
+      } else if (opts.model && opts.model !== 'default' && modelOpt?.id) {
         const modelChoices = flattenAcpSelectOptions(modelOpt.options).map((o: any) => String(o.value ?? o.id ?? ''));
         if (!modelChoices.length || modelChoices.includes(opts.model)) {
           await request('session/set_config_option', {
@@ -1578,6 +1724,7 @@ export async function runAcpAdapter(opts: {
           }).catch(() => {});
         }
       }
+      if (newSession) await opts.callbacks.onThreadId(acpSessionId);
       if (opts.reasoning && opts.reasoning !== 'default' && thoughtOpt?.id) {
         const effortChoices = flattenAcpSelectOptions(thoughtOpt.options).map((o: any) => String(o.value ?? o.id ?? ''));
         const matched = matchSupportedReasoning(effortChoices, opts.reasoning) ?? opts.reasoning;
@@ -1616,6 +1763,7 @@ export async function runAcpAdapter(opts: {
 export async function runAgyStreamJsonAdapter(opts: {
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
@@ -1628,13 +1776,14 @@ export async function runAgyStreamJsonAdapter(opts: {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const args = [
-    '-p',
-    fullPrompt,
+    '--input-format',
+    'stream-json',
     '--output-format',
     'stream-json',
+    ...(opts.mode === 'plan' ? ['--mode', 'plan'] : []),
     ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
     ...(opts.threadId ? ['--resume', opts.threadId] : []),
-    ...(opts.mode !== 'plan' && opts.permissionMode === 'auto' ? ['--yolo'] : []),
+    ...(opts.mode === 'auto' && opts.permissionMode === 'auto' ? ['--dangerously-skip-permissions'] : []),
   ];
   const command = await agentInvocation(opts.bin, args, { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Antigravity');
@@ -1643,6 +1792,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1653,6 +1803,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     let stderr = '';
     const msgId = randomUUID();
     let streamedText = '';
+    let resultError: string | undefined;
     const activeTools = new Map<string, { event: AgentToolEvent; args: Record<string, unknown>; startedAt: number }>();
 
     const onAbort = () => {
@@ -1670,7 +1821,7 @@ export async function runAgyStreamJsonAdapter(opts: {
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (c: string) => {
-      stderr = (stderr + c).slice(-8000);
+      stderr = (stderr + c).slice(0, 8000);
     });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -1694,6 +1845,19 @@ export async function runAgyStreamJsonAdapter(opts: {
         return;
       }
       queue = queue.then(async () => {
+        // agy stream-json delivers one terminal result per input line. Keep
+        // accepting the message/tool events from earlier CLI versions below.
+        if (ev.event === 'result' && ev.result) {
+          const result = ev.result;
+          if (result.status === 'ERROR') resultError = typeof result.error === 'string' ? result.error : '';
+          if (typeof result.conversation_id === 'string' && result.conversation_id) {
+            await opts.callbacks.onThreadId(result.conversation_id);
+          }
+          if (!streamedText && typeof result.response === 'string') streamedText = result.response;
+          const usage = normalizeUsage(result.usage);
+          if (usage) await opts.callbacks.onUsageUpdate(usage);
+          return;
+        }
         if (typeof ev.session_id === 'string' && ev.session_id) {
           await opts.callbacks.onThreadId(ev.session_id);
         }
@@ -1748,14 +1912,20 @@ export async function runAgyStreamJsonAdapter(opts: {
         reject(err);
       }
     });
-    child.once('close', (code) => {
+    child.once('close', (code, exitSignal) => {
       opts.signal.removeEventListener('abort', onAbort);
       void queue.then(async () => {
         if (settled) return;
         settled = true;
-        if (code && code !== 0 && !streamedText.trim()) {
-          const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          reject(agentExitError(msg || `Antigravity exited (${code})`, code));
+        if (code !== 0 || resultError !== undefined) {
+          // Help text can end in a list of subcommands. Only surface known
+          // launch errors from result.error, which can contain private data.
+          const diagnostic = resultError || stderr;
+          const cause = diagnostic.match(/flags? provided but not defined: -{1,2}[\w-]+|authentication (?:required|failed(?: or timed out)?)/i);
+          const msg = cause?.[0] ?? (resultError === undefined
+            ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' '))
+            : 'reported a failed turn.');
+          reject(agentExitError(`Antigravity ${msg || `exited (${exitSignal ?? code})`}`, code, exitSignal));
           return;
         }
         if (streamedText.trim()) {
@@ -1764,7 +1934,8 @@ export async function runAgyStreamJsonAdapter(opts: {
         resolve();
       });
     });
-    child.stdin.end();
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify({ event: 'user', message: { content: fullPrompt } }) + '\n');
   });
 }
 
@@ -1775,10 +1946,12 @@ export async function runAgyStreamJsonAdapter(opts: {
 export async function runPiRpcAdapter(opts: {
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
   reasoning?: string;
+  mode?: AgentExecutionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
@@ -1787,6 +1960,7 @@ export async function runPiRpcAdapter(opts: {
     '--mode',
     'rpc',
     '--no-session',
+    ...(opts.mode === 'plan' ? ['--no-tools'] : []),
     ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
     ...(opts.reasoning && opts.reasoning !== 'default' ? ['--thinking', opts.reasoning] : []),
   ];
@@ -1797,6 +1971,7 @@ export async function runPiRpcAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1913,13 +2088,212 @@ export async function runPiRpcAdapter(opts: {
   });
 }
 
-export async function runCliFallbackAdapter(opts: {
-  agentDef?: BuiltinAgentDef;
+const UNSAFE_PLAN_MODE_FLAGS_RE =
+  /^(--yes|--yes-always|-y|--yolo|--dangerously-skip-permissions|--bypass-permissions|--auto-approve|--full-auto|--allow-all)$/i;
+
+export async function runDshHeadlessAdapter(opts: {
+  bin: string;
+  cwd: string;
+  mcpUrl?: string;
+  prompt: string;
+  instructions?: string;
+  model?: string;
+  mode?: AgentExecutionMode;
+  signal: AbortSignal;
+  callbacks: ProviderAdapterCallbacks;
+}): Promise<void> {
+  opts.signal.throwIfAborted();
+  const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
+  const args = buildDshHeadlessArgs({
+    prompt: fullPrompt,
+    model: opts.model && opts.model !== 'default' ? opts.model : undefined,
+    mode: opts.mode,
+    mcpUrl: opts.mode === 'plan' ? undefined : opts.mcpUrl,
+    cwd: opts.cwd,
+  });
+  const command = process.platform === 'win32' ? await agentInvocation(opts.bin, args) : { bin: opts.bin, args };
+  await opts.callbacks.onStatus('connecting', 'DeepSeek Harness (dsh)');
+  const msgId = randomUUID();
+
+  await new Promise<void>((resolve, reject) => {
+    const child = adoptAgentProcess(
+      spawn(command.bin, command.args, {
+        ...(command as { spawnOptions?: Record<string, unknown> }).spawnOptions,
+        env: opts.mcpUrl && opts.mode !== 'plan' ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : process.env,
+        cwd: opts.cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      }),
+      (command as { spawnOptions?: Record<string, unknown> }).spawnOptions as any,
+    );
+    let buf = '';
+    let fullText = '';
+    let stderr = '';
+    let lastErr = '';
+    let settled = false;
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        reject(new Error('Agent conversation stopped'));
+      }
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+
+    const handleLine = (line: string) => {
+      const parsed = parseDshOutputLine(line);
+      if (parsed.kind === 'delta' && parsed.text) {
+        if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
+        fullText += parsed.text;
+        void opts.callbacks.onStatus('streaming');
+        void opts.callbacks.onMessageDelta(msgId, parsed.text);
+      } else if (parsed.kind === 'error' && parsed.text) {
+        lastErr = parsed.text;
+      }
+    };
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (settled) return;
+      buf += chunk;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? '';
+      for (const line of lines) handleLine(line);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-8000);
+    });
+    child.once('error', (err) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('close', (code) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      if (buf.trim()) handleLine(buf);
+      settled = true;
+      if (opts.signal.aborted) {
+        resolve();
+        return;
+      }
+      if (code !== 0 || (lastErr && !fullText.trim())) {
+        const detail = redactDiagnostic((lastErr || stderr).trim());
+        reject(agentExitError(detail || `DeepSeek Harness exited with code ${code ?? 'unknown'}`, code));
+        return;
+      }
+      void Promise.resolve(
+        fullText.trim() ? opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
+      ).then(() => resolve(), reject);
+    });
+  });
+}
+
+export async function runHermesOneShotAdapter(opts: {
   bin: string;
   cwd: string;
   prompt: string;
   instructions?: string;
   model?: string;
+  mode?: AgentExecutionMode;
+  signal: AbortSignal;
+  callbacks: ProviderAdapterCallbacks;
+}): Promise<void> {
+  opts.signal.throwIfAborted();
+  const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
+  const toolset = opts.mode === 'plan' ? 'todo' : 'opentv';
+  const args = [
+    ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
+    '--toolsets',
+    toolset,
+    '-z',
+    fullPrompt,
+  ];
+  const command = process.platform === 'win32' ? await agentInvocation(opts.bin, args) : { bin: opts.bin, args };
+  await opts.callbacks.onStatus('connecting', 'Hermes Agent');
+  const msgId = randomUUID();
+
+  await new Promise<void>((resolve, reject) => {
+    const child = adoptAgentProcess(
+      spawn(command.bin, command.args, {
+        ...(command as { spawnOptions?: Record<string, unknown> }).spawnOptions,
+        cwd: opts.cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      }),
+      (command as { spawnOptions?: Record<string, unknown> }).spawnOptions as any,
+    );
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        reject(new Error('Agent conversation stopped'));
+      }
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+      void opts.callbacks.onStatus('streaming');
+      void opts.callbacks.onMessageDelta(msgId, chunk);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-8000);
+    });
+    child.once('error', (err) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('close', (code) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      if (opts.signal.aborted) {
+        resolve();
+        return;
+      }
+      if (code !== 0 && !stdout.trim()) {
+        const detail = redactDiagnostic(stderr.trim());
+        reject(agentExitError(detail || `Hermes exited with code ${code ?? 'unknown'}`, code));
+        return;
+      }
+      void Promise.resolve(
+        stdout.trim() ? opts.callbacks.onMessageComplete(msgId, stdout.trim(), 'final_answer') : undefined,
+      ).then(() => resolve(), reject);
+    });
+  });
+}
+
+export async function runCliFallbackAdapter(opts: {
+  agentDef?: BuiltinAgentDef;
+  bin: string;
+  cwd: string;
+  mcpUrl?: string;
+  prompt: string;
+  instructions?: string;
+  model?: string;
+  mode?: AgentExecutionMode;
   customStartArgs?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
@@ -1927,7 +2301,16 @@ export async function runCliFallbackAdapter(opts: {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const isAider = opts.agentDef?.id === 'aider';
+  if (opts.mode === 'plan' && isAider) {
+    throw new Error('Aider cannot be executed in read-only plan mode.');
+  }
   const rawArgs = [...(opts.customStartArgs ?? opts.agentDef?.startArgs ?? [])];
+  if (opts.mode === 'plan') {
+    const unsafeFlag = rawArgs.find((arg) => UNSAFE_PLAN_MODE_FLAGS_RE.test(arg.trim()));
+    if (unsafeFlag) {
+      throw new Error(`Refusing to run CLI agent in read-only plan mode with unsafe auto-approve flag "${unsafeFlag}".`);
+    }
+  }
   let promptInArgs = isAider;
   const args = rawArgs.map((arg) => {
     let next = arg;
@@ -1955,6 +2338,7 @@ export async function runCliFallbackAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

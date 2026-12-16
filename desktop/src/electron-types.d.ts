@@ -22,6 +22,7 @@ declare module 'electron' {
     titleBarOverlay?: { color?: string; symbolColor?: string; height?: number } | boolean;
     webPreferences?: {
       preload?: string;
+      partition?: string;
       contextIsolation?: boolean;
       nodeIntegration?: boolean;
       sandbox?: boolean;
@@ -33,10 +34,14 @@ declare module 'electron' {
     constructor(options?: BrowserWindowConstructorOptions);
     static getFocusedWindow(): BrowserWindow | null;
     readonly webContents: {
+      mainFrame: unknown;
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
+      focus?(): void;
+      executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
+      on(event: 'will-prevent-unload', listener: (event: { preventDefault(): void }) => void): void;
       on(event: 'will-navigate', listener: (event: { url: string; preventDefault(): void }) => void): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
     };
@@ -49,15 +54,18 @@ declare module 'electron' {
     show(): void;
     hide(): void;
     focus(): void;
+    moveTop?(): void;
     restore(): void;
     minimize(): void;
     maximize(): void;
     unmaximize(): void;
     close(): void;
+    destroy(): void;
     setFullScreen(flag: boolean): void;
     setBackgroundColor(backgroundColor: string): void;
     setWindowButtonPosition?(position: { x: number; y: number }): void;
     setTitleBarOverlay(options: { color?: string; symbolColor?: string; height?: number }): void;
+    on(event: 'close', listener: (event: { preventDefault(): void }) => void): this;
     on(event: string, listener: (...args: unknown[]) => void): this;
     once(event: string, listener: (...args: unknown[]) => void): this;
   }
@@ -65,6 +73,7 @@ declare module 'electron' {
   export const app: {
     readonly isPackaged: boolean;
     setName(name: string): void;
+    setAppUserModelId(id: string): void;
     getName(): string;
     getVersion(): string;
     getLocale(): string;
@@ -73,17 +82,24 @@ declare module 'electron' {
     requestSingleInstanceLock(): boolean;
     isReady(): boolean;
     whenReady(): Promise<void>;
+    relaunch(): void;
     quit(): void;
     exit(exitCode?: number): void;
     hide(): void;
+    focus?(options?: { steal?: boolean }): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
+    on(event: 'open-file', listener: (event: { preventDefault(): void }, path: string) => void): void;
+    on(event: 'second-instance', listener: (event: unknown, argv: string[]) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 
+  export interface MessageBoxOptions {
+    title?: string;
+    type: 'info'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
+  }
   export const dialog: {
-    showMessageBox(window: BrowserWindow, options: {
-      type: 'info'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
-    }): Promise<{ response: number }>;
+    showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>;
+    showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
     showErrorBox(title: string, content: string): void;
     showOpenDialog(
       window: BrowserWindow,
@@ -103,7 +119,7 @@ declare module 'electron' {
   export const ipcMain: {
     handle(
       channel: string,
-      listener: (event: unknown, ...args: any[]) => unknown,
+      listener: (event: { sender: BrowserWindow['webContents']; senderFrame: unknown }, ...args: any[]) => unknown,
     ): void;
     on(
       channel: string,
@@ -120,6 +136,27 @@ declare module 'electron' {
 
   export const contextBridge: {
     exposeInMainWorld(apiKey: string, api: unknown): void;
+  };
+
+  export const autoUpdater: NodeJS.EventEmitter;
+
+  export class Notification {
+    static isSupported(): boolean;
+    static handleActivation(callback: (details: { type: string; arguments: string }) => void): void;
+    readonly id: string;
+    title: string;
+    body: string;
+    toastXml: string;
+    constructor(options: {
+      title: string; body: string; silent: boolean; actions?: { type: 'button'; text: string }[];
+    });
+    once(event: 'click' | 'action' | 'show' | 'failed', listener: () => void): this;
+    show(): void;
+  }
+
+  export const powerMonitor: {
+    on(event: 'resume', listener: () => void): void;
+    removeListener(event: 'resume', listener: () => void): void;
   };
 
   export const nativeTheme: {

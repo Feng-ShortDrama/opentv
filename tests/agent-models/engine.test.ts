@@ -371,6 +371,7 @@ test('transient rename failures recheck the config and clean up temporary files'
   const home = await sandbox(t);
   const file = path.join(home, 'config');
   await writeFile(file, 'old');
+  t.mock.property(process, 'platform', 'win32');
   const rename = t.mock.method(fs, 'rename', async () => {
     await writeFile(file, 'external');
     throw Object.assign(new Error('busy'), { code: 'EBUSY' });

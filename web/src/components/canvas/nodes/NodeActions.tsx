@@ -1,5 +1,9 @@
 import { NodeToolbar, useStore } from '@xyflow/react';
-import { Copy, GitBranch, Maximize2, Play, Trash2 } from 'lucide-react';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -7,10 +11,11 @@ interface NodeActionsProps {
   id: string;
   busy: boolean;
   hovered: boolean;
+  runDisabledReason?: string;
   onPreview?: () => void;
 }
 
-export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) {
+export function NodeActions({ id, busy, hovered, runDisabledReason, onPreview }: NodeActionsProps) {
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const run = useAppStore(s => s.runNode);
   const branch = useAppStore(s => s.branchNode);
@@ -18,35 +23,48 @@ export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) 
   const remove = useAppStore(s => s.deleteNode);
 
   // The title scales with the canvas. Keep the controls at screen size above it.
+  // When the node is near the top edge of the viewport so clamping pushes the toolbar
+  // down into the eyebrow band, right-align it away from the left eyebrow title.
   const offset = useStore(s => {
     const [, y, zoom] = s.transform;
     const node = s.nodeLookup.get(id);
     if (!node) return null;
     const top = node.internals.positionAbsolute.y * zoom + y;
     if (top + (node.measured.height ?? 0) * zoom < 0 || top > s.height) return null;
-    return Math.min(28 * zoom + 6, top - 44);
+    return Math.min(28 * zoom + 8, top - 44);
   });
 
   const shift = useStore(s => {
     const node = s.nodeLookup.get(id);
     if (!node) return null;
-    const [x, , zoom] = s.transform;
+    const [x, y, zoom] = s.transform;
     const left = node.internals.positionAbsolute.x * zoom + x;
     const width = (node.measured.width ?? 0) * zoom;
     if (left + width < 0 || left > s.width) return null;
+    const top = node.internals.positionAbsolute.y * zoom + y;
+    const idealOffset = 28 * zoom + 8;
+    const clampedOffset = Math.min(idealOffset, top - 44);
+    const overlapsEyebrow = clampedOffset < idealOffset - 2;
     const center = left + width / 2;
     // Keep the full five-button bar reachable at the viewport edges.
     const inset = 86;
-    return Math.max(inset, Math.min(s.width - inset, center)) - center;
+    const desiredX = overlapsEyebrow ? left + width - inset : center;
+    return Math.max(inset, Math.min(s.width - inset, desiredX)) - center;
   });
   if (offset === null || shift === null) return null;
 
   const actions = [
-    ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: Maximize2, click: onPreview }] : []),
-    { label: zh ? '运行此节点' : 'Run node', icon: Play, click: () => run(id), disabled: busy },
-    { label: zh ? 'A/B 分支对比' : 'Branch A/B Compare', icon: GitBranch, click: () => branch(id) },
-    { label: zh ? '复制节点' : 'Duplicate', icon: Copy, click: () => duplicate(id) },
-    { label: zh ? '删除节点' : 'Delete', icon: Trash2, click: () => remove(id) },
+    ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: RiExpandDiagonalLine, click: onPreview }] : []),
+    {
+      label: zh ? '运行此节点' : 'Run node',
+      title: runDisabledReason || (zh ? '运行此节点' : 'Run node'),
+      icon: RiPlayLine,
+      click: () => run(id),
+      disabled: busy || Boolean(runDisabledReason),
+    },
+    { label: zh ? 'A/B 分支对比' : 'Branch A/B Compare', icon: RiGitBranchLine, click: () => branch(id) },
+    { label: zh ? '复制节点' : 'Duplicate', icon: RiFileCopyLine, click: () => duplicate(id) },
+    { label: zh ? '删除节点' : 'Delete', icon: RiDeleteBinLine, click: () => remove(id) },
   ];
 
   return (
@@ -61,9 +79,9 @@ export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) 
       onClick={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
     >
-      {actions.map(({ label, icon: Icon, click, disabled }) => (
+      {actions.map(({ label, title, icon: Icon, click, disabled }) => (
         <IconButton key={label} type="button" size="xs" variant="ghost"
-          title={label} aria-label={label} icon={<Icon size={15} aria-hidden="true" />}
+          title={title ?? label} aria-label={label} icon={<Icon size={15} aria-hidden="true" />}
           disabled={disabled} onClick={() => void click()} />
       ))}
     </NodeToolbar>
