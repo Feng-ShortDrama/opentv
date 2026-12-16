@@ -80,7 +80,8 @@ export async function currentTextTarget(providers: ProviderService, providerId: 
   const provider = (await providers.listProviders()).find(p => p.id === providerId && p.enabled);
   if (!provider) return null;
   if (provider.kind === 'opendesign-account') {
-    const profile = await providers.getAgentLinkProfile();
+    // Match Pi's turn snapshot even when no workspace has been cached yet.
+    const profile = await providers.getAgentLinkProfile('turn');
     if (!profile?.runtimeKey) return null;
     return describeTextTarget(providers.configPath, {
       providerId, baseUrl: linkRoot(profile.linkBaseUrl) + '/v1',

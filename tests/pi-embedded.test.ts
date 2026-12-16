@@ -290,9 +290,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     t.mock.method(handle.providers, 'getAgentLinkProfile', async (usage?: string) => ({
       ...profile, workspaceId: usage === 'dispatch' ? 'other' : 'original',
     }));
+    // A pre-bound chat would reject the new workspace before discovery. Use a
+    // fresh chat so the dispatch check actually observes the mid-turn switch.
+    const fresh = await handle.agentRuntime.createSession(project.id);
     const before = workspaceRequests.length;
     const error = next('agent:error');
-    await post('messages?wait=1', { content: 'hello' });
+    await post('messages?wait=1', { content: 'hello' }, undefined, fresh.id);
     assert.deepEqual(workspaceRequests.slice(before), [['/v1/models', 'original']]);
     assert.equal((await error).payload?.code, 'workspace_unavailable');
   });
