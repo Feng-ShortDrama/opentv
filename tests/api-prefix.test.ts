@@ -49,7 +49,7 @@ async function clientFixture(t: TestContext) {
   }
   const globals = {
     window,
-    document: { baseURI: origin, querySelector: () => ({ content: release }) },
+    document: Object.assign(new EventTarget(), { hidden: false, baseURI: origin, querySelector: () => ({ content: release }) }),
     EventSource: Source,
   };
   for (const [key, value] of Object.entries(globals)) {
@@ -415,4 +415,29 @@ test('hosted SSE reports HTTP failures, backs off and clears timers and listener
   assert.equal(openApiEvents().readyState, 2);
   stop();
   dispose();
+});
+
+test('hidden remake tabs free their HTTP stream, including during backoff, and reconnect only once', async t => {
+  const { subscribeEvents, sources, timers } = await clientFixture(t);
+  const hide = (hidden: boolean) => {
+    Object.assign(document, { hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  hide(true);
+  const stop = subscribeEvents(() => {}, undefined, { pauseWhenHidden: true });
+  assert.equal(sources.length, 0);
+  hide(false);
+  hide(false);
+  assert.equal(sources.length, 1);
+  hide(true);
+  assert.equal(sources[0].closed, true);
+  hide(false);
+  assert.equal(sources.length, 2);
+  sources[1].dispatchEvent(new Event('error'));
+  assert.equal(timers.size, 1);
+  hide(true);
+  assert.equal(timers.size, 0);
+  stop();
+  hide(false);
+  assert.equal(sources.length, 2);
 });

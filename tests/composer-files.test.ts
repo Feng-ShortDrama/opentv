@@ -173,19 +173,19 @@ describe('Composer file handling & icon hygiene', () => {
     assert.doesNotMatch(pickerTsx, /\bagentMonogram\b/);
     assert.match(pickerTsx, /<AgentAvatar\b/);
 
-    assert.doesNotMatch(agentPanelTsx, /\bAtSign\b/);
+    assert.doesNotMatch(agentPanelTsx, /\b(AtSign|RiAtLine)\b/);
     assert.doesNotMatch(agentPanelTsx, /\bSlash\b/);
-    assert.match(agentPanelTsx, /<Paperclip\b/);
-    assert.match(agentPanelTsx, /<Workflow\b/);
-    assert.match(agentPanelTsx, /<Zap\b/);
+    assert.match(agentPanelTsx, /<RiAttachment2\b/);
+    assert.match(agentPanelTsx, /<RiFlowChart\b/);
+    assert.match(agentPanelTsx, /<RiFlashlightLine\b/);
     assert.match(agentPanelTsx, /<ComposerAttachmentTray\b/);
     assert.match(agentPanelTsx, /\bcollectDroppedFiles\b/);
     assert.match(agentPanelTsx, /\bextractClipboardFiles\b/);
 
-    assert.doesNotMatch(homeViewTsx, /<AtSign\b/);
+    assert.doesNotMatch(homeViewTsx, /<(AtSign|RiAtLine)\b/);
     assert.doesNotMatch(homeViewTsx, /<Slash\b/);
-    assert.match(homeViewTsx, /<Workflow\b/);
-    assert.match(homeViewTsx, /<Zap\b/);
+    assert.match(homeViewTsx, /<RiFlowChart\b/);
+    assert.match(homeViewTsx, /<RiFlashlightLine\b/);
     assert.match(homeViewTsx, /<ComposerAttachmentTray\b/);
     assert.match(homeViewTsx, /\bcollectDroppedFiles\b/);
     assert.match(homeViewTsx, /\bextractClipboardFiles\b/);

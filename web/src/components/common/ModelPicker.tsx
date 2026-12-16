@@ -1,6 +1,10 @@
 import { Fragment, use, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { PortalContainer } from '../../productRoot';
@@ -44,8 +48,6 @@ export function ModelPicker({
     .map(id => options.find(item => item.value === id && !item.disabled))]
     .filter((item): item is SelectDropdownOption => !!item);
   const overview = !term && !provider;
-  // Keep small catalogs directly selectable without a second navigation step.
-  const grouped = options.length > 6;
   const groups = useMemo(() => {
     const byProvider = new Map<string, SelectDropdownOption[]>();
     for (const item of options) {
@@ -56,6 +58,9 @@ export function ModelPicker({
     }
     return byProvider;
   }, [options, t.allModels]);
+
+  // A single provider would just put the entire catalog behind one more click.
+  const grouped = options.length > 6 && groups.size > 1;
 
   // Search always covers the entire catalog, even when browsing one provider.
   const items = term
@@ -117,17 +122,17 @@ export function ModelPicker({
             onWheel={event => event.stopPropagation()}
           >
             <div className="otv-search-wrap">
-              <Search size={15} aria-hidden="true" />
+              <RiSearchLine size={15} aria-hidden="true" />
               <Combobox.Input ref={input} placeholder={t.searchModels} aria-label={t.searchModels} />
               <Combobox.Clear render={
                 <IconButton type="button" variant="ghost" size="xs"
-                  aria-label={t.clearSearch} icon={<X size={14} aria-hidden="true" />} />
+                  aria-label={t.clearSearch} icon={<RiCloseLine size={14} aria-hidden="true" />} />
               } />
             </div>
             {provider && !term && (
               <Button type="button" variant="ghost" size="sm" className="otv-model-provider"
                 onClick={() => browse()} aria-label={t.backToModels}>
-                <ChevronLeft size={14} aria-hidden="true" />{provider}
+                <RiArrowLeftSLine size={14} aria-hidden="true" />{provider}
               </Button>
             )}
             <div className="otv-model-scroll" key={term ? 'search' : provider ?? 'overview'}>
@@ -154,7 +159,7 @@ export function ModelPicker({
                         <span className="otv-model-source">{item.provider}</span>
                       )}
                       <Combobox.ItemIndicator>
-                        <Check size={13} aria-hidden="true" className="otv-select-option-check" />
+                        <RiCheckLine size={13} aria-hidden="true" className="otv-select-option-check" />
                       </Combobox.ItemIndicator>
                     </Combobox.Item>
                   </Fragment>
@@ -168,7 +173,7 @@ export function ModelPicker({
                       onClick={() => browse(name)}>
                       <span className="otv-select-option-label">{name}</span>
                       <span className="otv-model-count">{models.length}</span>
-                      <ChevronRight size={14} aria-hidden="true" />
+                      <RiArrowRightSLine size={14} aria-hidden="true" />
                     </Button>
                   ))}
                 </>

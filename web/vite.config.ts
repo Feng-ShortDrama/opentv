@@ -114,7 +114,7 @@ export default defineConfig({
           ) {
             return 'vendor-state';
           }
-          if (normalized.includes('/node_modules/lucide-react/')) {
+          if (normalized.includes('/node_modules/open-design-ui/dist/icons/')) {
             return 'vendor-icons';
           }
           if (

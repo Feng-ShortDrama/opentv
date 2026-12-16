@@ -103,7 +103,13 @@ function toolContract(tools: Array<{ name: string; inputSchema: InputSchema }>) 
 const publishedTools = {
   opentv_account_login: [],
   opentv_account_status: [],
+  opentv_adapt_analyze: [],
+  opentv_adapt_build_workflow: ['analysisId'],
+  opentv_adapt_draft_script: ['analysisId'],
+  opentv_adapt_get_source: ['analysisId'],
+  opentv_adapt_list_sources: [],
   opentv_add_node: ['position.x', 'position.y', 'projectId', 'type'],
+  opentv_analyze_reference: ['projectId'],
   opentv_batch_build_workflow: ['nodes', 'nodes[].position.x', 'nodes[].position.y', 'nodes[].type', 'projectId'],
   opentv_build_3d_sculta: [],
   opentv_cancel_job: ['jobId'],
@@ -1889,7 +1895,11 @@ esac
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
       assert.equal(cfg.tools.length, Object.keys(publishedTools).length);
-      assert.equal(cfg.resources.length, 5);
+      assert.equal(cfg.resources.length, 6);
+      assert.ok(
+        cfg.resources.some((r) => r.uri === 'opentv://skills/drama-adaptation'),
+        'Expected opentv://skills/drama-adaptation MCP resource',
+      );
       const clientIds = new Set(cfg.clients.map((c) => c.id));
       for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'claude-desktop', 'vscode', 'dsh', 'opencode', 'workbuddy', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
@@ -1931,7 +1941,7 @@ esac
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
       assert.equal(doc.mcp.toolCount, cfg.tools.length);
-      assert.equal(doc.mcp.resourceCount, 5);
+      assert.equal(doc.mcp.resourceCount, 6);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
       assert.ok((doc.modelsSummary?.catalogTotal ?? 0) > 0);
@@ -2117,6 +2127,19 @@ esac
       assert.notEqual(inspectedByNode.isError, true);
       assert.equal(inspectedByNode.structuredContent!.allPlayable, true);
       assert.equal(inspectedByNode.structuredContent!.assetCount, 1);
+
+      // 7b. opentv_analyze_reference extracts shots, frames, audio & portable manifest
+      const analyzed = await mcpCall('opentv_analyze_reference', {
+        projectId,
+        canvasId,
+        relativePath: importedAsset.relativePath,
+      });
+      assert.notEqual(analyzed.isError, true);
+      assert.equal(analyzed.structuredContent!.ok, true);
+      assert.ok(Number(analyzed.structuredContent!.shotCount) >= 1);
+      assert.equal(analyzed.structuredContent!.manifestPath, 'sessions/adaptation/reference-shots.json');
+      assert.ok(Array.isArray(analyzed.structuredContent!.shots));
+      assert.ok(String(analyzed.structuredContent!.shots[0].frameRelativePath).startsWith('assets/'));
 
       // 8. opentv_list_jobs & opentv_get_job work cleanly
       const jobsList = await mcpCall('opentv_list_jobs', { projectId });

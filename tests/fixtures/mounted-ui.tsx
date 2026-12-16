@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { Loader2 } from 'lucide-react';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import { MemoryRouter } from 'react-router';
 import { animateSpinner } from '@/utils/animateSpinner';
 import { ReactFlowProvider } from '@xyflow/react';
@@ -49,7 +49,7 @@ const render = (view: 'initial' | 'home' | 'quick-edit' | 'stage') => root.rende
         <SelectDropdown testId="select" value="test" options={[{ value: 'test', label: 'Test' }]}
           onValueChange={() => {}} />
         <RouteLoadingFallback />
-        <Loader2 ref={animateSpinner} size={16} className="otv-spin" />
+        <RiLoader4Line ref={animateSpinner} size={16} className="otv-spin" />
         {view === 'home' && <HomeView />}
         {view === 'quick-edit' && <TemplateQuickEdit />}
         {view === 'stage' && (

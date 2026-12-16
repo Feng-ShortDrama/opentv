@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Pause, Play, Volume2 } from 'lucide-react';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import type { NodeStatus } from '@shared/types';
@@ -71,12 +74,12 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
         <div className="otv-sb-audio-empty">
           {isBusy ? (
             <>
-              <Loader2 size={22} className="otv-spin" aria-hidden="true" />
+              <RiLoader4Line size={22} className="otv-spin" aria-hidden="true" />
               <span>{isZh ? '正在生成音频…' : 'Generating audio…'}</span>
             </>
           ) : (
             <>
-              <Volume2 size={22} className="otv-subtle" aria-hidden="true" />
+              <RiVolumeUpLine size={22} className="otv-subtle" aria-hidden="true" />
               <span>
                 {isZh
                   ? '暂无音频波形，可在下方编辑台词或描述后点击生成'
@@ -147,7 +150,7 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
           className="otv-sb-audio-play-btn"
           onClick={togglePlay}
           aria-label={playing ? (isZh ? '暂停音频' : 'Pause audio') : isZh ? '播放音频' : 'Play audio'}
-          icon={playing ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
+          icon={playing ? <RiPauseLine size={16} aria-hidden="true" /> : <RiPlayLine size={16} aria-hidden="true" />}
         />
         <span className="otv-sb-audio-controls-spacer" aria-hidden="true" />
       </div>

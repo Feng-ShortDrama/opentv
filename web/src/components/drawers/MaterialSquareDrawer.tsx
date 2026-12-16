@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, UserPlus } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -188,9 +190,9 @@ export const MaterialSquareDrawer: React.FC = () => {
           size="sm"
           icon={
             category === 'character' ? (
-              <UserPlus size={13} aria-hidden="true" />
+              <RiUserAddLine size={13} aria-hidden="true" />
             ) : (
-              <Plus size={13} aria-hidden="true" />
+              <RiAddLine size={13} aria-hidden="true" />
             )
           }
           onClick={() => setCreatingChar((v) => !v)}
@@ -297,7 +299,7 @@ export const MaterialSquareDrawer: React.FC = () => {
                       variant="secondary"
                       size="xs"
                       aria-label={isZh ? '删除预设' : 'Delete preset'}
-                      icon={<Trash2 size={12} aria-hidden="true" />}
+                      icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                       onClick={(e) => {
                         e.stopPropagation();
                         deleteUserPreset(preset.id);

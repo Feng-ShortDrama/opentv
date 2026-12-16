@@ -9,15 +9,13 @@ import React, {
   type MouseEvent,
   type ReactNode,
 } from 'react';
-import {
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Circle,
-  Copy,
-  ExternalLink,
-  FileText,
-} from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCheckboxBlankCircleLine from 'open-design-ui/icons/checkbox-blank-circle-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '@/store/useAppStore';
@@ -366,7 +364,7 @@ const MarkdownCodeBlock = React.memo<{
             >
               <span>{isZh ? '收起' : 'Collapse'}</span>
               <span className="otv-md-code-chevron" data-open aria-hidden="true">
-                <ChevronDown size={13} />
+                <RiArrowDownSLine size={13} />
               </span>
             </Button>
           )}
@@ -379,7 +377,7 @@ const MarkdownCodeBlock = React.memo<{
             aria-label={copyLabel}
             title={copyLabel}
             onClick={handleCopy}
-            icon={copied ? <Check size={13} /> : <Copy size={13} />}
+            icon={copied ? <RiCheckLine size={13} /> : <RiFileCopyLine size={13} />}
           />
         </div>
       </div>
@@ -410,7 +408,7 @@ const MarkdownCodeBlock = React.memo<{
           <span className="otv-md-code-cta">
             <span>{isZh ? '展开' : 'Expand'}</span>
             <span className="otv-md-code-chevron" aria-hidden="true">
-              <ChevronDown size={13} />
+              <RiArrowDownSLine size={13} />
             </span>
           </span>
         </Button>
@@ -476,7 +474,7 @@ export const SimpleMarkdown = React.memo<SimpleMarkdownProps>(({
               onClick={() => openFilePreview(resolvedProjectId, fileRef.relPath, fileRef.line)}
               title={fileRef.relPath}
             >
-              <FileText size={11} />
+              <RiFileTextLine size={11} />
               <span>{inner}</span>
             </Button>,
           );
@@ -512,7 +510,7 @@ export const SimpleMarkdown = React.memo<SimpleMarkdownProps>(({
               onClick={() => openFilePreview(resolvedProjectId, fileRef.relPath, fileRef.line)}
               title={fileRef.relPath}
             >
-              <FileText size={11} />
+              <RiFileTextLine size={11} />
               <span>{label}</span>
             </Button>,
           );
@@ -528,7 +526,7 @@ export const SimpleMarkdown = React.memo<SimpleMarkdownProps>(({
                 className="otv-md-link"
               >
                 <span>{label}</span>
-                <ExternalLink size={11} />
+                <RiExternalLinkLine size={11} />
               </a>,
             );
           } else {
@@ -549,7 +547,7 @@ export const SimpleMarkdown = React.memo<SimpleMarkdownProps>(({
               className="otv-md-link"
             >
               <span>{trimmed}</span>
-              <ExternalLink size={11} />
+              <RiExternalLinkLine size={11} />
             </a>,
           );
         } else {
@@ -568,7 +566,7 @@ export const SimpleMarkdown = React.memo<SimpleMarkdownProps>(({
               onClick={() => openFilePreview(resolvedProjectId, fileRef.relPath, fileRef.line)}
               title={fileRef.relPath}
             >
-              <FileText size={11} />
+              <RiFileTextLine size={11} />
               <span>{full}</span>
             </Button>,
           );
@@ -664,7 +662,7 @@ export const SimpleMarkdown = React.memo<SimpleMarkdownProps>(({
                       data-checked={item.checked || undefined}
                       aria-hidden="true"
                     >
-                      {item.checked ? <CheckCircle2 size={13} /> : <Circle size={13} />}
+                      {item.checked ? <RiCheckboxCircleLine size={13} /> : <RiCheckboxBlankCircleLine size={13} />}
                     </span>
                   )}
                   <span>{renderInline(item.text, `li-${index}-${i}`)}</span>

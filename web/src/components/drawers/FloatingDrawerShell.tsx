@@ -1,5 +1,9 @@
 import React, { useEffect } from 'react';
-import { Maximize2, Minimize2, PanelLeft, PinOff, X } from 'lucide-react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiLayoutLeftLine from 'open-design-ui/icons/layout-left-line';
+import RiUnpinLine from 'open-design-ui/icons/unpin-line';
 import { Badge } from 'open-design-ui/badge';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -121,9 +125,9 @@ export const FloatingDrawerShell: React.FC<FloatingDrawerShellProps> = ({
               data-testid="drawer-expand-btn"
               icon={
                 drawerExpanded ? (
-                  <Minimize2 size={14} aria-hidden="true" />
+                  <RiCollapseDiagonalLine size={14} aria-hidden="true" />
                 ) : (
-                  <Maximize2 size={14} aria-hidden="true" />
+                  <RiExpandDiagonalLine size={14} aria-hidden="true" />
                 )
               }
               onClick={toggleDrawerExpanded}
@@ -140,9 +144,9 @@ export const FloatingDrawerShell: React.FC<FloatingDrawerShellProps> = ({
             data-testid="drawer-pin-btn"
             icon={
               drawerPinned ? (
-                <PinOff size={14} aria-hidden="true" />
+                <RiUnpinLine size={14} aria-hidden="true" />
               ) : (
-                <PanelLeft size={14} aria-hidden="true" />
+                <RiLayoutLeftLine size={14} aria-hidden="true" />
               )
             }
             onClick={toggleDrawerPinned}
@@ -153,7 +157,7 @@ export const FloatingDrawerShell: React.FC<FloatingDrawerShellProps> = ({
             size="xs"
             aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
             title={isZh ? '关闭' : 'Close'}
-            icon={<X size={15} aria-hidden="true" />}
+            icon={<RiCloseLine size={15} aria-hidden="true" />}
             onClick={() => setActiveDrawer(null)}
           />
         </div>

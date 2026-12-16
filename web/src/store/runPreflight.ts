@@ -4,36 +4,23 @@ import type { CanvasDocument, CanvasNode } from '@shared/types';
 import { videoSettingChanges } from '../components/canvas/nodeModelAvailability';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { AppState } from './useAppStore';
-import { videoOrders } from '../i18n/video-orders';
 import type { api } from '../api/client';
 
 // Load the checks together on the first run, before validating the active canvas.
 export { applyNodeOverrides, validateCanvasNodeInputs, validateCanvasWorkflowInputs } from '@shared/node-validation';
 export { reviewRow } from '@shared/run-review';
-export { classifyNodeError } from '../utils/monetization';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
-
-function regenerationWarning(state: AppState, canvasId: string, targets: CanvasNode[]) {
-  const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
-    order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
-    targets.some(node => node.type === 'video' && node.id === order.nodeId));
-  return outstanding ? videoOrders[state.locale].regenerate : undefined;
-}
-
-export function confirmVideoRegeneration(state: AppState, canvasId: string, targets: CanvasNode[]) {
-  const warning = regenerationWarning(state, canvasId, targets);
-  return !warning || window.confirm(warning);
-}
 
 interface ReviewContext {
   reviewRun: typeof api.reviewRun;
   store: StoreApi<AppState>;
   signal: AbortSignal;
   stillOnCanvas: (doc: CanvasDocument) => boolean;
+  regenerationWarning: (canvasId: string, targets: CanvasNode[]) => string | undefined;
 }
 
 export async function reviewBeforeRun(
-  { reviewRun, store, signal, stillOnCanvas }: ReviewContext,
+  { reviewRun, store, signal, stillOnCanvas, regenerationWarning }: ReviewContext,
   specs: ExpectedVideoSpecs,
   doc: CanvasDocument,
   scope: WorkflowScope,
@@ -55,7 +42,7 @@ export async function reviewBeforeRun(
     const states = new Map(review.rows.map(row => [row.id, row.state]));
     const targets = doc.nodes.filter(n => states.has(n.id) && states.get(n.id) !== 'reuse');
     const notices = videoSettingChanges(targets.filter(n => states.get(n.id) === 'run'), specs);
-    const warning = regenerationWarning(store.getState(), doc.id, targets);
+    const warning = regenerationWarning(doc.id, targets);
     if (warning) notices.push(warning);
     store.getState().runReview?.finish();
     const confirmation = await new Promise<RunConfirmation | undefined>(resolve => {

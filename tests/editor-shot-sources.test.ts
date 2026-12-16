@@ -98,4 +98,39 @@ test('OPEND-7224: only selected script lines and shots bound to the rendered cli
   assert.equal((await resolve()).shots[0].dialogue, 'Private draft');
   draft.data.scriptShots = [shot('B', 'second'), shot('A', 'first')];
   assert.deepEqual((await resolve()).shots.map(s => s.dialogue), ['A', 'B']);
+
+  // A partial adaptation preview must leave silent scenes blank and omit the
+  // absent shot's voice, even when an unrelated script refers to the same clip.
+  const missing = { ...shot('Missing', 'third'), index: 3, audioNodeId: 'third-voice' };
+  const edit: CanvasNode = {
+    id: 'adapt-editor', type: 'editor', position: { x: 800, y: 0 },
+    data: { label: 'Adapt', nodeType: 'editor', status: 'idle', width: 160, height: 90 },
+  };
+  const third: CanvasNode = {
+    id: 'third', type: 'video', position: { x: 0, y: 300 },
+    data: { label: 'Third', nodeType: 'video', status: 'idle' },
+  };
+  nodes.push(edit, third, {
+    id: 'adapt-script', type: 'script', position: { x: -400, y: 300 },
+    data: { label: 'Adapt script', nodeType: 'script', status: 'completed', scriptShots: [
+      shot('Adapted line', 'second'), { ...shot('', 'first'), scene: 'Silent scene' }, missing,
+    ] },
+  }, {
+    id: 'third-voice', type: 'audio', position: { x: 0, y: 600 },
+    data: { label: 'Voice', nodeType: 'audio', status: 'completed', outputAssets: [
+      { ...asset, kind: 'audio', relativePath: 'assets/audio/omitted.wav' },
+    ] },
+  });
+  for (const source of ['second', 'first', 'third-voice']) {
+    edges.push({ id: 'adapt-' + source, source, target: edit.id });
+  }
+  const preview = async () => executor.resolveEditorStitchInputs(project, await save(), edit.id);
+  const partial = await preview();
+  assert.deepEqual(partial.audioTracks, []);
+  assert.deepEqual(partial.shots.map(s => s.dialogue), ['', 'Adapted line']);
+  assert.equal(partial.shots[0].scene, undefined);
+  edit.data.burnSubtitles = false;
+  assert.deepEqual((await preview()).shots, []);
+  third.data.status = 'completed';
+  await assert.rejects(preview(), /第 3 段的视频文件或合成连线缺失/);
 });
