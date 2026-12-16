@@ -259,18 +259,36 @@ jobs:
       - name: Ensure FFmpeg is available
         if: steps.scope.outputs.run_core != 'false'
         run: |
+          # Desktop builds can decode the audio formats without the encoders used by the test fixtures.
+          has_fixture_encoders() {
+            local encoders encoder
+            encoders=$("$1" -hide_banner -encoders 2>/dev/null | awk '{print $2}') || return 1
+            for encoder in libmp3lame libopus aac vorbis flac; do
+              grep -Fxq "$encoder" <<< "$encoders" || return 1
+            done
+          }
           media_dir="$RUNNER_TEMP/media-cache/desktop/.media"
           if [[ -x "$media_dir/ffmpeg" && -x "$media_dir/ffprobe" ]] \
-            && "$media_dir/ffmpeg" -version >/dev/null 2>&1 \
+            && has_fixture_encoders "$media_dir/ffmpeg" \
             && "$media_dir/ffprobe" -version >/dev/null 2>&1; then
             echo "$media_dir" >> "$GITHUB_PATH"
             echo "Using R2-cached FFmpeg from $media_dir"
-            exit 0
-          fi
-          if ! command -v ffmpeg || ! command -v ffprobe; then
+            ffmpeg_path="$media_dir/ffmpeg"
+            ffprobe_path="$media_dir/ffprobe"
+          elif has_fixture_encoders ffmpeg && ffprobe -version >/dev/null 2>&1; then
+            ffmpeg_path=$(command -v ffmpeg)
+            ffprobe_path=$(command -v ffprobe)
+          else
             sudo apt-get update
             sudo apt-get install -y ffmpeg
+            has_fixture_encoders /usr/bin/ffmpeg
+            /usr/bin/ffprobe -version >/dev/null
+            ffmpeg_path=/usr/bin/ffmpeg
+            ffprobe_path=/usr/bin/ffprobe
           fi
+          echo "Using $ffmpeg_path and $ffprobe_path for media fixtures"
+          echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
+          echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-test-browser
         if: steps.scope.outputs.run_core != 'false'
       - name: Run offline core tests
