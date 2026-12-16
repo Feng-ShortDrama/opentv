@@ -122,6 +122,97 @@ describe('Agent UX polish: plain-language approvals & tool summaries', () => {
     );
   });
 
+  it('keeps the target file visible for plain-path file approvals', () => {
+    const display = describeAgentApproval(
+      {
+        kind: 'file',
+        tool: 'opentv_write_canvas_file',
+        target: 'opentv_write_canvas_file',
+        title: 'opentv_write_canvas_file',
+        detail: 'assets/scripts/one.md',
+      },
+      true,
+    );
+    assert.equal(display.heading, '写入项目文件');
+    assert.equal(display.target, 'one.md');
+    assert.match(display.summary, /one\.md/);
+    assert.ok(display.technicalDetail?.includes('assets/scripts/one.md'));
+  });
+
+  it('localizes remaining confirm tools and filters English schema descriptions', () => {
+    const exp = describeAgentApproval(
+      {
+        kind: 'tool',
+        tool: 'opentv_export_project',
+        target: 'opentv_export_project',
+        title: 'opentv_export_project',
+        summary: 'Save the project archive to disk.',
+        detail: '{"outputPath":"exports/demo.zip"}',
+      },
+      true,
+    );
+    assert.equal(exp.heading, '导出项目文件');
+    assert.equal(exp.target, 'demo.zip');
+    assert.ok(!exp.summary.includes('Save the project'));
+
+    const cancel = describeAgentApproval(
+      {
+        kind: 'tool',
+        tool: 'cancel_job',
+        target: 'cancel_job',
+        title: 'cancel_job',
+        summary: 'Abort a running generation job.',
+        detail: '{"jobId":"job-42"}',
+      },
+      true,
+    );
+    assert.equal(cancel.heading, '取消运行任务');
+    assert.equal(cancel.target, 'job-42');
+    assert.match(cancel.summary, /job-42/);
+
+    const build3d = describeAgentApproval(
+      {
+        kind: 'tool',
+        tool: 'opentv_build_3d_sculta',
+        target: 'opentv_build_3d_sculta',
+        title: 'opentv_build_3d_sculta',
+        summary: 'Compile 3D scene geometry from script.',
+        detail: '{"name":"rooftop"}',
+      },
+      true,
+    );
+    assert.equal(build3d.heading, '构建 3D 场景模型');
+    assert.equal(build3d.target, 'rooftop');
+
+    const render3d = describeAgentApproval(
+      {
+        kind: 'tool',
+        tool: 'render_3d_views',
+        target: 'render_3d_views',
+        title: 'render_3d_views',
+        summary: 'Render multi-angle views from the 3D stage.',
+        detail: '{"stageId":"stage-1"}',
+      },
+      true,
+    );
+    assert.equal(render3d.heading, '渲染 3D 视角图');
+    assert.equal(render3d.target, 'stage-1');
+
+    const generic = describeAgentApproval(
+      {
+        kind: 'tool',
+        tool: 'opentv_unknown_confirm',
+        target: 'opentv_unknown_confirm',
+        title: 'opentv_unknown_confirm',
+        summary: 'Abort current pipeline step immediately.',
+        detail: 'Abort current pipeline step immediately.',
+      },
+      true,
+    );
+    assert.equal(generic.heading, '确认执行操作');
+    assert.ok(!generic.summary.includes('Abort current'));
+  });
+
   it('classifies and localizes opentv_write_canvas_file cleanly', () => {
     const classified = classifyAgentTool('opentv_write_canvas_file', { relativePath: 'assets/ep1.md' });
     assert.equal(classified.label, 'Wrote ep1.md');
@@ -152,7 +243,7 @@ describe('UI copy, ordering, and cold-start regressions', () => {
     assert.ok(src.includes('t.app.connectModels'));
   });
 
-  it('guards cold-start model loading state before showing no-models messages', async () => {
+  it('guards cold-start model loading state before showing no-models messages and treats error as finished loading', async () => {
     for (const relPath of [
       'web/src/components/agent/AgentModelPicker.tsx',
       'web/src/components/home/HomeView.tsx',
@@ -160,6 +251,10 @@ describe('UI copy, ordering, and cold-start regressions', () => {
     ]) {
       const src = await readFile(path.join(REPO_ROOT, relPath), 'utf8');
       assert.ok(src.includes('modelsLoading'), `${relPath} should track modelsLoading`);
+      assert.ok(
+        src.includes("modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle')"),
+        `${relPath} should treat modelsStatus === 'error' as finished loading`,
+      );
       assert.ok(src.includes('正在加载模型…'), `${relPath} should show zh loading copy`);
       assert.ok(src.includes('Loading models…'), `${relPath} should show en loading copy`);
     }

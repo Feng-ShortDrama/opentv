@@ -323,23 +323,23 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
       if (update.type !== 'text_delta' && update.type !== 'thinking_delta') return;
+      let emittedDelta = update.delta;
       if (update.type === 'text_delta') {
-        let delta = update.delta;
-        if (needsSeparatorAfterTool && delta) {
-          if (!/\s$/.test(assistantMsg.content) && !/^\s/.test(delta)) {
-            delta = `\n\n${delta}`;
+        if (needsSeparatorAfterTool && emittedDelta) {
+          if (!/\s$/.test(assistantMsg.content) && !/^\s/.test(emittedDelta)) {
+            emittedDelta = `\n\n${emittedDelta}`;
           }
           needsSeparatorAfterTool = false;
         }
-        assistantMsg.content += delta;
-        report(() => callbacks.onMessageDelta(messageId, delta));
+        assistantMsg.content += emittedDelta;
+        report(() => callbacks.onMessageDelta(messageId, emittedDelta));
       } else {
         reasoning += update.delta;
         report(() => callbacks.onReasoningDelta(reasoningId, update.delta));
       }
       emitEvent({
         ...fields, type: update.type === 'text_delta' ? 'agent:delta' : 'agent:thinking',
-        payload: { projectId, sessionId, messageId, delta: update.delta },
+        payload: { projectId, sessionId, messageId, delta: emittedDelta },
       });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       hasFinalText = !event.message.content.some(part => part.type === 'toolCall') &&

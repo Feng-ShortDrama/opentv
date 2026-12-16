@@ -131,7 +131,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const { textModels: nativeTextModels } = useAgentTextModels('opentv-native', undefined, undefined, 'session');
   const modelsLoaded = useAppStore((s) => s.modelsLoaded);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
-  const modelsLoading = !modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle';
+  const modelsLoading = modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle');
   const accountStatus = useAppStore((s) => s.accountStatus);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);

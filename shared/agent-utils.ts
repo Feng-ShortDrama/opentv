@@ -1084,7 +1084,7 @@ function basenameOfApprovalPath(rawPath: string): string {
 }
 
 const INTERNAL_TOOL_NAME_RE =
-  /^(?:(?:mcp[_.:/-]+)?opentv(?:_session)?[_.:/-][a-z0-9_]+|batch_build_workflow|create_canvas_node|add_node|update_node|delete_node|connect_nodes|disconnect_nodes|import_asset|stage_update|create_canvas|instantiate_template|run_workflow|run_node|stitch_video|stitch_video_clips|write_canvas_file|extract_entities|create_story_entity|update_plan)$/i;
+  /^(?:(?:mcp[_.:/-]+)?opentv(?:_session)?[_.:/-][a-z0-9_]+|batch_build_workflow|create_canvas_node|add_node|update_node|delete_node|connect_nodes|disconnect_nodes|import_asset|stage_update|create_canvas|instantiate_template|run_workflow|run_node|stitch_video|stitch_video_clips|write_canvas_file|extract_entities|create_story_entity|update_plan|export_project|cancel_job|build_3d_sculta|render_3d_views)$/i;
 
 export function isInternalAgentToolName(value?: string): boolean {
   const trimmed = value?.trim();
@@ -1101,9 +1101,11 @@ function isEnglishSchemaDescription(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || /[\u4e00-\u9fff]/.test(trimmed)) return false;
   return (
-    /^(?:Execute|Run|Create|Update|Delete|Write|Read|List|Build|Stitch|Import|Connect|Disconnect)\s+a\s+/i.test(trimmed) ||
+    /^(?:Save|Abort|Compile|Render|Export|Cancel|Delete|Remove|Run|Build|Update|Create|Write|Read|List|Stitch|Import|Connect|Disconnect|Generate|Execute)\s+\S+/i.test(
+      trimmed,
+    ) ||
     /\(text\/director\/image\/video\/audio\/editor\)/i.test(trimmed) ||
-    /^Node\s+\S+\s*·\s*(?:Execute|Run)\s+/i.test(trimmed)
+    /^Node\s+\S+\s*·\s*(?:Execute|Run|Render|Build|Export|Cancel|Save|Abort|Compile)\s+/i.test(trimmed)
   );
 }
 
@@ -1306,8 +1308,69 @@ export function describeAgentApproval(
     };
   }
 
+  if (normTool === 'opentv_export_project' || normTool === 'export_project') {
+    const output = firstString(parsed?.outputPath, parsed?.filename, parsed?.format, friendlyTarget);
+    return {
+      heading: isZh ? '导出项目文件' : 'Export project',
+      summary: isZh
+        ? '将把当前项目打包导出为可分享或归档的文件。'
+        : 'Export the current project into a packaged archive.',
+      target: output ? basenameOfApprovalPath(output) : undefined,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_cancel_job' || normTool === 'cancel_job') {
+    const jobId = firstString(parsed?.jobId, parsed?.id, friendlyTarget);
+    return {
+      heading: isZh ? '取消运行任务' : 'Cancel running job',
+      summary: isZh
+        ? jobId
+          ? `将中止正在执行的任务「${jobId}」。`
+          : '将中止当前正在执行的后台任务。'
+        : jobId
+          ? `Cancel the running job "${jobId}".`
+          : 'Cancel the currently running background job.',
+      target: jobId,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_build_3d_sculta' || normTool === 'build_3d_sculta') {
+    const targetName = firstString(parsed?.name, parsed?.title, parsed?.stageId, nodeId, friendlyTarget);
+    return {
+      heading: isZh ? '构建 3D 场景模型' : 'Build 3D scene',
+      summary: isZh
+        ? '将根据当前脚本与布局构建 3D 场景模型。'
+        : 'Compile and build the 3D scene model from the current layout.',
+      target: targetName,
+      technicalDetail,
+    };
+  }
+
+  if (normTool === 'opentv_render_3d_views' || normTool === 'render_3d_views') {
+    const targetName = firstString(parsed?.name, parsed?.stageId, nodeId, friendlyTarget);
+    return {
+      heading: isZh ? '渲染 3D 视角图' : 'Render 3D views',
+      summary: isZh
+        ? '将从 3D 场景渲染多角度参考画面并保存到项目。'
+        : 'Render camera views from the 3D scene and save them to the project.',
+      target: targetName,
+      technicalDetail,
+    };
+  }
+
   if (approval.kind === 'file' || normTool === 'write_canvas_file' || normTool === 'opentv_write_canvas_file') {
-    const base = filePath ? basenameOfApprovalPath(filePath) : friendlyTarget;
+    const plainDetailPath =
+      !filePath && !friendlyTarget && rawDetail && !rawDetail.startsWith('{') && !rawDetail.startsWith('[')
+        ? rawDetail
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find(Boolean)
+        : undefined;
+    const base = filePath
+      ? basenameOfApprovalPath(filePath)
+      : friendlyTarget || (plainDetailPath ? basenameOfApprovalPath(plainDetailPath) : undefined);
     return {
       heading: isZh ? '写入项目文件' : 'Edit project file',
       summary: isZh

@@ -203,7 +203,7 @@ export function HomeView() {
 
   const modelsLoaded = useAppStore((s) => s.modelsLoaded);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
-  const modelsLoading = !modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle';
+  const modelsLoading = modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle');
   const noModels = isZh
     ? '暂无可用模型，请在设置中检查模型配置。'
     : 'No models available. Check model settings.';

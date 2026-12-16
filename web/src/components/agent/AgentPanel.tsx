@@ -654,7 +654,7 @@ export const AgentPanel: React.FC = () => {
 
   const modelsLoaded = useAppStore((s) => s.modelsLoaded);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
-  const modelsLoading = !modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle';
+  const modelsLoading = modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle');
 
   const latestCtxRef = useRef({
     activeProjectId,
