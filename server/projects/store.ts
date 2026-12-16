@@ -1836,6 +1836,19 @@ export class ProjectStore {
     // Compare native relative paths. Asset index keys use "/" on every platform.
     const expectedParent = path.relative(project.rootDir, parent);
     const root = await realpath(project.rootDir);
+    if (!existsSync(parent)) {
+      // Recursive mkdir could follow a symlink and create folders outside the indexed path.
+      let directory = root;
+      for (const segment of relativePath.split('/').slice(0, -1)) {
+        directory = path.join(directory, segment);
+        try {
+          await mkdir(directory);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!(await lstat(directory)).isDirectory()) return 'changed';
+        }
+      }
+    }
     if (path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
     const staging = path.join(parent, '.recover-' + randomUUID());
     const file = await open(staging, 'wx', 0o600);
@@ -1848,7 +1861,10 @@ export class ProjectStore {
           const { done, value } = await reader.read();
           if (done) break;
           received += value.byteLength;
-          if (entry.sizeBytes != null && received > entry.sizeBytes) return 'mismatch';
+          if (entry.sizeBytes != null && received > entry.sizeBytes) {
+            await reader.cancel().catch(() => {});
+            return 'mismatch';
+          }
           hash.update(value);
           await file.writeFile(value);
         }
@@ -1865,7 +1881,12 @@ export class ProjectStore {
           // Exclusive publication also protects a file restored manually during the upload.
           await link(staging, destination);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed';
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') return 'changed';
+          // A direct copy can expose partial bytes and rename can replace a concurrent restore.
+          if (code && ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) {
+            return 'manual-restore';
+          }
           throw error;
         }
         this.notifyWrite(project.id);

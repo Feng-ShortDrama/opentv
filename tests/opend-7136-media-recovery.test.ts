@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createServer } from '../server/index.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -43,6 +44,73 @@ test('OPEND-7136: Windows parent checks restore files indexed with forward slash
   );
   assert.equal(result, 'ready');
   assert.deepEqual(await readFile(file), bytes.image);
+});
+
+async function missingImage(t: TestContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-recovery-edge-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const store = new ProjectStore(home);
+  const { project } = await store.createProject({ name: 'Recovery' });
+  const relativePath = 'assets/images/nested/still.png';
+  const file = path.join(project.rootDir, relativePath);
+  await mkdir(path.dirname(file));
+  await writeFile(file, bytes.image);
+  const asset = await store.registerExistingAsset(project.id, relativePath);
+  await rm(file);
+  const recover = (stream?: ReadableStream<Uint8Array>) => store.recoverAsset(project.id, relativePath, asset.id, stream);
+  const original = () => new Blob([Uint8Array.from(bytes.image)]).stream();
+  return { file, recover, original };
+}
+
+test('OPEND-7136: oversized copies cancel the source and leave no partial file', async t => {
+  const { file, recover } = await missingImage(t);
+  let cancelled = false;
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array(bytes.image.length + 1)); },
+    cancel() { cancelled = true; },
+  });
+  assert.equal(await recover(source), 'mismatch');
+  assert.equal(cancelled, true);
+  assert.equal(source.locked, false);
+  assert.deepEqual(await readdir(path.dirname(file)), []);
+});
+
+test('OPEND-7136: recreate lost folders only on restore and never through a symlink', async t => {
+  const { file, recover, original } = await missingImage(t);
+  const images = path.dirname(path.dirname(file));
+  const videos = path.join(path.dirname(images), 'videos');
+  await rm(images, { recursive: true });
+  assert.equal(await recover(), 'missing');
+  assert.ok(!existsSync(images));
+  await symlink(videos, images, 'junction');
+  assert.equal(await recover(original()), 'changed');
+  assert.ok(!existsSync(path.join(videos, 'nested')));
+  await rm(images);
+  assert.equal(await recover(original()), 'ready');
+  assert.deepEqual(await readFile(file), bytes.image);
+});
+
+async function withoutHardLinks(t: TestContext, run: () => Promise<void>) {
+  const mock = t.mock.method(fs, 'link', async () => {
+    throw Object.assign(new Error('Hard links unsupported'), { code: 'ENOTSUP' });
+  });
+  syncBuiltinESMExports();
+  try {
+    await run();
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+test('OPEND-7136: unsupported hard links allow manual restore without publishing a partial file', async t => {
+  const { file, recover, original } = await missingImage(t);
+  await withoutHardLinks(t, async () => {
+    assert.equal(await recover(original()), 'manual-restore');
+    assert.deepEqual(await readdir(path.dirname(file)), []);
+    await writeFile(file, bytes.image);
+    assert.equal(await recover(), 'ready');
+  });
 });
 
 test('OPEND-7136: only the original bytes for the indexed asset can restore a missing file', async t => {
@@ -146,6 +214,15 @@ test('OPEND-7136: canvas isolates broken previews and recovers local media witho
     await (await input.toElement('input')).uploadFile(path.join(home, names.audio));
     await page.locator(selector('audio') + '.otv-asset-recovery button:last-child').filter(el => el.textContent?.includes('Verify') ?? false).click();
   };
+  const uploads: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'PUT' && req.url().includes('/assets/recovery')) uploads.push(req.url());
+  });
+  await writeFile(path.join(home, names.audio), Buffer.concat([bytes.audio, Buffer.alloc(2 * 1024 * 1024)]));
+  await selectCopy();
+  await page.waitForFunction(sel => document.querySelector(sel)?.textContent?.includes('differs'), {}, selector('audio') + status);
+  assert.ok(!existsSync(paths.audio));
+  assert.deepEqual(uploads, []);
   const wrong = Buffer.from(bytes.audio);
   wrong[100] ^= 1;
   await writeFile(path.join(home, names.audio), wrong);
@@ -153,6 +230,16 @@ test('OPEND-7136: canvas isolates broken previews and recovers local media witho
   await page.waitForFunction(sel => document.querySelector(sel)?.textContent?.includes('differs'), {}, selector('audio') + status);
   assert.ok(!existsSync(paths.audio));
   await writeFile(path.join(home, names.audio), bytes.audio);
+  await withoutHardLinks(t, async () => {
+    await selectCopy();
+    await page.waitForFunction(sel => document.querySelector(sel)?.textContent?.includes('manually'), {}, selector('audio') + status);
+    const hint = await page.$eval(selector('audio') + status, el => el.textContent);
+    assert.ok(hint?.includes(path.relative(project.rootDir, paths.audio).split(path.sep).join('/')));
+    if (screenshots) await page.screenshot({ path: path.join(screenshots, 'media-manual-restore.png') });
+    assert.ok(!existsSync(paths.audio));
+    assert.ok(!await page.$(selector('audio') + 'input[type=file]'));
+  });
+  await page.locator(selector('audio') + '.otv-asset-recovery button').click();
   await selectCopy();
   await page.waitForFunction(sel => {
     const audio = document.querySelector<HTMLAudioElement>(sel);

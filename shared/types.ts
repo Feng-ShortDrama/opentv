@@ -530,7 +530,7 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
 }
 
 export type AssetRecoveryStatus =
-  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed';
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed' | 'manual-restore';
 
 export interface AssetItem extends AssetRef {
   /** Recorded at ingestion. Older project files may not have a digest. */
