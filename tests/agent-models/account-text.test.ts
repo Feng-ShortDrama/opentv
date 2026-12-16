@@ -727,14 +727,15 @@ test('browser login selects Link for the agent and canvas and both billing error
 async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean, media: string[] = []) {
   const executablePath = chromePath;
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  // Register before fixture(t) so neither Chromium nor Studio writes into a removed home.
+  let studio: Awaited<ReturnType<typeof createStudio>> | undefined;
+  t.after(async () => {
+    try { await browser.close(); } finally { await studio?.close(); }
+  });
   const { home, providers, store } = await fixture(t);
-  const studio = await createStudio({
+  studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
-  });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
@@ -859,14 +860,15 @@ test('keyless signed-out pickers retain native text models and recover from a st
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  // Register before fixture(t) so neither Chromium nor Studio writes into a removed home.
+  let studio: Awaited<ReturnType<typeof createStudio>> | undefined;
+  t.after(async () => {
+    try { await browser.close(); } finally { await studio?.close(); }
+  });
   const { home, providers, store } = await fixture(t);
-  const studio = await createStudio({
+  studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
-  });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
@@ -975,18 +977,19 @@ test('model picker keeps search visible and restores the selected model in a lon
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  // Register before fixture(t) so neither Chromium nor Studio writes into a removed home.
+  let studio: Awaited<ReturnType<typeof createStudio>> | undefined;
+  t.after(async () => {
+    try { await browser.close(); } finally { await studio?.close(); }
+  });
   const { home, providers, store, signIn, state } = await fixture(t);
   state.models.unshift(...Array.from({ length: 59 }, (_, i) => ({ id: 'before-' + i })));
   state.models.push({ ...firstModel, id: 'restricted', name: 'Restricted', default: false, enabled: false });
   state.models.push(...Array.from({ length: 60 }, (_, i) => ({ id: 'example-' + i })));
   await signIn();
-  const studio = await createStudio({
+  studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
-  });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
