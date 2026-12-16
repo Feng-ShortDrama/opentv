@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
+import { getSpeechVoices } from '../../shared/model-capabilities.ts';
 import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
 import { formatMediaInputDiagnostics, NodeValidationError } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
@@ -31,6 +32,7 @@ const DEFAULT_POLL_INTERVAL_MS = 3_000;
 
 export interface AtlasCloudModelSchemaProperty {
   type?: string;
+  required?: boolean;
   enum?: Array<string | number>;
   default?: string | number | boolean;
   description?: string;
@@ -313,9 +315,11 @@ export async function fetchAtlasCloudModels(options: {
       }
     }
 
-    if (!options.preview) await Promise.all([...liveMap.values()].filter(atlasUpscaler).map(async model => {
+    if (!options.preview) await Promise.all([...liveMap.values()].map(async model => {
+      const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
+      if (!speech && !atlasUpscaler(model)) return;
       const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
-      liveMap.set(model.id, withUpscaleSchema(model, schema));
+      liveMap.set(model.id, speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
     }));
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
@@ -345,6 +349,23 @@ export async function fetchAtlasCloudModels(options: {
     }
     return [...merged.values()];
   }
+}
+
+export function withSpeechSchema(
+  model: ModelDescriptor,
+  schema: Record<string, AtlasCloudModelSchemaProperty> | null,
+): ModelDescriptor {
+  const spec = schema?.voice;
+  if (!spec) return model;
+  const voices = Array.isArray(spec.enum) ? [...new Set(spec.enum.map(id => String(id).trim()).filter(Boolean))] : [];
+  const preferred = typeof spec.default === 'string' ? spec.default.trim() : '';
+  const defaultVoice = voices.length ? voices.find(id => id.toLowerCase() === preferred.toLowerCase()) : preferred || undefined;
+  return {
+    ...model, capabilities: {
+      ...model.capabilities, voices, defaultVoice, voiceRequired: spec.required === true,
+      acceptsVoiceId: !voices.length && spec.type === 'string',
+    },
+  };
 }
 
 export function withUpscaleSchema(
@@ -399,6 +420,10 @@ async function readAtlasSchema(resolvedId: string, url?: string, signal?: AbortS
       | Record<string, AtlasCloudModelSchemaProperty>
       | undefined;
     if (!props || typeof props !== 'object') return null;
+    const required = inputSchema?.required ?? raw.required;
+    if (props.voice && Array.isArray(required) && required.includes('voice')) {
+      props.voice = { ...props.voice, required: true };
+    }
     schemaCache.set(schemaUrl, { fetchedAt: Date.now(), properties: props });
     return props;
   } catch {
@@ -948,6 +973,7 @@ async function pollAtlasPrediction(opts: {
 }
 
 export interface AtlasMediaOutput {
+  voiceId?: string;
   urls: string[];
   predictionId: string;
 }
@@ -1290,6 +1316,7 @@ export async function generateAtlasAudio(opts: {
   model: string;
   prompt: string;
   voice?: string;
+  beforeDispatch?: () => Promise<void>;
   duration?: number;
   categories?: string[];
   extraParams?: Record<string, unknown>;
@@ -1312,19 +1339,24 @@ export async function generateAtlasAudio(opts: {
     [isTts ? 'text' : 'prompt']: opts.prompt,
   };
 
+  let voiceId: string | undefined;
   if (isTts) {
-    const requestedVoice = opts.voice?.trim();
-    if (requestedVoice) {
-      if (schema?.voice?.enum?.length) {
-        const matched = schema.voice.enum.find((v) => String(v).toLowerCase() === requestedVoice.toLowerCase());
-        payload.voice = matched ?? schema.voice.default ?? schema.voice.enum[0];
-      } else {
-        payload.voice = requestedVoice;
-      }
-    } else if (schema?.voice?.default && !payload.voice) {
-      payload.voice = schema.voice.default;
+    if (!opts.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
+    const entry = withSpeechSchema(curated ?? {
+      id: model, providerId: 'atlascloud', providerKind: 'atlascloud', modality: 'audio', categories,
+      costTier: 'standard', name: model, displayName: model,
+    }, schema);
+    const voices = getSpeechVoices(entry);
+    const requested = opts.voice?.trim() || entry.capabilities?.defaultVoice;
+    voiceId = entry.capabilities?.acceptsVoiceId
+      ? requested : voices.find(item => item.toLowerCase() === requested?.toLowerCase());
+    if (!voiceId && (requested || voices.length || entry.capabilities?.voiceRequired)) {
+      throw new Error('Choose a supported voice for this shot. 请为本镜选择可用音色。');
     }
+    if (voiceId) payload.voice = voiceId;
+    else delete payload.voice;
   } else {
+    delete payload.voice;
     if (opts.duration !== undefined && (!schema || schema.duration)) {
       payload.duration = normalizeDurationForSchema(opts.duration, schema?.duration?.enum);
     }
@@ -1333,6 +1365,7 @@ export async function generateAtlasAudio(opts: {
     }
   }
 
+  await opts.beforeDispatch?.();
   await opts.onProgress?.('submitting');
   const submitRes = await fetch(`${baseUrl}/api/v1/model/generateAudio`, {
     method: 'POST',
@@ -1348,7 +1381,7 @@ export async function generateAtlasAudio(opts: {
   if (['completed', 'succeeded'].includes(String(data.status || '').toLowerCase())) {
     const immediate = extractPredictionOutputs(data, 'audio');
     if (immediate.length > 0) {
-      return { urls: immediate, predictionId: String(data.id || 'sync') };
+      return { urls: immediate, voiceId, predictionId: String(data.id || 'sync') };
     }
   }
   const predictionId = String(data.id || '');
@@ -1364,5 +1397,5 @@ export async function generateAtlasAudio(opts: {
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
-  return { urls, predictionId };
+  return { urls, predictionId, voiceId };
 }

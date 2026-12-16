@@ -240,7 +240,13 @@ async function verifiedWorkflowProfile(checkMembership: boolean) {
   return { profile, token, apiUrl: binding.apiUrl, workspaceId, userId, email, accountScope };
 }
 
-let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
+interface MediaCatalog {
+  key: string;
+  fetchedAt: number;
+  models: ModelDescriptor[];
+  speechModels?: Promise<ModelDescriptor[]>;
+}
+let cachedModels: MediaCatalog | null = null;
 let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
 let statusRequest = 0;
@@ -1431,7 +1437,7 @@ function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<stri
   );
   const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
   const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
-  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : voices[0];
+  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : undefined;
   const max = schema?.properties?.parameters?.properties?.text?.maxLength
     ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
   return {
@@ -1948,7 +1954,7 @@ export async function listOpenDesignModelsWithWarnings(
   const account = await getAccountStatus(false, options);
   let rejectedRuntimeHash: string | undefined;
 
-  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh, options);
+  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh, options, !modality || modality === 'audio');
   const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
     ? (async () => {
         const profile = await getAgentLinkProfile(options);
@@ -2075,9 +2081,32 @@ export async function fetchExactMediaUsd(
   }
 }
 
+async function loadSpeechModel(
+  auth: { apiUrl: string; token: string; workspaceId?: string }, modelId: string, original?: ModelDescriptor, signal?: AbortSignal,
+): Promise<ModelDescriptor> {
+  const response = await fetch(`${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`, {
+    headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+  });
+  const schema = response.ok ? await response.json().catch(() => null) : null;
+  if (!schema?.properties?.voice) {
+    throw new Error(`OpenDesign ${modelId}: voice schema unavailable (HTTP ${response.status}).`);
+  }
+  const resolved = normalizeOpenDesignRow({
+    model: modelId, kind: 'audio_speech', input_schema: schema,
+    capabilities: { default_voice: original?.capabilities?.defaultVoice },
+    limits: { max_prompt_length: original?.capabilities?.maxTextLength },
+  })!;
+  return original ? {
+    ...original, capabilities: { ...original.capabilities, ...resolved.capabilities, defaultVoice: resolved.capabilities?.defaultVoice },
+    paramSpecs: resolved.paramSpecs, defaultParams: resolved.defaultParams,
+  } : resolved;
+}
+
 async function listOpenDesignMediaModelsDetailed(
   forceRefresh: boolean,
   options?: GetAccountStatusOptions,
+  includeSpeechChoices = false,
 ): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning; status?: number }> {
   const auth = await getOpenDesignBearer(options);
   if (!auth) {
@@ -2093,13 +2122,25 @@ async function listOpenDesignMediaModelsDetailed(
   const key = createHash('sha256')
     .update(JSON.stringify([auth.apiUrl, auth.token, auth.workspaceId ?? '']))
     .digest('hex');
+  // Resolve incomplete rows for the picker and Agent with the same workspace and schema as dispatch.
+  // Share the lookup only within this catalog. An explicit refresh can recover a failed schema request.
+  const readModels = async (cache: MediaCatalog) => {
+    if (!includeSpeechChoices) return cache.models;
+    if (cache.speechModels) return cache.speechModels;
+    const speechModels = Promise.all(cache.models.map(model =>
+      model.available !== false && model.supportedModes?.includes('text-to-speech') && !model.capabilities?.voices?.length
+        ? loadSpeechModel(auth, stripProviderPrefix(model.id), model).catch(() => model)
+        : model));
+    if (!hasWorkflowAccount()) cache.speechModels = speechModels;
+    return speechModels;
+  };
   const matchingCache = cachedModels && cachedModels.key === key ? cachedModels : null;
   if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
-    return { models: matchingCache.models };
+    return { models: await readModels(matchingCache) };
   }
   const staleModels = () => {
     if (!matchingCache) return [];
-    const models = matchingCache.models.map(model => {
+    const asStale = (model: ModelDescriptor) => {
       const stale = isLiteModelId(model.id) ? withoutPrice(model) : model;
       if (!stale.capabilities?.supportsOmniReferenceExtend) return stale;
       return {
@@ -2107,9 +2148,11 @@ async function listOpenDesignMediaModelsDetailed(
         capabilities: { ...stale.capabilities, supportsOmniReferenceExtend: false },
         supportedModes: stale.supportedModes?.filter(mode => mode !== 'video-extend'),
       };
-    });
-    if (!hasWorkflowAccount() && cachedModels === matchingCache) cachedModels = { ...matchingCache, models };
-    return models;
+    };
+    const models = matchingCache.models.map(asStale);
+    const speechModels = matchingCache.speechModels?.then(resolved => resolved.map(asStale));
+    if (!hasWorkflowAccount() && cachedModels === matchingCache) cachedModels = { ...matchingCache, models, speechModels };
+    return includeSpeechChoices && speechModels ? speechModels : models;
   };
 
   try {
@@ -2124,7 +2167,7 @@ async function listOpenDesignMediaModelsDetailed(
     });
     if (!res.ok) {
       return {
-        models: staleModels(),
+        models: await staleModels(),
         status: res.status,
         warning: {
           providerId: 'opendesign-account',
@@ -2155,13 +2198,12 @@ async function listOpenDesignMediaModelsDetailed(
     }
     await Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth)));
 
-    if (!hasWorkflowAccount() && epoch === cacheEpoch) {
-      cachedModels = { key, fetchedAt: Date.now(), models };
-    }
-    return { models };
+    const catalog = { key, fetchedAt: Date.now(), models };
+    if (!hasWorkflowAccount() && epoch === cacheEpoch) cachedModels = catalog;
+    return { models: await readModels(catalog) };
   } catch {
     return {
-      models: staleModels(),
+      models: await staleModels(),
       warning: {
         providerId: 'opendesign-account',
         code: 'media_catalog_failed',
@@ -2859,6 +2901,20 @@ export async function generateOpenDesignVideo(opts: {
   };
 }
 
+// A partial catalog can describe a valid voice, but it is not enough to start a
+// multi-node workflow. Verify the individual schema before any upstream work.
+export async function validateOpenDesignSpeechVoice(
+  model: ModelDescriptor, requested: string | undefined, options: GetAccountStatusOptions, signal?: AbortSignal,
+) {
+  const auth = await getOpenDesignBearer(options);
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
+  const modelId = stripProviderPrefix(model.id);
+  const resolved = await loadSpeechModel(auth, modelId, model, signal);
+  if (!resolveSpeechVoice(resolved, requested)) {
+    throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
+  }
+}
+
 export async function generateOpenDesignAudio(opts: {
   beforeDispatch?: () => Promise<void>;
   model: string;
@@ -2870,7 +2926,7 @@ export async function generateOpenDesignAudio(opts: {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+}): Promise<{ urls: string[]; taskId: string; voiceId?: string; actualCostUsd?: number }> {
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
@@ -2906,22 +2962,11 @@ export async function generateOpenDesignAudio(opts: {
     const canUseDefault = catalogDefault && (!requested || requested === catalogDefault);
     let model = catalogModel;
     if (catalog.warning || (model && !model.capabilities?.voices?.length && !canUseDefault)) {
-      const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
-      const response = await fetch(schemaUrl, {
-        headers: { Authorization: headers.Authorization, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
-        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
-      });
-      const schema = response.ok ? await response.json().catch(() => null) : null;
-      if (!schema?.properties?.voice) {
-        throw new Error(`OpenDesign ${modelId}: voice schema unavailable (HTTP ${response.status}).`);
-      }
-      model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
+      model = await loadSpeechModel(auth, modelId, catalogModel, opts.signal);
     }
     voice = resolveSpeechVoice(model, requested, catalogDefault);
-    if (!voice && (!requested || requested === model?.capabilities?.defaultVoice)) voice = model?.capabilities?.defaultVoice;
-    const needsVoice = requested || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
-    if (!model || (needsVoice && !voice)) {
-      throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
+    if (!model || !voice) {
+      throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
     }
     const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
     if (max && Array.from(text).length > max) {
@@ -2976,6 +3021,7 @@ export async function generateOpenDesignAudio(opts: {
   const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
+    ...(voice ? { voiceId: voice } : {}),
     taskId: submitted.task_id,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };

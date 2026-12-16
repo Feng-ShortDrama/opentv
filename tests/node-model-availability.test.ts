@@ -2042,6 +2042,30 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         document.querySelector('.otv-param-dock')?.getAttribute('data-catalog-state') === 'ready' &&
         !document.querySelector('[data-testid="dock-model-unavailable-banner"]'),
     );
+    // The model is available again, but Gemini has no declared default. Neither a new shot
+    // nor a different provider's old voice can silently pick the first suggestion.
+    const confirmAtlasVoice = async () => {
+      const ready = await readDockRun();
+      assert.equal(ready.catalogState, 'ready');
+      assert.equal(ready.disabled, true);
+      assert.match(ready.text, /选择音色/);
+      await page.click('[data-testid="dock-params-btn"]');
+      const panel = '.otv-dock-popover-params';
+      await page.waitForSelector(panel + ' [title="Puck"]');
+      assert.equal(await page.$(panel + ' .otv-chip[title][aria-pressed="true"]'), null);
+      await page.click(panel + ' [title="Puck"]');
+      assert.equal((await readDockRun()).disabled, true);
+      await page.$$eval(panel + ' button', buttons => {
+        const confirm = buttons.find(button => button.textContent?.includes('确认音色'));
+        if (!(confirm instanceof HTMLButtonElement)) throw new Error('Missing voice confirmation');
+        confirm.click();
+      });
+      await page.waitForSelector(panel, { hidden: true });
+      await page.waitForSelector('[data-testid="dock-run-btn"]:enabled');
+      assert.equal(runRequests, 0);
+      assert.equal(mediaGenerateHits, 0);
+    };
+    await confirmAtlasVoice();
     const atlasRecoveredDock = await readDockRun();
     assert.equal(atlasRecoveredDock.disabled, false);
     assert.match(atlasRecoveredDock.text, /生成/);
@@ -2051,6 +2075,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
     await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
+    await confirmAtlasVoice();
     const byokSwitchedDock = await readDockRun();
     assert.equal(byokSwitchedDock.disabled, false);
     assert.match(byokSwitchedDock.text, /生成/);

@@ -50,6 +50,7 @@ import {
   matchOpenDesignModel,
   modelMatchesMediaMode,
   reconcileNodeParamsForModel,
+  speechVoicePatch,
   selectMediaModel,
 } from '@shared/model-capabilities';
 import type {
@@ -2630,14 +2631,9 @@ function createAppStore(
       }
     }
 
-    if (existingNode.type === 'audio' && (
-      (dataPatch.model && dataPatch.model !== existingNode.data.model) ||
-      (dataPatch.providerId && dataPatch.providerId !== existingNode.data.providerId)
-    )) {
-      const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId);
-      const params = model ? reconcileNodeParamsForModel('audio', { ...existingNode.data, ...dataPatch }, model)
-        : { voiceId: dataPatch.voiceId, speakerVoice: dataPatch.speakerVoice };
-      dataPatch = { ...dataPatch, providerId: dataPatch.providerId ?? model?.providerId, ...params };
+    if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
+      const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
+      dataPatch = { ...dataPatch, ...speechVoicePatch(existingNode.data, dataPatch, model) };
     }
 
     const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
