@@ -9,7 +9,7 @@ import { applyOpenCodeSession } from '../providers/compatible.ts';
 import { appendTextPath } from '../providers/text-url.ts';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
-import { buildOpenDesignWorkspaceHeaders } from '../providers/opendesign.ts';
+import { buildOpenDesignWorkspaceHeaders, WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { safeRechargeUrl } from '../../shared/link-billing.ts';
 import type { AgentMessage, AgentSession, AgentToolCall } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
@@ -250,6 +250,18 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       // This hook runs again for every tool continuation, with the exact route and credential used by Pi.
       await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
       await deps.turn?.checkLogin?.();
+      if (source.id === 'opentv-vela') {
+        try {
+          const current = await deps.providers.getAgentLinkProfile('dispatch');
+          if (!current || current.runtimeKey !== key || current.workspaceId !== workspaceId) {
+            throw new WorkspaceUnavailableError();
+          }
+        } catch (error) {
+          if (!(error instanceof WorkspaceUnavailableError)) throw error;
+          failure = new AgentTurnError(error.code, error.message);
+          throw failure;
+        }
+      }
       signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
       if (!response.ok) {

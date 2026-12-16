@@ -65,7 +65,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
   const runStaleNodes = useAppStore((s) => s.runStaleNodes);
-  const evaluateAvailability = useNodeAvailabilityEvaluator();
+  const evaluateAvailability = useNodeAvailabilityEvaluator(true);
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);

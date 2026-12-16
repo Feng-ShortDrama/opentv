@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -16,7 +16,8 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
-import type { ModelCatalogWarning, ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
+import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
+import { api } from '../../api/client';
 import { modelKey } from '../../platform/models';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
@@ -52,14 +53,37 @@ export function ModelProvidersSection() {
   // Model list filters
   const [modality, setModality] = useState<ModalityFilter>('all');
   const [modelQuery, setModelQuery] = useState('');
-  const [syncingModels, setSyncingModels] = useState(false);
+  const [pending, setPending] = useState<'test' | 'sync'>();
+  const requestId = useRef(0);
+  const [feedback, setFeedback] = useState<{
+    id: string; ok: boolean; message: string; models?: ModelDescriptor[]; preview?: boolean;
+  }>();
+
+  const resetFeedback = () => {
+    requestId.current++;
+    setPending(undefined);
+    setFeedback(undefined);
+  };
 
   // BYOK provider draft edits
-  const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
-  const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
-  const [revealKey, setRevealKey] = useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = useState<Record<string, ProviderTestInput>>({});
+  const [revealedId, setRevealedId] = useState<string>();
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [testingId, setTestingId] = useState<string | null>(null);
+
+  const getDraft = (provider: ProviderConfig): ProviderTestInput => Object.hasOwn(drafts, provider.id)
+    ? drafts[provider.id] : { expectedKind: provider.kind, expectedBaseUrl: provider.baseUrl };
+
+  const editDraft = (provider: ProviderConfig, patch: Pick<ProviderTestInput, 'apiKey' | 'baseUrl'>) => {
+    resetFeedback();
+    setDrafts({ ...drafts, [provider.id]: { ...getDraft(provider), ...patch } });
+  };
+
+  const clearDraft = (id: string) => setDrafts(previous => {
+    if (previous[id] !== drafts[id]) return previous;
+    const copy = { ...previous };
+    delete copy[id];
+    return copy;
+  });
 
   // Add custom provider form
   const [newName, setNewName] = useState('');
@@ -90,12 +114,9 @@ export function ModelProvidersSection() {
     providers.find((p) => p.id === selectedId) ?? filteredProviders[0] ?? providers[0] ?? null;
   const textTarget = useTextTarget(activeProvider?.id);
 
-  const providerModels = useMemo(() => {
-    if (!activeProvider) return [];
-    const direct = models.filter((m) => m.providerId === activeProvider.id);
-    // If provider is AtlasCloud or OpenDesign, show its models; if empty for other BYOK providers, show matching kind
-    return direct;
-  }, [models, activeProvider]);
+  const result = feedback?.id === activeProvider?.id ? feedback : undefined;
+  const providerModels = useMemo(() => result?.models ??
+    models.filter((model) => model.providerId === activeProvider?.id), [models, activeProvider, result]);
 
   const modalityCounts = useMemo(() => {
     const counts: Record<ModalityFilter, number> = {
@@ -131,10 +152,13 @@ export function ModelProvidersSection() {
   const activeProviderWarnings = useMemo(() => {
     if (!activeProvider) return [];
     if (activeProvider.kind === 'opendesign-account' && !accountStatus?.signedIn) return [];
-    return modelWarnings.filter((w) => w.providerId === activeProvider.id);
+    return modelWarnings.filter((w) => w.providerId === activeProvider.id && w.code !== 'provider_catalog_failed');
   }, [modelWarnings, activeProvider, accountStatus?.signedIn]);
 
   const formatCatalogWarning = (warning: ModelCatalogWarning): string => {
+    if (warning.code === 'provider_catalog_failed') {
+      return isZh ? '模型目录同步失败，请检查 API Key 和网络连接。' : 'Catalog sync failed. Check your API key and connection.';
+    }
     if (warning.code === 'missing_runtime_key') {
       return isZh
         ? '当前 OpenDesign 登录凭证缺少文本模型密钥，暂无法同步文本模型。请前往「账号」重新登录后再点击「同步模型」。'
@@ -154,75 +178,86 @@ export function ModelProvidersSection() {
   };
 
   const handleSaveProvider = async (p: ProviderConfig) => {
+    resetFeedback();
+    const current = requestId.current;
     setSavingId(p.id);
     try {
-      const nextKey = draftKeys[p.id];
-      const nextUrl = draftUrls[p.id];
+      const { apiKey: nextKey, baseUrl: nextUrl, ...expected } = getDraft(p);
       await saveProvider({
-        ...p,
+        id: p.id,
+        ...expected,
         enabled: true,
         ...(nextKey?.trim() ? { apiKey: nextKey.trim() } : {}),
         ...(nextUrl !== undefined ? { baseUrl: nextUrl.trim() } : {}),
       });
-      setDraftKeys((prev) => {
-        const copy = { ...prev };
-        delete copy[p.id];
-        return copy;
-      });
-      pushToast(isZh ? `已保存 ${p.name}` : `Saved ${p.name}`, 'success');
+      clearDraft(p.id);
+      if (requestId.current !== current) return;
+      setFeedback({ id: p.id, ok: true, message: isZh ? `已保存 ${p.name}` : `Saved ${p.name}` });
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Save failed', 'error');
+      if (requestId.current !== current) return;
+      setFeedback({ id: p.id, ok: false, message: err instanceof Error ? err.message : 'Save failed' });
     } finally {
       setSavingId(null);
     }
   };
 
   const handleToggleEnabled = async (p: ProviderConfig) => {
+    resetFeedback();
     try {
-      await saveProvider({ ...p, enabled: !p.enabled });
+      await saveProvider({ id: p.id, expectedKind: p.kind, expectedBaseUrl: p.baseUrl, enabled: !p.enabled });
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Update failed', 'error');
+      setFeedback({ id: p.id, ok: false, message: err instanceof Error ? err.message : 'Update failed' });
     }
   };
 
-  const handleTestProvider = async (p: ProviderConfig) => {
-    setTestingId(p.id);
+  const handleProviderAction = async (provider: ProviderConfig, action: 'test' | 'sync') => {
+    const { id, kind, name } = provider;
+    const fields = getDraft(provider);
+    const apiKey = fields.apiKey?.trim() || undefined;
+    const baseUrl = fields.baseUrl?.trim();
+    const draft = Boolean(apiKey || (baseUrl !== undefined && baseUrl !== (provider.baseUrl ?? '')));
+    const media = kind === 'fal' || kind === 'wavespeed';
+    const preview = draft || (media && (!provider.enabled || id !== kind));
+    const current = ++requestId.current;
+    setPending(action);
+    setFeedback(undefined);
     try {
-      const res = await testProvider(p.id);
-      pushToast(
-        res.ok
-          ? isZh
-            ? `${p.name} 连接成功${res.modelCount ? `（${res.modelCount} 个模型）` : ''}`
-            : `${p.name} connected${res.modelCount ? ` (${res.modelCount} models)` : ''}`
-          : res.message || (isZh ? '连接失败' : 'Connection failed'),
-        res.ok ? 'success' : 'error',
-      );
-    } finally {
-      setTestingId(null);
-    }
-  };
-
-  const handleSyncModels = async () => {
-    setSyncingModels(true);
-    try {
-      const ok = await refreshModels({ refresh: true });
-      if (!ok) {
-        pushToast(
-          isZh ? '模型目录同步失败，请稍后重试' : 'Failed to sync model catalog. Please try again.',
-          'error',
-        );
+      if (media && !apiKey && !provider.hasApiKey) {
+        setFeedback({ id, ok: false, message: isZh ? `请先填写 ${name} 的 API Key。` : `Enter the API Key for ${name}.` });
         return;
       }
-      const activeWarnings = activeProvider
-        ? useAppStore.getState().modelWarnings.filter((w) => w.providerId === activeProvider.id)
-        : [];
-      if (activeWarnings.length > 0) {
-        pushToast(formatCatalogWarning(activeWarnings[0]), 'warning');
-      } else {
-        pushToast(isZh ? '模型目录已刷新' : 'Model catalog synced', 'success');
+      const synced = isZh ? '模型目录已刷新' : 'Model catalog synced';
+      if (action === 'sync' && !preview) {
+        const refreshed = await refreshModels({ refresh: true });
+        if (requestId.current !== current) return;
+        const state = useAppStore.getState();
+        const warning = state.modelWarnings.find(item => item.providerId === id);
+        const ok = refreshed && !warning && state.models.some(model => model.providerId === id && isModelAvailable(model));
+        const failure = isZh ? '模型目录同步失败，请检查密钥或网络。' : 'Sync failed. Check your key or network.';
+        setFeedback({ id, ok, message: warning ? formatCatalogWarning(warning) : ok ? synced : failure });
+        return;
+      }
+      const input = { ...fields, apiKey, baseUrl };
+      const response = action === 'sync'
+        ? await api.testProvider(id, { ...input, catalogOnly: true })
+        : await testProvider(id, input);
+      if (requestId.current !== current) return;
+      const connected = kind === 'atlascloud' && apiKey ? (isZh ? '已获取模型目录，未测试生成权限' : 'Catalog reachable. Generation access untested')
+        : isZh ? `${name} 连接成功` : `${name} connected`;
+      const count = response.modelCount === undefined ? '' : isZh ? `（${response.modelCount} 个模型）` : ` (${response.modelCount} models)`;
+      const hint = (preview && response.models ? (isZh ? '。当前仅预览。' : '. Preview only.') : '') +
+        (kind === 'fal' ? (isZh ? ' 仅验证模型目录，未测试生成队列。' : ' Catalog only. Generation queue untested.') : '');
+      setFeedback({
+        id, ok: response.ok, models: response.models, preview,
+        message: response.ok ? (action === 'sync' ? synced : connected) + count + hint
+          : media && isZh ? '无法获取模型，请检查 API Key 和网络连接。' : response.message,
+      });
+    } catch (error) {
+      if (requestId.current === current) {
+        setFeedback({ id, ok: false, message: error instanceof Error ? error.message : 'Connection failed' });
       }
     } finally {
-      setSyncingModels(false);
+      if (requestId.current === current) setPending(undefined);
     }
   };
 
@@ -240,6 +275,7 @@ export function ModelProvidersSection() {
     try {
       await saveProvider({
         id: slug,
+        createOnly: true,
         kind: newKind,
         name: newName.trim(),
         enabled: true,
@@ -259,6 +295,8 @@ export function ModelProvidersSection() {
 
   const handleDeleteProvider = async (p: ProviderConfig) => {
     await deleteProvider(p.id);
+    clearDraft(p.id);
+    resetFeedback();
     setSelectedId(providers.find((x) => x.id !== p.id)?.id ?? 'opendesign-account');
     pushToast(isZh ? `已移除 ${p.name}` : `Removed ${p.name}`, 'info');
   };
@@ -318,6 +356,7 @@ export function ModelProvidersSection() {
                 className="otv-sc-list-item"
                 data-active={active ? 'true' : 'false'}
                 onClick={() => {
+                  resetFeedback();
                   setCreating(false);
                   setSelectedId(p.id);
                   setModality('all');
@@ -497,12 +536,13 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        loading={testingId === activeProvider.id}
-                        icon={testingId === activeProvider.id ? undefined : <Zap size={13} aria-hidden="true" />}
-                        onClick={() => void handleTestProvider(activeProvider)}
+                        disabled={!!pending || savingId === activeProvider.id}
+                        loading={pending === 'test'}
+                        icon={pending === 'test' ? undefined : <Zap size={13} aria-hidden="true" />}
+                        onClick={() => void handleProviderAction(activeProvider, 'test')}
                       >
                         <span>
-                          {testingId === activeProvider.id
+                          {pending === 'test'
                             ? isZh
                               ? '测试中...'
                               : 'Testing...'
@@ -515,6 +555,7 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="primary"
                         size="sm"
+                        disabled={savingId !== null}
                         loading={savingId === activeProvider.id}
                         onClick={() => void handleSaveProvider(activeProvider)}
                       >
@@ -532,6 +573,12 @@ export function ModelProvidersSection() {
                   )}
                 </div>
               </div>
+
+              {result && (
+                <div role={result.ok ? 'status' : 'alert'} className={cn('otv-go-notice', result.ok ? 'otv-go-success' : 'otv-sc-provider-error')}>
+                  {result.message}
+                </div>
+              )}
 
               {/* Local MiniMax H3 dedicated inline setup & doctor card */}
               {activeProvider.kind === 'local-video' && <LocalH3Card />}
@@ -554,6 +601,7 @@ export function ModelProvidersSection() {
                       role="switch"
                       aria-checked={activeProvider.enabled}
                       aria-label={isZh ? '启用此供应商' : 'Enable provider'}
+                      disabled={savingId === activeProvider.id}
                       className="otv-sc-switch"
                       onClick={() => void handleToggleEnabled(activeProvider)}
                     >
@@ -573,11 +621,10 @@ export function ModelProvidersSection() {
                         </span>
                         <div className="otv-sc-input-wrap">
                           <input
-                            type={revealKey[activeProvider.id] ? 'text' : 'password'}
-                            value={draftKeys[activeProvider.id] ?? ''}
-                            onChange={(e) =>
-                              setDraftKeys((prev) => ({ ...prev, [activeProvider.id]: e.target.value }))
-                            }
+                            type={revealedId === activeProvider.id ? 'text' : 'password'}
+                            value={getDraft(activeProvider).apiKey ?? ''}
+                            disabled={savingId === activeProvider.id}
+                            onChange={(event) => editDraft(activeProvider, { apiKey: event.target.value })}
                             placeholder={
                               activeProvider.hasApiKey
                                 ? isZh
@@ -591,7 +638,7 @@ export function ModelProvidersSection() {
                             variant="ghost"
                             size="xs"
                             aria-label={
-                              revealKey[activeProvider.id]
+                              revealedId === activeProvider.id
                                 ? isZh
                                   ? '隐藏密钥'
                                   : 'Hide API key'
@@ -600,18 +647,13 @@ export function ModelProvidersSection() {
                                   : 'Show API key'
                             }
                             icon={
-                              revealKey[activeProvider.id] ? (
+                              revealedId === activeProvider.id ? (
                                 <EyeOff size={13} aria-hidden="true" />
                               ) : (
                                 <Eye size={13} aria-hidden="true" />
                               )
                             }
-                            onClick={() =>
-                              setRevealKey((prev) => ({
-                                ...prev,
-                                [activeProvider.id]: !prev[activeProvider.id],
-                              }))
-                            }
+                            onClick={() => setRevealedId(revealedId === activeProvider.id ? undefined : activeProvider.id)}
                           />
                         </div>
                       </label>
@@ -620,10 +662,9 @@ export function ModelProvidersSection() {
                         <span className="otv-sc-field-label">Base URL</span>
                         <input
                           className="otv-sc-input"
-                          value={draftUrls[activeProvider.id] ?? activeProvider.baseUrl ?? ''}
-                          onChange={(e) =>
-                            setDraftUrls((prev) => ({ ...prev, [activeProvider.id]: e.target.value }))
-                          }
+                          value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
+                          disabled={savingId === activeProvider.id}
+                          onChange={(event) => editDraft(activeProvider, { baseUrl: event.target.value })}
                           placeholder="https://api.example.com/v1"
                         />
                       </label>
@@ -635,6 +676,7 @@ export function ModelProvidersSection() {
                           type="button"
                           variant="danger"
                           size="sm"
+                          disabled={savingId === activeProvider.id}
                           icon={<Trash2 size={13} aria-hidden="true" />}
                           onClick={() => void handleDeleteProvider(activeProvider)}
                         >
@@ -653,12 +695,13 @@ export function ModelProvidersSection() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  loading={syncingModels}
-                  icon={syncingModels ? undefined : <RefreshCw size={13} aria-hidden="true" />}
-                  onClick={() => void handleSyncModels()}
+                  disabled={!!pending || savingId === activeProvider.id}
+                  loading={pending === 'sync'}
+                  icon={pending === 'sync' ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                  onClick={() => void handleProviderAction(activeProvider, 'sync')}
                 >
                   <span>
-                    {syncingModels
+                    {pending === 'sync'
                       ? isZh
                         ? '同步中...'
                         : 'Syncing...'
@@ -765,7 +808,7 @@ export function ModelProvidersSection() {
                             type="button"
                             variant="secondary"
                             size="xs"
-                            disabled={!available}
+                            disabled={!available || result?.preview}
                             title={!available ? unavailableTitle : undefined}
                             className="otv-sc-default-btn"
                             data-default={isDefault ? 'true' : 'false'}

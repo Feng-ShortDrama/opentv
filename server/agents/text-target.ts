@@ -83,7 +83,8 @@ export async function currentTextTarget(providers: ProviderService, providerId: 
     // Reauthorization may rotate the runtime key without changing the recipient.
     // Compare the actual outgoing credential as well as the stable account binding.
     const identity = await providers.getAgentSessionIdentity();
-    const profile = await providers.getAgentLinkProfile();
+    // Match Pi's turn snapshot even when no workspace has been cached yet.
+    const profile = await providers.getAgentLinkProfile('turn');
     if (!identity || !profile?.runtimeKey) return null;
     const baseUrl = linkRoot(profile.linkBaseUrl) + '/v1';
     if (dispatch && (dispatch.baseUrl !== baseUrl || dispatch.workspaceId !== profile.workspaceId ||

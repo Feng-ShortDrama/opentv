@@ -1,4 +1,5 @@
 import { videoOrders } from '../../i18n/video-orders';
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, useState } from 'react';
 import {
@@ -13,6 +14,7 @@ import {
   LogIn,
   LogOut,
   MoreHorizontal,
+  Pencil,
   Plus,
   Redo2,
   RefreshCw,
@@ -55,6 +57,7 @@ import {
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
 } from '../../utils/accountBilling';
+import { RenameCanvasDialog } from './RenameCanvasDialog';
 import './canvas-subbar.css';
 
 interface PendingCanvasDelete {
@@ -143,6 +146,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ projectId: string; id: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingCanvasDelete | null>(null);
   const [deletingCanvas, setDeletingCanvas] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -447,6 +451,19 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
                     </span>
                   </Button>
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    title={locale === 'zh-CN' ? '重命名画布' : 'Rename canvas'}
+                    aria-label={locale === 'zh-CN' ? `重命名画布 ${positionIndex} · ${c.name}` : `Rename canvas ${positionIndex} · ${c.name}`}
+                    data-testid={`rename-canvas-btn-${c.id}`}
+                    icon={<Pencil size={13} aria-hidden="true" />}
+                    onClick={() => {
+                      setCanvasMenuOpen(false);
+                      setRenameTarget({ projectId: project.id, id: c.id });
+                    }}
+                  />
                   {canvases.length > 1 && (
                     <IconButton
                       type="button"
@@ -942,7 +959,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     </span>
                   </div>
                   <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {cloudBilling
+                    {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={billingBusy} /> : cloudBilling
                       ? cloudBilling.subscriptionCreditsUsd !== undefined ||
                         cloudBilling.rechargeCreditsUsd !== undefined
                         ? isZh
@@ -1427,6 +1444,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       </div>
       </div>
 
+      {renameTarget && project.id === renameTarget.projectId && (
+        <RenameCanvasDialog
+          {...renameTarget}
+          isZh={locale === 'zh-CN'}
+          onClose={() => setRenameTarget(null)}
+          returnFocus={switcherBtnRef}
+        />
+      )}
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         title={cd.title}

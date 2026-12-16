@@ -37,7 +37,7 @@ export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
 export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
-export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
+export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '2.39:1';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
@@ -502,27 +502,39 @@ export interface WorkflowTemplate {
   updatedAt?: string;
 }
 
-export interface UsageAnalyticsSummary {
+export interface UsageCostSources {
+  /** Portion of the local total backed by receipts. Absent when none are available. */
+  settledCostUsd?: number;
+  /** Runs without a receipt or a positive local estimate. */
+  unknownCostCount?: number;
+}
+
+export interface UsageAnalyticsSummary extends UsageCostSources {
   totalCostUsd: number;
   totalGenerations: number;
   estimatedSeedanceBaselineUsd: number;
   totalSavingsUsd: number;
   savingsPercent: number;
-  byProject: Array<{
+  byProject: Array<UsageCostSources & {
     projectId: string;
     projectName: string;
     costUsd: number;
     generations: number;
   }>;
-  byModality: Record<string, { costUsd: number; count: number }>;
-  byModel: Array<{
+  byModality: Record<string, UsageCostSources & { costUsd: number; count: number }>;
+  byModel: Array<UsageCostSources & {
     modelId: string;
     costUsd: number;
     count: number;
   }>;
 }
 
+export type AssetRecoveryStatus =
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed';
+
 export interface AssetItem extends AssetRef {
+  /** Recorded at ingestion. Older project files may not have a digest. */
+  sha256?: string;
   projectId: string;
   projectName?: string;
   canvasId?: string;
@@ -556,6 +568,25 @@ export interface ProviderConfig {
   customModels?: ModelDescriptor[];
   notes?: string;
   updatedAt?: string;
+}
+
+export interface ProviderEndpointExpectation {
+  expectedKind?: ProviderKind;
+  expectedBaseUrl?: string;
+}
+
+export type ProviderSaveInput = Partial<ProviderConfig> & ProviderEndpointExpectation & { id: string; createOnly?: boolean };
+
+export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'>, ProviderEndpointExpectation {
+  catalogOnly?: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+  modelCount?: number;
+  latencyMs?: number;
+  models?: ModelDescriptor[];
 }
 
 export interface ModelParamSpec {
@@ -629,7 +660,7 @@ export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
   recheckAccount?: boolean;
-  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
 }
 
@@ -673,6 +704,10 @@ export interface AccountStatus {
   workspaceType?: OpenDesignWorkspaceType;
   workspaceRole?: string;
   activeWorkspace?: OpenDesignWorkspaceSummary;
+  /** An available fallback is only a proposal until the user selects it. */
+  workspaceConfirmationRequired?: boolean;
+  /** Only a verified empty list or a legacy 404 without a saved selection. */
+  personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
   accountScope?: string;
