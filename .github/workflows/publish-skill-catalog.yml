@@ -1,0 +1,71 @@
+name: Publish skill catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview keys and SHA-256 only. Disable only after publication approval.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'nexu-io/opendesign-tv' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: ${{ github.event.inputs.dry_run == 'false' && 'opentv-publish-skill-catalog' || github.run_id }}
+      cancel-in-progress: false
+    env:
+      OPENTV_SKILLS_PREFIX: open-tv/skills
+      OPENTV_SKILLS_PUBLIC_ORIGIN: https://releases.open-design.ai
+    steps:
+      # GitHub expression comparisons ignore case.
+      - name: Require the exact main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run skills:check
+
+      # Only an explicit false on the dispatch event can select the credentialed step.
+      - name: Preview without credentials
+        if: github.event.inputs.dry_run != 'false'
+        run: npm run --silent skills:publish:r2 -- --channel main --dry-run > "$RUNNER_TEMP/skills.json"
+
+      - name: Publish and verify public readback
+        if: github.event.inputs.dry_run == 'false'
+        env:
+          OPENTV_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
+          OPENTV_R2_ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
+          RELEASES_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        run: |
+          test "$OPENTV_R2_BUCKET" = open-design-releases
+          test "$RELEASES_ORIGIN" = "$OPENTV_SKILLS_PUBLIC_ORIGIN"
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          npm run --silent skills:publish:r2 -- --channel main > "$RUNNER_TEMP/skills.json"
+
+      - name: Summarize catalog and object hashes
+        shell: bash
+        run: |
+          jq -er '
+            "## Skill catalog — " + (if .dryRun then "dry run" else "verified HTTP 200 and SHA-256" end),
+            "Commit `\(.commit)` · version `\(.catalogVersion)` · \(.skillCount) skills · \(.objectSha256 | length) objects",
+            "", .pointerUrl, "",
+            "| Object key | SHA-256 |", "| --- | --- |",
+            (.objectSha256 | to_entries[] | "| `\(.key)` | `\(.value)` |")
+          ' "$RUNNER_TEMP/skills.json" | tee -a "$GITHUB_STEP_SUMMARY"

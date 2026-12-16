@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -13,6 +13,7 @@ import {
 import {
   DEFAULT_SKILLS_DIR,
   inferSkillFileMediaType,
+  sha256Hex,
   validateRepositorySkillCatalog,
 } from './skills-catalog.ts';
 
@@ -40,7 +41,10 @@ export interface PublishSkillCatalogResult {
   commit: string;
   catalogVersion: string;
   skillCount: number;
+  /** Content-addressed blobs only, retained for existing callers. */
   uploadedObjects: string[];
+  /** All planned keys, including catalog manifests, in publication order. */
+  objectSha256: Record<string, string>;
   snapshotUrl: string;
   pointerUrl?: string;
 }
@@ -140,19 +144,24 @@ export async function publishSkillCatalogToR2(
   const manifestBytes = Buffer.from(JSON.stringify(publishedManifest, null, 2) + '\n', 'utf8');
   const uploadedObjects = [...objectMap.keys()].sort();
 
-  if (dryRun) {
-    return {
-      ok: true,
-      dryRun: true,
-      channel,
-      commit,
-      catalogVersion: publishedManifest.catalogVersion,
-      skillCount: publishedManifest.skills.length,
-      uploadedObjects,
-      snapshotUrl,
-      ...(promote ? { pointerUrl } : {}),
-    };
-  }
+  const catalogSha256 = sha256Hex(manifestBytes);
+  const result: PublishSkillCatalogResult = {
+    ok: true,
+    dryRun,
+    channel,
+    commit,
+    catalogVersion: publishedManifest.catalogVersion,
+    skillCount: publishedManifest.skills.length,
+    uploadedObjects,
+    objectSha256: {
+      ...Object.fromEntries(uploadedObjects.map((key) => [key, objectMap.get(key)!.sha256])),
+      [snapshotKey]: catalogSha256,
+      ...(promote ? { [pointerKey]: catalogSha256 } : {}),
+    },
+    snapshotUrl,
+    ...(promote ? { pointerUrl } : {}),
+  };
+  if (dryRun) return result;
 
   // Fail fast BEFORE uploading any blobs if trying to promote a stale commit to main.
   if (promote && channel === 'main') {
@@ -185,14 +194,15 @@ export async function publishSkillCatalogToR2(
       ...(immutable ? ['--if-none-match', '*'] : []),
     ]);
 
-  const verifyPublicReadback = async (url: string, expected: Buffer) => {
+  const verifyPublicReadback = async (url: string, expectedSha256: string) => {
     const res = await fetcher(url, {
       redirect: 'error',
       headers: { 'cache-control': 'no-cache' },
       signal: AbortSignal.timeout(60_000),
     });
+    assert.equal(res.status, 200, `Public R2 readback returned HTTP ${res.status} for ${url}`);
     const actual = Buffer.from(await res.arrayBuffer());
-    assert(res.ok && actual.equals(expected), `Public R2 readback verification failed for ${url}`);
+    assert.equal(sha256Hex(actual), expectedSha256, `Public R2 readback SHA-256 mismatch for ${url}`);
   };
 
   const stagingDir = await mkdtemp(path.join(tmpdir(), 'opentv-skills-publish-'));
@@ -207,8 +217,7 @@ export async function publishSkillCatalogToR2(
           throw err;
         }
       }
-      const expectedBytes = await readFile(obj.absPath);
-      await verifyPublicReadback(`${publicOrigin}/${obj.key}`, expectedBytes);
+      await verifyPublicReadback(`${publicOrigin}/${obj.key}`, obj.sha256);
     }
 
     // 2. Upload immutable commit snapshot catalog.json and verify public readback.
@@ -227,20 +236,9 @@ export async function publishSkillCatalogToR2(
         throw err;
       }
     }
-    await verifyPublicReadback(snapshotUrl, manifestBytes);
+    await verifyPublicReadback(snapshotUrl, catalogSha256);
 
-    if (!promote) {
-      return {
-        ok: true,
-        dryRun: false,
-        channel,
-        commit,
-        catalogVersion: publishedManifest.catalogVersion,
-        skillCount: publishedManifest.skills.length,
-        uploadedObjects,
-        snapshotUrl,
-      };
-    }
+    if (!promote) return result;
 
     // 3. Re-check remote main head right before pointer promotion.
     if (channel === 'main') {
@@ -261,19 +259,9 @@ export async function publishSkillCatalogToR2(
       'no-cache, max-age=0, must-revalidate',
       false,
     );
-    await verifyPublicReadback(pointerUrl, manifestBytes);
+    await verifyPublicReadback(pointerUrl, catalogSha256);
 
-    return {
-      ok: true,
-      dryRun: false,
-      channel,
-      commit,
-      catalogVersion: publishedManifest.catalogVersion,
-      skillCount: publishedManifest.skills.length,
-      uploadedObjects,
-      snapshotUrl,
-      pointerUrl,
-    };
+    return result;
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
   }
