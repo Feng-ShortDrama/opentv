@@ -244,13 +244,16 @@ export class DesktopSidecarManager {
   }
 
   async ensureStarted(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
-    if (this.isRunning() && this._appUrl && this._origin) {
-      return { appUrl: this._appUrl, apiOrigin: this._origin, managed: true };
-    }
     return await this.start();
   }
 
   async start(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
+    // Idempotent: reopening a closed window or refocusing the studio must reuse
+    // the already-running managed sidecar instead of spawning a duplicate.
+    if (this.isRunning() && this._appUrl && this._origin) {
+      return { appUrl: this._appUrl, apiOrigin: this._origin, managed: true };
+    }
+
     const devUrl = process.env.OPENTV_DESKTOP_DEV_URL?.trim();
     const devApi = process.env.OPENTV_DESKTOP_API_URL?.trim();
     if (!this.packaged && !desktopEnvironment?.candidate && devUrl && devApi) {

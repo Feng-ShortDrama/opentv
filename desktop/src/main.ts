@@ -607,7 +607,7 @@ function installMenu(): void {
 
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
-  const started = await sidecar.ensureStarted();
+  const started = await sidecar.start();
   sidecarAppUrl = started.appUrl;
 
   const savedTheme = preferences.theme;
