@@ -4,11 +4,15 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import lockfile from 'proper-lockfile';
 import {
   ALLOWED_SKILL_FILE_EXTENSIONS,
   ALLOWED_SKILL_TEXT_EXTENSIONS,
   buildSkillResourceUri,
   DEFAULT_HOSTED_SKILLS_CATALOG_URL,
+  DEFAULT_HOSTED_SKILLS_ORIGIN,
+  DEFAULT_HOSTED_SKILLS_PREFIX,
   detectSkillCoverImage,
   isSafeSkillRelativePath,
   isSkillCategory,
@@ -18,6 +22,7 @@ import {
   parseSkillFrontmatter,
   SHA256_HEX_PATTERN,
   SKILL_CATEGORY_CATALOG,
+  SKILL_CATALOG_CLOCK_SKEW_MS,
   SKILL_SLUG_PATTERN,
   validateSkillCatalogManifest,
   type SkillCatalogEntry,
@@ -32,13 +37,14 @@ import {
   type SkillOrigin,
   type SkillRecord,
 } from '../../shared/skill-catalog.ts';
-import { OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
+import { OPENTV_INSTALLER_APP_VERSION, OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { REPO_ROOT } from '../paths.ts';
 
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_FILES_PER_SKILL = 32;
+const DESKTOP_CATALOG_TIMEOUT_MS = 1_500;
 const HOSTED_FETCH_TIMEOUT_MS = 12_000;
 const HOSTED_CACHE_TTL_MS = 5 * 60_000;
 const MAX_MOUNTED_SKILL_CHARS = 12_000;
@@ -74,6 +80,7 @@ interface SkillsUserStateFile {
 
 interface CachedCatalogEnvelope {
   fetchedAt: string;
+  desktopVerifiedAtMs?: number;
   catalogUrl: string;
   manifest: SkillCatalogManifest;
 }
@@ -401,6 +408,22 @@ async function scanImportableSkillDir(sourceDir: string): Promise<Array<{ entry:
   );
 }
 
+function acceptDesktopCatalog(
+  manifest: SkillCatalogManifest, baseline: SkillCatalogManifest | null, now = Date.now(),
+): boolean {
+  // The publisher only serves objects under this exact prefix. Apply this to disk snapshots too.
+  const base = `${DEFAULT_HOSTED_SKILLS_ORIGIN}/${DEFAULT_HOSTED_SKILLS_PREFIX}`;
+  if (manifest.hostedBaseUrl && manifest.hostedBaseUrl.replace(/\/+$/, '') !== base) return false;
+
+  const generated = Date.parse(manifest.generatedAt);
+  if (!Number.isFinite(generated) || generated > now + SKILL_CATALOG_CLOCK_SKEW_MS) return false;
+  if (!baseline) return true;
+  const previous = Date.parse(baseline.generatedAt);
+  // Historical catalogs reused generatedAt. Neither commit IDs nor content hashes sort by age.
+  if (generated !== previous) return generated > previous;
+  return manifest.catalogVersion === baseline.catalogVersion && isDeepStrictEqual(manifest.skills, baseline.skills);
+}
+
 export class SkillStore {
   readonly repoSkillsDir: string;
   readonly homeDir: string;
@@ -412,6 +435,8 @@ export class SkillStore {
   private readonly configuredSourceMode: 'auto' | 'repository' | 'hosted';
   private readonly configuredCatalogUrl?: string;
   private readonly includeCustom: boolean;
+  private readonly packagedDesktop: boolean;
+  private readonly pendingCatalogs = new Map<'automatic' | 'manual', Promise<LoadedCatalogBundle>>();
   private cachedHostedBundle: { bundle: LoadedCatalogBundle; loadedAt: number } | null = null;
   private mutationQueue: Promise<unknown> = Promise.resolve();
 
@@ -426,6 +451,7 @@ export class SkillStore {
 
   constructor(options: SkillStoreOptions = {}) {
     this.env = options.env ?? process.env;
+    this.packagedDesktop = this.env.OPENTV_DESKTOP_APP === '1' && this.env.OPENTV_DESKTOP_PACKAGED === '1';
     this.fetcher = options.fetcher ?? fetch;
     this.repoSkillsDir = path.resolve(options.repoSkillsDir ?? path.join(REPO_ROOT, 'skills'));
     this.homeDir = path.resolve(options.homeDir ?? resolveOpenTvHome(this.env));
@@ -445,13 +471,14 @@ export class SkillStore {
     // Without a release mirror, stick to the catalog shipped with the app.
     if (!endpoints.releases) return 'repository';
     if (this.configuredSourceMode === 'repository') return 'repository';
-    if (this.configuredSourceMode === 'hosted') return 'hosted';
+    if (this.packagedDesktop || this.configuredSourceMode === 'hosted') return 'hosted';
     if (this.configuredCatalogUrl) return 'hosted';
     if (existsSync(path.join(this.repoSkillsDir, 'catalog.json'))) return 'repository';
     return 'hosted';
   }
 
   private getHostedCatalogUrl(): string {
+    if (this.packagedDesktop) return DEFAULT_HOSTED_SKILLS_CATALOG_URL;
     return this.configuredCatalogUrl || DEFAULT_HOSTED_SKILLS_CATALOG_URL;
   }
 
@@ -592,6 +619,74 @@ export class SkillStore {
       return this.cachedHostedBundle.bundle;
     }
 
+    // Coalesce only requests with the same deadline. A manual refresh can outlive the first screen.
+    const kind = refresh ? 'manual' : 'automatic';
+    const pending = this.pendingCatalogs.get(kind);
+    if (pending) return pending;
+    const previous = this.cachedHostedBundle;
+    const request = this.loadHostedCatalog(refresh).then(bundle => {
+      const current = this.cachedHostedBundle;
+      if (this.packagedDesktop && current && current !== previous) {
+        // A late fallback must not replace a successful parallel read of the same or a newer revision.
+        if (!acceptDesktopCatalog(bundle.manifest, current.bundle.manifest) ||
+            (bundle.source.stale && !current.bundle.source.stale &&
+              Date.parse(bundle.manifest.generatedAt) === Date.parse(current.bundle.manifest.generatedAt))) {
+          return current.bundle;
+        }
+      }
+      this.cachedHostedBundle = { bundle, loadedAt: Date.now() };
+      return bundle;
+    }).finally(() => this.pendingCatalogs.delete(kind));
+    this.pendingCatalogs.set(kind, request);
+    return request;
+  }
+
+  private async readCatalogSnapshot(
+    file: string, url: string, bundled: SkillCatalogManifest | null, purpose: 'display' | 'baseline',
+  ): Promise<CachedCatalogEnvelope | null> {
+    const cached = await readJsonSafe<CachedCatalogEnvelope>(file);
+    if (cached?.catalogUrl !== url) return null;
+    const validated = validateSkillCatalogManifest(cached.manifest);
+    if (!validated.ok) return null;
+    // A clock rollback can temporarily hide a snapshot without permitting a downgrade.
+    // Legacy snapshots lack a desktop verification time and still use the current clock.
+    const verifiedAt = cached.desktopVerifiedAtMs;
+    const now = purpose === 'baseline' && typeof verifiedAt === 'number' && Number.isSafeInteger(verifiedAt)
+      ? Math.max(Date.now(), verifiedAt)
+      : Date.now();
+    if (this.packagedDesktop && !acceptDesktopCatalog(validated.manifest, bundled, now)) return null;
+    return cached;
+  }
+
+  private async writeCatalogSnapshot(
+    file: string, envelope: CachedCatalogEnvelope, bundled: SkillCatalogManifest | null,
+  ): Promise<void> {
+    const write = () => writeTextAtomic(file, JSON.stringify(envelope, null, 2) + '\n');
+    if (!this.packagedDesktop) return write();
+    // Fetch outside the lock. Check the latest snapshot again under the lock so concurrent
+    // refreshes (including other stores sharing this home) cannot race the atomic rename.
+    await mkdir(this.cacheDir, { recursive: true });
+    let lost = false;
+    const release = await lockfile.lock(file, {
+      realpath: false,
+      retries: { retries: 5, minTimeout: 10, maxTimeout: 40 },
+      onCompromised: () => { lost = true; },
+    });
+    try {
+      const cached = await this.readCatalogSnapshot(file, envelope.catalogUrl, bundled, 'baseline');
+      const verifiedAt = Date.now();
+      if (lost || !acceptDesktopCatalog(envelope.manifest, cached?.manifest ?? bundled, verifiedAt)) {
+        throw new Error('Cannot safely advance the desktop catalog revision');
+      }
+      envelope.desktopVerifiedAtMs = verifiedAt;
+      await write();
+    } finally {
+      if (!lost) await release();
+    }
+  }
+
+  private async loadHostedCatalog(refresh: boolean): Promise<LoadedCatalogBundle> {
+    const bundled = this.packagedDesktop ? await this.readRepositoryManifest().catch(() => null) : null;
     const catalogUrl = this.getHostedCatalogUrl();
     let normalizedCatalogUrl: string | undefined;
     let cacheManifestPath: string | undefined;
@@ -608,13 +703,14 @@ export class SkillStore {
         validateSkillRemoteUrl(catalogUrl);
       }
       const targetUrl = normalizedCatalogUrl!;
+      const timeoutMs = this.packagedDesktop && !refresh ? DESKTOP_CATALOG_TIMEOUT_MS : HOSTED_FETCH_TIMEOUT_MS;
       const res = await this.fetcher(targetUrl, {
         redirect: 'error',
         headers: {
           Accept: 'application/json',
           'Cache-Control': 'no-cache',
         },
-        signal: AbortSignal.timeout(HOSTED_FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
@@ -631,9 +727,9 @@ export class SkillStore {
         catalogUrl: targetUrl,
         manifest: validated.manifest,
       };
-      await writeTextAtomic(cacheManifestPath!, JSON.stringify(envelope, null, 2) + '\n');
+      await this.writeCatalogSnapshot(cacheManifestPath!, envelope, bundled);
 
-      const bundle: LoadedCatalogBundle = {
+      return {
         manifest: validated.manifest,
         origin: 'hosted',
         source: {
@@ -644,37 +740,30 @@ export class SkillStore {
           stale: false,
         },
       };
-      this.cachedHostedBundle = { bundle, loadedAt: Date.now() };
-      return bundle;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      const cached = cacheManifestPath
-        ? await readJsonSafe<CachedCatalogEnvelope>(cacheManifestPath)
+      const cached = cacheManifestPath && normalizedCatalogUrl
+        ? await this.readCatalogSnapshot(cacheManifestPath, normalizedCatalogUrl, bundled, 'display')
         : null;
-      if (cached?.manifest && normalizedCatalogUrl && cached.catalogUrl === normalizedCatalogUrl) {
-        const validated = validateSkillCatalogManifest(cached.manifest);
-        if (validated.ok) {
-          const bundle: LoadedCatalogBundle = {
-            manifest: validated.manifest,
-            origin: 'hosted',
-            source: {
-              mode: 'cached',
-              catalogVersion: validated.manifest.catalogVersion,
-              catalogUrl: cached.catalogUrl || catalogUrl,
-              lastSyncedAt: cached.fetchedAt,
-              stale: true,
-              warning: `Hosted catalog unreachable (${errMsg}); serving offline disk cache.`,
-            },
-          };
-          this.cachedHostedBundle = { bundle, loadedAt: Date.now() };
-          return bundle;
-        }
+      if (cached) {
+        return {
+          manifest: cached.manifest,
+          origin: 'hosted',
+          source: {
+            mode: 'cached',
+            catalogVersion: cached.manifest.catalogVersion,
+            catalogUrl: cached.catalogUrl,
+            lastSyncedAt: cached.fetchedAt,
+            stale: true,
+            warning: `Hosted catalog unavailable (${errMsg}); serving offline disk cache.`,
+          },
+        };
       }
 
-      // Cold offline fallback to bundled repository catalog if present (cached briefly to avoid repeated 12s stalls).
+      // Reuse the local manifest we compared against, including on a cold offline start.
       if (existsSync(path.join(this.repoSkillsDir, 'catalog.json'))) {
-        const repoManifest = await this.readRepositoryManifest();
-        const fallbackBundle: LoadedCatalogBundle = {
+        const repoManifest = bundled ?? await this.readRepositoryManifest();
+        return {
           manifest: repoManifest,
           origin: 'official',
           source: {
@@ -683,11 +772,9 @@ export class SkillStore {
             catalogUrl,
             lastSyncedAt: repoManifest.generatedAt,
             stale: true,
-            warning: `Hosted catalog unreachable (${errMsg}) and no disk cache exists; falling back to bundled skills.`,
+            warning: `Hosted catalog unavailable (${errMsg}) and no usable disk cache exists; falling back to bundled skills.`,
           },
         };
-        this.cachedHostedBundle = { bundle: fallbackBundle, loadedAt: Date.now() };
-        return fallbackBundle;
       }
 
       throw new SkillStoreError(
@@ -739,18 +826,8 @@ export class SkillStore {
     };
   }
 
-  async listCatalog(filter: ListSkillsFilter = {}): Promise<{
-    skills: SkillRecord[];
-    categories: typeof SKILL_CATEGORY_CATALOG;
-    source: SkillCatalogSourceInfo;
-    hosts: SkillInstallTargetInfo[];
-  }> {
-    const [bundle, disabledIds, customEntries] = await Promise.all([
-      this.loadCatalogBundle(Boolean(filter.refresh)),
-      this.readDisabledIds(),
-      this.readCustomSkills(),
-    ]);
-
+  private async catalogRecords(bundle: LoadedCatalogBundle): Promise<SkillRecord[]> {
+    const [disabledIds, customEntries] = await Promise.all([this.readDisabledIds(), this.readCustomSkills()]);
     const merged: SkillRecord[] = [];
     const seen = new Set<string>();
     for (const entry of bundle.manifest.skills) {
@@ -763,6 +840,17 @@ export class SkillStore {
       merged.push(this.toSkillRecord(custom, 'custom', disabledIds));
     }
 
+    return merged;
+  }
+
+  async listCatalog(filter: ListSkillsFilter = {}): Promise<{
+    skills: SkillRecord[];
+    categories: typeof SKILL_CATEGORY_CATALOG;
+    source: SkillCatalogSourceInfo;
+    hosts: SkillInstallTargetInfo[];
+  }> {
+    const bundle = await this.loadCatalogBundle(Boolean(filter.refresh));
+    const merged = await this.catalogRecords(bundle);
     const q = filter.q?.trim().toLowerCase() ?? '';
     const filtered = merged.filter((skill) => {
       if (filter.enabledOnly && !skill.enabled) return false;
@@ -787,7 +875,7 @@ export class SkillStore {
     return {
       skills: filtered,
       categories: SKILL_CATEGORY_CATALOG,
-      source: bundle.source,
+      source: { ...bundle.source, generatedAt: bundle.manifest.generatedAt },
       hosts: this.includeCustom ? this.getInstallTargets() : [],
     };
   }
@@ -881,7 +969,11 @@ export class SkillStore {
     if (!fileEntry) {
       throw new SkillStoreError('SKILL_FILE_NOT_FOUND', `File "${relPath}" is not registered in skill "${skill.id}"`, 404);
     }
+    return this.readCatalogFile(skill, bundle, fileEntry);
+  }
 
+  private async readCatalogFile(skill: SkillRecord, bundle: LoadedCatalogBundle, fileEntry: SkillFileManifestEntry) {
+    const relPath = fileEntry.path;
     if (skill.origin === 'custom') {
       const baseDir = path.join(this.customSkillsDir, skill.id);
       const bytes = await readSafeFileWithin(baseDir, relPath);
@@ -916,6 +1008,16 @@ export class SkillStore {
     }
 
     const remoteUrl = this.resolveHostedObjectUrl(bundle, skill, fileEntry);
+    const readBundled = async () => {
+      const local = await readSafeFileWithin(path.join(this.repoSkillsDir, skill.id), relPath).catch(() => null);
+      return local && sha256Hex(local) === fileEntry.sha256 ? local : null;
+    };
+    // The bundled files are already a local object cache. In particular, do not wait
+    // for a separate network timeout for every unchanged cover on an offline desktop.
+    if (this.packagedDesktop) {
+      const bytes = await readBundled();
+      if (bytes) return { skill, file: fileEntry, bytes };
+    }
     let fetchedBytes: Buffer;
     try {
       const res = await this.fetcher(remoteUrl.toString(), {
@@ -931,12 +1033,9 @@ export class SkillStore {
         throw err;
       }
       // Offline fallback to bundled repository file with matching hash if available.
-      const bundledDir = path.join(this.repoSkillsDir, skill.id);
-      if (existsSync(path.join(bundledDir, relPath))) {
-        const localBytes = await readSafeFileWithin(bundledDir, relPath);
-        if (sha256Hex(localBytes) === fileEntry.sha256) {
-          return { skill, file: fileEntry, bytes: localBytes };
-        }
+      if (!this.packagedDesktop) {
+        const bytes = await readBundled();
+        if (bytes) return { skill, file: fileEntry, bytes };
       }
       throw new SkillStoreError(
         'SKILL_FETCH_FAILED',
@@ -1051,7 +1150,9 @@ export class SkillStore {
         );
       }
 
-      const { skills: allSkills } = await this.listCatalog();
+      // Pin files and the install marker to one revision even if a manual refresh finishes mid-install.
+      const bundle = await this.loadCatalogBundle();
+      const allSkills = await this.catalogRecords(bundle);
       let targets: SkillRecord[];
       if (options.skillIds !== undefined) {
         if (options.skillIds.length === 0) {
@@ -1114,7 +1215,7 @@ export class SkillStore {
         }
         const loadedFiles: Array<{ relPath: string; bytes: Buffer }> = [];
         for (const fileMeta of skill.files) {
-          const { bytes } = await this.readSkillFileBytes(skill.id, fileMeta.path);
+          const { bytes } = await this.readCatalogFile(skill, bundle, fileMeta);
           loadedFiles.push({ relPath: fileMeta.path, bytes });
         }
         staged.push({ skill, targetDir, files: loadedFiles });
@@ -1144,6 +1245,12 @@ export class SkillStore {
                 version: item.skill.version,
                 host: hostId,
                 origin: item.skill.origin,
+                repoRoot: path.dirname(this.repoSkillsDir),
+                appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
+                ...(item.skill.origin === 'custom' ? {} : {
+                  catalogVersion: bundle.manifest.catalogVersion,
+                  generatedAt: bundle.manifest.generatedAt,
+                }),
                 updatedAt: new Date().toISOString(),
               },
               null,

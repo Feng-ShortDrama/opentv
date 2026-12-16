@@ -3451,6 +3451,8 @@ export async function createServer(
     if (body.host !== undefined && typeof body.host !== 'string') {
       return c.json({ error: 'host must be a string' }, 400);
     }
+    // Let startup finish any already-planned bundled copies before replacing an installation.
+    await startupMcpReady;
     const result = await skillStore.installSkillsToHost({
       skillIds,
       host: body.host ?? 'agents',
@@ -3531,6 +3533,8 @@ export async function createServer(
       host?: string;
       force?: boolean;
     };
+    // Let startup finish any already-planned bundled copies before replacing an installation.
+    await startupMcpReady;
     const result = await skillStore.installSkillsToHost({
       skillIds: id === 'all' ? undefined : [id],
       host: body.host ?? 'agents',

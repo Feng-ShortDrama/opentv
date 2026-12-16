@@ -739,6 +739,13 @@ export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<st
   return entries.filter((skillName) => existsSync(path.join(sourceSkillsRoot, skillName, 'SKILL.md')));
 }
 
+interface ManagedSkillMarker {
+  managedBy?: string;
+  origin?: string;
+  repoRoot?: string;
+  appVersion?: string;
+}
+
 interface PlannedSkillCopy {
   skillName: string;
   srcDir: string;
@@ -766,9 +773,8 @@ async function planManagedSkillCopies(options: {
       );
     }
     if (existsSync(targetDir)) {
-      const marker = await readJsonTolerant<{ managedBy?: string }>(
-        path.join(targetDir, 'opentv-install.json'),
-      );
+      const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
+      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.origin === 'hosted' && !options.force) continue;
       if (marker?.managedBy !== OPENTV_INSTALLER_OWNER && !options.force) {
         throw new McpSetupError(
           'MCP_OWNERSHIP_CONFLICT',
@@ -1341,13 +1347,10 @@ async function inspectManagedSkillsInDir(options: {
       upToDate = false;
       continue;
     }
-    const marker = await readJsonTolerant<{
-      managedBy?: string;
-      repoRoot?: string;
-      appVersion?: string;
-    }>(path.join(targetDir, 'opentv-install.json'));
+    const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
     if (marker?.managedBy === OPENTV_INSTALLER_OWNER) {
       installedSkills.push(skillName);
+      if (marker.origin === 'hosted') continue;
       if (
         normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
         marker.appVersion !== options.appVersion
@@ -2202,12 +2205,10 @@ async function syncSkillsNonDestructive(options: {
       toCopy.push({ skillName, srcDir, targetDir });
       continue;
     }
-    const marker = await readJsonTolerant<{
-      managedBy?: string;
-      repoRoot?: string;
-      appVersion?: string;
-    }>(path.join(targetDir, 'opentv-install.json'));
-    if (marker?.managedBy !== OPENTV_INSTALLER_OWNER) {
+    const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
+    // Hosted installations follow marketplace revisions independently of app updates.
+    // Older marketplace markers already have origin, but lack repoRoot and appVersion.
+    if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.origin === 'hosted') {
       options.skippedSkills.add(skillName);
       continue;
     }
