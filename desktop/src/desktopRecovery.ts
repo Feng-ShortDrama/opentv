@@ -34,9 +34,10 @@ export function desktopRecovery(options: {
   });
 
   async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>, {
-    closing, launch,
+    closing, initialUrl, launch,
   }: {
     closing?: () => boolean;
+    initialUrl?: (origin: string) => string;
     launch?: { sidecarReady(): void; loaded(): void; failed(error: unknown): void };
   } = {}) {
     const live = () => !shuttingDown() && !closing?.() && !win.isDestroyed();
@@ -78,7 +79,7 @@ export function desktopRecovery(options: {
       const attempt = ++navigation;
       needsLoad = true;
       // Keep the route, never the old origin (including a //-prefixed pathname).
-      const target = new URL(url);
+      const target = new URL(!loadedUrl && initialUrl ? initialUrl(url) : url);
       if (loadedUrl) {
         const source = new URL(win.webContents.getURL() || loadedUrl);
         if (source.origin === new URL(loadedUrl).origin) {

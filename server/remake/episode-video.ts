@@ -1,8 +1,6 @@
-import { execFile } from 'node:child_process';
+import { runCommand as run } from '../child-processes.ts';
 import { readFile, stat } from 'node:fs/promises';
-import { promisify } from 'node:util';
 
-const run = promisify(execFile);
 export const READER = 'gemini-4-neon';
 const MAX_INLINE_BYTES = 6 * 1024 * 1024;
 

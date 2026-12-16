@@ -1,3 +1,6 @@
+import { ChildProcessRegistry } from './child-processes.ts';
+import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
+import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
@@ -69,6 +72,7 @@ import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
+import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
@@ -126,7 +130,7 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
-import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from './providers/h3-install.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   runLocalH3Doctor,
@@ -429,6 +433,8 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const children = new ChildProcessRegistry();
+  app.use('*', (_, next) => children.run(next));
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
@@ -532,6 +538,10 @@ export async function createServer(
   });
 
   // ==================== HEALTH & SSE ====================
+
+  api.get('/update-readiness', (c) => c.json({
+    idle: jobs.idleForUpdate && !agentRuntime.hasActiveTurns,
+  }, 200, { 'Cache-Control': 'no-store' }));
 
   api.get('/health', async (c) => {
     const media = await getMediaToolStatus();
@@ -642,7 +652,7 @@ export async function createServer(
           } catch {
             cleanup();
           }
-        }, 15_000);
+        }, process.env.OPENTV_DESKTOP_APP === '1' ? 60_000 : 15_000);
 
         closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
@@ -768,35 +778,19 @@ export async function createServer(
     return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
-  api.post('/projects/import', (c, next) => bodyLimit({
-    maxSize: MAX_ARCHIVE_BYTES + (mediaType(c.req.raw) === 'multipart/form-data' ? 1024 * 1024 : 0),
-    onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
-  })(c, next), async (c) => {
-    let buffer: Buffer;
-    let customName: string | undefined;
-
-    if (mediaType(c.req.raw) === 'multipart/form-data') {
-      const form = await c.req.formData();
-      const fileEntry = form.get('file');
-      if (!fileEntry || typeof fileEntry === 'string') {
-        return c.json({ error: 'Missing ZIP file field "file"' }, 400);
-      }
-      if (fileEntry.size > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
-      buffer = Buffer.from(await fileEntry.arrayBuffer());
-      const nameEntry = form.get('name');
-      if (typeof nameEntry === 'string' && nameEntry.trim()) {
-        customName = nameEntry.trim();
-      }
-    } else {
-      buffer = Buffer.from(await c.req.arrayBuffer());
-      customName = c.req.query('name') || undefined;
+  api.post('/projects/import', async (c) => {
+    let upload;
+    try {
+      const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
+      upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
+    } catch (error) {
+      if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
+      return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
-
-    if (buffer.length > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
-      const result = await store.withProjectCreation(() => importProjectZip(store, buffer, {
-        name: customName,
+    return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
+      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
+        name: upload.name, signal,
         onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
       }));
       progress(90, '正在注册项目');
@@ -834,15 +828,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
     await store.readAssetIndex(project.rootDir);
-    const canvasRefs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of canvasRefs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
     return c.json({ project: clientProject(project), canvases, activeCanvas });
@@ -1044,15 +1030,7 @@ export async function createServer(
 
   api.get('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
-    const refs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of refs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(await store.getProject(projectId), true);
     return c.json({ canvases });
   });
 
@@ -1304,7 +1282,7 @@ export async function createServer(
       if (transcodeField === '1' || transcodeField === 'true') {
         const extension = /\.(webm|mp4|mov)$/i.exec(filename)?.[0].toLowerCase();
         if (extension || mimeType?.startsWith('video/')) {
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension);
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension, c.req.raw.signal);
           if (mp4Buf) {
             buffer = mp4Buf;
             filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
@@ -1361,8 +1339,9 @@ export async function createServer(
       return c.json({ error: 'Uploaded file exceeds 50 MB limit' }, 413);
     }
 
-    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async () => {
+    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async ({ signal }) => {
       let asset = await store.saveAssetBuffer(projectId, {
+        signal,
         buffer,
         filename,
         kind: kind ?? inferAssetKindFromFilename(filename),
@@ -1378,7 +1357,7 @@ export async function createServer(
       if ((asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'image') && !isSvg) {
         try {
           const absPath = await store.resolveAssetAbsolutePath(projectId, asset.relativePath);
-          const probe = await ffmpegMedia.probeMedia(absPath);
+          const probe = await ffmpegMedia.probeMedia(absPath, signal);
           if (probe.width > 0 || probe.height > 0 || probe.durationSec > 0) {
             asset = await store.registerExistingAsset(projectId, asset.relativePath, {
               ...asset,
@@ -1455,6 +1434,8 @@ export async function createServer(
       return c.json({ error: 'Not a regular file' }, 404);
     }
 
+    const validator = fileValidator(c.req.raw, info, 'private, no-cache');
+    if (validator.response) return validator.response;
     const fileSize = info.size;
     const contentType = mimeTypeFromFilename(absPath);
     const rangeHeader = c.req.header('range');
@@ -1483,8 +1464,8 @@ export async function createServer(
       }
       end = Math.min(end, fileSize - 1);
       const chunkSize = end - start + 1;
-      const nodeStream = createReadStream(absPath, { start, end });
-      const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+      const webStream = c.req.method === 'HEAD' ? null
+        : Readable.toWeb(createReadStream(absPath, { start, end }), { strategy: { highWaterMark: 2 } }) as ReadableStream;
       return new Response(webStream, {
         status: 206,
         headers: {
@@ -1492,7 +1473,7 @@ export async function createServer(
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Content-Length': String(chunkSize),
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache',
+          ...validator.headers,
         },
       });
     }
@@ -1500,14 +1481,14 @@ export async function createServer(
     // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
     const webStream = c.req.method === 'HEAD'
       ? null
-      : Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>;
+      : Readable.toWeb(createReadStream(absPath), { strategy: { highWaterMark: 2 } }) as ReadableStream;
     return new Response(webStream, {
       status: 200,
       headers: {
         'Content-Type': contentType,
         'Content-Length': String(fileSize),
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
+        ...validator.headers,
       },
     });
   });
@@ -2788,10 +2769,11 @@ export async function createServer(
     }
   });
 
-  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3() }));
+  api.post('/local-h3/stop', async c => c.json({ stopped: await stopLocalH3(providers) }));
+  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3(providers) }));
 
   api.get('/local-h3/logs', async (c) => {
-    const status = await getLocalH3LaunchStatus();
+    const status = getLocalH3LaunchStatus(providers);
     return c.json(status);
   });
 
@@ -3717,15 +3699,13 @@ export async function createServer(
                   },
                 });
               }
-              const bytes = await readFile(candidate);
-              return new Response(new Uint8Array(bytes), {
-                status: 200,
-                headers: {
-                  'Content-Type': mime,
-                  'Cache-Control': safeRel.startsWith('assets/')
-                    ? 'public, max-age=31536000, immutable'
-                    : 'no-cache',
-                },
+              const validator = fileValidator(c.req.raw, info, safeRel.startsWith('assets/')
+                ? 'public, max-age=31536000, immutable' : 'no-cache');
+              if (validator.response) return validator.response;
+              const stream = c.req.method === 'HEAD' ? null
+                : Readable.toWeb(createReadStream(candidate), { strategy: { highWaterMark: 2 } }) as ReadableStream;
+              return new Response(stream, {
+                headers: { ...validator.headers, 'Content-Type': mime, 'Content-Length': String(info.size) },
               });
             }
           } catch (err) {
@@ -3827,6 +3807,7 @@ export async function createServer(
     });
     runtime?.start();
     if (shouldWriteRuntimeState) {
+      const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
         {
           pid: process.pid,
@@ -3838,6 +3819,7 @@ export async function createServer(
           version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
+          ...(desktopAppPath ? { desktopAppPath } : {}),
         },
         runtimeStatePath,
       ).catch(() => undefined);
@@ -3864,6 +3846,18 @@ export async function createServer(
             error instanceof Error ? error.message : String(error),
           );
         });
+        if (shouldSyncCliShimOnStartup({ repoRoot: REPO_ROOT })) {
+          await installManagedCliShim({
+            repoRoot: REPO_ROOT,
+            projectsDir: store.projectsRoot,
+            desktopAppPath,
+          }).catch((error) => {
+            console.warn(
+              '[opentv-cli] Startup CLI shim sync skipped:',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
       })();
     }
     return { port: actualPort, url: currentBaseUrl };
@@ -3873,12 +3867,10 @@ export async function createServer(
   const close = async (): Promise<void> => {
     stopMonitor?.();
     eventsShutdown.abort();
-    await runtime?.close();
-    await waitForStartupMcpReady();
-    await agentRuntime.close();
-    cancelPendingLogin();
     watcher.closeAll();
-    await jobs.close();
+    cancelLocalH3(providers);
+    cancelPendingLogin();
+    await Promise.all([runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }
@@ -3939,6 +3931,11 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
         await handle.close();
         process.exit(0);
       });
+      if (desktopShutdown && process.connected) {
+        process.on('message', message => {
+          if (message === 'opentv:refresh-projects') handle.watcher.refresh();
+        });
+      }
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })

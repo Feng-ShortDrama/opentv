@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { FileCache } from '../file-cache.ts';
+import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { mkdtemp, open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,23 +129,7 @@ function runMediaCommand(
     let stderrBytes = 0;
     let timedOut = false;
     let aborted = false;
-    let killEscalation: ReturnType<typeof setTimeout> | undefined;
-
-    const terminateChild = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // already exited
-      }
-      killEscalation = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // already exited
-        }
-      }, 250);
-      killEscalation.unref?.();
-    };
+    const terminateChild = () => { void stopChild(child); };
 
     const onTimeout = () => {
       timedOut = true;
@@ -163,7 +148,6 @@ function runMediaCommand(
     const cleanup = () => {
       clearTimeout(timer);
       if (stallTimer) clearTimeout(stallTimer);
-      if (killEscalation) clearTimeout(killEscalation);
       signal?.removeEventListener('abort', onAbort);
     };
 
@@ -802,12 +786,16 @@ function validateFallbackBuffer(
   return { ok: false, kind, reason: 'corrupt', sizeBytes: totalSize, detail: 'Unrecognized or truncated audio file' };
 }
 
+// Probe timeouts and temporary decoder failures must be retried on reopen.
+const healthCache = new FileCache<MediaFileValidationResult>(1024, check => check.ok);
+
 export async function validateMediaFile(
   absPath: string,
   kind: MediaInputKind,
   options: {
     signal?: AbortSignal;
     binaries?: { ffmpeg?: string | null; ffprobe?: string | null };
+    cacheHealth?: boolean;
   } = {},
 ): Promise<MediaFileValidationResult> {
   const { signal } = options;
@@ -831,6 +819,18 @@ export async function validateMediaFile(
     return { ok: false, kind, reason: 'empty', sizeBytes: 0, detail: 'File is empty (0 bytes)' };
   }
 
+  signal?.throwIfAborted();
+  const inspect = () => inspectMediaFile(absPath, kind, info, signal, options.binaries);
+  // Execution preflight stays authoritative even after a transient decoder failure.
+  return options.cacheHealth && !options.binaries
+    ? healthCache.read(absPath, inspect, info, kind)
+    : inspect();
+}
+
+async function inspectMediaFile(
+  absPath: string, kind: MediaInputKind, info: { size: number }, signal?: AbortSignal,
+  binaries?: { ffmpeg?: string | null; ffprobe?: string | null },
+): Promise<MediaFileValidationResult> {
   let container;
   try {
     container = await inspectContainer(absPath, info.size, kind, signal);
@@ -842,7 +842,7 @@ export async function validateMediaFile(
     return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Invalid or truncated media container' };
   }
 
-  const { ffmpeg, ffprobe } = options.binaries ?? await resolveMediaBinaries();
+  const { ffmpeg, ffprobe } = binaries ?? await resolveMediaBinaries();
 
   if (ffprobe) {
     const probed = await runFfprobe(ffprobe, absPath, signal);
@@ -1128,7 +1128,7 @@ export async function inspectCanvasMediaHealth(
       return;
     }
 
-    const check = await validateMediaFile(absPath, ref.kind, { signal: options.signal });
+    const check = await validateMediaFile(absPath, ref.kind, { signal: options.signal, cacheHealth: true });
     if (!check.ok) {
       health[key] = {
         relativePath: ref.relativePath,

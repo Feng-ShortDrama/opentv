@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
-import { sha256, sums, versionOf } from './manifest.ts';
+import { checkInstalledClients } from './compatibility.ts';
+import { plan, sha256, sums, versionOf } from './manifest.ts';
 
 type UpdateFile = { url: string; sha512: string; size: number };
 type Update = { version: string; files: UpdateFile[]; path: string; sha512: string; releaseDate: string };
@@ -43,8 +44,9 @@ export async function assemble(source: string, output: string, { tag, prerelease
   const assets = new Map<string, string>();
   for (const artifact of readdirSync(source)) {
     if (artifact.startsWith('test-')) throw new Error('Cannot publish a test profile artifact');
-    // Candidate runs also upload UI screenshots for layout review.
+    // Candidate runs also upload screenshots and Playwright diagnostics.
     if (artifact.startsWith('ui-smoke-screenshots-')) continue;
+    if (/^desktop-e2e-(?:macOS-(?:arm64|x64)|Windows-x64|Linux-x64)$/.test(artifact)) continue;
     const dir = join(source, artifact);
     const files = new Set(readdirSync(dir));
     for (const name of files) {
@@ -52,13 +54,24 @@ export async function assemble(source: string, output: string, { tag, prerelease
       if (!stat.isFile() || !stat.size) throw new Error(`Invalid or empty file: ${name}`);
     }
     const marker = 'candidate-api-env.txt';
-    if (files.delete(marker)) {
-      const apiEnv = readFileSync(join(dir, marker), 'utf8').trim();
-      if (apiEnv !== (prerelease ? 'test' : 'prod')) throw new Error(`API environment mismatch: ${artifact}`);
+    const apiEnv = files.delete(marker) ? readFileSync(join(dir, marker), 'utf8').trim() : undefined;
+    if (apiEnv !== undefined) {
+      if (!['test', 'prod'].includes(apiEnv) || (!prerelease && apiEnv !== 'prod')) throw new Error(`API environment mismatch: ${artifact}`);
     } else if (!dryRun) {
       throw new Error(`Missing ${marker} in ${artifact}. Rebuild the candidate before drafting.`);
     } else {
       console.warn(`Legacy candidate ${artifact}: API environment unavailable in dry run`);
+    }
+
+    const updateMarker = 'candidate-update-channel.txt';
+    if (files.delete(updateMarker)) {
+      if (readFileSync(join(dir, updateMarker), 'utf8').trim() !== (prerelease ? 'test' : 'stable')) {
+        throw new Error('Update channel mismatch: ' + artifact);
+      }
+    } else if (!prerelease && apiEnv === 'prod' && /^0\.1\.[012]$/.test(version)) {
+      console.warn(`Legacy production candidate ${artifact}: assuming stable update channel for ${version}`);
+    } else if (!dryRun) {
+      throw new Error('Missing candidate-update-channel.txt in ' + artifact);
     }
 
     function add(name: string) {
@@ -107,9 +120,18 @@ export async function assemble(source: string, output: string, { tag, prerelease
     indentSeq: false, lineWidth: 0, compat: 'yaml-1.1', singleQuote: true,
   }));
 
+  const verified = [];
   const lines = [];
   for (const name of readdirSync(output).sort()) {
-    lines.push(`${await sha256(join(output, name))}  ${name}\n`);
+    const digest = await sha256(join(output, name));
+    lines.push(digest + '  ' + name + '\n');
+    verified.push({ name, size: lstatSync(join(output, name)).size, digest: 'sha256:' + digest });
   }
   writeFileSync(join(output, sums), lines.join(''));
+  if (!prerelease) {
+    const assets = [...verified, {
+      name: sums, size: lstatSync(join(output, sums)).size, digest: 'sha256:' + await sha256(join(output, sums)),
+    }];
+    checkInstalledClients(plan({ tag_name: tag, prerelease, draft: false, published_at: merged.releaseDate, assets }), output);
+  }
 }
