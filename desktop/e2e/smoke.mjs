@@ -60,26 +60,6 @@ async function smoke(attempt) {
       await mkdir(join(home, 'AppData', 'Roaming'), { recursive: true });
       await mkdir(join(home, 'AppData', 'Local'), { recursive: true });
     }
-    const diagnostic = setTimeout(() => {
-      if (process.platform !== 'win32') return;
-      try {
-        execFileSync('powershell.exe', ['-NoProfile', '-Command', `
-          Add-Type -AssemblyName UIAutomationClient
-          Get-Process -Name OpenTV -ErrorAction SilentlyContinue | ForEach-Object {
-            Write-Host "OpenTV PID $($_.Id), responding $($_.Responding), window $($_.MainWindowTitle)"
-            if ($_.MainWindowHandle -ne 0) {
-              $window = [Windows.Automation.AutomationElement]::FromHandle($_.MainWindowHandle)
-              if ($window.Current.ClassName -eq '#32770') {
-                $window.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) |
-                  ForEach-Object { Write-Host $_.Current.Name }
-              }
-            }
-          }
-        `], { timeout: 8000, stdio: 'inherit' });
-      } catch {
-        console.warn('Could not inspect the native startup window');
-      }
-    }, 20000);
     app = await _electron.launch({
       executablePath,
       args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs'],
@@ -92,7 +72,7 @@ async function smoke(attempt) {
         OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off',
       },
       timeout: 45000,
-    }).finally(() => clearTimeout(diagnostic));
+    });
     app.context().on('weberror', e => errors.push(e.error().message));
     await app.evaluate(() => {
       process.on('uncaughtExceptionMonitor', error => console.error('Uncaught exception:', error.message));
@@ -206,6 +186,7 @@ async function smoke(attempt) {
       '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'json', file,
     ]);
     assert.equal(JSON.parse(probe).streams[0].codec_name, 'h264');
+    await page.waitForFunction(() => document.querySelector('.otv-export-preview video')?.readyState >= 2);
     await capture();
   } catch (error) {
     console.error(`[ui smoke ${attempt}/2] ${platform} failed at ${step}`, error);
