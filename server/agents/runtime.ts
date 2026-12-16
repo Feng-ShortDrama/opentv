@@ -3681,12 +3681,18 @@ ${choiceHint}
     const summary = (native || stdinHistory)
       && session.compactedAgentId === session.agentId && session.compactedCanvasId === canvas.id
       ? session.compactedSummary : undefined;
+    // Pi requires a user-led transcript. A decision-only user message may have
+    // moved into confirmed_decision, leaving its answer at the start of history.
+    const piHistory = pi ? prior.slice(-16) : [];
+    const firstUser = piHistory.findIndex(m => m.role === 'user');
+    const leadingReplies = firstUser < 0 ? piHistory : piHistory.slice(0, firstUser);
     const project = await this.projectStore.getProject(projectId);
     const turn = buildTurnContext({
       project, canvas, mode: session.mode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
       decisions, summary, choiceCardResponse: input.choiceCardResponse,
       previousMessages: stdinHistory && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
-      recentHistory: oneShot ? summarizeConversationDigest(prior, 4) : undefined,
+      recentHistory: oneShot || leadingReplies.length
+        ? summarizeConversationDigest(oneShot ? prior : leadingReplies, 4) : undefined,
       references: resolved.contextLines, query: userMsg.content,
     });
     const guard = new TurnGuard({
@@ -3775,7 +3781,8 @@ ${choiceHint}
     const turnPromise = this.executeTurn(
       session,
       input,
-      { turn, guard, prior, canvas, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
+      { turn, guard, prior: pi ? piHistory.slice(leadingReplies.length) : prior,
+        canvas, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
       turnStartedAt,
       abortController,
       pi,

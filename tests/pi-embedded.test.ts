@@ -246,6 +246,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const request = requests.at(-2)!;
     const current = JSON.stringify(request.messages.at(-1));
+    assert.match(current, /<recent_history>.*Assistant.*finished/);
     assert.match(current, /<confirmed_decision>.*atlascloud.*旁白/);
     assert.match(current, /<workspace_context>.*scene.*<user_focus>.*scene.*<explicit_settings>.*selected.*<user_query>multiple<\/user_query>/);
     assert.doesNotMatch(JSON.stringify(request.messages.filter(m => m.role === 'system')), /<user_focus>|<confirmed_decision>|旁白。<\/user_query>/);

@@ -530,17 +530,22 @@ test('browser login selects Link for the agent and canvas and both billing error
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  const { home, providers, store, signIn, state } = await fixture(t);
-  state.models.reverse(); // Exercise the shared Home, agent and canvas picker with the default listed second.
   const releaseChat = Promise.withResolvers<void>();
-  const studio = await createStudio({
-    projectsDir: store.projectsRoot, configPath: providers.configPath,
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
-  });
+  const releaseTurn = Promise.withResolvers<void>();
+  // Register before fixture cleanup. A delayed autosave can still be writing
+  // to the fixture's canvas directory while the last toast is visible.
+  let studio: Awaited<ReturnType<typeof createStudio>>;
   t.after(async () => {
     releaseChat.resolve();
+    releaseTurn.resolve();
     await browser.close();
-    await studio.close();
+    await studio?.close();
+  });
+  const { home, providers, store, signIn, state } = await fixture(t);
+  state.models.reverse(); // Exercise the shared Home, agent and canvas picker with the default listed second.
+  studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
@@ -555,7 +560,6 @@ test('browser login selects Link for the agent and canvas and both billing error
     await page.screenshot({ path: path.join(screenshots, `7167-${name}.png`) as `${string}.png` });
   };
   let offlineEvents = false;
-  const releaseTurn = Promise.withResolvers<void>();
   let holdTasks = false;
   await page.setRequestInterception(true);
   page.on('request', async request => {

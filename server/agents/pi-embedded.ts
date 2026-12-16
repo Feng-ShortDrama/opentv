@@ -137,14 +137,12 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
 function history(turn: PiTurn, provider: string, model: string) {
   // The host owns the current prompt and creates no placeholder on disk.
   const manager = SessionManager.inMemory(turn.cwd);
-  let started = false;
-  for (const msg of turn.prior.slice(-16)) {
+  for (const msg of turn.prior) {
     const parsed = Date.parse(msg.createdAt);
     const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
     if (msg.role === 'user') {
-      started = true;
       manager.appendMessage({ role: 'user', content: msg.content, timestamp });
-    } else if (started && msg.role === 'assistant' && (msg.content || msg.toolCalls?.length)) {
+    } else if (msg.role === 'assistant' && (msg.content || msg.toolCalls?.length)) {
       const text = msg.content || '[Tool calls only]';
       manager.appendMessage({
         role: 'assistant', content: [{ type: 'text', text }], timestamp,
