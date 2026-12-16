@@ -40,6 +40,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -69,6 +70,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
+  const activeProjectId = project?.id;
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const loadedCanvases = useAppStore((s) => s.canvases);
@@ -648,7 +650,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                           type="button"
                           variant="ghost"
                           size="xs"
-                          onClick={() => void cancelJob(j.id)}
+                          onClick={() => {
+                            trackUiClick('canvas_run', 'cancel_job', {
+                              option_value: j.kind,
+                              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                            });
+                            void cancelJob(j.id);
+                          }}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
                           icon={<X size={12} aria-hidden="true" />}
@@ -670,7 +678,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="sm"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
+          onClick={() => {
+            trackUiClick('canvas_header', 'open_pricing', {
+              hook_id: 'canvas_header_pricing',
+              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+            });
+            openModal('pricing', undefined, 'canvas_header_pricing');
+          }}
           disabled={!pricing}
           title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
           aria-label={t.workspace.openMembership}
@@ -1135,7 +1149,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="sm"
             icon={<Share2 size={14} aria-hidden="true" />}
-            onClick={() => openModal('export', 'bundle')}
+            onClick={() => {
+              trackUiClick('canvas_header', 'open_export', {
+                option_value: 'bundle',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              openModal('export', 'bundle');
+            }}
             title={t.workspace.shareBundle}
             aria-label={t.workspace.shareBundle}
             data-testid="share-bundle-btn"
@@ -1149,7 +1169,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
           icon={<Download size={14} aria-hidden="true" />}
-          onClick={() => openModal('export', 'video')}
+          onClick={() => {
+            trackUiClick('canvas_header', 'open_export', {
+              option_value: 'video',
+              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+            });
+            openModal('export', 'video');
+          }}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"

@@ -1,5 +1,7 @@
 import { PortalContainer } from '../productRoot';
-import { use, useCallback, useEffect } from 'react';
+import { use, useCallback, useEffect, useState } from 'react';
+import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
+import { useElementViewed } from '../tracking/useElementViewed';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
@@ -47,6 +49,20 @@ export function RootLayout() {
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
+  const [expiredEntryId, setExpiredEntryId] = useState<string>(() => createTrackingEntryId());
+  useEffect(() => {
+    if (sessionExpired) setExpiredEntryId(createTrackingEntryId());
+  }, [sessionExpired]);
+  useElementViewed(
+    Boolean(sessionExpired),
+    sessionExpired ? `session_expired_bar:${expiredEntryId}` : null,
+    'session_expired_bar',
+    'banner',
+    {
+      hook_id: 'session_expired_401',
+      entry_id: expiredEntryId,
+    },
+  );
   const syncAccountOnReturn = useAppStore((s) => s.syncAccountOnReturn);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const openProject = useAppStore((s) => s.openProject);
@@ -343,7 +359,7 @@ export function RootLayout() {
                 disabled={!canLogin}
                 title={canLogin ? undefined : t.app.hostSignInUnavailable}
                 icon={<LogIn size={12} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
+                onClick={() => void loginOpenDesign({ hookId: 'session_expired_401', entryId: expiredEntryId })}
               >
                 <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
               </Button>
@@ -351,7 +367,13 @@ export function RootLayout() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={clearSessionExpired}
+                onClick={() => {
+                  trackUiClick('session_expired_bar', 'dismiss', {
+                    hook_id: 'session_expired_401',
+                    entry_id: expiredEntryId,
+                  });
+                  clearSessionExpired();
+                }}
               >
                 <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
               </Button>

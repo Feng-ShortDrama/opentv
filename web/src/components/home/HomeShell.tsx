@@ -32,6 +32,7 @@ import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -184,7 +185,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             disabled={!pricing}
             title={pricing ? undefined : t.app.hostBillingUnavailable}
             data-testid="sidebar-pricing-btn"
-            onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
+            onClick={() => {
+              trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
+              openModal('pricing', undefined, 'sidebar_pricing');
+            }}
           >
             <span className="otv-nav-item--member-left">
               <Gem size={15} strokeWidth={1.7} />
@@ -313,7 +317,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid="sidebar-membership-btn"
                 onClick={() => {
                   setShowUserMenu(false);
-                  openModal('pricing');
+                  trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
+                  openModal('pricing', undefined, 'sidebar_pricing');
                 }}
               >
                 <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />

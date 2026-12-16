@@ -30,6 +30,7 @@ import type {
   Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
+import { trackUiClick } from '@/tracking/tracert';
 import {
   GlbViewport,
   type GlbCameraController,
@@ -690,6 +691,11 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       return;
     }
     if (buildingVideo || syncingCams || playingMove) return;
+
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('stage3d', 'first_last_to_video', {
+      ...(pid ? { work_id: pid } : {}),
+    });
 
     const savedLivePose = cameraControlRef.current.getPose();
     setBuildingVideo(true);

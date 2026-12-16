@@ -290,16 +290,20 @@ export async function createServer(
 
   // Capture only the validated, consented identity at submission. A queued
   // turn may run after the user has switched accounts or left the page.
-  function turnReporter(request: Request): SendAgentMessageInput['onTurnFinished'] {
+  function turnTelemetry(request: Request): Pick<SendAgentMessageInput, 'onTurnFinished' | 'trackingContext'> {
     try {
-      if (!tracker.isActive()) return;
       const attribution = extractRequestTrackingContext(request);
-      if (attribution.dnt) return;
+      if (!tracker.isActive() || attribution.dnt) {
+        return { trackingContext: attribution };
+      }
       const userId = (options.tracking?.getUserId ?? getCachedAccountUserId)() ?? null;
       const ctx = { ...attribution, userId };
-      return result => tracker.trackTurnFinished({ ...result, ctx });
+      return {
+        trackingContext: ctx,
+        onTurnFinished: result => tracker.trackTurnFinished({ ...result, ctx }),
+      };
     } catch {
-      return;
+      return {};
     }
   }
 
@@ -307,6 +311,7 @@ export async function createServer(
     store,
     createWorkflowProviderAdapter(providers),
     options.jobLimits,
+    tracker,
   );
 
   await cleanAbandonedExports(options.jobLimits?.tempRoot);
@@ -326,6 +331,7 @@ export async function createServer(
     providers,
     executor,
     templateStore,
+    tracker,
     mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
   });
@@ -527,9 +533,15 @@ export async function createServer(
     });
 
     tracker.trackWorkCreated({
-      source: body.rootDir?.trim() ? 'link_folder' : 'blank',
+      workId: result.project.id,
+      source: body.rootDir?.trim()
+        ? 'link_folder'
+        : body.initialPrompt?.trim()
+          ? 'home_prompt'
+          : 'blank',
       kind: result.project.kind,
       aspectRatio: result.project.aspectRatio,
+      caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
@@ -560,9 +572,11 @@ export async function createServer(
       payload: { project: result.project },
     });
     tracker.trackWorkCreated({
+      workId: result.project.id,
       source: 'link_folder',
       kind: result.project.kind,
       aspectRatio: result.project.aspectRatio,
+      caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
     return c.json(result, 201);
@@ -610,9 +624,11 @@ export async function createServer(
         payload: { project: result.project },
       });
       tracker.trackWorkCreated({
+        workId: result.project.id,
         source: 'import_zip',
         kind: result.project.kind,
         aspectRatio: result.project.aspectRatio,
+        caller: 'ui',
         ctx,
       });
       return result;
@@ -721,13 +737,25 @@ export async function createServer(
           });
         }
         tracker.trackExportFinished({
-          exportKind: 'project_zip', durationMs: Date.now() - startedAt, outcome: 'success', ctx,
+          workId: projectId,
+          exportKind: 'project_zip',
+          format: 'zip',
+          caller: 'ui',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
         });
         return result;
       } catch (error) {
         tracker.trackExportFinished({
-          exportKind: 'project_zip', durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure', error, ctx,
+          workId: projectId,
+          exportKind: 'project_zip',
+          format: 'zip',
+          caller: 'ui',
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
         });
         throw error;
       }
@@ -1159,41 +1187,18 @@ export async function createServer(
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
-      const startedAt = Date.now();
-
-      try {
-        const result = await executor.runNode(projectId, canvasId, nodeId, {
-          jobId,
-          idempotencyKey,
-          expectedRevision,
-          overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-        });
-        const outcome =
-          result.job.status === 'cancelled'
-            ? 'cancelled'
-            : result.job.status === 'error'
-              ? 'failure'
-              : 'success';
-        tracker.trackGenerationFinished({
-          nodeType: result.node.type,
-          model: result.node.data.model,
-          durationMs: Date.now() - startedAt,
-          estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
-          outcome,
-          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+      return executor.runNode(projectId, canvasId, nodeId, {
+        jobId,
+        idempotencyKey,
+        expectedRevision,
+        ...(jobId ? {} : { signal }),
+        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        tracking: {
           ctx,
-        });
-        return result;
-      } catch (error) {
-        if (error instanceof NodeValidationError) throw error;
-        tracker.trackGenerationFinished({
-          durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx,
-        });
-        throw error;
-      }
+          caller: 'ui',
+          runScope: 'single_node',
+        },
+      });
     });
   });
 
@@ -1243,41 +1248,19 @@ export async function createServer(
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
-      const startedAt = Date.now();
-      try {
-        const result = await executor.runWorkflow(projectId, canvasId, {
-          jobId,
-          idempotencyKey,
-          ...scope,
-          expectedRevision: body.expectedRevision,
-          concurrency: body.concurrency,
-          stopOnError: body.stopOnError,
-        });
-        const outcome =
-          result.job.status === 'cancelled'
-            ? 'cancelled'
-            : result.job.status === 'error'
-              ? 'failure'
-              : 'success';
-        tracker.trackWorkflowRunFinished({
-          totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
-          durationMs: Date.now() - startedAt,
-          outcome,
-          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+      return executor.runWorkflow(projectId, canvasId, {
+        jobId,
+        idempotencyKey,
+        ...scope,
+        expectedRevision: body.expectedRevision,
+        concurrency: body.concurrency,
+        stopOnError: body.stopOnError,
+        ...(jobId ? {} : { signal }),
+        tracking: {
           ctx,
-        });
-        return result;
-      } catch (error) {
-        if (error instanceof NodeValidationError) throw error;
-        tracker.trackWorkflowRunFinished({
-          totalNodes: body.nodeIds?.length ?? 0,
-          durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx,
-        });
-        throw error;
-      }
+          caller: 'ui',
+        },
+      });
     });
   });
 
@@ -1439,7 +1422,10 @@ export async function createServer(
         }
       } catch (error) {
         tracker.trackExportFinished({
+          workId: projectId,
           exportKind: 'video_stitch',
+          format: 'mp4',
+          caller: 'ui',
           durationMs: Date.now() - stitchStartedMs,
           outcome: signal.aborted ? 'cancelled' : 'failure',
           clipCount: absClips.length,
@@ -1571,7 +1557,10 @@ export async function createServer(
       }
 
       tracker.trackExportFinished({
+        workId: projectId,
         exportKind: 'video_stitch',
+        format: 'mp4',
+        caller: 'ui',
         durationMs: Date.now() - stitchStartedMs,
         outcome: 'success',
         clipCount: absClips.length,
@@ -1683,10 +1672,13 @@ export async function createServer(
         payload: { project: result.project },
       });
       tracker.trackWorkCreated({
+        workId: result.project.id,
         source: 'template',
         kind: result.project.kind,
-        templateId: body.templateId,
+        templateId: result.template.id,
+        isOfficialTemplate: result.template.source !== 'custom',
         aspectRatio: result.project.aspectRatio,
+        caller: 'ui',
         ctx,
       });
       return result;
@@ -2182,7 +2174,7 @@ export async function createServer(
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
       ...body,
-      onTurnFinished: turnReporter(c.req.raw),
+      ...turnTelemetry(c.req.raw),
     });
     return c.json(result);
   });
@@ -2234,7 +2226,7 @@ export async function createServer(
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
       c.req.param('sid'),
-      { ...body, onTurnFinished: turnReporter(c.req.raw) },
+      { ...body, ...turnTelemetry(c.req.raw) },
     );
     return c.json({ session });
   });
@@ -2297,15 +2289,19 @@ export async function createServer(
   });
 
   api.post('/projects/:id/agent/sessions/:sid/feedback', async (c) => {
+    const projectId = c.req.param('id');
+    const sessionId = c.req.param('sid');
     const body = (await c.req.json()) as {
       messageId: string;
       rating: AgentTurnFeedback['rating'];
       reasons?: string[];
       note?: string;
     };
+    const priorSession = await agentRuntime.getSession(projectId, sessionId);
+    const hadPriorRating = Boolean(priorSession?.turnFeedback?.[body.messageId]);
     const session = await agentRuntime.rateTurn(
-      c.req.param('id'),
-      c.req.param('sid'),
+      projectId,
+      sessionId,
       body.messageId,
       {
         rating: body.rating,
@@ -2314,6 +2310,20 @@ export async function createServer(
       },
     );
     if (!session) return c.json({ error: 'Session not found' }, 404);
+    if (body.rating === 'positive' || body.rating === 'negative') {
+      tracker.trackFeedbackSubmitted({
+        feedbackId: `${sessionId}:${body.messageId}`,
+        feedbackScene: 'turn',
+        action: hadPriorRating ? 'update' : 'rate',
+        rating: body.rating,
+        reasonTags: body.reasons,
+        hasNote: Boolean(body.note?.trim()),
+        workId: projectId,
+        chatId: sessionId,
+        turnId: body.messageId,
+        ctx: extractRequestTrackingContext(c.req.raw),
+      });
+    }
     return c.json({ session });
   });
 
@@ -2376,7 +2386,7 @@ export async function createServer(
     const body = readAgentInput(await c.req.json(), projectId);
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const input = await agentRuntime.validateMessage(projectId, sessionId, {
-      ...body, onTurnFinished: turnReporter(c.req.raw),
+      ...body, ...turnTelemetry(c.req.raw),
     });
     const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
     let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;

@@ -1,13 +1,26 @@
+import { useState } from 'react';
 import { Button } from 'open-design-ui/button';
 import { showPricing, useAppStore } from '../../store/useAppStore';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import { AttributedOutboundLink } from './AttributedOutboundLink';
+import { createTrackingEntryId } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
 
 export function BillingNotice({ billing, zh }: { billing: LinkBilling; zh: boolean }) {
   const standalone = useAppStore(s => s.standalone);
   const pricing = useAppStore(showPricing);
   const openModal = useAppStore(s => s.openModal);
+  const activeProjectId = useAppStore(s => s.activeProjectId);
   const action = zh ? '充值或升级套餐' : 'Top up or upgrade';
   const tier = billing.code === 'tier_limit_exceeded';
+  const hookId = tier ? 'toast_billing_upgrade' : 'toast_billing_topup';
+  const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
+  const [viewKey] = useState<string>(() => `billing_notice:${hookId}:${entryId}`);
+  useElementViewed(standalone || pricing, viewKey, 'billing_toast', 'paywall_cta', {
+    hook_id: hookId,
+    entry_id: entryId,
+    ...(activeProjectId ? { work_id: activeProjectId } : {}),
+  });
   const reset = billing.resetAt && new Date(billing.resetAt);
   const resetLabel = reset && Number.isFinite(reset.getTime())
     ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
@@ -17,11 +30,21 @@ export function BillingNotice({ billing, zh }: { billing: LinkBilling; zh: boole
         : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. ')}
       {resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `)}
       {standalone ? (
-        <a href={safeRechargeUrl(billing.rechargeUrl)} target="_blank" rel="noopener noreferrer">
+        <AttributedOutboundLink
+          targetKind={tier ? 'billing_plan' : 'billing_recharge'}
+          billingUrl={safeRechargeUrl(billing.rechargeUrl)}
+          hookId={hookId}
+          entryId={entryId}
+          onEntryIdRotated={setEntryId}
+          area="billing_toast"
+          element={hookId}
+          variant="plain"
+          size="xs"
+        >
           {action}
-        </a>
+        </AttributedOutboundLink>
       ) : pricing && (
-        <Button type="button" variant="plain" size="sm" onClick={() => openModal('pricing')}>
+        <Button type="button" variant="plain" size="sm" onClick={() => openModal('pricing', undefined, hookId)}>
           {action}
         </Button>
       )}

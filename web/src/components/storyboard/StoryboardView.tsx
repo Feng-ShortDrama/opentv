@@ -28,6 +28,7 @@ import type { AssetItem, AssetRef, CanvasNode, ScriptShot } from '@shared/types'
 import { api } from '@/api/client';
 import { buildWorkspacePath } from '@/router/paths';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
@@ -500,7 +501,11 @@ export const StoryboardView: React.FC = () => {
               size="sm"
               loading={stitching}
               icon={stitching ? undefined : <Scissors size={14} aria-hidden="true" />}
-              onClick={() => void handleStitchAll()}
+              onClick={() => {
+                const pid = useAppStore.getState().activeProjectId;
+                trackUiClick('storyboard', 'stitch_all', { ...(pid ? { work_id: pid } : {}) });
+                void handleStitchAll();
+              }}
             >
               <span>{isZh ? '一键合成成片 (FFmpeg)' : 'Stitch Final MP4 (FFmpeg)'}</span>
             </Button>
@@ -573,7 +578,11 @@ export const StoryboardView: React.FC = () => {
                   size="sm"
                   loading={extracting}
                   icon={extracting ? undefined : <Users size={13} aria-hidden="true" />}
-                  onClick={() => void handleExtractFromCanvas()}
+                  onClick={() => {
+                    const pid = useAppStore.getState().activeProjectId;
+                    trackUiClick('storyboard', 'extract_entities', { ...(pid ? { work_id: pid } : {}) });
+                    void handleExtractFromCanvas();
+                  }}
                 >
                   <span>{isZh ? '提取角色与场景' : 'Extract Entities'}</span>
                 </Button>
@@ -590,7 +599,14 @@ export const StoryboardView: React.FC = () => {
                     <Unlock size={13} aria-hidden="true" />
                   )
                 }
-                onClick={handleToggleLock}
+                onClick={() => {
+                  const pid = useAppStore.getState().activeProjectId;
+                  trackUiClick('storyboard', 'toggle_entity_lock', {
+                    option_value: consistencyLock?.locked ? 'unlock' : 'lock',
+                    ...(pid ? { work_id: pid } : {}),
+                  });
+                  handleToggleLock();
+                }}
               >
                 <span>{isZh ? '锁定一致性' : 'Lock Consistency'}</span>
               </Button>
@@ -903,7 +919,11 @@ export const StoryboardView: React.FC = () => {
                           variant="secondary"
                           size="sm"
                           icon={<Play size={12} aria-hidden="true" />}
-                          onClick={() => void runNode(shot.imageNode!.id)}
+                          onClick={() => {
+                            const pid = useAppStore.getState().activeProjectId;
+                            trackUiClick('storyboard', 'run_shot', { option_value: 'image', ...(pid ? { work_id: pid } : {}) });
+                            void runNode(shot.imageNode!.id);
+                          }}
                         >
                           <span>{isZh ? '重新生成分镜图' : 'Regen Frame'}</span>
                         </Button>
@@ -914,7 +934,11 @@ export const StoryboardView: React.FC = () => {
                           variant="secondary"
                           size="sm"
                           icon={<Play size={12} aria-hidden="true" />}
-                          onClick={() => void runNode(shot.videoNode!.id)}
+                          onClick={() => {
+                            const pid = useAppStore.getState().activeProjectId;
+                            trackUiClick('storyboard', 'run_shot', { option_value: 'video', ...(pid ? { work_id: pid } : {}) });
+                            void runNode(shot.videoNode!.id);
+                          }}
                         >
                           <span>{isZh ? '重新生成视频' : 'Regen Video'}</span>
                         </Button>
@@ -925,7 +949,11 @@ export const StoryboardView: React.FC = () => {
                           variant="secondary"
                           size="sm"
                           icon={<Play size={12} aria-hidden="true" />}
-                          onClick={() => void runNode(shot.audioNode!.id)}
+                          onClick={() => {
+                            const pid = useAppStore.getState().activeProjectId;
+                            trackUiClick('storyboard', 'run_shot', { option_value: 'audio', ...(pid ? { work_id: pid } : {}) });
+                            void runNode(shot.audioNode!.id);
+                          }}
                         >
                           <span>{isZh ? '重新生成配音' : 'Regen Audio'}</span>
                         </Button>

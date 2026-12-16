@@ -44,6 +44,8 @@ import {
 } from '@shared/canvas-ports';
 import type { CanvasEdge, CanvasNode, CanvasNodeData, NodeType } from '@shared/types';
 import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import {
   createWheelClassifier,
@@ -230,10 +232,26 @@ const CanvasInner: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const canvasNodes = canvas?.nodes ?? [];
+  const activeProjectId = canvas?.projectId;
   const missingAccountModel = useMissingAccountModel();
   const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
+
+  useElementViewed(
+    Boolean(canvas && canvasNodes.length === 0),
+    canvas && canvasNodes.length === 0 ? `empty_canvas:${canvas.projectId}:${canvas.id}` : null,
+    'canvas_empty_state',
+    'guide_cards',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
+  useElementViewed(
+    Boolean(canvas && blockedNodes.length > 0),
+    canvas && blockedNodes.length > 0 ? `blocked_nodes:${canvas.projectId}:${canvas.id}` : null,
+    'canvas_workspace',
+    'blocked_nodes_banner',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
 
   useEffect(() => {
     if (!focusNodeId) return;
@@ -689,6 +707,12 @@ const CanvasInner: React.FC = () => {
           targetHandle: opt.targetHandle ?? quickConnect.handleId,
         });
       }
+      const pid = useAppStore.getState().activeProjectId;
+      trackUiClick('canvas_create', 'add_node', {
+        option_value: opt.nodeType,
+        trigger: 'quick_connect',
+        ...(pid ? { work_id: pid } : {}),
+      });
       setQuickConnect(null);
     },
     [quickConnect, nodesById, canvasNodes, addNode],
@@ -1339,7 +1363,17 @@ const CanvasInner: React.FC = () => {
               </div>
 
               <div className="otv-empty-cards-4">
-                <Button type="button" variant="plain" className="otv-empty-card" onClick={() => openModal('link-folder')}>
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-empty-card"
+                  onClick={() => {
+                    trackUiClick('project_import', 'link_folder', {
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    openModal('link-folder');
+                  }}
+                >
                   <span className="otv-menu-node-icon">
                     <FolderOpen size={17} aria-hidden="true" />
                   </span>
@@ -1357,7 +1391,14 @@ const CanvasInner: React.FC = () => {
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  onClick={() => addNode('image', { position: { x: 240, y: 140 } })}
+                  onClick={() => {
+                    trackUiClick('canvas_create', 'add_node', {
+                      option_value: 'image',
+                      trigger: 'empty_guide',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    addNode('image', { position: { x: 240, y: 140 } });
+                  }}
                 >
                   <span className="otv-menu-node-icon">
                     <ImageIcon size={17} aria-hidden="true" />
@@ -1374,7 +1415,14 @@ const CanvasInner: React.FC = () => {
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  onClick={() => addNode('video', { position: { x: 240, y: 140 } })}
+                  onClick={() => {
+                    trackUiClick('canvas_create', 'add_node', {
+                      option_value: 'video',
+                      trigger: 'empty_guide',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    addNode('video', { position: { x: 240, y: 140 } });
+                  }}
                 >
                   <span className="otv-menu-node-icon">
                     <Film size={17} aria-hidden="true" />
@@ -1391,7 +1439,14 @@ const CanvasInner: React.FC = () => {
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  onClick={() => addNode('audio', { position: { x: 240, y: 140 } })}
+                  onClick={() => {
+                    trackUiClick('canvas_create', 'add_node', {
+                      option_value: 'audio',
+                      trigger: 'empty_guide',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    addNode('audio', { position: { x: 240, y: 140 } });
+                  }}
                 >
                   <span className="otv-menu-node-icon">
                     <Music size={17} aria-hidden="true" />
@@ -1415,7 +1470,12 @@ const CanvasInner: React.FC = () => {
             isZh={isZh}
             runDisabledReason={selectedRunDisabledReason}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
-            onRunSelected={() => void runWorkflow({ nodeIds: selectedNodeIds })}
+            onRunSelected={() => {
+              trackUiClick('canvas_run', 'run_selected', {
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              void runWorkflow({ nodeIds: selectedNodeIds });
+            }}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}
             onDeleteSelected={() => deleteNodes(selectedNodeIds)}
             onClearSelection={() => selectNode(null)}
@@ -1452,6 +1512,11 @@ const CanvasInner: React.FC = () => {
                 variant="plain"
                 className="otv-mention-item"
                 onClick={() => {
+                  trackUiClick('canvas_create', 'add_node', {
+                    option_value: item.type,
+                    trigger: 'spawn_picker',
+                    ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                  });
                   addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
                   setSpawnPicker(null);
                 }}
@@ -1501,12 +1566,32 @@ const CanvasInner: React.FC = () => {
             isZh={isZh}
             hasClipboard={Boolean(clipboard && clipboard.nodes.length > 0)}
             staleCount={staleCount}
-            onAddNode={(type, flowX, flowY) => addNode(type, { position: { x: flowX, y: flowY } })}
+            onAddNode={(type, flowX, flowY) => {
+              trackUiClick('canvas_create', 'add_node', {
+                option_value: type,
+                trigger: 'context_menu',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              addNode(type, { position: { x: flowX, y: flowY } });
+            }}
             onPaste={(flowX, flowY) => pasteClipboardNodes({ x: flowX, y: flowY })}
             onAutoLayout={handleAutoLayout}
             onFitView={() => void reactFlow.fitView({ padding: 0.2, duration: 250 })}
-            onRunStale={() => void runStaleNodes()}
-            onRunNode={(nodeId) => void runNode(nodeId)}
+            onRunStale={() => {
+              trackUiClick('canvas_run', 'run_stale', {
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              void runStaleNodes();
+            }}
+            onRunNode={(nodeId) => {
+              const target = nodesById.get(nodeId);
+              trackUiClick('canvas_run', 'run_node', {
+                ...(target?.type ? { option_value: target.type } : {}),
+                trigger: 'context_menu',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              void runNode(nodeId);
+            }}
             onRunFromNode={(nodeId) => void runFromNode(nodeId)}
             onBranchNode={(nodeId) => branchNode(nodeId)}
             onDuplicateNode={(nodeId) => duplicateNode(nodeId)}

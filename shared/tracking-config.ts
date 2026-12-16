@@ -42,6 +42,37 @@ export const OPENTV_FIRST_REFERRING_DOMAIN_HEADER = 'x-opentv-first-referring-do
 export const OPENTV_UTM_SCOPE_HEADER = 'x-opentv-utm-scope' as const;
 export type UtmHeaderScope = 'session' | 'first_touch';
 
+export const OPENTV_TRACKING_PAGES = [
+  'home',
+  'projects',
+  'canvas',
+  'storyboard',
+  'featured',
+  'academy',
+  'challenge',
+  'assets',
+  'mcp',
+  'plugins',
+  'usage',
+  'settings',
+  'other',
+] as const;
+export type OpenTvTrackingPage = (typeof OPENTV_TRACKING_PAGES)[number];
+
+export type TrackingBillingRoute = 'platform' | 'local' | 'byok';
+export type TrackingCaller = 'ui' | 'agent' | 'external_mcp';
+export type TrackingRunScope = 'single_node' | 'workflow';
+
+export const OPENTV_FEEDBACK_REASONS = [
+  'accurate',
+  'good_workflow',
+  'off_target',
+  'too_slow',
+  'wrong_workflow',
+  'other',
+] as const;
+export type OpenTvFeedbackReason = (typeof OPENTV_FEEDBACK_REASONS)[number];
+
 export const OPENTV_HOOK_IDS = [
   'home_banner_pricing',
   'sidebar_pricing',
@@ -59,6 +90,8 @@ export const OPENTV_HOOK_IDS = [
   'sidebar_signin',
   'canvas_avatar_signin',
   'model_manager_signin',
+  'provider_setup_gate',
+  'agent_auth_signin',
   'agent_topup',
   'agent_upgrade',
   'node_402_topup',
@@ -66,6 +99,8 @@ export const OPENTV_HOOK_IDS = [
   'model_picker_upgrade',
   'export_first_upgrade',
   'session_expired_401',
+  'toast_billing_topup',
+  'toast_billing_upgrade',
 ] as const;
 export type OpenTvHookId = (typeof OPENTV_HOOK_IDS)[number];
 
@@ -119,7 +154,7 @@ export interface BuiltOutboundLink {
 }
 
 export type TracertEnvironment = 'prod' | 'test';
-export type TrackingLockReason = 'environment' | 'unconfigured' | null;
+export type TrackingLockReason = 'environment' | 'unconfigured' | 'dev_mode' | null;
 export type TrackingSurface = 'web' | 'desktop' | 'external_mcp' | 'server';
 
 export interface BrowserTracertConfig {
@@ -151,6 +186,62 @@ const REFERRING_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const OPENTV_HOOK_ID_SET = new Set<string>(OPENTV_HOOK_IDS);
+const OPENTV_TRACKING_PAGE_SET = new Set<string>(OPENTV_TRACKING_PAGES);
+const OPENTV_FEEDBACK_REASON_SET = new Set<string>(OPENTV_FEEDBACK_REASONS);
+const STANDARD_WORK_ID_RE = /^(?:proj|linked)-[0-9a-f]{8}$/i;
+const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9_.:/@-]{0,95}$/i;
+const SAFE_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_.:-]{0,95}$/i;
+const KNOWN_PROVIDER_IDS = new Set([
+  'opendesign-account',
+  'opendesign',
+  'atlascloud',
+  'fal',
+  'wavespeed',
+  'openrouter',
+  'new-api',
+  'openai',
+  'gemini',
+  'deepseek',
+  'comfyui',
+  'local-minimax-h3',
+  'openai-compatible',
+  'volcengine-ark',
+  'ark',
+]);
+const KNOWN_MCP_HOST_IDS = new Set([
+  'claude-code',
+  'claude-desktop',
+  'claude',
+  'codex',
+  'cursor',
+  'opencode',
+  'antigravity',
+  'workbuddy',
+  'windsurf',
+  'vscode',
+  'trae',
+  'kiro',
+  'dsh',
+  'hermes',
+]);
+const LEGACY_FEEDBACK_REASON_MAP: Readonly<Record<string, OpenTvFeedbackReason>> = {
+  '结果准确': 'accurate',
+  accurate: 'accurate',
+  '节点搭建好': 'good_workflow',
+  'good workflow': 'good_workflow',
+  good_workflow: 'good_workflow',
+  '偏离要求': 'off_target',
+  'off-target': 'off_target',
+  off_target: 'off_target',
+  '耗时较长': 'too_slow',
+  'too slow': 'too_slow',
+  too_slow: 'too_slow',
+  '节点搭建有误': 'wrong_workflow',
+  'wrong workflow': 'wrong_workflow',
+  wrong_workflow: 'wrong_workflow',
+  '其他': 'other',
+  other: 'other',
+};
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_SPM_A_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
@@ -280,6 +371,173 @@ export function isAutomatedTestRuntime(
   return execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-'));
 }
 
+export function isDevModeTelemetryDisabled(
+  env: Readonly<Record<string, string | undefined>>,
+  argv: readonly string[] = [],
+): boolean {
+  if (env.OPENTV_TRACERT_ENV?.trim()) return false;
+  const rawDev = env.OPENTV_DEV_MODE?.trim().toLowerCase();
+  if (rawDev === '1' || rawDev === 'true') return true;
+  return argv.includes('--dev');
+}
+
+export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPage {
+  if (!pathname || typeof pathname !== 'string') return 'other';
+  const cleaned = pathname.split(/[?#]/, 1)[0].trim().replace(/\/+$/, '') || '/';
+  if (cleaned === '/') return 'home';
+  const segments = cleaned.split('/').filter(Boolean);
+  if (segments.length === 0) return 'home';
+  // Support optional mounted basename prefix (e.g. /opentv/... or /studio/opentv/...)
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i].toLowerCase();
+    if (seg === 'projects') {
+      const view = segments[i + 2]?.toLowerCase();
+      if (view === 'canvas') return 'canvas';
+      if (view === 'storyboard') return 'storyboard';
+      if (segments.length === i + 1) return 'projects';
+      return 'canvas';
+    }
+    if (seg === 'settings') return 'settings';
+    if (seg === 'mcp' || seg === 'mcp-hub') return 'mcp';
+    if (
+      seg === 'featured' ||
+      seg === 'academy' ||
+      seg === 'challenge' ||
+      seg === 'assets' ||
+      seg === 'plugins' ||
+      seg === 'usage'
+    ) {
+      return seg;
+    }
+  }
+  return 'other';
+}
+
+export function parseTrackingPage(raw: unknown): OpenTvTrackingPage | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return OPENTV_TRACKING_PAGE_SET.has(trimmed) ? (trimmed as OpenTvTrackingPage) : null;
+}
+
+function fnv1a32(input: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Deterministically normalizes a project ID into a privacy-safe work_id.
+ * Standard random IDs (`proj-xxxxxxxx`, `linked-xxxxxxxx`) pass through verbatim;
+ * custom/imported/external IDs are one-way hashed into `work_<16hex>` identically on web & server.
+ */
+export function toTrackingWorkId(projectId?: string | null): string | undefined {
+  if (typeof projectId !== 'string') return undefined;
+  const trimmed = projectId.trim();
+  if (!trimmed) return undefined;
+  if (STANDARD_WORK_ID_RE.test(trimmed)) return trimmed.toLowerCase();
+  const h1 = fnv1a32(`opentv:work:a:${trimmed}`, 0x811c9dc5).toString(16).padStart(8, '0');
+  const h2 = fnv1a32(`opentv:work:b:${trimmed}`, 0x9e3779b9).toString(16).padStart(8, '0');
+  return `work_${h1}${h2}`;
+}
+
+export function resolveTrackingBillingRoute(
+  providerId?: string | null,
+  providerKind?: string | null,
+): TrackingBillingRoute {
+  const pid = (providerId ?? '').trim().toLowerCase();
+  const kind = (providerKind ?? '').trim().toLowerCase();
+  if (pid === 'opendesign-account' || pid === 'opendesign' || kind === 'opendesign-account') {
+    return 'platform';
+  }
+  if (
+    pid === 'local-minimax-h3' ||
+    pid === 'local-h3' ||
+    pid === 'comfyui' ||
+    kind === 'local-video'
+  ) {
+    return 'local';
+  }
+  return 'byok';
+}
+
+export function normalizeTrackingProvider(
+  providerId?: string | null,
+  providerKind?: string | null,
+): string | undefined {
+  const pid = (providerId ?? '').trim().toLowerCase();
+  const kind = (providerKind ?? '').trim().toLowerCase();
+  if (!pid && !kind) return undefined;
+  if (pid && KNOWN_PROVIDER_IDS.has(pid)) return pid;
+  if (kind === 'opendesign-account') return 'opendesign-account';
+  if (kind === 'local-video') return 'local-minimax-h3';
+  if (kind === 'openai-compatible') return 'openai-compatible';
+  if (kind && KNOWN_PROVIDER_IDS.has(kind)) return kind;
+  return 'custom_byok';
+}
+
+export function normalizeTrackingModelId(
+  modelId?: string | null,
+  billingRoute?: TrackingBillingRoute,
+  providerId?: string | null,
+): string | undefined {
+  if (typeof modelId !== 'string') return undefined;
+  const trimmed = modelId.trim();
+  if (!trimmed) return undefined;
+  const provider = normalizeTrackingProvider(providerId);
+  if (provider === 'custom_byok' || provider === 'openai-compatible') {
+    return 'custom_model';
+  }
+  const withoutPrefix = trimmed.startsWith('opendesign:') ? trimmed.slice('opendesign:'.length) : trimmed;
+  if (!SAFE_MODEL_ID_RE.test(withoutPrefix) || withoutPrefix.includes('://')) {
+    return billingRoute === 'byok' ? 'custom_model' : undefined;
+  }
+  return withoutPrefix.slice(0, 96);
+}
+
+export function normalizeTrackingTemplateId(
+  templateId?: string | null,
+  isOfficial = true,
+): string | undefined {
+  if (typeof templateId !== 'string') return undefined;
+  const trimmed = templateId.trim();
+  if (!trimmed) return undefined;
+  if (!isOfficial) return 'custom';
+  if (!SAFE_TEMPLATE_ID_RE.test(trimmed)) return 'custom';
+  return trimmed.slice(0, 96);
+}
+
+export function normalizeTrackingHostId(hostId?: string | null): string {
+  const normalized = (hostId ?? '').trim().toLowerCase();
+  if (normalized && KNOWN_MCP_HOST_IDS.has(normalized)) return normalized;
+  return 'other';
+}
+
+export function normalizeFeedbackReasons(
+  reasons?: readonly unknown[] | null,
+): OpenTvFeedbackReason[] {
+  if (!Array.isArray(reasons) || reasons.length === 0) return [];
+  const seen = new Set<OpenTvFeedbackReason>();
+  const out: OpenTvFeedbackReason[] = [];
+  for (const item of reasons) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const lowered = trimmed.toLowerCase();
+    const mapped =
+      (OPENTV_FEEDBACK_REASON_SET.has(lowered) ? (lowered as OpenTvFeedbackReason) : undefined) ??
+      LEGACY_FEEDBACK_REASON_MAP[trimmed] ??
+      LEGACY_FEEDBACK_REASON_MAP[lowered];
+    if (mapped && !seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out;
+}
+
 function isForbiddenKey(key: string): boolean {
   const normalized = key.trim().toLowerCase();
   if (!normalized || normalized.length > MAX_KEY_LENGTH) return true;
@@ -337,11 +595,44 @@ export function classifyTrackingError(error: unknown): string {
   if (error instanceof Error && error.name === 'NodeValidationError') {
     return 'validation';
   }
+  if (error && typeof error === 'object') {
+    const rec = error as {
+      code?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+      authExpired?: unknown;
+      billing?: { code?: unknown };
+    };
+    const billingCode = typeof rec.billing?.code === 'string' ? rec.billing.code.toLowerCase() : '';
+    const errCode = typeof rec.code === 'string' ? rec.code.toLowerCase() : '';
+    const status = typeof rec.status === 'number' ? rec.status : typeof rec.statusCode === 'number' ? rec.statusCode : undefined;
+    if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || status === 402) {
+      return 'insufficient_balance';
+    }
+    if (billingCode === 'tier_limit_exceeded' || errCode === 'tier_limit_exceeded') {
+      return 'tier_limit_exceeded';
+    }
+    if (rec.authExpired === true || errCode === 'not_signed_in' || errCode === 'auth_error' || status === 401) {
+      return 'auth_expired';
+    }
+    if (errCode === 'aborted' || errCode === 'cancelled') return 'cancelled';
+    if (errCode === 'rate_limited' || status === 429) return 'rate_limit';
+    if (status === 403) return 'tier_limit_exceeded';
+  }
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (!message) return 'unknown';
   if (message.includes('abort') || message.includes('cancel')) return 'cancelled';
   if (message.includes('timeout') || message.includes('timed out')) return 'timeout';
-  if (message.includes('401') || message.includes('403') || message.includes('unauthorized') || message.includes('api key')) {
+  if (message.includes('insufficient_balance') || message.includes('insufficient balance') || message.includes('402')) {
+    return 'insufficient_balance';
+  }
+  if (message.includes('tier_limit_exceeded') || message.includes('plan limit')) {
+    return 'tier_limit_exceeded';
+  }
+  if (message.includes('401') || message.includes('unauthorized') || message.includes('session expired')) {
+    return 'auth_expired';
+  }
+  if (message.includes('403') || message.includes('api key')) {
     return 'auth';
   }
   if (message.includes('429') || message.includes('rate limit') || message.includes('quota') || message.includes('balance')) {
@@ -393,7 +684,9 @@ export function parseBrowserTrackingRuntimeConfig(
 
   const locked = typeof record.locked === 'boolean' ? record.locked : false;
   const reason: TrackingLockReason =
-    record.reason === 'environment' || record.reason === 'unconfigured'
+    record.reason === 'environment' ||
+    record.reason === 'unconfigured' ||
+    record.reason === 'dev_mode'
       ? record.reason
       : null;
 
@@ -717,6 +1010,12 @@ function defaultOutboundMedium(hookId: OpenTvHookId): string {
   if (hookId.startsWith('home_banner_')) return 'banner';
   if (hookId.startsWith('sidebar_')) return 'sidebar';
   if (hookId.startsWith('canvas_')) return 'header';
+  if (hookId.startsWith('agent_')) return 'agent_error';
+  if (hookId.startsWith('node_')) return 'canvas_node_error';
+  if (hookId.startsWith('model_picker_')) return 'model_picker';
+  if (hookId.startsWith('export_first_')) return 'export_modal';
+  if (hookId.startsWith('toast_billing_')) return 'billing_toast';
+  if (hookId.startsWith('provider_setup_')) return 'provider_setup';
   return 'in_app';
 }
 

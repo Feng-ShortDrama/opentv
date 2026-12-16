@@ -23,6 +23,9 @@ export interface AttributedOutboundLinkProps {
   readonly onOpenExternal?: (url: string) => void;
   readonly targetKind: OutboundConversionTarget;
   readonly hookId: OpenTvHookId;
+  readonly entryId?: string;
+  readonly onEntryIdRotated?: (nextEntryId: string) => void;
+  readonly workId?: string;
   readonly area: string;
   readonly element: string;
   readonly medium?: string;
@@ -43,6 +46,9 @@ export function AttributedOutboundLink({
   billingUrl,
   onOpenExternal,
   hookId,
+  entryId: controlledEntryId,
+  onEntryIdRotated,
+  workId,
   area,
   element,
   medium,
@@ -73,7 +79,9 @@ export function AttributedOutboundLink({
     getTrackingRuntimeStatus,
     getTrackingRuntimeStatus,
   );
-  const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
+  const [localEntryId, setLocalEntryId] = useState<string>(() => createTrackingEntryId());
+  const effectiveEntryId = controlledEntryId || localEntryId;
+  const effectiveWorkId = workId ?? activeProjectId ?? undefined;
   const rotateTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -90,7 +98,7 @@ export function AttributedOutboundLink({
         target: targetKind,
         billingUrl,
         hookId,
-        entryId,
+        entryId: effectiveEntryId,
         locale,
         medium,
         campaign,
@@ -102,7 +110,7 @@ export function AttributedOutboundLink({
       targetKind,
       billingUrl,
       hookId,
-      entryId,
+      effectiveEntryId,
       locale,
       medium,
       campaign,
@@ -118,7 +126,7 @@ export function AttributedOutboundLink({
       target: targetKind,
       billingUrl,
       hookId,
-      entryId,
+      entryId: effectiveEntryId,
       locale,
       medium,
       campaign,
@@ -138,13 +146,19 @@ export function AttributedOutboundLink({
       element,
       target: targetKind,
       link: freshLink,
+      workId: effectiveWorkId,
     });
     if (rotateTimerRef.current !== null) {
       window.clearTimeout(rotateTimerRef.current);
     }
     rotateTimerRef.current = window.setTimeout(() => {
       rotateTimerRef.current = null;
-      setEntryId(createTrackingEntryId());
+      const nextId = createTrackingEntryId();
+      if (controlledEntryId) {
+        onEntryIdRotated?.(nextId);
+      } else {
+        setLocalEntryId(nextId);
+      }
     }, 0);
   };
 

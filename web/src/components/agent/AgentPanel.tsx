@@ -1,4 +1,5 @@
 import { getTranslations } from '@/i18n';
+import { trackUiClick } from '@/tracking/tracert';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
@@ -714,7 +715,14 @@ export const AgentPanel: React.FC = () => {
                   key={idx}
                   type="button"
                   className="otv-agent-prompt-card"
-                  onClick={() => void handleSendText(p.prompt, { clearInput: false })}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'starter_prompt', {
+                      option_value: currentMode,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                    });
+                    void handleSendText(p.prompt, { clearInput: false });
+                  }}
                 >
                   <span style={{ color: 'var(--otv-accent-text)', marginTop: 'var(--od-space-2)' }}>{p.icon}</span>
                   <div>
@@ -1069,7 +1077,15 @@ export const AgentPanel: React.FC = () => {
                 data-testid="agent-composer-mode"
                 disabled={updating || sending}
                 value={currentMode}
-                onChange={(e) => void changeSession({ mode: e.target.value as AgentExecutionMode })}
+                onChange={(e) => {
+                  const nextMode = e.target.value as AgentExecutionMode;
+                  trackUiClick('agent_panel', 'switch_agent_mode', {
+                    option_value: nextMode,
+                    ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                  });
+                  void changeSession({ mode: nextMode });
+                }}
                 title={isZh ? '执行策略' : 'Execution Mode'}
               >
                 <option value="auto">{isZh ? '自动' : 'Auto'}</option>
@@ -1081,9 +1097,15 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 disabled={sending || updating || (!activeSession && savingPermission)}
                 className={`otv-perm-toggle ${currentPermissionMode === 'on-request' ? 'is-ask' : ''}`}
-                onClick={() => void changeSession({
-                  permissionMode: currentPermissionMode === 'on-request' ? 'auto' : 'on-request',
-                })}
+                onClick={() => {
+                  const nextPerm = currentPermissionMode === 'on-request' ? 'auto' : 'on-request';
+                  trackUiClick('agent_panel', 'toggle_permission', {
+                    option_value: nextPerm,
+                    ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                  });
+                  void changeSession({ permissionMode: nextPerm });
+                }}
                 title={
                   currentPermissionMode === 'on-request'
                     ? feedback.ask
@@ -1104,7 +1126,15 @@ export const AgentPanel: React.FC = () => {
                   size="xs"
                   type="button"
                   className="otv-turn-action"
-                  onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
+                  onClick={() => {
+                    if (!activeSession) return;
+                    trackUiClick('agent_panel', 'stop_turn', {
+                      option_value: currentMode,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      chat_id: activeSession.id,
+                    });
+                    void stopAgentSession(activeProjectId, activeSession.id);
+                  }}
                   title={isZh ? '停止当前执行' : 'Stop'}
                 >
                   <Square size={12} />
@@ -1118,7 +1148,14 @@ export const AgentPanel: React.FC = () => {
                   className="otv-btn-primary otv-turn-action"
                   data-testid="agent-composer-send-btn"
                   disabled={!input.trim() || !currentModelId || sending || updating || !canvas}
-                  onClick={() => void handleSendText(input)}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'send_message', {
+                      option_value: currentMode,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                    });
+                    void handleSendText(input);
+                  }}
                 >
                   <Send size={12} />
                   <span>{isZh ? '发送' : 'Send'}</span>

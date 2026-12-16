@@ -10,6 +10,8 @@ import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type Set
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
+import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
 
 export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string; revision?: string } & (
   | {
@@ -68,6 +70,40 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const startAgentTurn = useAppStore((s) => s.startAgentTurn);
   const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
   const pushToast = useAppStore((s) => s.pushToast);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+
+  const [entryId] = useState<string>(() => createTrackingEntryId());
+  const setupTrigger =
+    pendingAction?.kind === 'home-launch'
+      ? 'home_launch'
+      : pendingAction?.kind === 'agent-message'
+        ? 'agent_message'
+        : pendingAction?.kind === 'run-node'
+          ? 'run_node'
+          : pendingAction?.kind === 'run-workflow'
+            ? 'run_workflow'
+            : 'manual';
+  const setupWorkId =
+    pendingAction && 'projectId' in pendingAction ? pendingAction.projectId : activeProjectId ?? undefined;
+  const [viewKey] = useState<string>(() => `provider_setup:${setupTrigger}:${entryId}`);
+
+  useElementViewed(true, viewKey, 'provider_setup', 'modal', {
+    trigger: setupTrigger,
+    hook_id: 'provider_setup_gate',
+    entry_id: entryId,
+    ...(setupWorkId ? { work_id: setupWorkId } : {}),
+  });
+
+  const dismissWithTracking = () => {
+    if (resuming) return;
+    trackUiClick('provider_setup', 'dismiss', {
+      trigger: setupTrigger,
+      hook_id: 'provider_setup_gate',
+      entry_id: entryId,
+      ...(setupWorkId ? { work_id: setupWorkId } : {}),
+    });
+    closeModal();
+  };
 
   const [signingIn, setSigningIn] = useState(false);
   const [waitingOAuth, setWaitingOAuth] = useState(false);
@@ -87,19 +123,33 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [signInInitiated, setSignInInitiated] = useState(false);
 
   // Keep global shortcuts (Escape, Cmd/Ctrl+,) from dismissing or replacing
-  // the modal while a replay is in flight.
+  // the modal while a replay is in flight, and route normal Escape through handleDismiss
+  // so keyboard dismissals record the same dismiss event as clicking Close/backdrop.
   useEffect(() => {
-    if (!resuming) return;
     const guard = (e: KeyboardEvent) => {
       const isMod = e.metaKey || e.ctrlKey;
-      if (e.key === 'Escape' || (isMod && e.key === ',')) {
+      if (resuming) {
+        if (e.key === 'Escape' || (isMod && e.key === ',')) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        trackUiClick('provider_setup', 'dismiss', {
+          trigger: setupTrigger,
+          hook_id: 'provider_setup_gate',
+          entry_id: entryId,
+          ...(setupWorkId ? { work_id: setupWorkId } : {}),
+        });
+        closeModal();
       }
     };
     window.addEventListener('keydown', guard, true);
     return () => window.removeEventListener('keydown', guard, true);
-  }, [resuming]);
+  }, [closeModal, entryId, resuming, setupTrigger, setupWorkId]);
 
   const forceSetup =
     pendingAction && 'forceSetup' in pendingAction && Boolean(pendingAction.forceSetup);
@@ -124,7 +174,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     setSignInInitiated(true);
     setSigningIn(true);
     try {
-      await loginOpenDesign();
+      await loginOpenDesign({ hookId: 'provider_setup_gate', entryId });
       if (!standalone) return;
       const latest = useAppStore.getState().accountStatus;
       if (latest?.error || !latest?.connectorInstalled) {
@@ -155,6 +205,12 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
 
   const handleContinueGenerate = async () => {
     if (resuming || blocked) return;
+    trackUiClick('provider_setup', 'continue_after_ready', {
+      trigger: setupTrigger,
+      hook_id: 'provider_setup_gate',
+      entry_id: entryId,
+      ...(setupWorkId ? { work_id: setupWorkId } : {}),
+    });
     if (!pendingAction) {
       closeModal();
       return;
@@ -306,9 +362,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   return (
     <div
       className="otv-modal-backdrop"
-      onClick={() => {
-        if (!resuming) closeModal();
-      }}
+      onClick={dismissWithTracking}
       data-testid="provider-setup-modal"
     >
       <div
@@ -341,9 +395,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             disabled={resuming}
             aria-label={t.app.close}
             icon={<X size={16} aria-hidden="true" />}
-            onClick={() => {
-              if (!resuming) closeModal();
-            }}
+            onClick={dismissWithTracking}
           />
         </div>
 
@@ -396,9 +448,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   variant="secondary"
                   size="md"
                   disabled={resuming}
-                  onClick={() => {
-                    if (!resuming) closeModal();
-                  }}
+                  onClick={dismissWithTracking}
                 >
                   <span>{secondaryDismissLabel}</span>
                 </Button>
@@ -479,6 +529,12 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     variant="secondary"
                     size="sm"
                     onClick={() => {
+                      trackUiClick('provider_setup', 'open_byok', {
+                        trigger: setupTrigger,
+                        hook_id: 'provider_setup_gate',
+                        entry_id: entryId,
+                        ...(setupWorkId ? { work_id: setupWorkId } : {}),
+                      });
                       if (pendingAction?.kind !== 'agent-message') closeModal();
                       openSettings('providers');
                     }}
@@ -505,6 +561,12 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                       variant="ghost"
                       size="sm"
                       onClick={() => {
+                        trackUiClick('provider_setup', 'open_local_h3', {
+                          trigger: setupTrigger,
+                          hook_id: 'provider_setup_gate',
+                          entry_id: entryId,
+                          ...(setupWorkId ? { work_id: setupWorkId } : {}),
+                        });
                         closeModal();
                         openSettings('local-h3');
                       }}

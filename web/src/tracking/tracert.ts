@@ -10,12 +10,16 @@ import {
   hasUtmParams,
   OPENTV_PRODUCT,
   parseBrowserTrackingRuntimeConfig,
+  parseTrackingPage,
   parseUtmFromSearchParams,
   readTrackingRuntimeConfigFromDocument,
+  resolveTrackingPage,
   sanitizeTrackingProperties,
   sanitizeUtmTouch,
+  toTrackingWorkId,
   type BrowserTrackingRuntimeConfig,
   type BuiltOutboundLink,
+  type OpenTvTrackingPage,
   type OutboundAttributionInput,
   type OutboundConversionTarget,
   type TrackingLockReason,
@@ -330,14 +334,38 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
   return runtimeConfigPromise;
 }
 
+function isViteDevBlockedForProd(cfg: BrowserTrackingRuntimeConfig | null | undefined): boolean {
+  try {
+    const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
+    return Boolean(metaEnv?.DEV && cfg?.tracert?.environment === 'prod');
+  } catch {
+    return false;
+  }
+}
+
 function shouldCollectNow(): boolean {
   return Boolean(
-    runtimeConfig?.enabled &&
+    loadTracking &&
+      runtimeConfig?.enabled &&
       runtimeConfig.tracert &&
       !runtimeConfig.locked &&
+      !isViteDevBlockedForProd(runtimeConfig) &&
       consentEnabled === true &&
       !isBrowserDntEnabled(),
   );
+}
+
+function currentTrackingPage(override?: unknown): OpenTvTrackingPage {
+  const parsed = parseTrackingPage(override);
+  if (parsed) return parsed;
+  try {
+    if (typeof window !== 'undefined' && typeof window.location?.pathname === 'string') {
+      return resolveTrackingPage(window.location.pathname);
+    }
+  } catch {
+    // Ignore restricted location access.
+  }
+  return 'other';
 }
 
 function applyIdentity(client: WebLensClient, account: AccountStatus | null): void {
@@ -562,6 +590,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 }
 
 export function syncTrackingConsent(enabled: boolean): void {
+  if (!loadTracking) return;
   consentEnabled = Boolean(enabled);
   if (consentEnabled !== true || isBrowserDntEnabled()) {
     bootQueue = [];
@@ -606,13 +635,22 @@ export function trackEvent(
   options?: { readonly sendInstantly?: boolean },
 ): void {
   if (!loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
-  if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked)) return;
+  if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked || isViteDevBlockedForProd(runtimeConfig))) return;
 
   const surface = detectClientSurface();
+  const normalizedProps = properties ? { ...properties } : {};
+  if (typeof normalizedProps.work_id === 'string') {
+    const safeWorkId = toTrackingWorkId(normalizedProps.work_id);
+    if (safeWorkId) {
+      normalizedProps.work_id = safeWorkId;
+    } else {
+      delete normalizedProps.work_id;
+    }
+  }
   const cleaned = sanitizeTrackingProperties({
     product: OPENTV_PRODUCT,
     surface,
-    ...properties,
+    ...normalizedProps,
   });
 
   if (lensClient) {
@@ -644,9 +682,41 @@ export function trackUiClick(
   properties?: Record<string, unknown>,
 ): void {
   trackEvent('element_clicked', {
+    page: currentTrackingPage(properties?.page),
     area,
     element,
     ...properties,
+  });
+}
+
+export function trackElementViewed(
+  area: string,
+  element: string,
+  properties?: Record<string, unknown>,
+): void {
+  trackEvent('element_viewed', {
+    page: currentTrackingPage(properties?.page),
+    area,
+    element,
+    ...properties,
+  });
+}
+
+export function trackDraftEdited(
+  area: string,
+  inputKind: 'text' | 'attachment' | 'selection',
+  properties: {
+    readonly draft_id: string;
+    readonly page?: OpenTvTrackingPage;
+    readonly work_id?: string;
+  },
+): void {
+  trackEvent('draft_edited', {
+    page: currentTrackingPage(properties.page),
+    area,
+    draft_id: properties.draft_id,
+    input_kind: inputKind,
+    ...(properties.work_id ? { work_id: properties.work_id } : {}),
   });
 }
 
@@ -666,7 +736,7 @@ export function createTrackingEntryId(): string {
 }
 
 export function getTrackingAttributionHeaders(): Record<string, string> {
-  if (!shouldCollectNow()) return {};
+  if (!loadTracking || !shouldCollectNow()) return {};
   return buildUtmSnapshotHeaders(syncInboundUtmAttribution());
 }
 
@@ -689,12 +759,15 @@ export function trackOutboundClick(input: {
   element: string;
   target: OutboundConversionTarget;
   link: BuiltOutboundLink;
+  workId?: string;
+  page?: OpenTvTrackingPage;
 }): void {
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
   if (!input.link.attributed) return;
   trackEvent(
     'element_clicked',
     {
+      page: currentTrackingPage(input.page),
       area: input.area,
       element: input.element,
       target: input.target,
@@ -706,6 +779,7 @@ export function trackOutboundClick(input: {
       outbound_utm_source: input.link.utmSource,
       outbound_utm_medium: input.link.utmMedium,
       outbound_utm_campaign: input.link.utmCampaign,
+      ...(input.workId ? { work_id: input.workId } : {}),
     },
     { sendInstantly: true },
   );

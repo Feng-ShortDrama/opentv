@@ -14,6 +14,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore, type DrawerKind } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { AddNodeDrawer } from './AddNodeDrawer';
 import { AllToolsDrawer } from './AllToolsDrawer';
 import { AssetLibraryDrawer } from './AssetLibraryDrawer';
@@ -34,8 +35,13 @@ export const LeftToolRail: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const handleAddStage3D = () => {
+    const pid = useAppStore.getState().activeProjectId;
     const created = addNode('stage3d');
     if (created) {
+      trackUiClick('stage3d', 'add_stage3d', {
+        trigger: 'left_rail',
+        ...(pid ? { work_id: pid } : {}),
+      });
       requestFocusNode(created.id);
       pushToast(
         isZh
@@ -44,6 +50,10 @@ export const LeftToolRail: React.FC = () => {
         'success',
       );
     } else {
+      trackUiClick('stage3d', 'open_sculta', {
+        trigger: 'left_rail',
+        ...(pid ? { work_id: pid } : {}),
+      });
       openModal('sculta-3d');
     }
   };

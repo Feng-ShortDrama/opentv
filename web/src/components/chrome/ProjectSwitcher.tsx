@@ -3,6 +3,7 @@ import { FolderOpen, GitBranch, Plus } from 'lucide-react';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import {
   Dropdown,
   DropdownContent,
@@ -37,7 +38,10 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
         <DropdownItem
           disabled={creating}
           icon={<Plus size={14} aria-hidden="true" />}
-          onClick={() => void handleQuickNew()}
+          onClick={() => {
+            trackUiClick('project_create', 'create_blank', { trigger: 'project_switcher' });
+            void handleQuickNew();
+          }}
         >
           {t.app.newProject}
         </DropdownItem>

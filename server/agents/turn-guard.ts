@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import type { RequestTrackingContext } from '../tracking.ts';
 import { TurnProgress } from './turn-progress.ts';
 
 interface TurnBinding {
@@ -31,6 +32,9 @@ export class TurnGuard {
   readonly binding: TurnBinding;
   readonly taskId = randomUUID();
   readonly progress: TurnProgress;
+  trackingContext?: RequestTrackingContext;
+  chatId?: string;
+  turnId?: string;
   private writing = false;
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();

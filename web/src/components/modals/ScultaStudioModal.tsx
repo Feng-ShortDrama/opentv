@@ -32,6 +32,7 @@ import {
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 
 export interface ScultaStudioModalProps {
   initialAssetPath?: string;
@@ -677,7 +678,12 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                       <Play size={13} aria-hidden="true" />
                     )
                   }
-                  onClick={() => void handleBuild()}
+                  onClick={() => {
+                    trackUiClick('stage3d', 'build_scene', {
+                      ...(project?.id ? { work_id: project.id } : {}),
+                    });
+                    void handleBuild();
+                  }}
                   data-testid="sculta-build-btn"
                 >
                   <span>

@@ -5,6 +5,7 @@ import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
 import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { Button } from 'open-design-ui/button';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -156,7 +157,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             {pricing && (<Button variant="plain"
               type="button"
               className="otv-btn otv-btn-gold"
-              onClick={() => openModal('pricing')}
+              onClick={() => {
+                trackUiClick('usage', 'open_pricing', { hook_id: 'settings_usage_pricing' });
+                openModal('pricing', undefined, 'settings_usage_pricing');
+              }}
             >
               <Gem size={13} />
               <span>{t.app.memberCenter}</span>
@@ -389,7 +393,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             {pricing && (<Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
-              onClick={() => openModal('pricing')}
+              onClick={() => {
+                trackUiClick('usage', 'open_pricing', { hook_id: 'settings_usage_pricing' });
+                openModal('pricing', undefined, 'settings_usage_pricing');
+              }}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
               <ArrowRight size={12} />

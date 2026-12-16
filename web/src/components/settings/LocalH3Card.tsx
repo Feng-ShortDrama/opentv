@@ -20,6 +20,7 @@ import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { trackUiClick } from '../../tracking/tracert';
 
 interface LocalH3LaunchLogState {
   running: boolean;
@@ -132,6 +133,9 @@ export function LocalH3Card() {
 
   const handleConnect = async () => {
     if (!activeEndpoint && !activeEngine) return;
+    trackUiClick('settings_local_h3', 'connect_local_h3', {
+      option_value: activeEngine ?? 'local',
+    });
     setConnecting(true);
     try {
       const res = await api.connectLocalH3({
@@ -165,6 +169,9 @@ export function LocalH3Card() {
         report?.recommendedEngine === 'h3c'
           ? report.recommendedEngine
           : 'auto';
+      trackUiClick('settings_local_h3', 'start_local_h3', {
+        option_value: engineParam,
+      });
       const res = await api.startLocalH3({
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,

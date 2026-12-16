@@ -6,7 +6,6 @@ import type { AgentSession } from '@shared/types';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import { api, ApiError } from '../api/client';
 import { selectTextModels } from '../platform/models';
-import { trackUiClick } from '../tracking/tracert';
 import { needsProviderSetupForAgent } from '../utils/providerReadiness';
 import { getTranslations } from '../i18n';
 import { agentDraftKey, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
@@ -174,7 +173,6 @@ async function prepareAgentSend(
   const { agentId, modelId } = destination;
   if (destination.setup) {
     if (!onTarget) return;
-    trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
     // Only a bound model survives setup. Resolve preview IDs against the refreshed catalog.
     const { agentId: _agent, modelId: _model, canvasId: _canvas, ...turn } = draft;
     openAgentSetup(store, signal, {

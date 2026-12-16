@@ -109,6 +109,36 @@ import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from '.
 import { TurnGuard } from './turn-guard.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
+import {
+  resolveTrackingBillingRoute,
+  type TrackingBillingRoute,
+} from '../../shared/tracking-config.ts';
+import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+
+function parseAgentModelTracking(rawModelId?: string): {
+  modelId?: string;
+  modelProvider?: string;
+  billingRoute?: TrackingBillingRoute;
+} {
+  const trimmed = rawModelId?.trim();
+  if (!trimmed || trimmed === 'default') return {};
+  if (trimmed.startsWith('opendesign:')) {
+    return {
+      modelId: trimmed.slice('opendesign:'.length),
+      modelProvider: 'opendesign-account',
+      billingRoute: 'platform',
+    };
+  }
+  const parsed = agentModelRequest(trimmed);
+  if (parsed.providerId) {
+    return {
+      modelId: parsed.model,
+      modelProvider: parsed.providerId,
+      billingRoute: resolveTrackingBillingRoute(parsed.providerId),
+    };
+  }
+  return { modelId: trimmed };
+}
 
 export class TurnInProgressError extends Error {}
 export class SessionProviderMismatchError extends Error {
@@ -171,6 +201,7 @@ export interface AgentRuntimeDeps {
   providers?: ProviderService;
   executor?: WorkflowExecutor;
   templateStore?: TemplateStore;
+  tracker?: OpenTvTracker;
   mcpUrl?: string;
   repoRoot?: string;
 }
@@ -190,15 +221,33 @@ export class StaleAgentSelectionError extends Error {}
 export class AgentTurnNotSavedError extends Error {}
 
 type TurnReporter = (result: {
+  workId: string;
+  chatId: string;
+  turnId: string;
   agentId: string;
   mode: AgentExecutionMode;
+  modelId?: string;
+  modelProvider?: string;
+  billingRoute?: TrackingBillingRoute;
+  toolCallCount: number;
+  toolFailureCount: number;
+  attachmentCount: number;
+  isWorkModified: boolean;
+  hadChoiceCard: boolean;
+  hadApprovalCard: boolean;
   durationMs: number;
-  outcome: 'success' | 'failure';
+  outcome: 'success' | 'failure' | 'cancelled';
   error?: unknown;
 }) => void;
 
+interface QueuedTurnTelemetry {
+  onTurnFinished?: TurnReporter;
+  trackingContext?: RequestTrackingContext;
+}
+
 export interface SendAgentMessageInput {
   onTurnFinished?: TurnReporter;
+  trackingContext?: RequestTrackingContext;
   content: string;
   canvasId?: string;
   agentId?: string;
@@ -264,6 +313,7 @@ interface ActiveRunEntry {
   stopped: boolean;
   guard: TurnGuard;
   declined?: boolean;
+  hadApproval?: boolean;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -1097,6 +1147,7 @@ export class AgentRuntime {
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
   private readonly executor?: WorkflowExecutor;
+  private readonly tracker?: OpenTvTracker;
   private defaultMcpUrl: string;
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
@@ -1107,14 +1158,14 @@ export class AgentRuntime {
   private readonly removed = new Map<string, DeletedNode[]>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
-  private readonly queuedReports = new Map<string, Map<string, TurnReporter>>();
+  private readonly queuedReports = new Map<string, Map<string, QueuedTurnTelemetry>>();
   private readonly sessionLocks = new Map<string, Promise<void>>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
   private readonly activeTurns = new Map<string, TurnGuard>();
   private readonly preparing = new Map<string, Promise<void>>();
 
-  private takeQueuedReport(session: AgentSession, queueId: string): TurnReporter | undefined {
+  private takeQueuedReport(session: AgentSession, queueId: string): QueuedTurnTelemetry | undefined {
     const key = JSON.stringify([session.projectId, session.id]);
     const pending = this.queuedReports.get(key);
     const report = pending?.get(queueId);
@@ -1132,6 +1183,7 @@ export class AgentRuntime {
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
     this.executor = deps.executor;
+    this.tracker = deps.tracker;
     this.defaultMcpUrl = deps.mcpUrl ?? 'http://127.0.0.1:41730/mcp';
     this.repoRoot = deps.repoRoot ?? DEFAULT_REPO_ROOT;
   }
@@ -1662,6 +1714,7 @@ ${choiceHint}
   ): Promise<boolean> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped || active.abortController.signal.aborted) return false;
+    active.hadApproval = true;
 
     const approvalId = `apr-${randomUUID()}`;
     const session = active.session;
@@ -2107,6 +2160,13 @@ ${choiceHint}
           guarded: true, ...guard?.executionOptions(nodeId),
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
+          tracking: {
+            ctx: guard?.trackingContext,
+            caller: 'agent',
+            chatId: guard?.chatId ?? session.id,
+            turnId: guard?.turnId,
+            runScope: 'single_node',
+          },
         });
         return {
           result: {
@@ -2130,6 +2190,12 @@ ${choiceHint}
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
+          tracking: {
+            ctx: guard?.trackingContext,
+            caller: 'agent',
+            chatId: guard?.chatId ?? session.id,
+            turnId: guard?.turnId,
+          },
         });
         return { result: { ...job, jobId: job.id, canvasRevision: canvas.revision, nodeCount: canvas.nodes.length } };
       }
@@ -2165,11 +2231,40 @@ ${choiceHint}
         const filename = `final-${randomUUID()}.mp4`;
         const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
-        await ffmpegMedia.stitchClips({
-          clips,
-          ...(audioTracks ? { audioTracks } : {}),
-          outputPath,
-        });
+        const stitchStartedAt = Date.now();
+        try {
+          await ffmpegMedia.stitchClips({
+            clips,
+            ...(audioTracks ? { audioTracks } : {}),
+            outputPath,
+          });
+          this.tracker?.trackExportFinished({
+            workId: projectId,
+            exportKind: 'video_stitch',
+            format: 'mp4',
+            caller: 'agent',
+            durationMs: Date.now() - stitchStartedAt,
+            outcome: 'success',
+            clipCount: clips.length,
+            hasSubtitles: false,
+            ctx: guard?.trackingContext,
+          });
+        } catch (error) {
+          const aborted = Boolean(this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal.aborted);
+          this.tracker?.trackExportFinished({
+            workId: projectId,
+            exportKind: 'video_stitch',
+            format: 'mp4',
+            caller: 'agent',
+            durationMs: Date.now() - stitchStartedAt,
+            outcome: aborted ? 'cancelled' : 'failure',
+            clipCount: clips.length,
+            hasSubtitles: false,
+            error,
+            ctx: guard?.trackingContext,
+          });
+          throw error;
+        }
         const rel = `videos/${filename}`;
         return {
           result: {
@@ -2577,13 +2672,43 @@ ${choiceHint}
         await checkProjectPath(root, 'assets/videos');
         const outName = `final-${randomUUID()}.mp4`;
         const outAbs = path.join(root, 'assets', 'videos', outName);
-        const stitched = await ffmpegMedia.stitchClips({
-          clips: resolvedClips,
-          audioTracks: resolvedAudio,
-          outputPath: outAbs,
-          width: dims.width,
-          height: dims.height,
-        });
+        const stitchStartedAt = Date.now();
+        let stitched;
+        try {
+          stitched = await ffmpegMedia.stitchClips({
+            clips: resolvedClips,
+            audioTracks: resolvedAudio,
+            outputPath: outAbs,
+            width: dims.width,
+            height: dims.height,
+          });
+          this.tracker?.trackExportFinished({
+            workId: projectId,
+            exportKind: 'video_stitch',
+            format: 'mp4',
+            caller: 'agent',
+            durationMs: Date.now() - stitchStartedAt,
+            outcome: 'success',
+            clipCount: resolvedClips.length,
+            hasSubtitles: false,
+            ctx: guard?.trackingContext,
+          });
+        } catch (error) {
+          const aborted = Boolean(this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal.aborted);
+          this.tracker?.trackExportFinished({
+            workId: projectId,
+            exportKind: 'video_stitch',
+            format: 'mp4',
+            caller: 'agent',
+            durationMs: Date.now() - stitchStartedAt,
+            outcome: aborted ? 'cancelled' : 'failure',
+            clipCount: resolvedClips.length,
+            hasSubtitles: false,
+            error,
+            ctx: guard?.trackingContext,
+          });
+          throw error;
+        }
         const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(root, stitched.outputPath), {
           kind: 'video',
           category: 'final',
@@ -3495,10 +3620,13 @@ ${choiceHint}
       session.queuedMessages = session.queuedMessages.filter(q => q !== item);
       throw new AgentTurnNotSavedError('Could not queue the message.', { cause: error });
     }
-    if (input.onTurnFinished) {
+    if (input.onTurnFinished || input.trackingContext) {
       const key = JSON.stringify([session.projectId, session.id]);
-      const pending = this.queuedReports.get(key) ?? new Map<string, TurnReporter>();
-      pending.set(item.id, input.onTurnFinished);
+      const pending = this.queuedReports.get(key) ?? new Map<string, QueuedTurnTelemetry>();
+      pending.set(item.id, {
+        onTurnFinished: input.onTurnFinished,
+        trackingContext: input.trackingContext,
+      });
       this.queuedReports.set(key, pending);
     }
     this.emitSessionSnapshot(session, true);
@@ -3779,6 +3907,7 @@ ${choiceHint}
     };
     this.activeRuns.set(runKey(projectId, sessionId), runEntry);
 
+    const queuedTelemetry = queueId ? this.takeQueuedReport(session, queueId) : undefined;
     const turnPromise = this.executeTurn(
       session,
       input,
@@ -3787,7 +3916,8 @@ ${choiceHint}
       turnStartedAt,
       abortController,
       pi,
-      queueId ? this.takeQueuedReport(session, queueId) : input.onTurnFinished,
+      queuedTelemetry ? queuedTelemetry.onTurnFinished : input.onTurnFinished,
+      queuedTelemetry ? queuedTelemetry.trackingContext : input.trackingContext,
     );
     runEntry.promise = turnPromise;
 
@@ -3806,6 +3936,7 @@ ${choiceHint}
     abortController: AbortController,
     pi: boolean,
     report?: TurnReporter,
+    turnTrackingContext?: RequestTrackingContext,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
     const turn = { ...session };
     const { agentId, mode } = turn;
@@ -3814,6 +3945,9 @@ ${choiceHint}
     const messageId = input.receiptId || 'msg-' + randomUUID();
     const sessionId = session.id;
     const projectId = session.projectId;
+    context.guard.trackingContext = turnTrackingContext;
+    context.guard.chatId = sessionId;
+    context.guard.turnId = messageId;
     const declined = () => native && this.activeRuns.get(runKey(projectId, sessionId))?.declined;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
@@ -4081,7 +4215,10 @@ ${choiceHint}
           deps: {
             conversationKey: conversationKey(turn), turn: context.guard,
             projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore,
-            executor: this.executor ?? new WorkflowExecutor(this.projectStore, createWorkflowProviderAdapter(this.providers)),
+            tracker: this.tracker,
+            trackingContext: turnTrackingContext,
+            skipToolCallTracking: true,
+            executor: this.executor ?? new WorkflowExecutor(this.projectStore, createWorkflowProviderAdapter(this.providers), {}, this.tracker),
           },
           context: {
             projectId, canvasId: canvas.id, mode: turn.mode, signal,
@@ -4196,10 +4333,33 @@ ${choiceHint}
     } finally {
       try {
         const cancelled = abortController.signal.aborted || session.state === 'cancelled';
+        const activeEntry = this.activeRuns.get(runKey(projectId, sessionId));
+        const outcome: 'success' | 'failure' | 'cancelled' = cancelled
+          ? 'cancelled'
+          : (session.state === 'idle' || session.state === 'waiting')
+            ? 'success'
+            : 'failure';
+        const parsedModel = parseAgentModelTracking(lastAssistantMessage?.modelId ?? turn.modelId);
+        const toolFailureCount = turnToolCalls.filter((item) => item.status === 'error').length;
+        const isWorkModified =
+          turnChangedFilesMap.size > 0 ||
+          context.guard.binding.revision !== context.canvas.revision;
         report?.({
+          workId: projectId,
+          chatId: sessionId,
+          turnId: lastAssistantMessage?.id ?? messageId,
           agentId: agentId === NATIVE_AGENT_ID ? agentId : getBuiltinAgentDef(agentId)?.id ?? 'custom',
           mode: mode === 'plan' || mode === 'canvas-only' ? mode : 'auto',
-          outcome: !cancelled && (session.state === 'idle' || session.state === 'waiting') ? 'success' : 'failure',
+          modelId: parsedModel.modelId,
+          modelProvider: parsedModel.modelProvider,
+          billingRoute: parsedModel.billingRoute,
+          toolCallCount: turnToolCalls.length,
+          toolFailureCount,
+          attachmentCount: input.attachments?.length ?? 0,
+          isWorkModified,
+          hadChoiceCard: Boolean(lastAssistantMessage?.choiceCard),
+          hadApprovalCard: Boolean(activeEntry?.hadApproval),
+          outcome,
           durationMs: Date.now() - turnStartedAt,
           error: cancelled ? 'cancelled' : turnError,
         });

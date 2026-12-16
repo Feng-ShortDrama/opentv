@@ -94,6 +94,9 @@ import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetiz
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
+import { normalizeTrackingModelId, resolveTrackingBillingRoute } from '@shared/tracking-config';
+import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { useDockCostLabel } from './useDockCostLabel';
 import {
@@ -588,7 +591,14 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               type="button"
               variant="plain"
               className="otv-dock-inline-btn"
-              onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+              onClick={() => {
+                const pid = useAppStore.getState().activeProjectId;
+                trackUiClick('stage3d', 'open_sculta', {
+                  trigger: 'stage3d_dock',
+                  ...(pid ? { work_id: pid } : {}),
+                });
+                openModal('sculta-3d', stage.glbRelativePath);
+              }}
               title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
             >
               <Code2 size={12} aria-hidden="true" />
@@ -1164,6 +1174,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const handleRun = () => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || isRunBlocked) return;
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_run', 'run_node', {
+      option_value: node.type,
+      trigger: 'node_dock',
+      ...(pid ? { work_id: pid } : {}),
+    });
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
@@ -1173,6 +1189,27 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       runInFlightRef.current = false;
     });
   };
+
+  const [pickerUpgradeEntryId, setPickerUpgradeEntryId] = useState<string>(() => createTrackingEntryId());
+  const showModelPickerUpgrade =
+    openPop?.kind === 'models' &&
+    !hasConfiguredByokProvider(providers) &&
+    Boolean(accountStatus?.signedIn) &&
+    modelTab !== 'text' &&
+    pricing &&
+    !isPaidMultimodalPlan(plan);
+  useElementViewed(
+    showModelPickerUpgrade,
+    showModelPickerUpgrade ? `model_picker_upgrade:${node.id}:${modelTab}:${pickerUpgradeEntryId}` : null,
+    'model_picker',
+    'upgrade_cta',
+    {
+      hook_id: 'model_picker_upgrade',
+      entry_id: pickerUpgradeEntryId,
+      option_value: modelTab,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    },
+  );
 
   const isAudioNode = node.type === 'audio';
   const audioMode =
@@ -2283,6 +2320,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         <AttributedOutboundLink
                           targetKind="billing_plan"
                           hookId="model_picker_upgrade"
+                          entryId={pickerUpgradeEntryId}
+                          onEntryIdRotated={setPickerUpgradeEntryId}
                           area="model_picker"
                           element="model_picker_upgrade"
                           recommendedPlan="plus"
@@ -2316,6 +2355,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             )}
                             onClick={() => {
                               if (!available) return;
+                              const route = resolveTrackingBillingRoute(m.providerId);
+                              const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
+                              trackUiClick('node_dock', 'select_model', {
+                                ...(safeModel ? { option_value: safeModel } : {}),
+                                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                              });
                               const nextPatch: Partial<CanvasNode['data']> = {
                                 model: m.id,
                                 providerId: m.providerId,
@@ -2528,7 +2573,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               className={cn('otv-chip', currentTake === index && 'active')}
                               aria-pressed={currentTake === index}
                               disabled={isRunning}
-                              onClick={() => void selectNodeTake(node.id, index)}
+                              onClick={() => {
+                                trackUiClick('node_dock', 'select_take', {
+                                  option_value: node.type,
+                                  ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                                });
+                                void selectNodeTake(node.id, index);
+                              }}
                             >
                               v{index + 1}
                             </Button>

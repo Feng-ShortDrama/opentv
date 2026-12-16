@@ -53,7 +53,7 @@ export function LazyModalHost() {
       }}
     >
       {modal.kind === 'settings' && <SettingsModal initialSection={modal.section} />}
-      {modal.kind === 'pricing' && <PricingModal />}
+      {modal.kind === 'pricing' && <PricingModal triggerHookId={modal.hookId} />}
       {modal.kind === 'export' && <ExportModal initialTab={modal.tab} />}
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}

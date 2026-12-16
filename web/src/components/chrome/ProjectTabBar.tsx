@@ -19,6 +19,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -180,7 +181,10 @@ export function ProjectTabBar() {
             variant="ghost"
             size="xs"
             disabled={busy}
-            onClick={() => void handleQuickNew()}
+            onClick={() => {
+              trackUiClick('project_create', 'create_blank', { trigger: 'tab_bar' });
+              void handleQuickNew();
+            }}
             title={t.app.newProject}
             aria-label={t.app.newProject}
             icon={<Plus size={14} strokeWidth={1.8} aria-hidden="true" />}

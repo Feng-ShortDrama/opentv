@@ -27,6 +27,7 @@ import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore, type ViewMode } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import type { CanvasInputMode } from '@/utils/canvasInput';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 
@@ -413,7 +414,11 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               className="otv-badge-stale"
               icon={<RefreshCw size={12} aria-hidden="true" />}
               disabled={Boolean(staleDisabledReason)}
-              onClick={() => void runStaleNodes()}
+              onClick={() => {
+                const pid = useAppStore.getState().activeProjectId;
+                trackUiClick('canvas_run', 'run_stale', { ...(pid ? { work_id: pid } : {}) });
+                void runStaleNodes();
+              }}
               title={staleDisabledReason ?? (isZh ? '仅重新运行上游已变更的过期节点' : 'Refresh only stale downstream nodes')}
             >
               <span>{isZh ? `刷新过期 (${staleCount})` : `Refresh Stale (${staleCount})`}</span>
@@ -431,7 +436,11 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 <Play size={13} aria-hidden="true" />
               )
             }
-            onClick={() => void runWorkflow({ all: true })}
+            onClick={() => {
+              const pid = useAppStore.getState().activeProjectId;
+              trackUiClick('canvas_run', 'run_all', { ...(pid ? { work_id: pid } : {}) });
+              void runWorkflow({ all: true });
+            }}
             title={workflowDisabledReason ?? (isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow')}
           >
             <span className="otv-bar-run-label">

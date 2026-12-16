@@ -1,6 +1,6 @@
 # OpenTV Tracert 埋点上报文档
 
-本文档为 `nexu-io/opentv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
+本文档为 `nexu-io/opentv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、环境与隐私门禁、跨端会话串联、全量事件总览、公参/私参字典及本地验收方式。事件结构借鉴《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
 
 ---
 
@@ -9,17 +9,19 @@
 - **SDK**：`@powerformer/lens@^0.1.7`（统一埋点 Facade，内部托管 `@powerformer/tracert@^0.10.1`）
   - 浏览器 / Electron Renderer：`@powerformer/lens/web`（`createWebLens`，独立懒加载分包 `vendor-tracking`；未配置 `spmA` 时零下载、零初始化；显式关闭 `fallbackSession` 与全量 DOM `autoClick`/`autoExpo`/`autoSubmit`/`autoChange`/`autoDeadClick` 以及 `webPerformance.resources`，通过 `tracker.extraConfig.beforeSend` 保障全事件 UTM 注入与脱敏兜底）
   - Node 服务端 / HTTP MCP / Stdio MCP：`@powerformer/lens/plugins/tracert/node`（`TracertNode`，避免污染 MCP stdio `stdout` 并完整保留 `context.attribution`）
-  - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数，挂载包不包含 SDK，也不缓存本地事件。
+  - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数；未注册 loader 时 `shouldCollectNow` / `syncTrackingConsent` / `getTrackingAttributionHeaders` 严格零操作，挂载包不包含 SDK、不写浏览器存储、不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
 
-### 环境变量说明
+### 环境变量与启动参数说明
 
-| 环境变量 | 说明 | 生产建议值 | 测试建议值 |
+| 环境变量 / 参数 | 说明 | 生产建议值 | 测试 / 联调建议值 |
 | --- | --- | --- | --- |
 | `OPENTV_TRACERT_SPM_A` | Tracert 站点标识（正整数或 1–256 字符非空串）；非空时覆盖 `shared/tracking-config.json`（默认 `9`）。留空沿用默认配置；如需停用请设 `OPENTV_TELEMETRY=0` 或 `DO_NOT_TRACK=1` | 留空（走默认 `9`） | 同左 |
-| `OPENTV_TRACERT_ENV` | 上报环境标签（`prod` / `production` 归一为 `prod`，`test` 为测试） | `prod` | `test`（必填，避免测试环境混入生产数仓） |
+| `OPENTV_TRACERT_ENV` | 上报环境标签（`prod` / `production` 归一为 `prod`，`test` 为测试） | `prod` | `test`（必填，显式放行本地开发联调并隔离生产数仓） |
 | `OPENTV_TRACERT_ENDPOINT` | 可选，覆盖采集地址（服务端仅允许绝对 `https://` 或 loopback `http://`；浏览器额外允许同源相对路径如 `/t/events`） | 留空（走默认地址） | 留空或指向本地 Mock Collector |
+| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅在**未显式设置 `OPENTV_TRACERT_ENV`** 时关闭上报，防止研发本地启动污染 `prod` 数仓；浏览器端叠加 `import.meta.env.DEV && environment === 'prod'` 防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
+| `OPENTV_APP_VERSION` | 可选，覆盖上报 `context.app_version`（默认回退 `package.json` 版本，上限 128 字符） | Electron 桌面端或发版脚本注入 | 留空 |
 | `OPENTV_TELEMETRY` | 设为 `0` / `false` / `off` 时强制关闭全部端上报，锁定设置页隐私开关，且禁止一切 UTM 落盘 | 留空 | 留空 |
 | `DO_NOT_TRACK` | 设为 `1` / `true` 时同 `OPENTV_TELEMETRY=0`，强制关闭并锁定开关 | 留空 | 留空 |
 | `OPENTV_UTM_SOURCE` | 可选，桌面端 / CLI 首次安装归因渠道（`[A-Za-z0-9_.-]{1,64}`）；另支持可选 `OPENTV_UTM_MEDIUM` / `OPENTV_UTM_CAMPAIGN` / `OPENTV_UTM_CONTENT` / `OPENTV_UTM_TERM` / `OPENTV_UTM_REF` | 留空或由分发渠道注入 | 留空 |
@@ -40,121 +42,178 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | Web 浏览器 | `web` | Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
 | Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上 | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
 | Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
-| HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
+| Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
+| 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
-- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_clicked` 与后端 `work_created` / `generation_finished` / `export_finished` / `account_sign_in_result` 共享同一会话与归因链路。
+- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一会话与归因链路。
 
-### 隐私开关与防漏门禁
+### 隐私开关、防污染门禁与标识符脱敏
 
 1. **用户开关**：设置中心 `隐私与数据 → 帮助改进 OpenTV`（`userSettings.telemetryEnabled`，新安装默认 `true`，已有配置原值保留）。
    - 关闭后：浏览器立即调用 `lensClient.setConsent('denied')` 清空内存队列与 outbox，并**立即清除 `localStorage['opentv.tracking.first_touch']` 与 `sessionStorage['opentv.tracking.session_utm']`**，同时站内出站转化链接退化为不带 `od_entry_id` / `utm_*` 的干净 URL；服务端同步销毁 `TracertNode`；长驻 Stdio MCP 通过检测 `config.json` 的 `mtime` 自动停报。
    - 若启动期拉取 `/api/settings` 失败或本地 `config.json` 损坏，均 **fail-closed（不采集、不写 `localStorage`/`sessionStorage`/`tracking-identity.json`、不覆写已有 `denied` 决定）**。
 2. **DNT / GPC 联动**：浏览器检测到 `navigator.doNotTrack === '1'` 或 `navigator.globalPrivacyControl === true` 时暂停前端采集、清除/禁写 UTM 存储、退化出站链接为干净 URL、锁定设置页开关，并向 API 附带 `X-OpenTV-DNT: 1`；服务端识别 `DNT: 1`、`Sec-GPC: 1`、`X-OpenTV-DNT: 1` 并跳过对应请求的上报。
-3. **测试与 CI 隔离**：检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止本地脚本污染 `prod` 数仓。
-4. **字段脱敏红线**：前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：
-   `prompt`, `prompts`, `systemPrompt`, `negativePrompt`, `dialogue`, `dialogueText`, `script`, `content`, `message`, `apiKey`, `token`, `accessToken`, `secret`, `password`, `email`, `authorization`, `cookie`, `rootDir`, `filePath`, `absPath`, `stderr`, `stdout`。
-   （注：UTM 字段 `utm_content` / `first_utm_content` / `session_utm_content` 使用独立前缀键名，均通过正则白名单校验且不会被 `content` 精确黑名单误删。）
+3. **测试、CI 与本地开发静默隔离**：
+   - 检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。
+   - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在未显式设置 `OPENTV_TRACERT_ENV` 时自动静默（`lockReason: 'dev_mode'`），前端额外拦截 `import.meta.env.DEV && environment === 'prod'`；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
+   - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
+4. **字段脱敏与自由命名白名单红线**：
+   - 前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：
+     `prompt`, `prompts`, `systemPrompt`, `negativePrompt`, `dialogue`, `dialogueText`, `script`, `content`, `message`, `apiKey`, `token`, `accessToken`, `secret`, `password`, `email`, `authorization`, `cookie`, `rootDir`, `filePath`, `absPath`, `stderr`, `stdout`。
+     （注：UTM 字段 `utm_content` / `first_utm_content` / `session_utm_content` 使用独立前缀键名，均通过正则白名单校验且不会被 `content` 精确黑名单误删。）
+   - **`work_id` 匿名化（`toTrackingWorkId`）**：系统生成的标准 ID（`proj-<8hex>` / `linked-<8hex>`）原样透传；外部自定义或带可读目录名的项目 ID 统一经确定性双路 FNV-1a 哈希归一化为 `work_<16hex>`，杜绝项目名/目录名泄露同时保持前后端精确 Join。
+   - **自由命名字段归一**：自定义供应商 `model_provider` / `provider_id` 非内建白名单一律归一为 `custom_byok`；自定义 BYOK 模型 `model` / `model_id` 在自定义/兼容供应商下归一为 `custom_model`；非官方/用户自建模板 `template_id` 归一为 `custom`；MCP 宿主 ID 非白名单归一为 `other`；对话反馈原因 `reason_tags` 仅允许标准枚举白名单，绝不上报用户自由填写的 `note` 原文。
 
 ---
 
-## 3. 事件总览
+## 3. 事件总览（共 14 个事件）
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
-| `page_view` | 界面（SDK 自动） | Web / Desktop 前端 | History 路由首次到达及每次软路由切换（`/`, `/projects`, `/assets`, `/plugins`, `/usage`, `/academy`, `/featured`, `/challenge`, `/settings/:section`, `/projects/:id/canvas/:cid`, `/projects/:id/storyboard/:cid`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews({ mode: 'history' })`） | DAU / UV、页面到达与路由转化 |
+| `page_view` | 界面（SDK 自动） | Web / Desktop 前端 | History 路由首次到达及每次软路由切换 | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews({ mode: 'history' })`） | DAU / UV、页面到达与路由转化 |
 | `page_engagement` | 界面（SDK 自动） | Web / Desktop 前端 | 前台活跃停留心跳（15s 间隔，分析侧按 `engagement_id` 取最大 `sample_seq`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews.engagement`） | 页面有效停留时长 |
-| `page_performance` | 性能（SDK 自动） | Web / Desktop 前端 | 硬加载 Web Vitals（TTFB/FCP/LCP/CLS/INP）、软路由绘制耗时与长任务（`load+final` 两阶段快照） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`webPerformance`） | 首屏与切页性能监控 |
-| `element_clicked` | 界面交互 | Web / Desktop 前端 | 关键创作/配置/登录交互及出站 OpenDesign Go / Pricing / 升级 / 充值点击时（统一收口在 Zustand Store Action 与 `AttributedOutboundLink`） | [`web/src/store/useAppStore.ts`](../web/src/store/useAppStore.ts)、[`web/src/components/common/AttributedOutboundLink.tsx`](../web/src/components/common/AttributedOutboundLink.tsx) | 核心功能点击意图与转化漏斗起点 |
-| `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录流程到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts)、[`server/providers/opendesign.ts`](../server/providers/opendesign.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
-| `work_created` | 业务事实 | Node 服务端 | 项目创建、模板实例化、本地目录关联或 `.opentv.zip` 导入成功 | [`server/index.ts`](../server/index.ts) | 发起创作数、入口来源分布、模板复用率 |
-| `generation_finished` | 业务事实 | Node 服务端 | 单个画布节点执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../nodes/:nid/run`） | 节点生成成功率、模型分布、耗时与估算成本 |
-| `workflow_run_finished` | 业务事实 | Node 服务端 | 画布整条工作流批量执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../canvases/:cid/run`） | 端到端批量出片成功率与耗时 |
-| `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `POST .../export 或 GET .../export?wait=1`） | 成片导出成功率与交付转化 |
-| `turn_finished` | 业务事实 | Node 服务端 | Agent 实际执行的一轮任务结束时上报一次（`success` / `failure`） | [`server/index.ts`](../server/index.ts) 接收 `/turn`、`/messages`、`/queue`，[AgentRuntime.executeTurn](../server/agents/runtime.ts) 统一上报 | Agent 对话成功率与各 Agent/模式占比 |
-| `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 全部 MCP 工具任意一次调用返回（`success` / `failure`） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部 Agent 生态渗透 |
+| `page_performance` | 性能（SDK 自动） | Web / Desktop 前端 | 硬加载 Web Vitals（TTFB/FCP/LCP/CLS/INP）、软路由绘制耗时与长任务 | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`webPerformance`） | 首屏与切页性能监控 |
+| `element_viewed` | 界面曝光 | Web / Desktop 前端 | 12 处核心卡点、弹窗、付费墙、空态引导与 Agent 交互卡片真实曝光时（StrictMode 去重单报） | [`web/src/tracking/useElementViewed.ts`](../web/src/tracking/useElementViewed.ts) 及各卡点组件 | 曝光→点击转化分母、阻断率与关闭流失 |
+| `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
+| `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
+| `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录到达终态 | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
+| `work_created` | 业务事实 | Node 服务端 / MCP | 项目创建（空白 / 首页 Prompt / 模板 / 目录关联 / ZIP 导入）成功，含 UI 与外部 MCP | [`server/index.ts`](../server/index.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 发起创作数、入口来源分布、模板复用率 |
+| `generation_finished` | 业务事实 | Node 服务端 / MCP | 任意画布节点执行到达终态（统一收口在 `WorkflowExecutor.runNode`，覆盖单节点、整图批量子节点、Agent 与 MCP，零双计） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 节点生成成功率、模型/渠道分布、重试率与成本 |
+| `workflow_run_finished` | 业务事实 | Node 服务端 / MCP | 画布工作流批量执行到达终态（统一收口在 `WorkflowExecutor.runWorkflow`，含节点完成/失败/取消明细计数） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 端到端批量出片成功率、中断率与耗时 |
+| `export_finished` | 业务事实 | Node 服务端 / MCP | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态，覆盖 UI、Agent 与 MCP | [`server/index.ts`](../server/index.ts)、[`server/agents/runtime.ts`](../server/agents/runtime.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 成片导出成功率与交付转化 |
+| `turn_finished` | 业务事实 | Node 服务端 | Agent 实际执行的一轮任务结束时上报一次（`success` / `failure` / `cancelled`），含工具与卡片诊断字段 | [`server/agents/runtime.ts`](../server/agents/runtime.ts) | Agent 对话成功率、模型分布、改画布率与取消率 |
+| `feedback_submitted` | 业务事实 | Node 服务端 | 用户在 Agent 轮次底部提交或修改点赞/点踩反馈 | [`server/index.ts`](../server/index.ts)（`POST .../agent/sessions/:sid/feedback`） | AI 助手满意度与负面归因标签分布 |
+| `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 真实 MCP 协议（HTTP / Stdio）工具调用返回（内嵌进程内 Pi 调用跳过，避免双计） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部生态渗透 |
 
 ---
 
 ## 4. 公参与私参字典
 
-### 4.1 公共属性（所有业务事件自动附带）
+### 4.1 公共属性与统一关联键
 
 | 字段 | 类型 | 枚举 / 说明 | 所在位置 |
 | --- | --- | --- | --- |
 | `product` | `string` | 固定 `'opentv'`（用于数仓与其他 OpenDesign 产品隔离） | `properties.product` / `context.runtime` |
 | `surface` | `string` | `'web' \| 'desktop' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
+| `page` | `string` | 仅前端自定义事件（`element_viewed` / `element_clicked` / `draft_edited`）自动注入，13 值闭集：`home \| projects \| assets \| plugins \| mcp \| usage \| academy \| featured \| challenge \| settings \| canvas \| storyboard \| other` | `properties.page` |
+| `work_id` | `string` | 项目级关联键（经 `toTrackingWorkId` 处理；贯穿前端画布/故事板/导出与后端全部产出终态） | `properties.work_id` |
+| `chat_id` / `turn_id` | `string` | Agent 会话与轮次关联键（串联 `turn_finished`、`feedback_submitted` 与 Agent 触发的 `generation_finished` / `workflow_run_finished`） | `properties.chat_id` / `properties.turn_id` |
 | `locale` | `string` | `'zh-CN' \| 'en-US'`（仅浏览器端） | `context.browser.locale` |
 | `environment` | `string` | `'prod' \| 'test'` | `context.environment` |
-| `app_version` | `string` | 来自 `package.json`（上限 128 字符） | `context.app_version` |
+| `app_version` | `string` | 来自 `OPENTV_APP_VERSION` 或 `package.json`（上限 128 字符） | `context.app_version` |
 | `sdk.name` | `string` | `'tracert-browser'` / `'tracert-node'` / `'tracert-mcp-stdio'` | `context.sdk.name` |
 
-### 4.2 `element_clicked` 点位清单
+### 4.2 `element_viewed` 曝光点位清单（12 处核心卡点与分母）
+
+全部曝光通过 [`useElementViewed`](../web/src/tracking/useElementViewed.ts) 触发，利用 `useRef` 逻辑去重键防 React 19 `<StrictMode>` 双发，且不写入任何浏览器存储。涉及转化外链/登录的曝光与其按钮共用同一受控 `entry_id`。
+
+| `area` | `element` | 额外维度字段 | 触发条件 |
+| --- | --- | --- | --- |
+| `provider_setup` | `modal` | `trigger`（`run_node \| run_workflow \| agent_send \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
+| `pricing_modal` | `modal` | `hook_id`（来源触点）、`entry_id`、`work_id` | 套餐 / 积分定价弹窗打开 |
+| `export_modal` | `modal` | `work_id` | 导出成片 / ZIP 弹窗打开 |
+| `export_modal` | `upgrade_banner` | `hook_id: 'export_first_upgrade'`、`entry_id`、`work_id` | 导出弹窗内首次升级横幅可见 |
+| `canvas_node_error` | `paywall_cta` / `signin_cta` | `hook_id`（`node_402_topup \| node_403_upgrade \| session_expired_401`）、`entry_id`、`node_type`、`work_id` | 画布节点出现 402/403 计费或 401 登录过期引导条 |
+| `agent_error` | `paywall_cta` / `signin_cta` | `hook_id`（`agent_topup \| agent_upgrade \| agent_auth_signin`）、`entry_id`、`work_id` | Agent 面板出现余额不足 / 套餐受限 / 未登录引导卡 |
+| `billing_toast` | `paywall_cta` | `hook_id`（`toast_billing_topup \| toast_billing_upgrade`）、`entry_id`、`work_id` | 全局计费告警 Toast 出现升级/充值 CTA |
+| `session_expired_bar` | `banner` | `hook_id: 'session_expired_401'`、`entry_id`、`work_id` | 顶部全局会话过期恢复横幅可见 |
+| `model_picker` | `upgrade_cta` | `hook_id: 'model_picker_upgrade'`、`entry_id`、`option_value`（模态）、`work_id` | 模型选择面板内多模态升级引导可见 |
+| `canvas_empty_state` | `guide_cards` | `work_id` | 空白画布冷启动三张引导卡片曝光 |
+| `canvas_workspace` | `blocked_nodes_banner` | `work_id` | 画布存在缺少账号/模型凭据的受阻节点横幅曝光 |
+| `template_detail` | `modal` | `template_id`（官方原值 / 自建 `custom`） | 模板详情预览弹窗打开 |
+| `agent_panel` | `choice_card` / `approval_card` | `work_id`、`chat_id`、`turn_id`（选择卡）或 `option_value`（审批类型） | Agent 返回结构化选择卡或危险操作审批卡 |
+
+### 4.3 `draft_edited` 动笔事件
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `area` | `string` | `'home_composer'` |
+| `input_kind` | `string` | `'text'` |
+| `page` | `string` | 自动注入 `'home'` |
+
+- 触发规则：仅在非输入法合成态（`!isComposing`）下从空白首次输入非空内容时触发一次，清空或提交后重置状态；**严禁上报输入正文与字数细节以外的敏感文本**。
+
+### 4.4 `element_clicked` 点位清单
 
 | `area` | `element` | 额外维度字段 | 触发入口 |
 | --- | --- | --- | --- |
-| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 项目页、工作区顶部栏或嵌入模式首页新建空白项目 |
-| `project_create` | `create_from_template` | `template_id` | 模板/社区一键创建项目 |
-| `workspace_chrome` | `switch_view_mode` | `view_mode`（`'canvas' \| 'storyboard'`） | 切换无限画布 / 故事板视图 |
-| `overlay` | `open_modal` | `modal_kind`（`'pricing' \| 'export' \| 'shortcuts' \| 'help' \| 'link-folder' \| 'settings' \| 'provider-setup'`）、`trigger`（仅配置引导，`run_node` 或 `run_workflow`，不含节点标题或提示词）、`hook_id`（可选，如 `'home_banner_pricing' \| 'sidebar_pricing' \| 'canvas_header_pricing' \| 'settings_usage_pricing'`） | 打开弹窗或设置中心 |
-| `settings_providers` | `save_provider` | `provider_kind`、`enabled`（boolean） | 保存模型供应商配置（不含 API Key） |
-| `settings_providers` | `test_provider` | `provider_id` | 测试模型供应商连通性 |
-| `account` | `signin_click` | `hook_id`、`entry_id`（UUID）、`entry_occurred_at`（ISO UTC） | 点击登录 OpenDesign Go（任意触点，与服务端 `account_sign_in_result` 共用 `entry_id`） |
-| `account` | `signout_click` | — | 点击退出登录 |
-| `pricing_modal` | `open_pricing` / `open_upgrade` / `open_recharge` | `target`、`source_product`（`'opentv'`）、`hook_id`、`entry_id`、`entry_occurred_at`、`od_entry_source`、`outbound_utm_source`、`outbound_utm_medium`、`outbound_utm_campaign` | Pricing 弹窗跳转官网套餐 / 升级订阅 / 积分充值 |
-| `settings_account` | `open_go` / `open_console` | 同上 | 设置中心 → 账号页跳转 OpenDesign Go / 账号账单控制台 |
-| `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
-| `settings_usage` | `manage_subscription` / `open_recharge` | 同上 | 设置中心 → 订阅与用量页跳转官网套餐 / 订阅管理 / 积分充值 |
+| `home_composer` | `launch_prompt` / `select_agent` / `select_model` / `link_folder` / `import_zip` | `option_value`（Agent / 模型）、`attachment_count` | 首页导演台提交、切 Agent/模型、关联目录、导入 ZIP |
+| `template_wall` | `filter_category` / `filter_mode` / `open_template_detail` / `use_template` | `option_value`、`template_id`、`trigger`（`card_direct \| detail_modal`） | 模板墙分类/模式筛选、打开详情、使用模板 |
+| `template_detail` | `dismiss` | `template_id` | 主动关闭模板详情弹窗（不含点「使用模板」后的关闭） |
+| `project_create` | `create_blank` / `import_zip` / `open_link_folder` | `trigger`（`home_quick_new \| projects_page \| project_tab_bar \| project_switcher`） | 新建空白项目、导入项目包、关联本地目录 |
+| `sidebar` | `open_pricing` | `hook_id: 'sidebar_pricing'` | 左侧边栏打开定价弹窗 |
+| `home_banner` / `canvas_header` / `settings_usage` | `open_pricing` | `hook_id`（对应来源触点）、`work_id` | 首页横幅 / 画布顶栏 / 用量页打开定价弹窗 |
+| `provider_setup` | `open_byok` / `open_local_h3` / `continue_after_ready` / `dismiss` | `trigger`、`work_id` | 凭据引导窗去 BYOK、去本地 H3、就绪后继续执行、主动关闭 |
+| `pricing_modal` | `open_pricing` / `open_upgrade` / `open_recharge` / `open_byok` / `dismiss` | `hook_id`、`entry_id`、出站参数、`work_id` | 定价弹窗跳转官网/充值、切 BYOK 或主动关闭 |
+| `canvas_empty_state` | `add_node` / `open_template_wall` | `node_type`、`work_id` | 空画布引导卡片添加节点或逛模板 |
+| `canvas_add` | `add_node` / `add_preset_chain` | `node_type` / `option_value`、`trigger`、`work_id` | 工具栏 / 添加节点抽屉 / 全部工具抽屉添加节点或预设链 |
+| `canvas_run` | `run_node` / `run_selected` / `run_all` / `run_stale` / `cancel_job` / `run_blocked` | `node_type`、`option_value`、`work_id` | 节点停靠栏与画布底栏运行、取消或运行前校验阻断 |
+| `canvas_node` | `select_take` / `select_model` | `node_type`、`option_value`、`work_id` | 节点切换历史 Take 或切换模型 |
+| `canvas_workspace` | `open_export` / `fix_blocked_nodes` / `apply_template_quick_edit` | `work_id` | 画布打开导出、修复受阻节点、模板快速编辑应用 |
+| `canvas_node_error` | `node_402_topup` / `node_403_upgrade` / `open_byok` | `hook_id`、`entry_id`、`node_type`、`work_id` | 节点计费报错点击充值/升级或切换 BYOK |
+| `model_picker` | `model_picker_upgrade` | `hook_id`、`entry_id`、`option_value`、`work_id` | 模型选择器点击多模态升级外链 |
+| `export_modal` | `start_stitch` / `download_bundle` / `export_first_upgrade` / `dismiss_upgrade` / `dismiss` | `option_value`、`hook_id`、`entry_id`、`work_id` | 导出弹窗发起成片合成、下载项目包、升级或关闭 |
+| `stage3d` | `open_sculta` / `build_scene` / `render_views` / `import_glb` / `capture_view` | `option_value`、`work_id` | 3D 舞台节点与 Sculta 建模弹窗核心交互 |
+| `storyboard` | `select_shot` / `run_shot` / `add_shot` / `play_preview` | `work_id` | 故事板镜头切换、生成、新增与预览播放 |
+| `workspace_chrome` | `switch_view_mode` | `view_mode`（`canvas \| storyboard`）、`work_id` | 切换无限画布 / 故事板视图 |
+| `agent_panel` | `send_message` / `starter_prompt` / `stop_turn` / `switch_agent_mode` / `toggle_permission` / `confirm_choice` / `approve_tool` / `reject_tool` | `option_value`、`work_id`、`chat_id` | Agent 发送、示例提示词、中止、切模式/权限、选择卡确认、审批通过/拒绝 |
+| `agent_error` | `agent_topup` / `agent_upgrade` | `hook_id`、`entry_id`、出站参数、`work_id` | Agent 余额/套餐报错点击充值或升级 |
+| `billing_toast` | `toast_billing_topup` / `toast_billing_upgrade` | `hook_id`、`entry_id`、出站参数、`work_id` | 全局计费告警 Toast 点击充值或升级 |
+| `session_expired_bar` | `dismiss` | `work_id` | 主动关闭顶部会话过期横幅 |
+| `mcp_hub` | `one_click_setup` / `copy_config` / `install_skill` | `option_value`（白名单宿主 ID / transport） | MCP Hub 一键接入、复制配置、安装 Skill |
+| `settings_local_h3` | `install_engine` / `start_service` / `stop_service` / `check_status` | `option_value` | 本地 MiniMax H3 引擎安装与启停 |
+| `settings_providers` | `save_provider` / `test_provider` | `provider_kind` / `provider_id`（白名单）、`enabled` | 保存或测试供应商配置（不含 API Key） |
+| `settings_account` / `settings_usage` | `open_go` / `open_console` / `manage_subscription` / `open_recharge` | `hook_id`、`entry_id`、出站参数 | 设置中心账号与订阅跳转官网/控制台/充值 |
+| `account` | `signin_click` / `signout_click` | `hook_id`、`entry_id`、`entry_occurred_at`、`work_id` | 任意触点点击登录或退出 OpenDesign Go |
 
-### 4.3 服务端与 MCP 终态事件私参
+### 4.5 服务端与 MCP 终态事件私参
+
+- **统一错误分类 `error_category`**：由 [`classifyTrackingError`](../shared/tracking-config.ts) 优先解析结构化错误对象（`billing.code`、`authExpired`、`status`、`code`），闭集枚举为：
+  `insufficient_balance | tier_limit_exceeded | auth_expired | cancelled | timeout | auth | rate_limit | media_tool | not_found | validation | network | runtime | unknown`（绝不传原始异常文本或 stderr）。
 
 - **`account_sign_in_result`**
-  - `source_product`: 固定 `'opentv'`
-  - `source_detail`: 固定 `'opentv_studio_login'`
+  - `source_product`: 固定 `'opentv'`；`source_detail`: 固定 `'opentv_studio_login'`
   - `hook_id`: 白名单触点 ID（见第 5 节，缺省回退 `'settings_account_signin'`）
-  - `entry_id`: 由 MCP 生成或与前端 `account.signin_click` 共用的 UUID（单次登录尝试唯一关联键）
+  - `entry_id`: 与前端 `element_viewed` / `account.signin_click` 共用的 UUID
   - `entry_occurred_at`: ISO-8601 UTC 时间戳
-  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
-  - `duration_ms`: `number`（必填，整数毫秒）
-  - `error_category`: `string`（仅非 `success` 时上报）
-
+  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）；`duration_ms`: 整数毫秒；`error_category`: 仅非 `success` 时上报
 - **`work_created`**
-  - `source`: `'blank' | 'template' | 'link_folder' | 'import_zip'`（必填）
-  - `project_kind`: `string`（可选，如 `'short-drama' | 'comic-drama'`）
-  - `template_id`: `string`（可选，仅 `source='template'`）
-  - `aspect_ratio`: `string`（可选，如 `'9:16' | '16:9'`）
-- **`generation_finished`**
-  - `node_type`: `string`（可选，`'text' | 'script' | 'director' | 'image' | 'video' | 'audio' | 'editor'`）
-  - `model`: `string`（可选，实际执行模型 ID）
-  - `duration_ms`: `number`（必填，整数毫秒）
-  - `estimated_cost_usd`: `number`（可选，保留最多 6 位小数）
-  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
-  - `error_category`: `string`（仅非 `success` 时上报；归一化枚举：`cancelled | timeout | auth | rate_limit | media_tool | not_found | validation | network | runtime | unknown`，不传原始异常文本）
-- **`workflow_run_finished`**
-  - `total_nodes`: `number`（必填）
-  - `duration_ms`: `number`（必填）
-  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
-  - `error_category`: `string`（可选，同上）
+  - `work_id`: 匿名化项目 ID（必填）
+  - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip'`（必填）
+  - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
+  - `project_kind`: `string`（可选）；`template_id`: `string`（可选，官方原值 / 自建 `'custom'`）；`aspect_ratio`: `string`（可选）
+- **`generation_finished`**（`WorkflowExecutor.runNode` 唯一发射点）
+  - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带
+  - `node_type`: `'text' | 'script' | 'director' | 'image' | 'video' | 'audio' | 'editor'`
+  - `model`: 归一化模型 ID（自定义供应商归一 `'custom_model'`）；`model_provider`: 白名单供应商 ID（自定义归一 `'custom_byok'`）
+  - `billing_route`: `'platform' | 'local' | 'byok'`
+  - `attempt_no`: `number`（该节点第几次生成尝试，从 1 递增，便于区分首次生成与失败/不满意重试）
+  - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
+  - `run_scope`: `'single_node' | 'workflow'`（必填，与 `caller` 正交，彻底补齐整图批量执行中子节点生成数据）
+  - `duration_ms`: 整数毫秒；`estimated_cost_usd`: 最多 6 位小数；`outcome`: `'success' | 'failure' | 'cancelled'`；`error_category`: 仅非 `success` 时上报
+- **`workflow_run_finished`**（`WorkflowExecutor.runWorkflow` 唯一发射点）
+  - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带；`caller`: `'ui' | 'agent' | 'external_mcp'`
+  - `total_nodes` / `executed_nodes` / `succeeded_nodes` / `failed_nodes` / `cancelled_nodes`: 节点计数明细
+  - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`error_category`: 仅非 `success` 时上报
 - **`export_finished`**
-  - `export_kind`: `'video_stitch' | 'project_zip'`（必填）
-  - `duration_ms`: `number`（必填）
-  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
-  - `clip_count`: `number`（可选，仅 `video_stitch`）
-  - `has_subtitles`: `boolean`（可选，仅 `video_stitch`）
-  - `error_category`: `string`（可选，同上）
+  - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'external_mcp'`
+  - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
-  - 异步 `/turn` 和阻塞式 `/messages` 使用同一计数规则。预检拒绝和入队不计数。排队消息实际执行结束后计一次，`steer` 成功追加到当前轮时不另计。
-  - 服务端只在内存中保留提交时已校验的会话、账号和渠道归因。DNT、GPC 或遥测关闭时跳过上报。服务重启后，失去原始归因的队列任务不补报。
-  - `agent_id` 取实际执行的 Agent，如 `opentv-native`、`codex`、`claude`。自定义 Agent 统一记为 `custom`。
-  - `agent_mode`: `string`（可选，`'auto' | 'plan' | 'canvas-only'`）
-  - `duration_ms` 从该轮开始执行计时，单位为毫秒，不含排队等待时间。
-  - `outcome` 取 `success` 或 `failure`。正常返回选择卡也属于成功。用户停止时记为 `failure`，`error_category` 为 `cancelled`。
-  - `error_category` 仅在失败时记录归一化分类，枚举同 `generation_finished`。
+  - 异步 `/turn`、阻塞式 `/messages` 与队列排空使用同一计数规则；预检拒绝、入队与 `steer` 追加不另计。
+  - 仅在内存中保留提交时已校验的 `trackingContext` 与账号归因，不落盘、不进 SSE；服务重启后失去归因的队列任务不补报。
+  - `work_id` / `chat_id` / `turn_id`: 关联键；`agent_id`（内建 ID 或 `'custom'`）；`agent_mode`: `'auto' | 'plan' | 'canvas-only'`
+  - `model_id` / `billing_route`: 归一化 Agent 模型与计费通道
+  - `tool_call_count` / `tool_failure_count` / `attachment_count`: 轮次工具与附件统计
+  - `is_work_modified` / `had_choice_card` / `had_approval_card`: 是否实际修改画布/文件、是否产出选择卡或审批卡
+  - `duration_ms`: 轮次实际执行耗时（不含排队等待）；`outcome`: `'success' | 'failure' | 'cancelled'`（用户主动停止记 `outcome: 'cancelled'` 且 `error_category: 'cancelled'`）；`error_category`: 仅非 `success` 时上报
+- **`feedback_submitted`**
+  - `submission_id`: 每次提交生成的 UUID v4；`feedback_id`: `<chat_id>:<turn_id>`；`feedback_scene`: 固定 `'turn'`
+  - `action`: `'rate' | 'update'`（首次评价 vs 修改评价）；`rating`: `'positive' | 'negative'`
+  - `reason_tags`: 白名单枚举数组（`accurate | good_workflow | off_target | too_slow | wrong_workflow | other`）；`has_note`: `boolean`（绝不上报备注正文）
+  - `work_id` / `chat_id` / `turn_id`: 关联键
 - **`tool_call_finished`**
-  - `tool_name`: `string`（必填，全部 `opentv_*` MCP 工具名）
-  - `transport`: `'http' | 'stdio'`（必填）
-  - `duration_ms`: `number`（必填）
-  - `outcome`: `'success' | 'failure'`（必填）
-  - `error_category`: `string`（可选，同上）
+  - `tool_name`: `opentv_*` MCP 工具名；`transport`: `'http' | 'stdio'`；`duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure'`；`error_category`: 仅失败时上报。
+  - Studio 托管 CLI Agent 通过 `POST /mcp?turn=...` 调用时复用发起轮次 `surface`；进程内 Pi Agent 调用通过 `skipToolCallTracking` 跳过，不与 `turn_finished` 混计。
 
 ---
 
@@ -169,26 +228,15 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
    - 任何含空白、邮箱、路径斜杠、HTML/脚本字符或超长字符串的参数都会被直接丢弃，绝不落盘也不上报。
 2. **Web / Electron Renderer 双层存储**（实现见 [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)）：
    - 首次触达 `first_touch`：`localStorage['opentv.tracking.first_touch']` — 仅在首次携带合法 UTM/外部 referrer 或服务端下发 `installUtm` 时写入一次，后续访问**永不覆写**。
-   - 当前会话 `session_utm`：`sessionStorage['opentv.tracking.session_utm']` — 当前访问 URL 携带任一合法 UTM 参数时覆盖刷新（且遵循不混拼原则：局部会话 UTM 不会用旧 `first_touch` 的子字段补齐，避免跨活动串味）。
-   - **严格 fail-closed 门禁**：模块加载期仅在内存暂存首次到达 URL，在 `/api/settings` 确认 `telemetryEnabled === true` 且未触发 DNT / `OPENTV_TELEMETRY=0` / 未配置 `spmA` 之前**零读取、零写入 `localStorage`/`sessionStorage`**；若仅因 `/api/settings` 首屏请求瞬时失败而暂缓初始化，不清空已有 `localStorage` 且保留内存中未消费的首访着陆快照，避免恢复前的 SPA 跳转丢失首访 UTM；用户显式关闭隐私开关或检测到 DNT 时立刻清除两条存储键与内存快照。
+   - 当前会话 `session_utm`：`sessionStorage['opentv.tracking.session_utm']` — 当前访问 URL 携带任一合法 UTM 参数时覆盖刷新（不混拼旧 `first_touch` 子字段）。
+   - **严格 fail-closed 门禁**：模块加载期仅在内存暂存首次到达 URL，在 `/api/settings` 确认 `telemetryEnabled === true` 且未触发 DNT / `OPENTV_TELEMETRY=0` / 未配置 `spmA` / 本地开发静默前**零读取、零写入 `localStorage`/`sessionStorage`**。
 3. **Desktop / CLI 安装与首次启动归因**（实现见 [`server/tracking.ts`](../server/tracking.ts)、[`desktop/src/sidecar.ts`](../desktop/src/sidecar.ts)、[`scripts/setup-mcp.ts`](../scripts/setup-mcp.ts)）：
-   - `tracking-identity.json` 结构（位于 `~/.opentv/tracking-identity.json`，权限 `0600`，原子写入）：
-     ```json
-     {
-       "installation_id": "<uuid>",
-       "utm_source": "producthunt",
-       "utm_medium": "launch",
-       "created_at": "2026-12-15T00:00:00.000Z"
-     }
-     ```
-   - 首次启动来源优先级：`OPENTV_UTM_SOURCE`（及可选 `OPENTV_UTM_*`）环境变量 → `OPENTV_INSTALL_ATTRIBUTION_FILE` → `~/.opentv/install-attribution.json` → `shared/install-attribution.json`（Electron 桌面端自动探测包内 `install-attribution.json`）。
-   - **普通启动永不覆写已有首次归因**（与 OpenGame/OpenMotion `tracking/node.ts` 100% 一致）；仅显式执行 `npm run setup -- --host <host> --utm-source <channel>` 且遥测开启时才创建/更新 `utm_source` 并保留原 `installation_id`（缺少 `utm_source` 的局部参数不创建空 `utm_source` 身份，也不覆写已有值；归因路径固定对齐运行时 `getOpenTvConfigPath()`，不随 `--home` 偏移）。
-   - 服务端通过 `BrowserTrackingRuntimeConfig.installUtm`（仅在遥测开启时只读透传，不触发磁盘写入）为桌面端 / 本地 Web 首访兜底 `first_touch`。
-   - Web API 请求头透传：`web/src/api/client.ts` 在遥测激活且非 DNT 时通过独立头同时透传首访快照（`X-OpenTV-First-Utm-*` / `X-OpenTV-First-Referring-Domain`）与当前会话快照（`X-OpenTV-Utm-*` / `X-OpenTV-Referring-Domain` + `X-OpenTV-Utm-Scope: session`），服务端 `extractRequestTrackingContext()` 将两者合并写入后端业务事件（直接回访仅传 `X-OpenTV-First-*`，不误标 `session_utm_*`；会话切换时后端仍保留不可变的 `first_touch_source` / `first_utm_*`）。
+   - `tracking-identity.json`（位于 `~/.opentv/tracking-identity.json`，权限 `0600`，原子写入）普通启动**永不覆写已有首次归因**；仅显式 `npm run setup -- --host <host> --utm-source <channel>` 且遥测开启时创建/更新 `utm_source` 并保留原 `installation_id`。
+   - Web API 请求头透传：`web/src/api/client.ts` 在遥测激活且非 DNT 时通过 `X-OpenTV-First-Utm-*` 与 `X-OpenTV-Utm-*` 分别透传首访与当前会话快照，服务端 `extractRequestTrackingContext()` 合并写入后端业务事件。
 
 ### 5.2 事件公参归因字段字典
 
-所有前后端与 MCP 事件（`page_view` / `element_clicked` / `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `tool_call_finished` / `account_sign_in_result`）在存在合法归因时自动附带以下字段（同时写入 `properties` 与标准 `context.attribution`）：
+所有前后端与 MCP 事件在存在合法归因时自动附带以下字段（同时写入 `properties` 与标准 `context.attribution`）：
 
 | 字段 | 来源 | 说明 |
 | --- | --- | --- |
@@ -196,37 +244,21 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `od_utm_source` | 同 `utm_source` | 公司 OpenDesign / OpenGame 数仓兼容字段 |
 | `utm_medium` / `utm_campaign` / `utm_content` / `utm_term` | 生效归因 | 标准广告/活动维度（仅在当前生效触达中存在时上报） |
 | `utm_ref` | 生效归因的 `ref` | 推荐人/分销标识 |
-| `first_touch_source` / `first_utm_source` / `first_utm_medium` / `first_utm_campaign` / `first_utm_content` / `first_utm_term` / `first_utm_ref` | `first_touch` | 首次获客归因快照（长期不变） |
-| `session_source` / `session_utm_source` / `session_utm_medium` / `session_utm_campaign` / `session_utm_content` / `session_utm_term` / `session_utm_ref` | `session_utm` | 当前会话归因快照 |
+| `first_touch_source` / `first_utm_*` | `first_touch` | 首次获客归因快照（长期不变） |
+| `session_source` / `session_utm_*` | `session_utm` | 当前会话归因快照 |
 | `context.attribution` | Tracert 标准上下文 | 结构化归因对象（含 `utm_*`、`od_utm_source`、`referring_domain`、`first_touch`、`session`） |
 
 ### 5.3 出站转化链接与 `entry_id` 闭环串联
 
-所有站内指向 OpenDesign Go / 官网套餐 / 订阅升级 / 积分充值的外链统一由 [`buildOpenDesignOutboundUrl`](../shared/tracking-config.ts) 与 [`AttributedOutboundLink`](../web/src/components/common/AttributedOutboundLink.tsx) 生成：
+所有站内指向 OpenDesign Go / 官网套餐 / 订阅升级 / 积分充值的外链统一由 [`buildOpenDesignOutboundUrl`](../shared/tracking-config.ts) 与 [`AttributedOutboundLink`](../web/src/components/common/AttributedOutboundLink.tsx) 生成（**严禁在 `web/src` 中手写裸 `<a>` 链接**）：
 
-| URL 参数 | 值规范 | 用途 |
-| --- | --- | --- |
-| `od_origin` | 固定 `opentv` | 对齐 AMR `openDesignAmrSourceProductSchema` |
-| `od_entry_source` | `opentv_<hook_id>` | 对齐 AMR `openDesignAmrEntrySourceSchema` |
-| `od_entry_id` | 每次点击独立生成的 UUID v4 | 与 `element_clicked.properties.entry_id` **精确一致**，点击后自动轮换新 UUID |
-| `od_entry_at` | 点击时刻 ISO-8601 UTC | 跨端点击-到达时间窗口校验 |
-| `hook_id` | 闭集白名单 `OPENTV_HOOK_IDS` | 精确归因到具体页面与按钮位置 |
-| `utm_source` | 固定 `opentv` | 客户端引流来源 |
-| `utm_medium` | `pricing_modal` / `settings_account` / `settings_usage` 等 | 站内触点模块 |
-| `utm_campaign` | `pricing` / `opendesign_go` / `billing_upgrade` / `billing_recharge` | 转化目标分类 |
-| `od_placement_id` | 当前项目的模板 ID（可选） | 关闭归因时省略 |
-| `plan` | 推荐套餐（可选，当前为 `plus`） | 关闭归因时省略 |
-| `utm_content` | 同 `hook_id` | 细粒度按钮位 |
-
-- **隐私退化规则**：当用户关闭遥测开关、开启 DNT/GPC、或环境强制关闭遥测时，`AttributedOutboundLink` 响应退化为干净目标 URL（不附带任何 `od_*` / `utm_*` 追踪参数），且点击不发送任何埋点。
+- **曝光→点击→出站/登录 `entry_id` 三段精确对齐**：父组件生成受控 `entryId` 传入 `useElementViewed` 与 `AttributedOutboundLink`（或 `loginOpenDesign({ hookId, entryId })`），保证 `element_viewed.entry_id === element_clicked.entry_id === 出站 URL od_entry_id / account_sign_in_result.entry_id`，点击后通过 `onEntryIdRotated` 轮换新 UUID。
+- **隐私退化规则**：关闭遥测开关、开启 DNT/GPC 或环境强制关闭遥测时，外链退化为干净目标 URL（不含 `od_*` / `utm_*`），且点击零上报。
 - **闭集 `OPENTV_HOOK_IDS` 清单**：
   - 定价入口：`home_banner_pricing`、`sidebar_pricing`、`canvas_header_pricing`、`settings_usage_pricing`
-  - 内置 Agent 计费错误：`agent_topup`、`agent_upgrade`。只接受校验通过的 OpenDesign HTTPS 地址，清除原有归因参数后再按用户授权生成链接。
-  - 定价弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`
+  - 冷启动与登录触点：`provider_setup_gate`、`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`、`agent_auth_signin`、`mcp_account_signin`
+  - 计费报错与弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`、`agent_topup`、`agent_upgrade`、`toast_billing_topup`、`toast_billing_upgrade`、`node_402_topup`、`node_403_upgrade`、`model_picker_upgrade`、`export_first_upgrade`
   - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`
-  - MCP 登录入口：`mcp_account_signin`（`surface=external_mcp`）。`opentv_account_login` 和 `opentv_account_status` 每次调用各记录一次 `tool_call_finished`。仅发起登录的调用绑定 `account_sign_in_result`，已登录、复用流程及轮询不重复计数。授权链接、凭据和 vela 输出不得上报。
-  - 其他登录入口：`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`（节点或恢复条，复用 `account/signin_click`）
-  - 多模态转化的 area / element（element 与 hook_id 相同）为 `canvas_node_error/node_402_topup`、`canvas_node_error/node_403_upgrade`、`model_picker/model_picker_upgrade`、`export_modal/export_first_upgrade`
 
 ### 5.4 仓库 README 与宣发外链规范
 
@@ -246,23 +278,24 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 ```bash
 npm run typecheck
+npm run lint:ui
 npm run build
 node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts
 ```
 
 [`tests/tracert-tracking.test.ts`](../tests/tracert-tracking.test.ts) 使用本地临时 Mock Collector（完整校验 Collector v1 `schema_version: 1` + `request_id` ACK 协议），覆盖：
 
-1. 配置解析、敏感字段脱敏（含 `null`-prototype 对象）、HTML 注入转义与 `NODE_TEST_CONTEXT` 静默门禁；
+1. 配置解析、本地开发静默门禁（`--dev` / `OPENTV_DEV_MODE=1` vs `OPENTV_TRACERT_ENV=test`）、`OPENTV_APP_VERSION`、`toTrackingWorkId` 哈希、白名单归一化（供应商/模型/模板/宿主/反馈原因）与 `classifyTrackingError`（402/403/401 独立拆分）；
 2. 默认 `spmA: 9` 配置加载、空白 `.env` 占位符回退，以及显式未配置 / 环境变量锁定 / 自动化测试环境 / 磁盘配置损坏时的 fail-closed 与零磁盘身份写入；
-3. 入站 UTM 白名单解析与 PII 清洗、首次/会话归因不串味、`tracking-identity.json` 首次留存与普通启动不覆写、显式安装写入及关闭遥测下零写盘；
-4. 服务端 & MCP 上报、跨端 `X-Tracert-*` + `X-OpenTV-Utm-*` 透传、DNT 请求头拦截、`account_sign_in_result` `entry_id` 串联与 `/api/settings` 开关动态启停；
-5. 出站 Pricing / Go / 升级 / 充值链接归因参数、关闭遥测退化为干净 URL、以及 `README.md` / `README.zh-CN.md` / `install.md` 外链规范检查；
-6. Headless Chrome 实测未配置时零加载 `vendor-tracking` chunk、入站 UTM 落盘与二次访问 `first_touch` 保持不变、Pricing 链接 `od_entry_id` 与 `element_clicked.entry_id` 严格一致并自动轮换、关闭开关后清除 UTM 存储且链接退化为干净 URL。
-7. Headless Chrome 拦截并延迟加载 `vendor-tracking`，确认加载期间的点击在 SDK 就绪后只上报一次。等待授权时最多缓存 50 条已脱敏事件，授权通过后的 SDK 加载期间按顺序缓存并回放。禁用、撤回授权或初始化失败时清空缓存。
+3. 入站 UTM 白名单解析与 PII 清洗、首次/会话归因不串味、`tracking-identity.json` 首次留存与普通启动不覆写；
+4. 服务端 & MCP 全链路业务事件：`work_created`（`home_prompt` / `blank` / 外部 MCP）、`WorkflowExecutor` 单点发射 `generation_finished`（含整图批量 `run_scope: 'workflow'` 零双计）与 `workflow_run_finished`、`export_finished`、`turn_finished`（含 `outcome: 'cancelled'` 与诊断字段）、`feedback_submitted`（`rate` → `update`，不泄备注原文）及 `account_sign_in_result`；
+5. 出站链接规范、受控 `entry_id` 曝光→点击→URL 三段一致、关闭遥测退化干净 URL 及文档外链防漂移检查；
+6. Headless Chrome 实测未配置时零加载 `vendor-tracking`、入站 UTM 落盘、StrictMode `element_viewed` 单次曝光、`draft_edited` 无正文泄漏、`PricingModal` / `ProviderSetupModal` `entry_id` 闭环与 `dismiss` 对称点击、以及隐私开关关闭后的零存储与零发送。
 
 ### 手动联调（使用默认 `spmA=9`）
 
 ```bash
+# 直接运行 npm run dev 默认静默（不发数仓）；显式指定 test 环境才启用联调上报
 OPENTV_TRACERT_ENV=test npm run dev
 ```
 

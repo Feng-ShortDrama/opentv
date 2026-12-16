@@ -21,8 +21,13 @@ import {
   classifyTrackingError,
   hasUtmParams,
   isAutomatedTestRuntime,
+  isDevModeTelemetryDisabled,
   isTelemetryForceDisabled,
+  normalizeFeedbackReasons,
   normalizeTracertEnvironment,
+  normalizeTrackingModelId,
+  normalizeTrackingProvider,
+  normalizeTrackingTemplateId,
   OPENTV_FIRST_REFERRING_DOMAIN_HEADER,
   OPENTV_FIRST_UTM_HEADERS,
   OPENTV_PRODUCT,
@@ -37,14 +42,18 @@ import {
   parseUtmSource,
   sanitizeTrackingProperties,
   sanitizeUtmTouch,
+  toTrackingWorkId,
   TRACERT_ANON_HEADER,
   TRACERT_SESSION_HEADER,
   UTM_PARAM_KEYS,
   type BrowserTrackingRuntimeConfig,
   type OpenTvHookId,
   type TracertEnvironment,
+  type TrackingBillingRoute,
+  type TrackingCaller,
   type TrackingConfigFile,
   type TrackingLockReason,
+  type TrackingRunScope,
   type TrackingSurface,
   type UtmHeaderScope,
   type UtmTouch,
@@ -90,6 +99,7 @@ export interface OpenTvTrackerOptions {
   readonly appVersion?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execArgv?: readonly string[];
+  readonly argv?: readonly string[];
   readonly spmA?: string | number | null;
   readonly endpoint?: string | null;
   readonly environment?: string | null;
@@ -461,10 +471,12 @@ export function extractRequestTrackingContext(
 function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   const env = options.env ?? process.env;
   const execArgv = options.execArgv ?? process.execArgv;
-  const appVersion = (options.appVersion?.trim() || readPackageVersion()).slice(
-    0,
-    MAX_APP_VERSION_LENGTH,
-  );
+  const argv = options.argv ?? process.argv;
+  const appVersion = (
+    options.appVersion?.trim() ||
+    env.OPENTV_APP_VERSION?.trim() ||
+    readPackageVersion()
+  ).slice(0, MAX_APP_VERSION_LENGTH);
 
   if (isTelemetryForceDisabled(env)) {
     return {
@@ -480,7 +492,8 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   }
 
   const hasExplicitOverride = options.spmA !== undefined || options.forceAllowInTests === true;
-  if (!hasExplicitOverride && isAutomatedTestRuntime(env, execArgv)) {
+  const devDisabled = !hasExplicitOverride && isDevModeTelemetryDisabled(env, argv);
+  if (devDisabled || (!hasExplicitOverride && isAutomatedTestRuntime(env, execArgv))) {
     return {
       spmA: null,
       browserEndpoint: null,
@@ -488,7 +501,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
       environment: null,
       appVersion,
       locked: false,
-      reason: 'unconfigured',
+      reason: devDisabled ? 'dev_mode' : 'unconfigured',
       configured: false,
     };
   }
@@ -846,18 +859,28 @@ export class OpenTvTracker {
   }
 
   trackWorkCreated(input: {
-    source: 'blank' | 'template' | 'link_folder' | 'import_zip';
+    workId?: string;
+    source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip';
     kind?: string;
     templateId?: string;
+    isOfficialTemplate?: boolean;
     aspectRatio?: string;
+    caller?: TrackingCaller;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const templateId = normalizeTrackingTemplateId(
+      input.templateId,
+      input.isOfficialTemplate ?? true,
+    );
     this.capture(
       'work_created',
       {
+        ...(workId ? { work_id: workId } : {}),
         source: input.source,
+        caller: input.caller ?? 'ui',
         ...(input.kind ? { project_kind: input.kind } : {}),
-        ...(input.templateId ? { template_id: input.templateId } : {}),
+        ...(templateId ? { template_id: templateId } : {}),
         ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
       },
       input.ctx,
@@ -865,19 +888,40 @@ export class OpenTvTracker {
   }
 
   trackGenerationFinished(input: {
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
     nodeType?: string;
     model?: string;
+    modelProvider?: string;
+    billingRoute?: TrackingBillingRoute;
+    attemptNo?: number;
+    caller?: TrackingCaller;
+    runScope?: TrackingRunScope;
     durationMs: number;
     estimatedCostUsd?: number;
     outcome: 'success' | 'failure' | 'cancelled';
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const provider = normalizeTrackingProvider(input.modelProvider);
+    const model = normalizeTrackingModelId(input.model, input.billingRoute, input.modelProvider);
     this.capture(
       'generation_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
         ...(input.nodeType ? { node_type: input.nodeType } : {}),
-        ...(input.model ? { model: input.model } : {}),
+        ...(model ? { model } : {}),
+        ...(provider ? { model_provider: provider } : {}),
+        ...(input.billingRoute ? { billing_route: input.billingRoute } : {}),
+        ...(typeof input.attemptNo === 'number' && input.attemptNo >= 1
+          ? { attempt_no: Math.round(input.attemptNo) }
+          : {}),
+        caller: input.caller ?? 'ui',
+        run_scope: input.runScope ?? 'single_node',
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         ...(typeof input.estimatedCostUsd === 'number' && Number.isFinite(input.estimatedCostUsd)
           ? { estimated_cost_usd: Number(input.estimatedCostUsd.toFixed(6)) }
@@ -892,16 +936,41 @@ export class OpenTvTracker {
   }
 
   trackWorkflowRunFinished(input: {
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
+    caller?: TrackingCaller;
     totalNodes: number;
+    executedNodes?: number;
+    succeededNodes?: number;
+    failedNodes?: number;
+    cancelledNodes?: number;
     durationMs: number;
     outcome: 'success' | 'failure' | 'cancelled';
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
     this.capture(
       'workflow_run_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
+        caller: input.caller ?? 'ui',
         total_nodes: Math.max(0, Math.round(input.totalNodes)),
+        ...(input.executedNodes !== undefined
+          ? { executed_nodes: Math.max(0, Math.round(input.executedNodes)) }
+          : {}),
+        ...(input.succeededNodes !== undefined
+          ? { succeeded_nodes: Math.max(0, Math.round(input.succeededNodes)) }
+          : {}),
+        ...(input.failedNodes !== undefined
+          ? { failed_nodes: Math.max(0, Math.round(input.failedNodes)) }
+          : {}),
+        ...(input.cancelledNodes !== undefined
+          ? { cancelled_nodes: Math.max(0, Math.round(input.cancelledNodes)) }
+          : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
@@ -913,7 +982,10 @@ export class OpenTvTracker {
   }
 
   trackExportFinished(input: {
+    workId?: string;
     exportKind: 'video_stitch' | 'project_zip';
+    format?: 'mp4' | 'zip';
+    caller?: TrackingCaller;
     durationMs: number;
     outcome: 'success' | 'failure' | 'cancelled';
     clipCount?: number;
@@ -921,10 +993,14 @@ export class OpenTvTracker {
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
     this.capture(
       'export_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
         export_kind: input.exportKind,
+        format: input.format ?? (input.exportKind === 'video_stitch' ? 'mp4' : 'zip'),
+        caller: input.caller ?? 'ui',
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.clipCount !== undefined ? { clip_count: input.clipCount } : {}),
@@ -938,23 +1014,89 @@ export class OpenTvTracker {
   }
 
   trackTurnFinished(input: {
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
     agentId?: string;
     mode?: string;
+    modelId?: string;
+    modelProvider?: string;
+    billingRoute?: TrackingBillingRoute;
+    toolCallCount?: number;
+    toolFailureCount?: number;
+    attachmentCount?: number;
+    isWorkModified?: boolean;
+    hadChoiceCard?: boolean;
+    hadApprovalCard?: boolean;
     durationMs: number;
-    outcome: 'success' | 'failure';
+    outcome: 'success' | 'failure' | 'cancelled';
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const modelId = normalizeTrackingModelId(input.modelId, input.billingRoute, input.modelProvider);
     this.capture(
       'turn_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
         agent_id: input.agentId || 'opentv-native',
         ...(input.mode ? { agent_mode: input.mode } : {}),
+        ...(modelId ? { model_id: modelId } : {}),
+        ...(input.billingRoute ? { billing_route: input.billingRoute } : {}),
+        ...(input.toolCallCount !== undefined
+          ? { tool_call_count: Math.max(0, Math.round(input.toolCallCount)) }
+          : {}),
+        ...(input.toolFailureCount !== undefined
+          ? { tool_failure_count: Math.max(0, Math.round(input.toolFailureCount)) }
+          : {}),
+        ...(input.attachmentCount !== undefined
+          ? { attachment_count: Math.max(0, Math.round(input.attachmentCount)) }
+          : {}),
+        ...(input.isWorkModified !== undefined ? { is_work_modified: input.isWorkModified } : {}),
+        ...(input.hadChoiceCard !== undefined ? { had_choice_card: input.hadChoiceCard } : {}),
+        ...(input.hadApprovalCard !== undefined
+          ? { had_approval_card: input.hadApprovalCard }
+          : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
           ? { error_category: classifyTrackingError(input.error) }
           : {}),
+      },
+      input.ctx,
+    );
+  }
+
+  trackFeedbackSubmitted(input: {
+    submissionId?: string;
+    feedbackId: string;
+    feedbackScene?: 'turn';
+    action: 'rate' | 'update';
+    rating: 'positive' | 'negative';
+    reasonTags?: readonly unknown[];
+    hasNote: boolean;
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
+    ctx?: RequestTrackingContext;
+  }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const safeReasons = normalizeFeedbackReasons(input.reasonTags);
+    this.capture(
+      'feedback_submitted',
+      {
+        submission_id: parseTrackingUuid(input.submissionId) ?? randomUUID(),
+        feedback_id: input.feedbackId,
+        feedback_scene: input.feedbackScene ?? 'turn',
+        action: input.action,
+        rating: input.rating,
+        ...(safeReasons.length > 0 ? { reason_tags: safeReasons } : {}),
+        has_note: Boolean(input.hasNote),
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
       },
       input.ctx,
     );

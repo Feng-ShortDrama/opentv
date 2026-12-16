@@ -17,6 +17,7 @@ import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
@@ -63,7 +64,10 @@ export function ProjectsView() {
             variant="secondary"
             size="sm"
             icon={<FolderOpen size={14} aria-hidden="true" />}
-            onClick={() => openModal('link-folder')}
+            onClick={() => {
+              trackUiClick('project_import', 'link_folder', { page: 'projects' });
+              openModal('link-folder');
+            }}
           >
             <span>{t.home.linkFolder}</span>
           </Button>
@@ -73,7 +77,10 @@ export function ProjectsView() {
             size="sm"
             icon={<Upload size={14} aria-hidden="true" />}
             disabled={!!importing}
-            onClick={() => fileRef.current?.click()}
+            onClick={() => {
+              trackUiClick('project_import', 'import_zip', { page: 'projects' });
+              fileRef.current?.click();
+            }}
           >
             <span>{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}</span>
           </Button>
@@ -105,7 +112,10 @@ export function ProjectsView() {
             data-testid="projects-new-btn"
             icon={<Plus size={14} aria-hidden="true" />}
             disabled={busy}
-            onClick={() => void handleQuickNew()}
+            onClick={() => {
+              trackUiClick('project_create', 'create_blank', { page: 'projects', trigger: 'projects_new_btn' });
+              void handleQuickNew();
+            }}
           >
             <span>{t.app.newProject}</span>
           </Button>

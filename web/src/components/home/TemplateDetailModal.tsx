@@ -17,6 +17,9 @@ import { productMediaUrl } from '../../api/transport';
 import type { FeaturedCanvasCase, FeaturedCategory } from '../../data/featuredCases';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { normalizeTrackingTemplateId } from '@shared/tracking-config';
+import { trackUiClick } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
 import {
   formatModelLabel,
   normalizeCreationPrompt,
@@ -352,6 +355,24 @@ export function TemplateDetailModal({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [mediaDims, setMediaDims] = useState<{ id: string; w: number; h: number } | null>(null);
+  const closingViaActionRef = useRef(false);
+  const trackedTemplateId = item ? normalizeTrackingTemplateId(item.serverTemplateId ?? item.id, true) : undefined;
+  useElementViewed(
+    Boolean(item),
+    item ? `template_detail:${item.id}` : null,
+    'template_detail',
+    'modal',
+    trackedTemplateId ? { template_id: trackedTemplateId } : undefined,
+  );
+  const handleDismiss = () => {
+    if (!closingViaActionRef.current && item) {
+      trackUiClick('template_detail', 'dismiss', {
+        ...(trackedTemplateId ? { template_id: trackedTemplateId } : {}),
+      });
+    }
+    closingViaActionRef.current = false;
+    onClose();
+  };
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -522,9 +543,9 @@ export function TemplateDetailModal({
       className="otv-tpl-dialog"
       aria-labelledby="otv-tpl-dialog-title"
       data-testid="template-detail-dialog"
-      onClose={onClose}
+      onClose={handleDismiss}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleDismiss();
       }}
     >
       {item && (
@@ -557,7 +578,7 @@ export function TemplateDetailModal({
               size="md"
               aria-label={t.app.close}
               icon={<X size={16} />}
-              onClick={onClose}
+              onClick={handleDismiss}
             />
           </header>
 
@@ -750,6 +771,7 @@ export function TemplateDetailModal({
                     disabled={busy}
                     loading={openingCaseId === item.id}
                     onClick={() => {
+                      closingViaActionRef.current = true;
                       onClose();
                       onRemix(item);
                     }}
@@ -768,6 +790,7 @@ export function TemplateDetailModal({
                         data-testid="open-template-canvas"
                         disabled={busy}
                         onClick={() => {
+                          closingViaActionRef.current = true;
                           onClose();
                           onOpenCanvas(item);
                         }}

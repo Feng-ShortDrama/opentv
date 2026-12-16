@@ -5,6 +5,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { api, JobCancelledError } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../store/useI18n';
+import { trackUiClick } from '../tracking/tracert';
 
 export function ProjectDownload({ projectId, projectLabel, disabled }: {
   projectId: string;
@@ -21,6 +22,9 @@ export function ProjectDownload({ projectId, projectLabel, disabled }: {
   const label = locale === 'zh-CN' ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip';
 
   async function download() {
+    trackUiClick(projectLabel ? 'projects' : 'export_modal', 'download_bundle', {
+      work_id: projectId,
+    });
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);

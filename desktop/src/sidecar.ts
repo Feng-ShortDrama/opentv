@@ -177,6 +177,7 @@ export class DesktopSidecarManager {
   readonly projectsDir: string;
   readonly preferredPort: number;
   readonly appVersion?: string;
+  readonly isPackaged: boolean;
   private child: ChildProcess | null = null;
   private stopping = false;
   private exitedUnexpectedly = false;
@@ -188,10 +189,12 @@ export class DesktopSidecarManager {
     projectsDir: string;
     preferredPort?: number;
     appVersion?: string;
+    isPackaged?: boolean;
   }) {
     this.appRoot = options.appRoot;
     this.projectsDir = options.projectsDir;
     this.appVersion = options.appVersion?.trim() || undefined;
+    this.isPackaged = options.isPackaged ?? true;
     const envPort = Number.parseInt(process.env.OPENTV_PORT || process.env.PORT || '', 10);
     this.preferredPort =
       options.preferredPort ??
@@ -267,6 +270,7 @@ export class DesktopSidecarManager {
         : {}),
       ...(this.appVersion ? { OPENTV_APP_VERSION: this.appVersion } : {}),
       ...(isTranslocated ? { OPENTV_APP_TRANSLOCATED: '1' } : {}),
+      ...(!this.isPackaged && !process.env.OPENTV_TRACERT_ENV?.trim() ? { OPENTV_DEV_MODE: '1' } : {}),
     };
 
     const nodeBin = resolveSidecarRuntimeBinary({ env });

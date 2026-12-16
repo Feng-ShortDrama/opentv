@@ -17,6 +17,7 @@ import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import './plugins-view.css';
 
 interface BuiltInSkillItem {
@@ -252,7 +253,10 @@ export function PluginsView() {
               variant="primary"
               size="lg"
               icon={<FolderOpen size={14} aria-hidden="true" />}
-              onClick={() => openModal('link-folder')}
+              onClick={() => {
+                trackUiClick('project_import', 'link_folder', { page: 'plugins' });
+                openModal('link-folder');
+              }}
               data-testid="plugins-link-folder-btn"
             >
               <span>{t.home.linkFolder}</span>
@@ -263,7 +267,10 @@ export function PluginsView() {
               size="lg"
               loading={importingZip}
               icon={importingZip ? undefined : <FileArchive size={14} aria-hidden="true" />}
-              onClick={() => zipInputRef.current?.click()}
+              onClick={() => {
+                trackUiClick('project_import', 'import_zip', { page: 'plugins' });
+                zipInputRef.current?.click();
+              }}
               data-testid="plugins-import-zip-btn"
             >
               <span>{t.home.importZip}</span>

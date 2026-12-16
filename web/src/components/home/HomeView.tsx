@@ -14,11 +14,13 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
 import { isModelAvailable } from '@shared/model-capabilities';
+import { normalizeTrackingModelId } from '@shared/tracking-config';
 import { buildWorkspacePath } from '../../router/paths';
 import { modelKey } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { createTrackingEntryId, trackDraftEdited, trackUiClick } from '../../tracking/tracert';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { useProjectActions } from '../chrome/ProjectActions';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -41,9 +43,25 @@ export function HomeView() {
 
   const drafts = useAppStore(s => s.standalone ? undefined : s.preferences);
   const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
+  const draftIdRef = useRef<string>(createTrackingEntryId());
+  const draftTrackedRef = useRef<boolean>(false);
+  const composingRef = useRef<boolean>(false);
   const setPrompt = (value: string) => {
     updatePrompt(value);
     drafts?.set('homeDraft', value);
+  };
+  const markDraftEditedIfNeeded = (value: string) => {
+    if (draftTrackedRef.current || composingRef.current) return;
+    if (!value.trim()) return;
+    draftTrackedRef.current = true;
+    trackDraftEdited('home_composer', 'text', {
+      page: 'home',
+      draft_id: draftIdRef.current,
+    });
+  };
+  const resetDraftTracking = () => {
+    draftIdRef.current = createTrackingEntryId();
+    draftTrackedRef.current = false;
   };
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
@@ -85,6 +103,13 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    const safeModel = normalizeTrackingModelId(selectedModelId);
+    trackUiClick('home_composer', 'launch_prompt', {
+      page: 'home',
+      option_value: selectedAgentId,
+      draft_id: draftIdRef.current,
+      ...(safeModel ? { model_id: safeModel } : {}),
+    });
     const explicitSettings = agentChoice || modelChoices[selectedAgentId] ? {
       agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
       modelId: modelChoices[selectedAgentId] === selectedKey ? selectedModelId : undefined,
@@ -102,7 +127,10 @@ export function HomeView() {
             kind: 'home-launch',
             draft: { content: finalPrompt, mode: 'auto', ...options, explicitSettings },
             agentId: selectedAgentId,
-            onAccepted: () => setPrompt(''),
+            onAccepted: () => {
+              setPrompt('');
+              resetDraftTracking();
+            },
           },
         },
       });
@@ -126,6 +154,7 @@ export function HomeView() {
         explicitSettings,
       });
       setPrompt('');
+      resetDraftTracking();
       const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
     } catch (err) {
@@ -159,7 +188,18 @@ export function HomeView() {
           aria-label={t.home.composerPlaceholder}
           placeholder={t.home.composerPlaceholder}
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            markDraftEditedIfNeeded(e.currentTarget.value);
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setPrompt(next);
+            markDraftEditedIfNeeded(next);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -185,10 +225,23 @@ export function HomeView() {
                 />
               } />
               <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
-                <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
+                <DropdownItem
+                  data-testid="link-folder-btn"
+                  onClick={() => {
+                    trackUiClick('project_import', 'link_folder', { page: 'home' });
+                    openModal('link-folder');
+                  }}
+                >
                   <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
                 </DropdownItem>
-                <DropdownItem data-testid="home-import-zip" disabled={!!importing} onClick={() => zipInputRef.current?.click()}>
+                <DropdownItem
+                  data-testid="home-import-zip"
+                  disabled={!!importing}
+                  onClick={() => {
+                    trackUiClick('project_import', 'import_zip', { page: 'home' });
+                    zipInputRef.current?.click();
+                  }}
+                >
                   <FileArchive size={15} aria-hidden="true" />{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}
                 </DropdownItem>
               </DropdownContent>
@@ -203,7 +256,13 @@ export function HomeView() {
               size="sm"
               variant="ghost"
               value={selectedAgentId}
-              onValueChange={setSelectedAgentId}
+              onValueChange={(nextAgent) => {
+                setSelectedAgentId(nextAgent);
+                trackUiClick('home_composer', 'select_agent', {
+                  page: 'home',
+                  option_value: nextAgent,
+                });
+              }}
               ariaLabel="Agent"
               testId="home-agent"
               onOpen={() => void useAppStore.getState().refreshAgents()}
@@ -226,7 +285,14 @@ export function HomeView() {
               value={modelOptions.find(option => option.key === selectedKey)?.value ?? ''}
               onValueChange={value => {
                 const option = modelOptions.find(item => item.value === value);
-                if (option) setSelectedModelId(option.key);
+                if (option) {
+                  setSelectedModelId(option.key);
+                  const safeModel = normalizeTrackingModelId(option.value);
+                  trackUiClick('home_composer', 'select_model', {
+                    page: 'home',
+                    ...(safeModel ? { option_value: safeModel } : {}),
+                  });
+                }
               }}
               ariaLabel={t.home.model}
               placeholder={noModels}
@@ -247,7 +313,10 @@ export function HomeView() {
       {!use(PortalContainer) && isHostChromeMode() && (
         <div className="otv-home-actions">
           <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
-            disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
+            disabled={busy} onClick={() => {
+              trackUiClick('project_create', 'create_blank', { page: 'home', trigger: 'home_quick_new' });
+              void handleQuickNew();
+            }} icon={<SquarePen size={15} aria-hidden="true" />}>
             {t.app.newProject}
           </Button>
         </div>

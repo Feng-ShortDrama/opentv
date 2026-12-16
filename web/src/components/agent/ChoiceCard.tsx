@@ -6,6 +6,9 @@ import {
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
 import { Button } from 'open-design-ui/button';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
+import { useAppStore } from '@/store/useAppStore';
 
 function formatChoiceSummary(
   items: Array<{ groupId: string; groupLabel: string; optionLabels: string[] }>,
@@ -30,6 +33,7 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
   isZh = true,
   onSubmit,
 }) => {
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
   const effectiveSubmission = submittedResponse ?? (card.submitted
     ? {
         cardId: card.id,
@@ -37,6 +41,14 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
         usedDefaults: card.submitted.usedDefaults,
       }
     : undefined);
+
+  useElementViewed(
+    !effectiveSubmission,
+    !effectiveSubmission ? `choice_card:${card.id}` : null,
+    'agent_card',
+    'choice_card',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
 
   const initialSelections = useMemo(
     () => effectiveSubmission?.selections ?? resolveChoiceCardDefaultSelections(card),
@@ -76,6 +88,10 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
   }
 
   const handleConfirm = (usedDefaults: boolean) => {
+    trackUiClick('agent_card', 'confirm_choice', {
+      option_value: usedDefaults ? 'defaults' : 'custom',
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
     const chosen = usedDefaults ? resolveChoiceCardDefaultSelections(card) : selections;
     const summaryText = formatChoiceSummary(summarizeChoiceCardSelections(card, chosen));
     onSubmit(summaryText || card.title, {

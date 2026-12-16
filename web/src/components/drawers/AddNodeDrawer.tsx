@@ -4,6 +4,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 
 interface NodeMenuItem {
   type: NodeType;
@@ -92,6 +93,12 @@ export const AddNodeDrawer: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const handleAdd = (type: NodeType) => {
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_node', {
+      option_value: type,
+      trigger: 'left_rail',
+      ...(pid ? { work_id: pid } : {}),
+    });
     useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: type } }));
     // Also fallback if CanvasWorkspace isn't mounted yet
     if (document.querySelector('.otv-flow-wrap') === null) {

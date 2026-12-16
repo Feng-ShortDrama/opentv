@@ -24,11 +24,18 @@ import {
   buildUtmContextAttribution,
   buildUtmEventProperties,
   buildUtmSnapshotHeaders,
+  classifyTrackingError,
   DEFAULT_TRACERT_ENDPOINT,
   injectTrackingRuntimeConfigIntoHtml,
   isAutomatedTestRuntime,
+  isDevModeTelemetryDisabled,
   isTelemetryForceDisabled,
+  normalizeFeedbackReasons,
   normalizeTracertEnvironment,
+  normalizeTrackingHostId,
+  normalizeTrackingModelId,
+  normalizeTrackingProvider,
+  normalizeTrackingTemplateId,
   parseBrowserTrackingRuntimeConfig,
   parseTracertEndpoint,
   parseTracertSpmA,
@@ -36,7 +43,10 @@ import {
   parseUtmSource,
   readTrackingRuntimeConfigFromDocument,
   resolveEffectiveUtmTouch,
+  resolveTrackingBillingRoute,
+  resolveTrackingPage,
   sanitizeTrackingProperties,
+  toTrackingWorkId,
 } from '../shared/tracking-config.ts';
 
 const execFileAsync = promisify(execFile);
@@ -994,6 +1004,14 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(event.properties?.agent_mode, mode);
       assert.equal(event.properties?.outcome, outcome);
       assert.equal(event.properties?.error_category, id === 'second' ? 'timeout' : undefined);
+      assert.equal(event.properties?.work_id, project.id);
+      assert.equal(event.properties?.chat_id, session.id);
+      assert.equal(typeof event.properties?.turn_id, 'string');
+      assert.equal(typeof event.properties?.tool_call_count, 'number');
+      assert.equal(typeof event.properties?.attachment_count, 'number');
+      assert.equal(typeof event.properties?.is_work_modified, 'boolean');
+      assert.equal(typeof event.properties?.had_choice_card, 'boolean');
+      assert.equal(typeof event.properties?.had_approval_card, 'boolean');
       assert.ok(Number(event.properties?.duration_ms) >= 0);
     }
     account = null;
@@ -1008,7 +1026,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     const stopped = turns().find(e => e.identity?.session_id === 'trace-manual');
     assert.ok(stopped);
     assert.equal(stopped.identity?.user_id ?? null, null);
-    assert.equal(stopped.properties?.outcome, 'failure');
+    assert.equal(stopped.properties?.outcome, 'cancelled');
     assert.equal(stopped.properties?.error_category, 'cancelled');
 
     const broken = t.mock.method(handle.tracker, 'trackTurnFinished', () => { throw new Error('offline'); });
@@ -1116,7 +1134,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(workCreated.context?.environment, 'test');
       assert.equal(workCreated.properties?.product, 'opentv');
       assert.equal(workCreated.properties?.surface, 'desktop');
-      assert.equal(workCreated.properties?.source, 'blank');
+      assert.equal(workCreated.properties?.source, 'home_prompt');
+      assert.equal(workCreated.properties?.caller, 'ui');
+      assert.equal(workCreated.properties?.work_id, created.project.id);
       assert.equal(workCreated.properties?.utm_source, 'xcom');
       assert.equal(workCreated.properties?.od_utm_source, 'xcom');
       assert.equal(workCreated.properties?.utm_campaign, 'launch_20261216');
@@ -1722,6 +1742,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       t.mock.method(handle.providers, 'listProviders', async () => [
         { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
       ]);
+      t.mock.method(handle.providers, 'listModelsWithWarnings', async () => ({
+        models: [],
+        warnings: [],
+      }));
 
       // 1. First arrival with inbound UTM params persists first_touch & session_utm and stamps page_view
       await page.goto(
@@ -1737,12 +1761,14 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await page.keyboard.press('Escape');
       const pricingClicks = () => collector.events.filter(event =>
         event.event === 'element_clicked' &&
-        event.properties?.element === 'open_modal' &&
-        event.properties?.modal_kind === 'pricing',
+        event.properties?.area === 'sidebar' &&
+        event.properties?.element === 'open_pricing' &&
+        event.properties?.hook_id === 'sidebar_pricing',
       );
       assert.equal(pricingClicks().length, 0);
       releaseSdk();
       await waitForCondition(() => pricingClicks().length > 0, 10_000);
+      assert.equal(pricingClicks()[0].properties?.page, 'home');
 
       await waitForCondition(
         () =>
@@ -1802,6 +1828,24 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(storedAfterSecond.firstTouch?.utm_campaign, 'launch_20261216');
       assert.equal(storedAfterSecond.sessionUtm?.utm_source, 'reddit');
       assert.equal(storedAfterSecond.sessionUtm?.utm_medium, 'post');
+
+      // Typing into Home composer emits draft_edited once without leaking draft text
+      await page.waitForSelector('[data-testid="home-view"] textarea', { timeout: 10_000 });
+      await page.type('[data-testid="home-view"] textarea', 'PRIVATE_HOME_DRAFT_NEVER_SEND');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'draft_edited' &&
+              e.properties?.area === 'home_composer' &&
+              e.properties?.input_kind === 'text',
+          ),
+        10_000,
+      );
+      const draftEvents = collector.events.filter((e) => e.event === 'draft_edited');
+      assert.equal(draftEvents.length, 1, 'draft_edited should fire once per non-empty draft');
+      assert.equal(draftEvents[0].properties?.page, 'home');
+      assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_HOME_DRAFT_NEVER_SEND/);
 
       // Navigate via History router -> automatic page_view for /plugins carries both first_touch and session_utm
       await page.click('[data-testid="nav-plugins"]');
@@ -1890,6 +1934,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(outboundClickEvt.properties?.outbound_utm_source, 'opentv');
       assert.equal(outboundClickEvt.properties?.utm_source, 'reddit');
       assert.equal(outboundClickEvt.properties?.first_utm_source, 'xcom');
+      assert.equal(outboundClickEvt.properties?.page, 'plugins');
+
+      // PricingModal exposure shares exact entry_id with the outbound CTA click and URL
+      const pricingViewed = collector.events.filter(
+        (e) =>
+          e.event === 'element_viewed' &&
+          e.properties?.area === 'pricing_modal' &&
+          e.properties?.element === 'modal' &&
+          e.properties?.entry_id === clickedEntryId,
+      );
+      assert.equal(pricingViewed.length, 1, 'Expected single element_viewed matching PricingModal CTA entry_id');
+      assert.equal(pricingViewed[0].properties?.page, 'plugins');
 
       await new Promise((resolve) => setTimeout(resolve, 60));
       const rotatedEntryId = await page.evaluate(() => {
@@ -1901,8 +1957,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.ok(rotatedEntryId);
       assert.notEqual(rotatedEntryId, clickedEntryId, 'Expected fresh od_entry_id after click');
 
-      // 4. Close PricingModal via Escape and create a project in the same SPA session
+      // 4. Close PricingModal via Escape (emits dismiss) and create a project in the same SPA session
       await page.keyboard.press('Escape');
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_clicked' &&
+              e.properties?.area === 'pricing_modal' &&
+              e.properties?.element === 'dismiss',
+          ),
+        10_000,
+      );
       await page.click('[data-testid="nav-projects"]');
       await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
       await page.click('[data-testid="projects-new-btn"]');
@@ -1941,12 +2007,26 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         'Lens wildcard autoClick and page_resource streaming must stay disabled',
       );
 
-      // The setup modal emits once per intent, without any pending node data.
-      const setupClicks = () => collector.events.filter((e) =>
-        e.event === 'element_clicked' && e.properties?.area === 'overlay' &&
-        e.properties?.element === 'open_modal' && e.properties?.modal_kind === 'provider-setup',
+      // Empty canvas guide cards expose once, and provider-setup gate emits element_viewed + dismiss without leaking prompt text.
+      const setupViews = () => collector.events.filter((e) =>
+        e.event === 'element_viewed' && e.properties?.area === 'provider_setup' &&
+        e.properties?.element === 'modal',
+      );
+      const setupDismisses = () => collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'provider_setup' &&
+        e.properties?.element === 'dismiss',
       );
       await page.waitForSelector('.otv-empty-card', { visible: true });
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'canvas_empty_state' &&
+              e.properties?.element === 'guide_cards',
+          ),
+        10_000,
+      );
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
       await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
@@ -1955,9 +2035,16 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await page.keyboard.press('Escape');
       await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
       await page.waitForSelector('[data-testid="provider-setup-modal"]');
-      await waitForCondition(() => setupClicks().length >= 2, 10_000);
-      assert.deepEqual(setupClicks().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
-      assert.doesNotMatch(JSON.stringify(setupClicks()), /private-gate-prompt/);
+      await waitForCondition(() => setupViews().length >= 2, 10_000);
+      assert.deepEqual(setupViews().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
+      for (const view of setupViews()) {
+        assert.equal(view.properties?.hook_id, 'provider_setup_gate');
+        assert.equal(typeof view.properties?.entry_id, 'string');
+        assert.equal(view.properties?.page, 'canvas');
+        assert.ok(view.properties?.work_id);
+      }
+      assert.ok(setupDismisses().length >= 1, 'Expected symmetric dismiss click when closing ProviderSetupModal');
+      assert.doesNotMatch(JSON.stringify(setupViews()), /private-gate-prompt/);
 
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -2011,6 +2098,306 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
     } finally {
       await browser.close();
+    }
+  });
+
+  it('enforces dev-mode silent gate, app version override, privacy normalizers, page enum, and 402/403/401 error splits', async () => {
+    // Dev-mode silent gate: blocks when --dev or OPENTV_DEV_MODE=1 without explicit OPENTV_TRACERT_ENV
+    assert.equal(isDevModeTelemetryDisabled({ OPENTV_DEV_MODE: '1' }, []), true);
+    assert.equal(isDevModeTelemetryDisabled({}, ['node', 'server/index.ts', '--dev']), true);
+    assert.equal(
+      isDevModeTelemetryDisabled({ OPENTV_DEV_MODE: '1', OPENTV_TRACERT_ENV: 'test' }, ['--dev']),
+      false,
+    );
+    assert.equal(isDevModeTelemetryDisabled({}, ['node', 'server/index.ts']), false);
+
+    const devDir = await makeTempDir('opentv-dev-gate-');
+    const devTracker = new OpenTvTracker({
+      configDir: devDir,
+      configFilePath: path.join(devDir, 'config.json'),
+      env: { OPENTV_DEV_MODE: '1' },
+      execArgv: [],
+      argv: [],
+    });
+    assert.equal(devTracker.isActive(), false);
+    assert.equal(devTracker.getBrowserRuntimeConfig().reason, 'dev_mode');
+    assert.equal(existsSync(path.join(devDir, 'tracking-identity.json')), false);
+
+    const testOverrideTracker = new OpenTvTracker({
+      configDir: devDir,
+      configFilePath: path.join(devDir, 'config.json'),
+      env: { OPENTV_DEV_MODE: '1', OPENTV_TRACERT_ENV: 'test', OPENTV_APP_VERSION: '2.5.0-rc1' },
+      execArgv: [],
+      argv: ['--dev'],
+    });
+    assert.equal(testOverrideTracker.isActive(), true);
+    assert.equal(testOverrideTracker.getBrowserRuntimeConfig().tracert?.environment, 'test');
+    assert.equal(testOverrideTracker.getBrowserRuntimeConfig().tracert?.appVersion, '2.5.0-rc1');
+
+    // work_id anonymization: standard IDs pass through, custom IDs hash deterministically
+    assert.equal(toTrackingWorkId('proj-a1b2c3d4'), 'proj-a1b2c3d4');
+    assert.equal(toTrackingWorkId('linked-00ff99aa'), 'linked-00ff99aa');
+    const hashedA = toTrackingWorkId('secret-client-folder-2026');
+    const hashedB = toTrackingWorkId('secret-client-folder-2026');
+    assert.ok(hashedA && /^work_[0-9a-f]{16}$/.test(hashedA), `Expected hashed work_id, got ${hashedA}`);
+    assert.equal(hashedA, hashedB);
+    assert.ok(!hashedA.includes('secret'));
+
+    // Page 13-value closed enum resolution (standalone & mounted prefix)
+    assert.equal(resolveTrackingPage('/'), 'home');
+    assert.equal(resolveTrackingPage('/projects'), 'projects');
+    assert.equal(resolveTrackingPage('/mcp'), 'mcp');
+    assert.equal(resolveTrackingPage('/settings/providers'), 'settings');
+    assert.equal(resolveTrackingPage('/projects/proj-12345678/canvas/c1'), 'canvas');
+    assert.equal(resolveTrackingPage('/opentv/projects/proj-12345678/storyboard/c1'), 'storyboard');
+    assert.equal(resolveTrackingPage('/unknown/secret/path'), 'other');
+
+    // Billing route & whitelist normalizers
+    assert.equal(resolveTrackingBillingRoute('opendesign-account'), 'platform');
+    assert.equal(resolveTrackingBillingRoute('local-h3'), 'local');
+    assert.equal(resolveTrackingBillingRoute('atlascloud'), 'byok');
+    assert.equal(resolveTrackingBillingRoute('my-private-gateway'), 'byok');
+    assert.equal(normalizeTrackingProvider('opendesign-account'), 'opendesign-account');
+    assert.equal(normalizeTrackingProvider('my-private-gateway'), 'custom_byok');
+    assert.equal(normalizeTrackingModelId('my-secret-finetune', 'byok', 'my-private-gateway'), 'custom_model');
+    assert.equal(normalizeTrackingModelId('seedance-2.0', 'platform', 'opendesign-account'), 'seedance-2.0');
+    assert.equal(normalizeTrackingTemplateId('tpl-official-01', true), 'tpl-official-01');
+    assert.equal(normalizeTrackingTemplateId('my-private-drama', false), 'custom');
+    assert.equal(normalizeTrackingHostId('cursor'), 'cursor');
+    assert.equal(normalizeTrackingHostId('private-host-name'), 'other');
+    assert.deepEqual(
+      normalizeFeedbackReasons(['off_target', '不合预期', 'too_slow', 'off_target', 'free text']),
+      ['off_target', 'too_slow'],
+    );
+
+    // Structured error classification splits 402/403/401 accurately
+    assert.equal(classifyTrackingError({ billing: { code: 'insufficient_balance' } }), 'insufficient_balance');
+    assert.equal(classifyTrackingError({ status: 402 }), 'insufficient_balance');
+    assert.equal(classifyTrackingError({ billing: { code: 'tier_limit_exceeded' } }), 'tier_limit_exceeded');
+    assert.equal(classifyTrackingError({ status: 403 }), 'tier_limit_exceeded');
+    assert.equal(classifyTrackingError({ authExpired: true }), 'auth_expired');
+    assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
+  });
+
+  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async () => {
+    const collector = await startMockCollector();
+    const projectsRoot = await makeTempDir('opentv-track-exec-proj-');
+    const cfgDir = await makeTempDir('opentv-track-exec-cfg-');
+
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir: projectsRoot,
+      configPath: path.join(cfgDir, 'config.json'),
+      templatesPath: path.join(cfgDir, 'templates.json'),
+      enableWatcher: false,
+      tracking: {
+        spmA: 99,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 30,
+        batchSize: 1,
+      },
+    });
+
+    try {
+      const { url } = await handle.listen(0);
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-Tracert-Session-Id': 'sess-exec-1',
+        'X-Tracert-Anonymous-Id': 'anon-exec-1',
+      };
+
+      // 1. Create blank project via UI route -> source='blank', caller='ui', work_id present
+      const createRes = await fetch(`${url}/api/projects`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'Exec Tracking Test', kind: 'video', aspectRatio: '16:9' }),
+      });
+      assert.equal(createRes.status, 201);
+      const { project, canvas } = (await createRes.json()) as {
+        project: { id: string };
+        canvas: { id: string };
+      };
+
+      // 2. Add two plain text nodes (no external provider credentials required)
+      const node1 = 'text-node-1';
+      const node2 = 'text-node-2';
+      const saveCanvasRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          nodes: [
+            {
+              id: node1,
+              type: 'text',
+              position: { x: 100, y: 100 },
+              data: { label: 'Text 1', nodeType: 'text', status: 'idle', prompt: 'First text prompt' },
+            },
+            {
+              id: node2,
+              type: 'text',
+              position: { x: 420, y: 100 },
+              data: { label: 'Text 2', nodeType: 'text', status: 'idle', prompt: 'Second text prompt' },
+            },
+          ],
+          edges: [],
+        }),
+      });
+      assert.equal(saveCanvasRes.status, 200);
+
+      // 3. Single node run twice -> exactly 2 generation_finished events with attempt_no 1 then 2 (zero double-counting)
+      const run1 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node1}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.equal(run1.status, 200);
+      const run2 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node1}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.equal(run2.status, 200);
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () => collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
+      );
+      const singleGens = collector.events.filter((e) => e.event === 'generation_finished');
+      assert.equal(singleGens.length, 2, 'Single node runs must not double-count generation_finished');
+      assert.deepEqual(
+        singleGens.map((e) => e.properties?.attempt_no),
+        [1, 2],
+      );
+      for (const gen of singleGens) {
+        assert.equal(gen.properties?.caller, 'ui');
+        assert.equal(gen.properties?.run_scope, 'single_node');
+        assert.equal(gen.properties?.work_id, project.id);
+        assert.equal(gen.properties?.node_type, 'text');
+        assert.equal(gen.properties?.outcome, 'success');
+      }
+
+      // 4. Batch workflow run -> emits 2 sub-node generation_finished (run_scope='workflow') + 1 workflow_run_finished
+      collector.reset();
+      const wfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ all: true }),
+      });
+      assert.equal(wfRes.status, 200);
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'workflow_run_finished') &&
+          collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
+      );
+      const wfGens = collector.events.filter((e) => e.event === 'generation_finished');
+      const wfRuns = collector.events.filter((e) => e.event === 'workflow_run_finished');
+      assert.equal(wfGens.length, 2, 'Workflow run must emit one generation_finished per executed node');
+      assert.equal(wfRuns.length, 1, 'Workflow run must emit exactly one workflow_run_finished');
+      for (const gen of wfGens) {
+        assert.equal(gen.properties?.run_scope, 'workflow');
+        assert.equal(gen.properties?.caller, 'ui');
+        assert.equal(gen.properties?.work_id, project.id);
+      }
+      assert.equal(wfRuns[0].properties?.total_nodes, 2);
+      assert.equal(wfRuns[0].properties?.executed_nodes, 2);
+      assert.equal(wfRuns[0].properties?.succeeded_nodes, 2);
+      assert.equal(wfRuns[0].properties?.failed_nodes, 0);
+      assert.equal(wfRuns[0].properties?.cancelled_nodes, 0);
+      assert.equal(wfRuns[0].properties?.caller, 'ui');
+      assert.equal(wfRuns[0].properties?.work_id, project.id);
+
+      // 5. External MCP calls emit business events with caller='external_mcp'
+      collector.reset();
+      const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+        const res = await fetch(`${url}/mcp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()) as { result?: { structuredContent?: Record<string, unknown> } };
+      };
+      const mcpCreated = await callMcp(1, 'opentv_create_project', { name: 'MCP Created Work', kind: 'video' });
+      const mcpProjectId = String((mcpCreated.result?.structuredContent?.project as { id?: string })?.id ?? '');
+      assert.ok(mcpProjectId);
+      await callMcp(2, 'opentv_run_node', { projectId: project.id, canvasId: canvas.id, nodeId: node2 });
+      await callMcp(3, 'opentv_export_project', { projectId: mcpProjectId });
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.caller === 'external_mcp') &&
+          collector.events.some((e) => e.event === 'generation_finished' && e.properties?.caller === 'external_mcp') &&
+          collector.events.some((e) => e.event === 'export_finished' && e.properties?.caller === 'external_mcp'),
+      );
+      const mcpWork = collector.events.find((e) => e.event === 'work_created' && e.properties?.caller === 'external_mcp');
+      const mcpGen = collector.events.find((e) => e.event === 'generation_finished' && e.properties?.caller === 'external_mcp');
+      const mcpExport = collector.events.find((e) => e.event === 'export_finished' && e.properties?.caller === 'external_mcp');
+      assert.equal(mcpWork?.properties?.work_id, mcpProjectId);
+      assert.equal(mcpWork?.properties?.surface, 'external_mcp');
+      assert.equal(mcpGen?.properties?.work_id, project.id);
+      assert.equal(mcpGen?.properties?.run_scope, 'single_node');
+      assert.equal(mcpExport?.properties?.work_id, mcpProjectId);
+      assert.equal(mcpExport?.properties?.format, 'zip');
+
+      // 6. Agent turn feedback emits feedback_submitted with action rate -> update and strips private note text
+      collector.reset();
+      const sessionRes = await fetch(`${url}/api/projects/${project.id}/agent/sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'Feedback Test Session' }),
+      });
+      assert.equal(sessionRes.status, 201);
+      const { session } = (await sessionRes.json()) as { session: { id: string } };
+      const msgId = 'msg-feedback-1';
+
+      const fb1 = await fetch(`${url}/api/projects/${project.id}/agent/sessions/${session.id}/feedback`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ messageId: msgId, rating: 'positive', reasons: ['accurate', 'custom_text'] }),
+      });
+      assert.equal(fb1.status, 200);
+      const fb2 = await fetch(`${url}/api/projects/${project.id}/agent/sessions/${session.id}/feedback`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          messageId: msgId,
+          rating: 'negative',
+          reasons: ['off_target', '不合预期'],
+          note: 'SECRET_USER_FEEDBACK_NOTE_NEVER_SEND',
+        }),
+      });
+      assert.equal(fb2.status, 200);
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(() => collector.events.filter((e) => e.event === 'feedback_submitted').length >= 2);
+      const feedbacks = collector.events.filter((e) => e.event === 'feedback_submitted');
+      assert.equal(feedbacks.length, 2);
+      assert.equal(feedbacks[0].properties?.action, 'rate');
+      assert.equal(feedbacks[0].properties?.rating, 'positive');
+      assert.deepEqual(feedbacks[0].properties?.reason_tags, ['accurate']);
+      assert.equal(feedbacks[0].properties?.has_note, false);
+      assert.equal(feedbacks[0].properties?.feedback_id, `${session.id}:${msgId}`);
+      assert.equal(feedbacks[0].properties?.work_id, project.id);
+      assert.equal(feedbacks[0].properties?.chat_id, session.id);
+      assert.equal(feedbacks[0].properties?.turn_id, msgId);
+
+      assert.equal(feedbacks[1].properties?.action, 'update');
+      assert.equal(feedbacks[1].properties?.rating, 'negative');
+      assert.deepEqual(feedbacks[1].properties?.reason_tags, ['off_target']);
+      assert.equal(feedbacks[1].properties?.has_note, true);
+      assert.notEqual(feedbacks[0].properties?.submission_id, feedbacks[1].properties?.submission_id);
+      assert.doesNotMatch(JSON.stringify(collector.batches), /SECRET_USER_FEEDBACK_NOTE_NEVER_SEND/);
+    } finally {
+      await handle.close();
+      await collector.close();
     }
   });
 });

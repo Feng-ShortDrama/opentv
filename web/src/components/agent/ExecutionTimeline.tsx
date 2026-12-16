@@ -1,6 +1,8 @@
 import { getTranslations } from '@/i18n';
 import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -480,7 +482,17 @@ const ApprovalCard: React.FC<{
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
 
+  useElementViewed(true, `approval_card:${approval.id}`, 'agent_card', 'approval_card', {
+    work_id: projectId,
+    chat_id: sessionId,
+  });
+
   const act = async (decision: 'approve' | 'deny' | 'session') => {
+    trackUiClick('agent_card', decision === 'deny' ? 'reject_tool' : 'approve_tool', {
+      option_value: decision,
+      work_id: projectId,
+      chat_id: sessionId,
+    });
     setBusy(true);
     try {
       await approveAgentAction(projectId, sessionId, approval.id, decision);
@@ -543,9 +555,19 @@ const TurnFooter: React.FC<{
     window.setTimeout(() => setCopied(false), 1400);
   };
 
-  const quickTags = isZh
-    ? ['结果准确', '节点搭建好', '偏离要求', '耗时较长']
-    : ['Accurate', 'Good workflow', 'Off-target', 'Too slow'];
+  const negativeTags: ReadonlyArray<{ readonly code: 'off_target' | 'wrong_workflow' | 'too_slow' | 'other'; readonly label: string }> = isZh
+    ? [
+        { code: 'off_target', label: '偏离要求' },
+        { code: 'wrong_workflow', label: '节点搭建有误' },
+        { code: 'too_slow', label: '耗时较长' },
+        { code: 'other', label: '其他问题' },
+      ]
+    : [
+        { code: 'off_target', label: 'Off-target' },
+        { code: 'wrong_workflow', label: 'Wrong workflow' },
+        { code: 'too_slow', label: 'Too slow' },
+        { code: 'other', label: 'Other' },
+      ];
 
   const tokenTotal = isLastTurn ? session.lastTurnUsage?.totalTokens : undefined;
   const durMs = isLastTurn ? session.lastTurnDurationMs : undefined;
@@ -590,20 +612,20 @@ const TurnFooter: React.FC<{
 
       {feedbackOpen && (
         <div className="otv-feedback-popover">
-          {quickTags.map((tag) => (
+          {negativeTags.map((tag) => (
             <Button variant="plain"
-              key={tag}
+              key={tag.code}
               type="button"
               className="otv-mini-pill-btn"
               onClick={() => {
                 void rateAgentTurn(session.projectId, session.id, message.id, {
                   rating: 'negative',
-                  reasons: [tag],
+                  reasons: [tag.code],
                 });
                 setFeedbackOpen(false);
               }}
             >
-              {tag}
+              {tag.label}
             </Button>
           ))}
         </div>

@@ -53,6 +53,20 @@ import {
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import {
+  resolveTrackingBillingRoute,
+  type TrackingCaller,
+  type TrackingRunScope,
+} from '../../shared/tracking-config.ts';
+import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+
+export interface ExecutionTrackingContext {
+  ctx?: RequestTrackingContext;
+  caller?: TrackingCaller;
+  chatId?: string;
+  turnId?: string;
+  runScope?: TrackingRunScope;
+}
 
 export interface GeneratedMediaOutput {
   buffer: Buffer;
@@ -198,6 +212,7 @@ export interface RunNodeOptions extends ExecutionOptions {
   autoCreateWorkflow?: boolean;
   signal?: AbortSignal;
   beginStitchCommit?: () => () => void;
+  tracking?: ExecutionTrackingContext;
   overrides?: {
     model?: string;
     prompt?: string;
@@ -223,6 +238,7 @@ export interface RunWorkflowOptions extends ExecutionOptions {
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
+  tracking?: ExecutionTrackingContext;
 }
 
 // Use the same provider for preflight and generation without mutating the stored node.
@@ -381,15 +397,22 @@ export class WorkflowExecutor {
 
   private store: ProjectStore;
   private providers: ProviderGatewayLike;
+  private tracker?: OpenTvTracker;
   private jobs: Map<string, WorkflowJob> = new Map();
   private cancelledJobs: Set<string> = new Set();
   private abortControllers: Map<string, AbortController> = new Map();
   private activeNodeJobs: Map<string, string> = new Map();
 
-  constructor(store: ProjectStore, providers: ProviderGatewayLike, retention: JobRetention = {}) {
+  constructor(
+    store: ProjectStore,
+    providers: ProviderGatewayLike,
+    retention: JobRetention = {},
+    tracker?: OpenTvTracker,
+  ) {
     this.retention = retention;
     this.store = store;
     this.providers = providers;
+    this.tracker = tracker;
   }
 
   listJobs(projectId?: string): WorkflowJob[] {
@@ -1252,12 +1275,37 @@ export class WorkflowExecutor {
       firstFramePath,
       lastFramePath,
     );
+    const preStartMs = Date.now();
+    const attemptNo = (targetNode.data.takeHistory?.length ?? 0) + 1;
     if (requiredProviderId) validationContext.requireProvider = true;
-    await this.providers.validateMediaBindings?.(
-      [effectiveNode],
-      options.signal,
-      new Map([[effectiveNode.id, validationContext]]),
-    );
+    try {
+      await this.providers.validateMediaBindings?.(
+        [effectiveNode],
+        options.signal,
+        new Map([[effectiveNode.id, validationContext]]),
+      );
+    } catch (error) {
+      if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
+        const failedProviderId = effectiveNode.data.providerId;
+        this.tracker?.trackGenerationFinished({
+          workId: project.id,
+          chatId: options.tracking?.chatId,
+          turnId: options.tracking?.turnId,
+          nodeType: effectiveNode.type,
+          model: effectiveNode.data.model,
+          modelProvider: failedProviderId,
+          billingRoute: resolveTrackingBillingRoute(failedProviderId),
+          attemptNo,
+          caller: options.tracking?.caller ?? 'ui',
+          runScope: options.tracking?.runScope ?? 'single_node',
+          durationMs: Date.now() - preStartMs,
+          outcome: options.signal?.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx: options.tracking?.ctx,
+        });
+      }
+      throw error;
+    }
 
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
@@ -1299,6 +1347,8 @@ export class WorkflowExecutor {
     let claimed = false;
     let dispatched = false;
     let started = false;
+    let usedModel = effectiveNode.data.model;
+    let usedProviderId = effectiveNode.data.providerId;
     const checkCurrent = async () => {
       await revision.check(readCanvas);
       controller.signal.throwIfAborted();
@@ -1327,8 +1377,6 @@ export class WorkflowExecutor {
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
 
       let costUsd = 0;
-      let usedModel = effectiveNode.data.model;
-      let usedProviderId = effectiveNode.data.providerId;
       const updatePatch: Partial<CanvasNode['data']> = {};
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
       const executionIdempotencyKey =
@@ -1861,6 +1909,30 @@ export class WorkflowExecutor {
       });
 
       const finalNode = canvas.nodes.find((n) => n.id === nodeId)!;
+      const finalProviderId = usedProviderId ?? finalNode.data.providerId;
+      const finalOutcome =
+        job.status === 'cancelled'
+          ? 'cancelled'
+          : job.status === 'error'
+            ? 'failure'
+            : 'success';
+      this.tracker?.trackGenerationFinished({
+        workId: project.id,
+        chatId: options.tracking?.chatId,
+        turnId: options.tracking?.turnId,
+        nodeType: finalNode.type,
+        model: usedModel ?? finalNode.data.model,
+        modelProvider: finalProviderId,
+        billingRoute: resolveTrackingBillingRoute(finalProviderId),
+        attemptNo,
+        caller: options.tracking?.caller ?? 'ui',
+        runScope: options.tracking?.runScope ?? 'single_node',
+        durationMs,
+        estimatedCostUsd: finalNode.data.lastCostUsd ?? job.totalCostUsd,
+        outcome: finalOutcome,
+        ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
+        ctx: options.tracking?.ctx,
+      });
       return { node: finalNode, canvas, job };
     } catch (error) {
       const isCancelled =
@@ -1903,6 +1975,25 @@ export class WorkflowExecutor {
         message: msg,
         finishedAt: new Date().toISOString(),
       });
+      if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
+        const failedProviderId = usedProviderId ?? effectiveNode.data.providerId;
+        this.tracker?.trackGenerationFinished({
+          workId: project.id,
+          chatId: options.tracking?.chatId,
+          turnId: options.tracking?.turnId,
+          nodeType: effectiveNode.type,
+          model: usedModel ?? effectiveNode.data.model,
+          modelProvider: failedProviderId,
+          billingRoute: resolveTrackingBillingRoute(failedProviderId),
+          attemptNo,
+          caller: options.tracking?.caller ?? 'ui',
+          runScope: options.tracking?.runScope ?? 'single_node',
+          durationMs: Date.now() - startMs,
+          outcome: isCancelled ? 'cancelled' : 'failure',
+          error,
+          ctx: options.tracking?.ctx,
+        });
+      }
       throw error;
     } finally {
       releaseStitchCommit?.();
@@ -2240,6 +2331,7 @@ export class WorkflowExecutor {
     canvasId?: string,
     options: RunWorkflowOptions = {},
   ): Promise<{ canvas: CanvasDocument; job: WorkflowJob }> {
+    const wfStartMs = Date.now();
     const project = await this.store.getProject(projectId);
     const initialCanvas = await this.store.getCanvas(projectId, canvasId);
     const scope = parseWorkflowScope(options);
@@ -2305,7 +2397,28 @@ export class WorkflowExecutor {
         }
         for (const node of batch) planned.add(node.id);
       }
-      await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
+      try {
+        await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
+      } catch (error) {
+        if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
+          this.tracker?.trackWorkflowRunFinished({
+            workId: project.id,
+            chatId: options.tracking?.chatId,
+            turnId: options.tracking?.turnId,
+            caller: options.tracking?.caller ?? 'ui',
+            totalNodes,
+            executedNodes: 0,
+            succeededNodes: 0,
+            failedNodes: 0,
+            cancelledNodes: 0,
+            durationMs: Date.now() - wfStartMs,
+            outcome: options.signal?.aborted ? 'cancelled' : 'failure',
+            error,
+            ctx: options.tracking?.ctx,
+          });
+        }
+        throw error;
+      }
     }
 
     if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
@@ -2338,10 +2451,29 @@ export class WorkflowExecutor {
         message: '画布中没有可运行的节点',
         finishedAt: new Date().toISOString(),
       });
+      this.tracker?.trackWorkflowRunFinished({
+        workId: project.id,
+        chatId: options.tracking?.chatId,
+        turnId: options.tracking?.turnId,
+        caller: options.tracking?.caller ?? 'ui',
+        totalNodes: 0,
+        executedNodes: 0,
+        succeededNodes: 0,
+        failedNodes: 0,
+        cancelledNodes: 0,
+        durationMs: Date.now() - wfStartMs,
+        outcome: 'success',
+        ctx: options.tracking?.ctx,
+      });
       return { canvas: initialCanvas, job };
     }
 
     let completedCount = 0;
+    let executedNodes = 0;
+    let succeededNodes = 0;
+    let failedNodes = 0;
+    let cancelledNodes = 0;
+    let firstFailureError: unknown;
     let totalCostUsd = 0;
     // Parallel editors can overlap. Keep the workflow locked until the last
     // editor has attached its final asset to the canvas.
@@ -2374,6 +2506,13 @@ export class WorkflowExecutor {
                 signal,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
                 beginStitchCommit,
+                tracking: {
+                  ctx: options.tracking?.ctx,
+                  caller: options.tracking?.caller ?? 'ui',
+                  chatId: options.tracking?.chatId,
+                  turnId: options.tracking?.turnId,
+                  runScope: 'workflow',
+                },
               }, revision),
             ),
           );
@@ -2381,10 +2520,20 @@ export class WorkflowExecutor {
           signal.throwIfAborted();
           for (const res of results) {
             completedCount += 1;
+            executedNodes += 1;
             if (res.status === 'fulfilled') {
+              succeededNodes += 1;
               totalCostUsd += res.value.node.data.lastCostUsd ?? 0;
-            } else if (stopOnError || res.reason instanceof CanvasRevisionConflictError) {
-              throw res.reason;
+            } else {
+              const resCancelled = this.cancelledJobs.has(jobId) || signal.aborted;
+              if (resCancelled) cancelledNodes += 1;
+              else {
+                failedNodes += 1;
+                if (firstFailureError === undefined) firstFailureError = res.reason;
+              }
+              if (stopOnError || res.reason instanceof CanvasRevisionConflictError) {
+                throw res.reason;
+              }
             }
           }
 
@@ -2408,6 +2557,21 @@ export class WorkflowExecutor {
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),
       });
+      this.tracker?.trackWorkflowRunFinished({
+        workId: project.id,
+        chatId: options.tracking?.chatId,
+        turnId: options.tracking?.turnId,
+        caller: options.tracking?.caller ?? 'ui',
+        totalNodes,
+        executedNodes,
+        succeededNodes,
+        failedNodes,
+        cancelledNodes,
+        durationMs: Date.now() - wfStartMs,
+        outcome: failedNodes > 0 ? 'failure' : 'success',
+        ...(failedNodes > 0 ? { error: firstFailureError } : {}),
+        ctx: options.tracking?.ctx,
+      });
       return { canvas: finalCanvas, job };
     } catch (error) {
       const isCancelled =
@@ -2425,6 +2589,23 @@ export class WorkflowExecutor {
         message: msg,
         finishedAt: new Date().toISOString(),
       });
+      if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
+        this.tracker?.trackWorkflowRunFinished({
+          workId: project.id,
+          chatId: options.tracking?.chatId,
+          turnId: options.tracking?.turnId,
+          caller: options.tracking?.caller ?? 'ui',
+          totalNodes,
+          executedNodes,
+          succeededNodes,
+          failedNodes,
+          cancelledNodes,
+          durationMs: Date.now() - wfStartMs,
+          outcome: isCancelled ? 'cancelled' : 'failure',
+          error,
+          ctx: options.tracking?.ctx,
+        });
+      }
       throw error;
     } finally {
       this.abortControllers.delete(jobId);
