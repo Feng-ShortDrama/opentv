@@ -1063,6 +1063,7 @@ export interface AppState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
+  openPricingPage: (hookId: 'sidebar_pricing' | 'home_banner_pricing' | 'canvas_header_pricing', viaLink?: boolean) => void;
   openModal: (
     kind: NonNullable<ModalState>['kind'],
     section?: string,
@@ -4866,6 +4867,11 @@ function createAppStore(
     set({ canvasScrollbarMode });
   },
 
+  openPricingPage: (hookId, viaLink = false) => {
+    trackUiClick('overlay', 'open_modal', { modal_kind: 'pricing', hook_id: hookId });
+    // NavLink owns link navigation, including modified clicks and new tabs.
+    if (!viaLink) navigateApp(homeTabToPath('pricing'));
+  },
   openModal: (kind, section, hookId) => {
     trackUiClick('overlay', 'open_modal', {
       modal_kind: kind,

@@ -32,9 +32,9 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
-import { pricingText } from '../../i18n/pricing';
+import { pricingLabels } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
-import { pricingEnabled, useBilling } from '../billing/Billing';
+import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -93,11 +93,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
+  const openPricingPage = useAppStore(s => s.openPricingPage);
   const plan = useAppStore(planLabel);
   const standalone = useAppStore(s => s.standalone);
 
-  const { wallet } = useBilling();
-  const pricingLabel = standalone && pricingEnabled ? pricingText(locale).pricing : t.app.memberCenter;
+  const wallet = useDisplayedWallet();
+  const showWallet = canOpenPricingPage(standalone, hostChrome);
+  const pricingLabel = showWallet ? pricingLabels[locale] : t.app.memberCenter;
 
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -183,11 +185,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          {standalone && pricingEnabled ? (
+          {showWallet ? (
             <NavLink
               to={homeTabToPath('pricing')}
               className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
               data-testid="nav-pricing"
+              onClick={() => openPricingPage('sidebar_pricing', true)}
             >
               <Tag size={15} strokeWidth={1.7} />
               <span>{pricingLabel}</span>
@@ -253,7 +256,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 }
               />
               <SidebarUsage
-                balance={standalone && pricingEnabled ? (wallet ? wallet.balanceCents / 100 : undefined) : accountStatus?.billing?.balanceUsd}
+                balance={showWallet ? (wallet ? wallet.balanceCents / 100 : undefined) : accountStatus?.billing?.balanceUsd}
                 workspaceLabel={accountStatus?.signedIn && scope.isTeam ? scope.shortBadge : undefined}
               />
             </div>
@@ -334,7 +337,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   data-testid="sidebar-membership-btn"
                   onClick={() => {
                     setShowUserMenu(false);
-                    if (standalone && pricingEnabled) void navigate(homeTabToPath('pricing'));
+                    if (showWallet) openPricingPage('sidebar_pricing');
                     else openModal('pricing');
                   }}
                 >

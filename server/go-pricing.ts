@@ -33,6 +33,10 @@ export async function goPricing() {
       const rows = parseGoPricing(html);
       cache = { rows, expires: Date.now() + 3600000 };
       return rows;
-    }).catch(() => cache?.rows ?? []).finally(() => { pending = undefined; });
+    }).catch(() => {
+      // Bound retries even when the first request fails and only the bundled catalog is available.
+      cache = { rows: cache?.rows ?? [], expires: Date.now() + 60_000 };
+      return cache.rows;
+    }).finally(() => { pending = undefined; });
   return pending;
 }

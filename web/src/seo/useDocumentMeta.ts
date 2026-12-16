@@ -1,4 +1,4 @@
-import { pricingText } from '../i18n/pricing';
+import { pricingLabels } from '../i18n/pricing';
 import { PortalContainer } from '../productRoot';
 import { use, useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
@@ -91,7 +91,7 @@ export function useDocumentMeta(): void {
         challenge: 'Creator Arena & Challenges · OpenTV',
       };
       const titles = isZh ? tabTitlesZh : tabTitlesEn;
-      title = homeTab === 'pricing' ? `${pricingText(locale).pricing} · OpenTV` : titles[homeTab] ?? titles.home;
+      title = homeTab === 'pricing' ? `${pricingLabels[locale]} · OpenTV` : titles[homeTab] ?? titles.home;
       description = isZh
         ? 'OpenTV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
         : 'OpenTV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';

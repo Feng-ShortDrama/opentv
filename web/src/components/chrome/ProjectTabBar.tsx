@@ -16,10 +16,10 @@ import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { buildWorkspacePath, homeTabToPath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
+import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { pricingEnabled, WalletBalance } from '../billing/Billing';
+import { canOpenPricingPage, WalletBalance } from '../billing/Billing';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { useProjectActions } from './ProjectActions';
 
@@ -91,7 +91,8 @@ export function ProjectTabBar() {
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
-  const showWallet = useAppStore(s => s.standalone && pricingEnabled);
+  const openPricingPage = useAppStore(s => s.openPricingPage);
+  const showWallet = useAppStore(s => canOpenPricingPage(s.standalone));
 
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();
@@ -252,7 +253,7 @@ export function ProjectTabBar() {
               disabled={!pricing}
               title={pricing ? undefined : t.app.hostBillingUnavailable}
               onClick={() => {
-                if (showWallet) void navigate(homeTabToPath('pricing'));
+                if (showWallet) openPricingPage('home_banner_pricing');
                 else openModal('pricing', undefined, 'home_banner_pricing');
               }}
             >

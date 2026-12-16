@@ -30,6 +30,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const workspace = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceName: 'Studio A', lifecycleState: 'active', permissions: { canManageBilling: true },
     workspaceMemberId: 'owner', role: 'owner', workspaceType: 'personal', isDefault: true };
   const targets: string[] = [];
+  let failIntent = false;
   let balanceUsd = '0';
   const nativeFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (input: string | Request, init?: RequestInit) => {
@@ -44,6 +45,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     });
     if (url.pathname.endsWith('/auth/intents')) {
       targets.push((await req.json()).target);
+      if (failIntent) return new Response(null, { status: 503 });
       return Response.json({ intentId: 'test-intent' });
     }
     return new Response(null, { status: 404 });
@@ -91,4 +93,53 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   await page.click('.tv-wallet button');
   await page.waitForSelector('.tv-packs .tv-pay:disabled');
   assert.equal(targets.length, 1);
+
+  workspace.activeWorkspaceId = 'A';
+  const web = await browser.newPage();
+  web.setDefaultTimeout(8000);
+  await web.setRequestInterception(true);
+  web.on('request', req => {
+    if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
+    else void req.abort();
+  });
+  await web.goto(url + '/pricing?lang=en');
+  const pay = '.tv-packs .tv-pay:not(:disabled)';
+  async function clickWithPopup(blocked: boolean) {
+    await web.waitForSelector(pay);
+    return web.evaluate((selector, blocked) => {
+      const log = document.documentElement.dataset;
+      delete log.popup;
+      window.open = (href, target) => {
+        log.popup = String(href) + target;
+        if (blocked) return null;
+        return {
+          document: document.implementation.createHTMLDocument(),
+          location: { href, replace(link: string) { log.popup = link; } },
+          close() { log.popup = 'closed'; },
+        } as unknown as Window;
+      };
+      document.querySelector<HTMLButtonElement>(selector)!.click();
+      return log.popup;
+    }, pay, blocked);
+  }
+  assert.equal(await clickWithPopup(true), 'about:blank_blank');
+  assert.equal(targets.length, 1);
+  failIntent = true;
+  assert.equal(await clickWithPopup(false), 'about:blank_blank');
+  await web.waitForFunction(() => document.documentElement.dataset.popup === 'closed');
+  assert.equal(targets.length, 2);
+  failIntent = false;
+  assert.equal(await clickWithPopup(false), 'about:blank_blank');
+  await web.waitForFunction(() => document.documentElement.dataset.popup ===
+    'https://open-design.ai/cloud/login?intentId=test-intent');
+  assert.equal(targets.length, 3);
+
+  const { project, canvas } = await handle.store.createProject({ name: 'Host pricing' });
+  const canvasPath = `/projects/${project.id}/canvas/${canvas.id}`;
+  await web.setViewport({ width: 1600, height: 900 });
+  await web.goto(url + canvasPath + '?hostChrome=1');
+  await web.waitForSelector('[data-testid="open-pricing-btn"]', { visible: true });
+  await web.click('[data-testid="open-pricing-btn"]');
+  await web.waitForSelector('[data-testid="settings-modal"]');
+  assert.equal(new URL(web.url()).pathname, '/settings/account');
 });

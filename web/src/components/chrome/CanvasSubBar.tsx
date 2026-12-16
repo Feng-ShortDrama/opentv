@@ -39,12 +39,12 @@ import {
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
-import { buildWorkspacePath, homeTabToPath, parseWorkspacePath } from '../../router/paths';
+import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { flushCanvasSaves } from '../../store/canvasSaves';
 import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
-import { pricingText } from '../../i18n/pricing';
+import { pricingLabels } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
-import { pricingEnabled } from '../billing/Billing';
+import { canOpenPricingPage } from '../billing/Billing';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
@@ -124,8 +124,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
+  const openPricingPage = useAppStore(s => s.openPricingPage);
   const standalone = useAppStore(s => s.standalone);
-  const pricingLabel = standalone && pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership;
+  const showWallet = canOpenPricingPage(standalone, hostChrome);
+  const pricingLabel = showWallet ? pricingLabels[locale] : t.workspace.openMembership;
   const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
   const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
@@ -775,7 +777,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => {
-            if (standalone && pricingEnabled) return void navigate(homeTabToPath('pricing'));
+            if (showWallet) return openPricingPage('canvas_header_pricing');
             openModal(
               standalone ? 'settings' : 'pricing',
               standalone ? 'account' : undefined,

@@ -16,9 +16,6 @@ export const McpPage = lazyWithRetry(() => import('../pages/McpPage'), { name: '
 export const PluginsPage = lazyWithRetry(() => import('../pages/PluginsPage'), {
   name: 'PluginsPage',
 });
-export const PricingPage = lazyWithRetry(() => import('../pages/PricingPage'), {
-  name: 'PricingPage',
-});
 export const UsagePage = lazyWithRetry(() => import('../pages/UsagePage'), { name: 'UsagePage' });
 export const CommunityPage = lazyWithRetry(() => import('../pages/CommunityPage'), {
   name: 'CommunityPage',
@@ -28,6 +25,12 @@ export const SettingsPage = lazyWithRetry(() => import('../pages/SettingsPage'),
 });
 export const NotFoundPage = lazyWithRetry(() => import('../pages/NotFoundPage'), {
   name: 'NotFoundPage',
+});
+
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+export const PricingPage = mounted ? NotFoundPage : lazyWithRetry(() => import('../pages/PricingPage'), {
+  name: 'PricingPage',
 });
 
 export const WorkspaceLayout = lazyWithRetry(() => import('../layouts/WorkspaceLayout'), {

@@ -13,7 +13,11 @@ import './billing.css';
 
 export const amounts = [20, 40, 100, 200, 400];
 export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing';
-export const pricingEnabled = preview || import.meta.env.VITE_OPENTV_PRICING === 'true';
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+export function canOpenPricingPage(standalone: boolean, hostChrome = false) {
+  return !mounted && standalone && !hostChrome && (preview || import.meta.env.VITE_OPENTV_PRICING === 'true') && !isHostChromeMode();
+}
 export const usd = (value: number) => '$' + value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 type Wallet = {
   workspaceId: string;
@@ -63,7 +67,7 @@ function useWallet() {
   const toast = useAppStore(s => s.pushToast);
   const locale = useAppStore(s => s.locale);
   const t = pricingText(locale);
-  const enabled = pricingEnabled && standalone && !isHostChromeMode();
+  const enabled = canOpenPricingPage(standalone);
   const signedIn = preview ? !guestPreview : !!account?.signedIn;
   const scope = signedIn ? account?.accountScope : undefined;
   const workspaceId = account?.workspaceId;
@@ -119,7 +123,20 @@ function useWallet() {
     lock.current = true;
     setBusy(true);
     const controller = polling.current;
+    let tab: Window | null = null;
     try {
+      const host = getHost();
+      const native = host.available(external);
+      if (!native) {
+        // Reserve the tab while the click still has transient user activation.
+        tab = window.open('about:blank', '_blank');
+        if (!tab) throw new Error('Top-up tab blocked');
+        tab.opener = null;
+        const meta = tab.document.createElement('meta');
+        meta.name = 'referrer';
+        meta.content = 'no-referrer';
+        tab.document.head.append(meta);
+      }
       const res = await apiFetch('/billing/recharge', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
         body: JSON.stringify({ workspaceId: wallet.workspaceId, amountUsd: amount }),
@@ -135,17 +152,19 @@ function useWallet() {
       if (!controller || controller !== polling.current) return;
       if (typeof intentId !== 'string' || !intentId.trim()) throw Error();
       const url = rechargeIntentUrl(intentId);
-      const host = getHost();
-      if (host.available(external)) {
+      if (native) {
         const opened = await host.invoke<{ ok: boolean }>(external, 'openExternal', { url });
         if (!opened.ok || !opened.data.ok) throw Error();
       } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
+        if (!tab || tab.closed || tab.location.href !== 'about:blank') throw new Error('Top-up tab unavailable');
+        tab.location.replace(url);
+        tab = null;
       }
       controller.markCheckout();
     } catch {
       if (controller === polling.current) toast(t.unavailable, 'error');
     } finally {
+      tab?.close();
       lock.current = false;
       setBusy(false);
     }
@@ -154,8 +173,16 @@ function useWallet() {
 }
 
 const Billing = createContext<ReturnType<typeof useWallet> | null>(null);
-export function BillingProvider({ children }: { children: ReactNode }) {
+function StandaloneBilling({ children }: { children: ReactNode }) {
   return <Billing.Provider value={useWallet()}>{children}</Billing.Provider>;
+}
+
+export function BillingProvider({ children }: { children: ReactNode }) {
+  return mounted ? children : <StandaloneBilling>{children}</StandaloneBilling>;
+}
+
+export function useDisplayedWallet() {
+  return useContext(Billing)?.wallet;
 }
 export function useBilling() {
   const billing = useContext(Billing);
@@ -163,7 +190,9 @@ export function useBilling() {
   return billing;
 }
 
-export function WalletBalance() {
+export const WalletBalance = mounted ? () => null : StandaloneWalletBalance;
+
+function StandaloneWalletBalance() {
   const { wallet, t, signedIn } = useBilling();
   const hint = t.balanceHint;
   return <div className="tv-balance">
