@@ -2109,3 +2109,43 @@ for (const [model, providerId] of [
     }
   });
 }
+
+it('OPEND-7140: an unbound video uses the preferred account model for confirmation', () => {
+  const lite = {
+    ...MAGI_VIDEO, id: 'opendesign:lite',
+    capabilities: { durations: [4], resolutions: ['480p'] },
+  };
+  const input = {
+    node: makeVideoNode({ model: undefined, providerId: undefined, durationSec: 8, resolution: '1080p' }),
+    providers: [OD_PROVIDER, ATLAS_NO_KEY], accountStatus: SIGNED_IN_SINGLE_WS,
+    forExecution: true, modelsLoaded: true, modelWarnings: [], isZh: false,
+  };
+  const only = evaluateCanvasNodeAvailability({ ...input, models: [lite] });
+  assert.deepEqual(only.ready && only.videoSpec, { durationSec: 4, resolution: '480p' });
+  const preferred = evaluateCanvasNodeAvailability({
+    ...input, models: [MAGI_VIDEO, lite], preferredVideoModelId: lite.id,
+  });
+  assert.deepEqual(preferred.ready && preferred.videoSpec, { durationSec: 4, resolution: '480p' });
+});
+
+it('OPEND-7140: a connected stage capture selects the image-to-video default without a frame handle', () => {
+  const node = makeVideoNode({ model: undefined, mode: undefined, durationSec: 8, resolution: '1080p' });
+  const stage: CanvasNode = {
+    id: 'stage', type: 'stage3d', position: { x: 0, y: 0 },
+    data: { label: 'Stage', nodeType: 'stage3d', status: 'completed', stage3d: {
+      actors: [], cameras: [{ id: 'a', label: 'Frame', position: [0, 1, 0], target: [0, 0, 0], lastCapturePath: 'frame.png' }],
+    } },
+  };
+  const result = evaluateCanvasNodeAvailability({
+    node,
+    canvas: { nodes: [stage, node], edges: [{ id: 'edge', source: stage.id, target: node.id }] } as CanvasDocument,
+    models: [
+      { ...MAGI_VIDEO, categories: ['TEXT-TO-VIDEO'], supportedModes: ['text-to-video'] },
+      { ...MAGI_VIDEO, id: 'opendesign:frame', categories: ['IMAGE-TO-VIDEO'], supportedModes: ['image-to-video'],
+        capabilities: { durations: [4], resolutions: ['480p'] } },
+    ],
+    providers: [OD_PROVIDER], accountStatus: SIGNED_IN_SINGLE_WS,
+    forExecution: true, modelsLoaded: true, modelWarnings: [], isZh: false,
+  });
+  assert.deepEqual(result.ready && result.videoSpec, { durationSec: 4, resolution: '480p' });
+});

@@ -13,7 +13,7 @@ import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { createServer as createStudio } from '../server/index.ts';
@@ -228,6 +228,7 @@ async function createTv104Fixture(t: TestContext) {
     submitStarted?: boolean;
     submitClosed?: boolean;
     contentStatus?: number;
+    videoContent?: Buffer;
     videoReads: string[];
     freeModels?: unknown[];
     estimates: Array<Record<string, unknown>>;
@@ -439,7 +440,7 @@ async function createTv104Fixture(t: TestContext) {
         return json({}, 503);
       }
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
-      res.end(tinyMp4);
+      res.end(state.videoContent ?? tinyMp4);
       return;
     }
 
@@ -2556,4 +2557,102 @@ test('OPEND-7232: signed-out recovery returns 401 without contacting the task en
   clearOpenDesignCaches();
   assert.equal((await recover()).status, 401);
   assert.equal(state.videoReads.length, reads);
+});
+
+async function legacyVideoFixture(t: TestContext) {
+  const fixture = await createTv104Fixture(t);
+  const { store } = fixture.studio;
+  const { project, canvas } = await store.createProject({ name: 'TV-41' });
+  const { node } = await store.addNode(project.id, canvas.id, {
+    id: 'legacy', type: 'video', position: { x: 240, y: 180 },
+    data: {
+      label: 'Old clip', nodeType: 'video', status: 'idle', mode: 'text-to-video', prompt: 'waves',
+      model: 'opendesign:happywan-lite', providerId: 'opendesign-account',
+      durationSec: 8, resolution: '1080p', aspectRatio: '9:16',
+    },
+  });
+  const reopen = async () => (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!.data;
+  return { ...fixture, project, canvas, node, reopen };
+}
+
+test('OPEND-7140: persist submitted video settings per take and on the reopened node', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  await studio.executor.runNode(project.id, canvas.id, node.id);
+  const request = state.videoSubmissions[0].body;
+  assert.deepEqual([request.duration, request.resolution], [4, '480p']);
+  const data = await reopen();
+  assert.deepEqual([data.durationSec, data.resolution], [4, '480p']);
+  assert.equal(data.outputAssets?.[0].durationSec, 4);
+  await studio.store.updateNode(project.id, canvas.id, node.id, { data: { durationSec: 5, resolution: '720p' } });
+  await studio.executor.runNode(project.id, canvas.id, node.id);
+  assert.deepEqual((await reopen()).takeHistory?.map(take => [take.durationSec, take.resolution]),
+    [[4, '480p'], [5, '720p']]);
+});
+
+test('OPEND-7140: node list and Run All ask before adjusting a legacy video', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, studio, url, state, project, canvas, reopen } = await legacyVideoFixture(t);
+  // The preview needs decodable media. Its one-second duration must not replace the submitted 4s.
+  state.videoContent = VALID_MP4_BUFFER;
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.setRequestInterception(true);
+  page.on('request', request => new URL(request.url()).pathname === '/api/agents'
+    ? request.respond({ contentType: 'application/json', body: '{"agents":[]}' })
+    : request.continue());
+  await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await page.waitForSelector('.react-flow__node[data-id="legacy"]');
+  await page.locator('.otv-rail-btn[title="节点列表"], .otv-rail-btn[title="Nodes"]').click();
+  const messages: string[] = [];
+  page.on('dialog', async dialog => {
+    messages.push(dialog.message());
+    if (messages.length === 2) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await page.locator('.otv-list-row-actions button:first-child').click();
+  await t.waitFor(() => assert.ok(messages.length > 0 || state.videoSubmissions.length > 0), { timeout: 10000 });
+  assert.match(messages[0] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
+  assert.equal(state.videoSubmissions.length, 0);
+  assert.equal((await reopen()).durationSec, 8);
+  await page.$eval('.otv-bar-run-btn', button => (button as HTMLElement).click());
+  await page.waitForSelector('.otv-video-stage video');
+  assert.match(messages[1] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await reopen()).takeHistory?.[0].resolution, '480p');
+
+  // Editing the next request must not relabel the video already on the canvas.
+  await page.close();
+  await studio.store.updateNode(project.id, canvas.id, 'legacy', { data: { durationSec: 5, resolution: '720p' } });
+  const reopened = await browser.newPage();
+  await reopened.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await reopened.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
+  await reopened.$eval('.otv-video-stage', stage => stage.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+  await reopened.waitForSelector('.otv-lightbox-bar .otv-subtle');
+  assert.match(await reopened.$eval('.otv-lightbox-bar .otv-subtle', el => el.textContent ?? ''), /480P · 4s/);
+});
+
+test('OPEND-7140: reject a changed spec before dispatch if the catalog changed after confirmation', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, node.id, {
+    expectedVideoSpecs: { [node.id]: { durationSec: 5, resolution: '720p' } },
+  }), /Video settings changed/);
+  assert.equal(state.videoSubmissions.length, 0);
+  const data = await reopen();
+  assert.deepEqual([data.durationSec, data.resolution, data.takeHistory?.length ?? 0], [8, '1080p', 0]);
+});
+
+test('OPEND-7140: a recovered video keeps the original submission settings', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.contentStatus = 503;
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, node.id), /download HTTP 503/);
+  assert.equal((await reopen()).durationSec, 8);
+  const order = (await studio.store.getProject(project.id)).videoOrders![0];
+  state.contentStatus = undefined;
+  await studio.executor.recoverVideoOrder(project.id, order.id);
+  const data = await reopen();
+  assert.deepEqual([data.durationSec, data.resolution], [4, '480p']);
+  assert.deepEqual(data.takeHistory?.map(take => [take.durationSec, take.resolution]), [[4, '480p']]);
+  assert.equal(state.videoSubmissions.length, 1);
 });

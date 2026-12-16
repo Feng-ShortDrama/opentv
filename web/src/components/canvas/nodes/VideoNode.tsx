@@ -78,9 +78,13 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     asset: videoUrl ? output : null,
     natural: activeNatural,
   });
-  const modelShort = formatShortModelName(nodeData.model, models);
+  const activeTake = nodeData.takeHistory?.[nodeData.activeTakeIndex ?? -1];
+  const take = output && activeTake?.outputAssets?.some(asset => asset.id === output.id) ? activeTake : undefined;
+  const modelShort = formatShortModelName(take?.modelId ?? nodeData.model, models);
+  const resolution = take?.resolution ?? nodeData.resolution;
+  const durationSec = take?.durationSec ?? output?.durationSec ?? nodeData.durationSec;
   const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
-  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
+  const previewSubtitle = [modelShort, sizeLabel, resolution?.toUpperCase(), durationSec ? `${durationSec}s` : '']
     .filter(Boolean)
     .join(' · ');
 

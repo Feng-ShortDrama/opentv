@@ -384,10 +384,11 @@ test('empty selection and save failure never start local generation', async (t) 
   await runWorkflow({ nodeIds: ['shot'] });
   await runWorkflow({ all: true });
   await runNode('shot');
+  const specs = Object.assign(Object.create(null), { shot: { durationSec: 5, resolution: '720p' } });
   assert.deepEqual(calls, [
-    ['p', 'a', { nodeIds: ['shot'] }, 'r1', 'account-1'],
-    ['p', 'a', { all: true }, 'r1', 'account-1'],
-    ['p', 'a', 'shot', undefined, 'r1', 'account-1'],
+    ['p', 'a', { nodeIds: ['shot'] }, 'r1', 'account-1', specs],
+    ['p', 'a', { all: true }, 'r1', 'account-1', specs],
+    ['p', 'a', 'shot', undefined, 'r1', 'account-1', specs],
   ]);
 });
 

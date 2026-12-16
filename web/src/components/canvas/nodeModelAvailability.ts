@@ -17,21 +17,26 @@ import {
   matchOpenDesignModel,
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
 } from '../../../../shared/model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from '../../../../shared/model-presets.ts';
 import {
+  connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
+  resolveCanvasVideoMode,
 } from '../../../../shared/node-validation.ts';
 import type {
   AccountStatus,
+  CanvasDocument,
   CanvasNode,
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ProviderConfig,
 } from '../../../../shared/types.ts';
+import type { VideoSpec } from '../../../../shared/workflow-scope.ts';
 
 export type CatalogLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type CatalogAvailabilityState = 'loading' | 'error' | 'ready';
@@ -50,6 +55,7 @@ export type NodeModelUnavailableKind =
 export type NodeModelAvailability =
   | {
       ready: true;
+      videoSpec?: VideoSpec;
       catalogState: CatalogAvailabilityState;
     }
   | {
@@ -906,6 +912,9 @@ export function evaluateNodeModelAvailability(
 }
 
 export function evaluateCanvasNodeAvailability(params: {
+  canvas?: CanvasDocument;
+  plannedNodeIds?: ReadonlySet<string>;
+  preferredVideoModelId?: string;
   forExecution?: boolean;
   node: CanvasNode;
   models: readonly ModelDescriptor[];
@@ -952,6 +961,32 @@ export function evaluateCanvasNodeAvailability(params: {
     textModels,
     selectedTextModelId,
   });
+  if (params.forExecution && result.ready && node.type === 'video') {
+    let model = mappedOpenDesignModel ?? currentModel;
+    if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
+        node.data.providerId === 'opendesign-account')) {
+      const { canvas, plannedNodeIds } = params;
+      const hasImage = node.data.inputAssets?.some(asset => asset.kind === 'image') ||
+        canvas?.edges.some(edge => {
+          if (edge.target !== node.id) return false;
+          const source = canvas.nodes.find(item => item.id === edge.source);
+          if (!source) return false;
+          const assets = connectedImageAssets(source, 'video', edge.targetHandle?.trim());
+          return assets && (plannedNodeIds?.has(source.id) || assets.some(asset => asset.kind === 'image'));
+        });
+      model = pickPreferredOpenDesignModel('video', odModelsForModality, {
+        preferredModelId: params.preferredVideoModelId,
+        mode: resolveCanvasVideoMode(params.canvas, node, hasImage),
+      });
+    }
+    // Match the executor defaults before checking the account catalog.
+    const durationSec = node.data.durationSec ?? 5;
+    const resolution = node.data.resolution ?? '720p';
+    const patch = model?.providerKind === 'opendesign-account'
+      ? reconcileNodeParamsForModel('video', { durationSec, resolution }, model)
+      : {};
+    result.videoSpec = { durationSec: patch.durationSec ?? durationSec, resolution: patch.resolution ?? resolution };
+  }
   // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
   if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
       node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||

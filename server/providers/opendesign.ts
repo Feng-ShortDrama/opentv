@@ -11,6 +11,7 @@ import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import type { VideoSpec } from '../../shared/workflow-scope.ts';
 import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
@@ -2677,7 +2678,10 @@ export async function recoverOpenDesignVideo(
   return downloadVideo(taskUrl, auth);
 }
 
-export type BeforeVideoDispatch = (submission?: { workspaceId?: string }) => Promise<void>;
+export type BeforeVideoDispatch = (
+  submission?: { workspaceId?: string },
+  spec?: Partial<VideoSpec>,
+) => Promise<void>;
 
 export async function generateOpenDesignVideo(opts: {
   beforeDispatch?: BeforeVideoDispatch;
@@ -2812,7 +2816,9 @@ export async function generateOpenDesignVideo(opts: {
     opts.signal?.throwIfAborted();
     throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
   };
-  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId });
+  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId }, {
+    durationSec: payload.duration, resolution: payload.resolution,
+  });
   checkChargeAccount(cachedStatus?.status, auth.workspaceId);
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',

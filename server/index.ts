@@ -45,7 +45,7 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { parseWorkflowScope } from '../shared/workflow-scope.ts';
+import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
@@ -1370,7 +1370,7 @@ export async function createServer(
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, expectedRevision, ...overrides } = rawBody;
+    const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, ...overrides } = rawBody;
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
@@ -1383,6 +1383,7 @@ export async function createServer(
           jobId,
           idempotencyKey,
           expectedRevision,
+          expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
           overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
           signal,
         });
@@ -1451,6 +1452,7 @@ export async function createServer(
       nodeIds?: string[];
       all?: boolean;
       expectedRevision?: string;
+      expectedVideoSpecs?: ExpectedVideoSpecs;
       concurrency?: number;
       stopOnError?: boolean;
     };
@@ -1474,6 +1476,7 @@ export async function createServer(
           idempotencyKey,
           ...scope,
           expectedRevision: body.expectedRevision,
+          expectedVideoSpecs: body.expectedVideoSpecs,
           concurrency: body.concurrency,
           stopOnError: body.stopOnError,
           signal,

@@ -871,6 +871,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (node.type !== 'image' && node.type !== 'video') return;
     if (!effectiveModel && (node.type === 'image' || modelId)) return;
     const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
+    // Keep saved settings visible until the user chooses replacements or confirms a run.
+    if (node.type === 'video' && effectiveModel?.providerKind === 'opendesign-account') {
+      if (node.data.durationSec !== undefined) delete patch.durationSec;
+      if (node.data.resolution !== undefined) delete patch.resolution;
+    }
     // Selecting a Director recording or its restyle node must preserve the cinema
     // frame. Explicit model/ratio changes still use the model's supported ratios.
     if (node.type === 'video' && node.data.aspectRatio === '2.39:1') {
