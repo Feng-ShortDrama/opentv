@@ -142,7 +142,7 @@ describe('UI copy, ordering, and cold-start regressions', () => {
   it('uses creator-friendly export toast copy without FFmpeg jargon', async () => {
     const src = await readFile(path.join(REPO_ROOT, 'web/src/store/useAppStore.ts'), 'utf8');
     assert.ok(!src.includes('FFmpeg 成片合成完成'));
-    assert.ok(src.includes("'成片合成完成'"));
+    assert.ok(src.includes("'视频已合成'"));
     assert.ok(src.includes("'Video export complete'"));
   });
 

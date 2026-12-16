@@ -591,7 +591,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         await page.screenshot({ path: path.join(screenshotDir, '01-canvas1-agent-history.png') });
       }
 
-      // 2. Create Canvas 2 from the switcher -> right Agent panel MUST show empty state with ZERO Canvas 1 history
+      // 2. Create Canvas 2 from the toolbar -> right Agent panel MUST show empty state with ZERO Canvas 1 history
       const composer = '.otv-agent-composer-box textarea';
       const readDraft = () => page.$eval(composer, el => (el as HTMLTextAreaElement).value);
       const waitForSessions = () => page.waitForResponse(
@@ -605,7 +605,6 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       await page.waitForFunction(() => document.querySelector('[data-testid="agent-panel"]')?.textContent?.includes('node-8dff98a1'));
       assert.equal(await readDraft(), 'Unsent canvas 1 draft');
       sessionRequests.length = 0;
-      await page.click('[data-testid="canvas-switcher-btn"]');
       await page.locator('[data-testid="add-canvas-btn"]').click();
       await page.waitForFunction(
         () => /\/projects\/[^/]+\/canvas\/canvas-2-/.test(window.location.pathname),
@@ -725,11 +724,8 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       assert.equal(c2DiskSessions[0].canvasId, canvas2Id);
 
       // 5. Switch back to Canvas 1 -> verify Canvas 1 preserved original history + async receipt, ZERO Canvas 2 messages
-      await page.evaluate(() => {
-        const tabs = Array.from(document.querySelectorAll('.otv-canvas-tab'));
-        const c1Tab = tabs.find((el) => el.textContent?.includes('画布 1'));
-        (c1Tab as HTMLButtonElement | undefined)?.click();
-      });
+      await page.locator('[data-testid="canvas-switcher-btn"]').click();
+      await page.locator('[data-testid="canvas-menu-item-canvas-1"]').click();
       await page.waitForFunction(
         () => {
           const text = document.querySelector('[data-testid="agent-panel"]')?.textContent || '';

@@ -375,7 +375,7 @@ export function classifyAgentTool(
     case 'opentv_stitch_video_clips':
       return {
         category: 'media',
-        label: 'Stitched final video with FFmpeg',
+        label: 'Stitched final video',
         readOnly: false,
         healKey: 'opentv:stitch_video',
         summary: firstString(args.outputFilename, args.outputTitle, args.aspectRatio),
@@ -1138,7 +1138,7 @@ export function describeAgentApproval(
     extractNodeNameFromText(rawDetail),
     extractNodeNameFromText(approval.summary),
   );
-  const nodeId = firstString(parsed?.nodeId);
+  const nodeId = firstString(parsed?.nodeId, /^Node (.+?) · /.exec(rawDetail)?.[1]);
   const filePath = firstString(parsed?.relativePath, parsed?.path, parsed?.filePath, parsed?.file_path, parsed?.TargetFile);
   const promptPreview = firstString(parsed?.prompt, parsed?.dialogueText);
 
@@ -1274,11 +1274,11 @@ export function describeAgentApproval(
         ? parsed.clipPaths.length
         : 0;
     return {
-      heading: isZh ? 'FFmpeg 合成成片' : 'Stitch final video',
+      heading: isZh ? '合成视频' : 'Stitch final video',
       summary: isZh
         ? clipCount > 0
-          ? `将使用 FFmpeg 拼接 ${clipCount} 段视频与音轨并导出最终成片。`
-          : '将使用 FFmpeg 拼接项目视频片段与音轨并导出成片。'
+          ? `将拼接 ${clipCount} 段视频与音轨并导出最终成片。`
+          : '将拼接项目视频片段与音轨并导出成片。'
         : clipCount > 0
           ? `Concatenate ${clipCount} clips and audio tracks into a final MP4.`
           : 'Stitch project video clips and audio into a final MP4.',
@@ -1410,7 +1410,7 @@ const TOOL_LABELS_ZH: Record<string, string> = {
   'Run canvas workflow': '运行画布工作流',
   'Generate node output': '生成节点输出',
   'Executed canvas workflow': '执行画布工作流',
-  'Stitched final video with FFmpeg': 'FFmpeg 合成最终视频',
+  'Stitched final video': '合成最终视频',
   'Extracted characters & story entities': '提取角色与场景设定',
   'Applied workflow template': '应用工作流模板',
   'Cancelled background job': '取消后台任务',
@@ -1427,6 +1427,7 @@ const TOOL_LABELS_ZH: Record<string, string> = {
 };
 
 export function localizeAgentToolLabel(label: string, isZh: boolean): string {
+  if (label === 'Stitched final video with FFmpeg') label = 'Stitched final video';
   if (!isZh || !label) return label;
   const exact = TOOL_LABELS_ZH[label];
   if (exact) return exact;

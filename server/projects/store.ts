@@ -1384,6 +1384,7 @@ export class ProjectStore {
       if (entry.isDirectory()) {
         await this.walkAssetFiles(full, projectRoot, out);
       } else if (entry.isFile()) {
+        if (/^readme(\.(md|markdown|txt))?$/i.test(entry.name)) continue;
         const info = await stat(full);
         const relativePath = path.relative(projectRoot, full).split(path.sep).join('/');
         out.push({

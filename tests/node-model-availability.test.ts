@@ -2001,7 +2001,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
       editor.textContent = '列车即将进站'.repeat(200);
       editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
-    await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '字数 1200');
+    await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '1200');
     const updatedDock = await readDockRun();
     assert.equal(updatedDock.text, '生成');
     assert.equal(updatedDock.cost, '~$0.036');

@@ -188,7 +188,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     id: 'tpl-short-drama-9x16',
     name: '9:16 都市悬疑短剧模板',
     description:
-      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与 FFmpeg 竖屏成片。',
+      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与竖屏成片。',
     category: 'short-drama',
     aspectRatio: '9:16',
     estimatedCost: '$0.30 · Local H3 Free',
@@ -196,7 +196,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
       '使用 OpenTV 9:16 都市悬疑短剧模板：雨夜便利店里失忆外卖员收到一封来自明天自己的语音，拆解 3 幕高能反转分镜并在画布生成关键帧、视频与配音成片。',
     tags: ['短剧', 'AI导演', '1/10成本'],
     nodeCount: 6,
-    pipeline: ['剧情梗概', 'AI 导演台', '关键帧', 'H3 视频', 'TTS 配音', 'FFmpeg 成片'],
+    pipeline: ['剧情梗概', 'AI 导演台', '关键帧', 'H3 视频', 'TTS 配音', '竖屏成片'],
   },
   {
     id: 'tpl-motion-comic-16x9',
@@ -216,7 +216,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     id: 'tpl-3d-blocking-stage-16x9',
     name: '16:9 3D 镜头调度与分镜预演模板',
     description:
-      '结合 3D Blocking Stage 机位推拉摇移与 Sculta 场景摆拍，先锁定空间透视和运镜轨迹，再图生视频直出电影级质感。',
+      '在 3D 场景中布置机位并设计运镜，先锁定空间透视和运镜轨迹，再图生视频直出电影级质感。',
     category: '3d-stage',
     aspectRatio: '16:9',
     estimatedCost: '$0.18 · 3D Stage + H3',
@@ -1286,6 +1286,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
           'OpenTV Studio is embedded directly in DeepSeek Harness with interactive chat cards and a right-hand split canvas:',
           '- For open-ended video/short-drama requests missing ratio/style/compute preferences, call `opentv_dsh_quick_brief` once instead of asking multi-turn text questions.',
           '- Before running expensive multi-shot video generations, call `opentv_dsh_storyboard_review` with the planned shots so the user can approve them visually.',
+          '- When the user requests a 3D build with a canvas link, resolve the project, canvas and target node from /projects/{projectId}/canvas/{canvasId}#node={nodeId}. Use opentv_build_3d_sculta for the GLB and opentv_stage_update for the model and Three.js Y-up cameras.',
           '- When comparing multiple takes, character designs, or 3D camera angles (e.g. after `opentv_render_3d_views`), call `opentv_dsh_pick_take`.',
           '- After creating or generating an OpenTV project/video, call `opentv_dsh_open_panel` with `projectId` to open the built-in right split panel (never open an external browser).',
         ].join('\n'),
