@@ -119,10 +119,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof RiBookOpenLine }> = [
-    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
-    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
     { id: 'skills', label: t.app.skills, icon: RiStackLine },
+    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
+    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
   ];
 
   const isZh = locale === 'zh-CN';
