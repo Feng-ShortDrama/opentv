@@ -619,7 +619,8 @@ esac
       handle.agentRuntime.compactSession = async () => session;
       handle.agentRuntime.sendMessage = async () => session;
       for (const action of ['compact', 'messages']) {
-        const ticket = await submit(`${base}/agent/sessions/${session.id}/${action}`, { ...post, body: '{}' });
+        const body = action === 'messages' ? { content: 'offline', canvasId: canvas.id } : {};
+        const ticket = await submit(`${base}/agent/sessions/${session.id}/${action}`, { ...post, body: JSON.stringify(body) });
         const result = await poll<{ session: { id: string } }>(url, ticket);
         assert.equal(result.session.id, session.id);
       }
@@ -633,12 +634,16 @@ esac
       const { node } = await handle.store.addNode(project.id, canvas.id, {
         type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'Offline' },
       });
-      for (const route of [`${canvasPath}/nodes/${node.id}/run`, `${canvasPath}/run`]) {
-        const id = await submit(route);
+      for (const [route, body] of [
+        [`${canvasPath}/nodes/${node.id}/run`, {}],
+        [`${canvasPath}/run`, { all: true }],
+      ] as const) {
+        const init = { ...post, body: JSON.stringify(body) };
+        const id = await submit(route, init);
         const result = await poll<{ job: WorkflowJob; canvas: { id: string } }>(url, id);
         assert.equal(result.job.id, id.id);
         assert.equal(result.canvas.id, canvas.id);
-        const sync = await fetch(url + route + '?wait=1', post);
+        const sync = await fetch(url + route + '?wait=1', init);
         assert.equal(sync.status, 200);
         assert.equal((await sync.json() as { job: WorkflowJob }).job.status, 'completed');
       }
@@ -744,12 +749,15 @@ esac
         type: 'editor', position: { x: 0, y: 0 }, data: {},
       });
       const base = `/projects/${project.id}/canvases/${canvas.id}`;
-      for (const route of [`${base}/nodes/${node.id}/run`, `${base}/run`]) {
+      for (const [route, body] of [
+        [`${base}/nodes/${node.id}/run`, {}],
+        [`${base}/run`, { all: true }],
+      ] as const) {
         await assert.rejects(pollJob(async (path, init) => {
           const response = await handle.app.request(standaloneApiPrefix + path, init);
           assert.equal(response.status, init.method === 'POST' ? 202 : 200);
           return response.json();
-        }, route, { method: 'POST', body: '{}' }), error => {
+        }, route, { method: 'POST', body: JSON.stringify(body) }), error => {
           assert.ok(error instanceof ApiError);
           assert.equal(error.status, 400);
           assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
@@ -817,7 +825,7 @@ esac
       const { node } = await handle.store.addNode(project.id, canvas.id, {
         type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'local' },
       });
-      for (let i = 0; i < 2; i++) await handle.executor.runWorkflow(project.id, canvas.id);
+      for (let i = 0; i < 2; i++) await handle.executor.runWorkflow(project.id, canvas.id, { all: true });
       assert.equal(handle.executor.listJobs().length, 3);
       const signalSeen = Promise.withResolvers<AbortSignal>();
       handle.providers.generateText = async ({ signal }) => {
@@ -898,7 +906,7 @@ esac
         }
         return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 5, hasAudio: false };
       });
-      const finished = await executor.runWorkflow(project.id, canvas.id);
+      const finished = await executor.runWorkflow(project.id, canvas.id, { all: true });
       assert.equal(finished.job.status, 'completed');
       assert.equal(finished.canvas.nodes.find(n => n.id === node.id)?.data.status, 'completed');
       assert.equal(register.mock.callCount(), 1);
@@ -964,9 +972,14 @@ esac
       }
     });
     try {
-      for (const path of [route + '/run', route + '/stitch', base + '/3d/sculta/build', base + '/3d/sculta/render']) {
+      for (const [path, body] of [
+        [route + '/run', { all: true }],
+        [route + '/stitch', {}],
+        [base + '/3d/sculta/build', { code: 'box()' }],
+        [base + '/3d/sculta/render', { glbRelativePath: 'missing.glb' }],
+      ] as const) {
         const response = await handle.app.request(path, {
-          method: 'POST', body: JSON.stringify({ code: 'box()', glbRelativePath: 'missing.glb' }),
+          method: 'POST', body: JSON.stringify(body),
         });
         assert.equal(response.status, 202);
         const { job } = await response.json() as { job: WorkflowJob };
@@ -2936,7 +2949,7 @@ if (args.includes('--patch')) {
 if (args.at(-1).includes('FAIL')) {
   console.log('Error: another diagnostic');
   process.stderr.write('MISSING_CREDENTIAL invalid choice ' + 'x'.repeat(9000) + args, () => process.exit(1));
-} else if (args.at(-1).endsWith('INDENT')) {
+} else if (args.at(-1).includes('<user_query>INDENT</user_query>')) {
   console.log('    indented   ');
 } else {
   console.log(JSON.stringify(args));
@@ -2965,7 +2978,9 @@ if (args.at(-1).includes('FAIL')) {
       const result = await runtime.sendMessage(project.id, session.id, { content });
       assert.equal(result.agentId, agentId);
       const args = JSON.parse(result.messages.at(-1)!.content) as string[];
-      assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
+      assert.ok(args.at(-1)?.endsWith('<user_query>' + content + '</user_query>\n</user_request>\n</opentv_turn>'));
+      assert.ok(args.at(-1)?.includes('<project_context>'));
+      assert.equal(args.filter(arg => arg.includes(content)).length, 1);
       const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
       await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
       const overlay = path.join(dir, 'profile.patch.yml');
@@ -2981,9 +2996,9 @@ if (args.at(-1).includes('FAIL')) {
       assert.ok(prompt.includes('**User**: ' + content));
       assert.ok(prompt.includes('**Assistant (' + agentId + ')**: ' + result.messages.at(-1)!.content.slice(0, 80)));
       assert.equal(prompt.split('Use option two').length, 2);
-      assert.ok(prompt.endsWith('User request:\nUse option two'));
+      assert.ok(prompt.endsWith('<user_query>Use option two</user_query>\n</user_request>\n</opentv_turn>'));
       if (agentId === 'hermes') {
-        assert.deepEqual(args.slice(0, -1), ['-z']);
+        assert.deepEqual(args.slice(0, -1), ['--toolsets', 'opentv', '-z']);
         const indented = await runtime.sendMessage(project.id, session.id, { content: 'INDENT' });
         assert.equal(indented.messages.at(-1)?.content, '    indented');
         const model = 'provider/switched';

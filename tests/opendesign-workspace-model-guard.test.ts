@@ -776,7 +776,7 @@ test('OPEND-7191: Plus -> Free blocks workspace-absent opendesign:happywan while
 
   // WorkflowExecutor.runWorkflow fails fast BEFORE running upstream Text node (0 chat & 0 video calls).
   await assert.rejects(
-    () => studio.executor.runWorkflow(project.id, canvas.id),
+    () => studio.executor.runWorkflow(project.id, canvas.id, { all: true }),
     ModelUnavailableError,
   );
   assert.equal(state.chatRequests.length, 0);
@@ -830,7 +830,7 @@ test('OPEND-7191: Plus -> Free blocks workspace-absent opendesign:happywan while
   });
   await studio.store.connectNodes(project.id, wfCanvas.id, { source: dagText.id, target: dagAudio.id });
   await assert.rejects(
-    () => studio.executor.runWorkflow(project.id, wfCanvas.id),
+    () => studio.executor.runWorkflow(project.id, wfCanvas.id, { all: true }),
     (err: unknown) => err instanceof NoAccountModelError && err.modality === 'audio',
   );
   assert.equal(state.chatRequests.length, 0);
@@ -904,7 +904,7 @@ test('OPEND-7191: built-in agent (embedded pi & native runtime) and MCP block ru
         : Array.isArray(last?.content)
           ? (last.content as Array<{ text?: string }>).map((p) => p.text ?? '').join('')
           : '';
-    if (text.trim().startsWith('运行')) {
+    if (/<user_query>运行/.test(text)) {
       return {
         kind: 'tool',
         toolName: 'opentv_run_node',
@@ -978,7 +978,7 @@ test('OPEND-7191: built-in agent (embedded pi & native runtime) and MCP block ru
     if (last?.role === 'tool') {
       return { kind: 'text', text: 'QA native turn done' };
     }
-    if ((last?.content ?? '').trim().startsWith('运行')) {
+    if (/<user_query>运行/.test(last?.content ?? '')) {
       return { kind: 'tool', toolName: 'run_node', args: { nodeId: 'one' } };
     }
     return {
@@ -1263,7 +1263,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
         : Array.isArray(last?.content)
           ? (last.content as Array<{ text?: string }>).map((p) => p.text ?? '').join('')
           : '';
-    if (text.trim().startsWith('运行')) {
+    if (/<user_query>运行/.test(text)) {
       return { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'one' } };
     }
     return {

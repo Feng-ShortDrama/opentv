@@ -323,7 +323,8 @@ test('abort propagates to the active node and workflow, and never starts a pre-a
       throw new Error('cancelled');
     });
     const controller = new AbortController();
-    const run = () => tool(name).execute({ nodeId: node.id }, { ...ctx, signal: controller.signal });
+    const args = name === 'run_workflow' ? { nodeIds: [node.id] } : { nodeId: node.id };
+    const run = () => tool(name).execute(args, { ...ctx, signal: controller.signal });
     const result = run();
     const signal = await started.promise;
     controller.abort();

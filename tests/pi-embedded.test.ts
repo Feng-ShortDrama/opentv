@@ -62,7 +62,8 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const body = JSON.parse(raw);
     requests.push(body);
     const last = body.messages.at(-1);
-    const input = last.role === 'user' ? last.content[0]?.text ?? last.content : '';
+    const prompt = last.role === 'user' ? last.content[0]?.text ?? last.content : '';
+    const input = /<user_query>([\s\S]*?)<\/user_query>/.exec(prompt)?.[1] ?? prompt;
     if (input === 'pay') {
       res.writeHead(402, { 'Content-Type': 'application/json', 'x-should-retry': 'false' });
       return res.end(JSON.stringify({ error: {
@@ -230,6 +231,29 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal(saved?.messages.at(-1)?.content, 'starting finished');
     assert.equal(saved?.messages.at(-1)?.toolCalls?.[0].status, 'completed');
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
+  });
+
+  await t.test('Pi receives one scoped request and enforces the selected target on tool calls', async () => {
+    const extra = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+    const send = (content: string, settings = {}) => handle.agentRuntime.sendMessage(project.id, extra.id, {
+      content, canvasId: canvas.id, ...settings,
+    });
+    await send('视频只用 AtlasCloud。保留旁白。');
+    const before = await handle.store.getCanvas(project.id, canvas.id);
+    const turn = await send('multiple', {
+      expectedRevision: before.revision, selectedNodeIds: ['scene'],
+      explicitSettings: { executionScope: 'selected' },
+    });
+    const request = requests.at(-2)!;
+    const current = JSON.stringify(request.messages.at(-1));
+    assert.match(current, /<recent_history>.*Assistant.*finished/);
+    assert.match(current, /<confirmed_decision>.*atlascloud.*旁白/);
+    assert.match(current, /<workspace_context>.*scene.*<user_focus>.*scene.*<explicit_settings>.*selected.*<user_query>multiple<\/user_query>/);
+    assert.doesNotMatch(JSON.stringify(request.messages.filter(m => m.role === 'system')), /<user_focus>|<confirmed_decision>|旁白。<\/user_query>/);
+    assert.ok(request.tools.some(tool => tool.function.name === 'opentv_read_tool_result'));
+    assert.deepEqual(turn.messages.at(-1)?.toolCalls?.map(call => call.status), ['error', 'error']);
+    assert.equal(turn.messages.filter(m => m.role === 'user').at(-1)?.content, 'multiple');
+    assert.equal((await handle.store.getCanvas(project.id, canvas.id)).revision, before.revision);
   });
 
   await t.test('pi uses the same validated workspace for discovery and generation', async (t) => {

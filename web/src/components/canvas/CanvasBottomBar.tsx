@@ -431,7 +431,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 <Play size={13} aria-hidden="true" />
               )
             }
-            onClick={() => void runWorkflow()}
+            onClick={() => void runWorkflow({ all: true })}
             title={workflowDisabledReason ?? (isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow')}
           >
             <span className="otv-bar-run-label">

@@ -777,8 +777,18 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
         />
       ))}
 
-      {/* Failure / cancellation recovery card */}
-      {(session.state === 'failed' || session.state === 'cancelled') && session.error && (
+      {/* A blocked follow-up hasn't started. Continuing would replay the preceding task. */}
+      {session.errorCode === 'QUEUE_BLOCKED' ? (
+        <div className="otv-recovery-card is-failed" role="alert">
+          <div className="otv-recovery-header">
+            <AlertTriangle size={14} />
+            <span>{isZh ? '排队消息未发送' : 'Queued message not sent'}</span>
+          </div>
+          <div className="otv-recovery-msg">
+            {isZh ? session.error : 'Your message is still queued. Check the canvas, targets and settings before sending again.'}
+          </div>
+        </div>
+      ) : (session.state === 'failed' || session.state === 'cancelled') && session.error && (
         <div className={`otv-recovery-card is-${session.state}`}>
           <div className="otv-recovery-header">
             <AlertTriangle size={14} />

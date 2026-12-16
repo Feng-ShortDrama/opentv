@@ -9,8 +9,9 @@ export function buildCard(manifest: Manifest, synced: boolean) {
   const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
-  const buttons = platforms.map(({ id, label }) => {
-    const file = files.find(f => f.platform === id)!;
+  const buttons = platforms.flatMap(({ id, label }) => {
+    const file = files.find(f => f.platform === id);
+    if (!file) return [];
     const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
     mirrors.push(`[${label}](${mirror}/${file.name})`);
     return {
@@ -35,7 +36,12 @@ export function buildCard(manifest: Manifest, synced: boolean) {
           ...buttons,
           markdown(`**内网极速下载（Mirror）**\n${mirrors.join(' · ')}`),
           { tag: 'hr' },
-          markdown('**安装提示**\nmacOS 已签名并公证，拖入「应用程序」后直接打开。\nWindows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。\nLinux 运行 `chmod +x OpenTV-*.AppImage` 后打开。'),
+          markdown([
+            '**安装提示**',
+            'macOS 已签名并公证，拖入「应用程序」后直接打开。',
+            'Windows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。',
+            ...(files.some(f => f.platform === 'linux-x64') ? ['Linux 运行 `chmod +x OpenTV-*.AppImage` 后打开。'] : []),
+          ].join('\n')),
           markdown(`[GitHub 发布页](${releases}/tag/${tag})${test ? " · <font color='grey'>测试版不自动更新，请手动下载新版本。</font>" : ''}`),
         ],
       },

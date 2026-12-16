@@ -464,7 +464,9 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
 
       setAgentDock('sidebar');
       const sessionId = activeSessionId[canvasKey(activeProjectId, activeCanvasId)];
-      if (await sendAgentMessage(activeProjectId, sessionId, { content: fullPrompt, canvasId: activeCanvasId }, clearDraft)) {
+      if (await sendAgentMessage(activeProjectId, sessionId, {
+        content: fullPrompt, canvasId: activeCanvasId, selectedNodeIds: [node.id],
+      }, clearDraft)) {
         clearDraft();
         pushToast(
           isZh ? '已交给右侧 Agent 生成 3D 模型…' : 'Sent 3D brief to Agent…',

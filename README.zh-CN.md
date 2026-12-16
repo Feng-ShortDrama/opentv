@@ -355,6 +355,9 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 ### 35 个 Headless MCP 工具
 
+- **工作流接口变更**　调用 `opentv_run_workflow` 或 `POST /api/projects/:id/canvases/:cid/run` 时，局部执行传非空、不重复的 `nodeIds`，整图执行单独传 `all: true`。缺参、空数组或同时传两项都会被拒绝。Agent 任务结果未知时，先核实任务和服务商状态，再决定是否在 Studio 手动重新生成。
+- 在 Studio 中，选中节点用于指明对象。要限制本轮可执行范围或指定媒体来源，请在发送前从菜单选择。绑定本轮的 MCP 若只返回摘要，可用返回的调用 ID 和偏移量调用 `readMore.tool` 指定的工具，分页取回详情。外部独立 MCP 可在执行时传 `requiredProviderId` 指定媒体来源。
+
 | 分组 | 工具 | 用途 |
 | --- | --- | --- |
 | **账号（2）** | `opentv_account_login`, `opentv_account_status` | 浏览器登录 OpenDesign 与密钥就绪状态检查 |

@@ -2,10 +2,12 @@ import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
+import type { WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
   AgentExecutionMode,
+  AgentExplicitSettings,
   AgentFollowUpMode,
   AgentPermissionMode,
   AgentSession,
@@ -47,6 +49,24 @@ import {
   getTrackingAttributionHeaders,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
+
+export interface AgentTurnInput {
+  canvasId: string;
+  content: string;
+  agentId?: string;
+  modelId?: string;
+  reasoning?: string;
+  mode?: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  followUpMode?: AgentFollowUpMode;
+  mentions?: MentionItem[];
+  attachments?: AssetRef[];
+  selectedNodeIds?: string[];
+  choiceCardResponse?: AgentChoiceCardResponse;
+  explicitSettings?: AgentExplicitSettings;
+}
+
+type AgentTurnRequest = AgentTurnInput & { expectedRevision: string };
 
 export interface AgentModel {
   id: string;
@@ -387,20 +407,20 @@ export const api = {
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
-  async saveCanvas(projectId: string, canvas: CanvasDocument): Promise<CanvasDocument> {
+  async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
         method: 'PUT',
         signal: AbortSignal.timeout(6000),
-        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision, preserveLipsyncConflicts: true }),
+        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision, clientSaveId, preserveLipsyncConflicts: true }),
       },
     );
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
-  async deleteCanvas(projectId: string, canvasId: string): Promise<void> {
-    await request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
+  async deleteCanvas(projectId: string, canvasId: string): Promise<{ project?: ProjectMetadata }> {
+    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
       method: 'DELETE',
     });
   },
@@ -440,25 +460,30 @@ export const api = {
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
-  async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>, scope = 'local'): Promise<{
+  async runNode(
+    projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
+    expectedRevision: string, accountScope = 'local',
+  ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
-      headers: { 'X-OpenTV-Account-Scope': scope },
-      body: JSON.stringify(overrides ?? {}),
+      headers: { 'X-OpenTV-Account-Scope': accountScope },
+      body: JSON.stringify({ ...overrides, expectedRevision }),
     });
   },
 
-  async runWorkflow(projectId: string, canvasId: string, nodeIds?: string[], scope = 'local'): Promise<{
+  async runWorkflow(
+    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local',
+  ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
-      headers: { 'X-OpenTV-Account-Scope': scope },
-      body: JSON.stringify({ nodeIds }),
+      headers: { 'X-OpenTV-Account-Scope': accountScope },
+      body: JSON.stringify({ ...scope, expectedRevision }),
     });
   },
 
@@ -499,12 +524,13 @@ export const api = {
     canvasId: string,
     nodeId: string,
     index: number,
+    expectedRevision: string,
   ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify({ expectedRevision }),
       },
     );
   },
@@ -812,20 +838,7 @@ export const api = {
   async startAgentTurn(
     projectId: string,
     sessionId: string,
-    payload: {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-      followUpMode?: AgentFollowUpMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-      choiceCardResponse?: AgentChoiceCardResponse;
-      canvasId?: string;
-    },
+    payload: AgentTurnRequest,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
@@ -870,17 +883,7 @@ export const api = {
   async enqueueAgentMessage(
     projectId: string,
     sessionId: string,
-    payload: {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-    },
+    payload: AgentTurnRequest,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
@@ -970,20 +973,7 @@ export const api = {
   async sendAgentMessage(
     projectId: string,
     sessionId: string,
-    payload: {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-      followUpMode?: AgentFollowUpMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-      choiceCardResponse?: AgentChoiceCardResponse;
-      canvasId?: string;
-    },
+    payload: AgentTurnRequest,
   ): Promise<{ session: AgentSession }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',

@@ -10,10 +10,15 @@ import {
   isTrustedHttpsUrl,
   mapPrismPublicationToTemplates,
   MAX_TEMPLATE_BUNDLE_BYTES,
+  MAX_TEMPLATE_CREATION_PROMPT_CHARS,
   parsePrismTemplatePublication,
   OPENTV_PRISM_PUBLIC_ORIGIN,
   prismChannelBaseUrl,
   r2TemplateBundleUrl,
+  sanitizeBeats,
+  sanitizeExternalHttpUrl,
+  sanitizeShortText,
+  sanitizeStringList,
   SHA256_PATTERN,
   TEMPLATE_SLUG_PATTERN,
   type PrismEnvironment,
@@ -132,6 +137,15 @@ export async function loadRepositoryTemplates(
     .filter((e) => e.isDirectory() && TEMPLATE_SLUG_PATTERN.test(e.name))
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const trustedOrigins = allowedTemplateMediaOrigins();
+  const sanitizeRepoMediaUrl = (rawUrl: unknown): string | undefined => {
+    if (typeof rawUrl !== 'string') return undefined;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+    return isTrustedHttpsUrl(trimmed, trustedOrigins) ? trimmed : undefined;
+  };
+
   const out: WorkflowTemplate[] = [];
   for (const entry of entries) {
     const jsonPath = path.join(workflowsDir, entry.name, 'template.json');
@@ -167,12 +181,19 @@ export async function loadRepositoryTemplates(
         estCost: raw.estCost,
         nodeCount: raw.nodeCount ?? (Array.isArray(raw.nodes) ? raw.nodes.length : 0),
         canvasCount: raw.canvasCount ?? 1,
-        coverImageUrl: lock?.coverUrl ?? raw.coverImageUrl,
-        previewVideoUrl: lock?.previewVideoUrl ?? raw.previewVideoUrl,
+        coverImageUrl: sanitizeRepoMediaUrl(lock?.coverUrl ?? raw.coverImageUrl),
+        previewVideoUrl: sanitizeRepoMediaUrl(lock?.previewVideoUrl ?? raw.previewVideoUrl),
         posterGradient: raw.posterGradient,
         posterAccent: raw.posterAccent,
         posterTag: raw.posterTag,
-        creationPrompt: raw.creationPrompt,
+        creationPrompt: sanitizeShortText(raw.creationPrompt, MAX_TEMPLATE_CREATION_PROMPT_CHARS),
+        durationLabel: sanitizeShortText(raw.durationLabel, 48),
+        episodesLabel: sanitizeShortText(raw.episodesLabel, 64),
+        sourceUrl: sanitizeExternalHttpUrl(raw.sourceUrl),
+        models: sanitizeStringList(raw.models, 16, 80),
+        beats: sanitizeBeats(raw.beats),
+        workflowMode: raw.workflowMode === 'canvas' || raw.workflowMode === 'agent-remix' ? raw.workflowMode : undefined,
+        featured: raw.featured === true ? true : undefined,
         bundleUrl,
         bundleSha256,
         bundleBytes,

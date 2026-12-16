@@ -1,6 +1,6 @@
 import type { StoreApi } from 'zustand';
 import { defaultAgentId, selectCliModels } from '@shared/agent-selection';
-import { isSessionSnapshotStale, resolveLegacyCanvasId, sessionBelongsToCanvas, summarizeAgentSession } from '@shared/agent-utils';
+import { resolveLegacyCanvasId, sessionBelongsToCanvas, summarizeAgentSession } from '@shared/agent-utils';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentSession } from '@shared/types';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
@@ -9,11 +9,11 @@ import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
 import { needsProviderSetupForAgent } from '../utils/providerReadiness';
 import { getTranslations } from '../i18n';
-import { canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
+import { agentDraftKey, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
 
 type Draft = Parameters<AppState['sendAgentMessage']>[2];
 export type SetupDraft = Omit<Draft, 'agentId' | 'modelId' | 'canvasId'>;
-type Destination = { session: AgentSession; modelId: string };
+type Destination = { session: AgentSession; modelId: string; revision: string };
 
 export type PendingSelection = {
   sessionId?: string;
@@ -76,7 +76,8 @@ export function setupModelId(state: AppState, action: SetupAction, location: Set
   return target.modelId;
 }
 
-type SendOptions = {
+export type SendOptions = {
+  resumeRevision?: string;
   implicitModelId?: string;
   onSetupAccepted?: () => void;
   launchAgentId?: string;
@@ -85,6 +86,7 @@ type SendOptions = {
 export interface AgentContext {
   store: StoreApi<AppState>;
   signal: AbortSignal;
+  prepareCanvas: (projectId: string, canvasId: string) => Promise<string | undefined>;
   pendingSelections: Map<string, PendingSelection>;
   bumpSessionLoadSeq: (key: string) => void;
   staleSessionResponse: (existing: AgentSession | undefined, incoming: AgentSession, before?: AgentSession) => boolean | undefined;
@@ -128,7 +130,8 @@ export function resolveAgentSend(
 ) {
   const context = currentAgentContext();
   const pending = context.pendingSelections.get(canvasKey(projectId, canvasId));
-  return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, options);
+  return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, options, 'turn',
+    context.prepareCanvas(projectId, canvasId));
 }
 
 // Read the selection captured by the caller, even if its PATCH settled
@@ -136,17 +139,28 @@ export function resolveAgentSend(
 async function prepareAgentSend(
   { store, signal, pendingSelections }: AgentContext,
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
-  pending: PendingSelection | undefined, draft: Draft, options: SendOptions = {},
+  pending: PendingSelection | undefined, draft: Draft, options: SendOptions,
+  delivery: 'turn' | 'message', saving: Promise<string | undefined>,
 ): Promise<Destination | undefined> {
   if (signal.aborted || pending?.sending) return;
   if (pending) pending.sending = true;
+  const revision = await saving;
+  if (!revision || signal.aborted) return;
+  if (options.resumeRevision && options.resumeRevision !== revision) {
+    const { pushToast, locale } = store.getState();
+    pushToast(locale === 'zh-CN' ? '画布已改变，请确认后重新发送。' : 'Canvas changed. Review it before resending.', 'warning');
+    return;
+  }
   const session = pending ? await pending.result : expected;
   if (pending && !session) return;
   const key = canvasKey(projectId, canvasId);
   const latest = pendingSelections.get(key);
   if (signal.aborted || (latest && latest !== pending)) return;
   const state = store.getState();
-  if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return;
+  // A send already bound to a canvas and session can finish after a tab
+  // switch. Never create a session or show setup on the wrong tab.
+  const onTarget = state.activeProjectId === projectId && state.activeCanvasId === canvasId;
+  if (!onTarget && (!expected || pending || options.resumeRevision)) return;
   const live = activeCanvasSession(state, projectId, canvasId);
   if (live?.id !== session?.id || (expected && expected.id !== live?.id)) return;
   const target = pending?.target ?? expected;
@@ -159,57 +173,85 @@ async function prepareAgentSend(
   const destination = agentDestination(state, live, pending ? undefined : options.implicitModelId, options.launchAgentId);
   const { agentId, modelId } = destination;
   if (destination.setup) {
+    if (!onTarget) return;
     trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
     // Only a bound model survives setup. Resolve preview IDs against the refreshed catalog.
     const { agentId: _agent, modelId: _model, canvasId: _canvas, ...turn } = draft;
     openAgentSetup(store, signal, {
-      kind: 'agent-message', projectId, canvasId, sessionId: live?.id,
+      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, revision, delivery,
       draft: { ...turn, mode: draft.mode ?? live?.mode, reasoning: pending ? live?.reasoning : draft.reasoning },
       agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}),
     });
     return;
   }
-  if (!modelId || (draft.agentId && draft.agentId !== agentId) || (draft.modelId && draft.modelId !== modelId)) {
+  const explicit = draft.explicitSettings;
+  if (!modelId || (draft.agentId && draft.agentId !== agentId) || (draft.modelId && draft.modelId !== modelId) ||
+      (explicit?.agentId && explicit.agentId !== agentId) || (explicit?.modelId && explicit.modelId !== modelId)) {
     const signIn = state.accountStatus?.signedIn === false && live?.modelId?.startsWith('opendesign:');
     agentNotice(store, signIn ? 'auth' : 'model');
     return;
   }
-  if (live) return { session: live, modelId };
+  if (live) return { session: live, modelId, revision };
 
   const created = await state.createSession(projectId, {
     canvasId, agentId, modelId, mode: draft.mode, permissionMode: draft.permissionMode,
     reasoning: draft.reasoning ?? state.userSettings.defaultAgent?.reasoning,
   });
   const now = store.getState();
-  if (signal.aborted || now.activeProjectId !== projectId || now.activeCanvasId !== canvasId ||
-      now.activeSessionId[key] !== created.id || pendingSelections.has(key)) return;
-  if (created.agentId !== agentId || created.modelId !== modelId) {
+  if (signal.aborted || now.activeSessionId[key] !== created.id || pendingSelections.has(key)) return;
+  if (options.resumeRevision && (now.activeProjectId !== projectId || now.activeCanvasId !== canvasId)) return;
+  if (created.agentId !== agentId || created.modelId !== modelId || created.canvasId !== canvasId) {
     agentNotice(store, 'model');
     return;
   }
-  return { session: created, modelId };
+  return { session: created, modelId, revision };
 }
 
 export async function sendMessage(
   context: AgentContext, projectId: string, targetCanvasId: string,
-  expected: AgentSession | undefined, pending: PendingSelection | undefined, payload: Draft, onSetupAccepted?: () => void,
+  expected: AgentSession | undefined, pending: PendingSelection | undefined, draft: Draft,
+  delivery: 'turn' | 'message', options: SendOptions, saving: Promise<string | undefined>,
 ) {
-  if (!expected && !pending) {
-    const { userSettings } = context.store.getState();
-    payload = { permissionMode: userSettings.permissionMode, reasoning: userSettings.defaultAgent?.reasoning, ...payload };
-  }
-  const target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, payload, { onSetupAccepted });
-  if (!target || context.signal.aborted) return false;
-  const { store, bumpSessionLoadSeq, blockingAgentSessions, refreshRemoteCanvas } = context;
+  const { store, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas } = context;
   const { getState: get, setState: set } = store;
+  // A picker PATCH and submit can share one click tick. Only the actual
+  // picker target counts as an explicit choice, never an implicit default.
+  if (pending) {
+    const { agentId, modelId } = pending.target;
+    draft = { ...draft, agentId, modelId, explicitSettings: { ...draft.explicitSettings, agentId, modelId } };
+  }
+  let sessionId = expected?.id;
+  const reject = () => {
+    // Stage3D owns its own input through setup and retry. Its generated
+    // instruction must never be restored into the separate Agent composer.
+    if (context.signal.aborted || (delivery === 'message' && (options.onSetupAccepted || options.resumeRevision))) return false;
+    const key = agentDraftKey(projectId, targetCanvasId, sessionId);
+    set(state => ({ rejectedTurns: { ...state.rejectedTurns, [key]: draft } }));
+    return false;
+  };
+  const { userSettings } = get();
+  const input = !expected && !pending
+    ? { permissionMode: userSettings.permissionMode, reasoning: userSettings.defaultAgent?.reasoning, ...draft }
+    : draft;
+  let target;
+  try {
+    target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, input, options, delivery, saving);
+  } catch (err) {
+    if (!context.signal.aborted) get().pushToast(err instanceof Error ? err.message : 'Session creation failed', 'error');
+    return reject();
+  }
+  if (!target || context.signal.aborted) return reject();
   const { session, modelId } = target;
-  const sessionId = session.id;
-  payload = { ...payload, agentId: session.agentId, modelId };
+  sessionId = session.id;
+  const payload = {
+    ...input, agentId: session.agentId, modelId,
+    ...(pending ? { reasoning: session.reasoning } : {}),
+  };
   const now = new Date().toISOString();
   const tempUserId = `msg-u-${Date.now()}`;
   const tempAssistantId = `msg-a-${Date.now() + 1}`;
 
-  set((state) => {
+  if (delivery === 'message') set((state) => {
     const list = state.sessions[projectId] ?? [];
     const updated = list.map((s) => {
       if (s.id !== sessionId) return s;
@@ -244,49 +286,72 @@ export async function sendMessage(
     return { sessions: { ...state.sessions, [projectId]: updated } };
   });
 
-  if (targetCanvasId) bumpSessionLoadSeq(canvasKey(projectId, targetCanvasId));
-  bumpSessionLoadSeq(`project:${projectId}`);
-
-  blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
+  const invalidateLoads = (canvasId: string) => {
+    bumpSessionLoadSeq(canvasKey(projectId, canvasId));
+    bumpSessionLoadSeq('project:' + projectId);
+  };
+  invalidateLoads(targetCanvasId);
+  if (delivery === 'message') {
+    blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
+  }
   try {
-    const res = await api.sendAgentMessage(projectId, sessionId, {
-      ...payload,
-      canvasId: targetCanvasId,
-    });
+    const before = get().sessions[projectId]?.find(item => item.id === sessionId);
+    const body = { ...payload, expectedRevision: target.revision };
+    const res = delivery === 'turn'
+      ? await api.startAgentTurn(projectId, sessionId, body)
+      : await api.sendAgentMessage(projectId, sessionId, body);
+    if (context.signal.aborted) return false;
     if (res.session) {
-      const boundCanvasId = res.session.canvasId?.trim() || targetCanvasId;
-      if (boundCanvasId) bumpSessionLoadSeq(canvasKey(projectId, boundCanvasId));
-      bumpSessionLoadSeq(`project:${projectId}`);
-      const existing = get().sessions[projectId]?.find((s) => s.id === res.session.id);
-      if (!isSessionSnapshotStale(existing, res.session)) {
-        set((state) => ({
-          sessions: {
-            ...state.sessions,
-            [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], res.session),
-          },
-        }));
-      }
+      const session = res.session;
+      invalidateLoads(session.canvasId?.trim() || targetCanvasId);
+      const projectName = get().projects.find((p) => p.id === projectId)?.name;
+      set((state) => {
+        const list = state.sessions[projectId] ?? [];
+        if (staleSessionResponse(list.find((s) => s.id === session.id), session, before)) return {};
+        return {
+          sessions: { ...state.sessions, [projectId]: upsertSessionInList(list, session) },
+          agentTasks: sortTasksDesc([
+            summarizeAgentSession(session, projectName),
+            ...state.agentTasks.filter((t) => t.id !== session.id),
+          ]),
+        };
+      });
     }
-    if (targetCanvasId) {
-      refreshRemoteCanvas(projectId, targetCanvasId);
-    }
+    if (delivery === 'turn') return true;
+    refreshRemoteCanvas(projectId, targetCanvasId);
     void get().refreshProjectAssets(projectId);
-    return true;
   } catch (err) {
+    if (context.signal.aborted) return false;
     // Discovery may have replaced the startup catalog while the picker was open.
     // Read its cached result without re-running probes or replaying the user's turn.
-    if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
-    const msg = err instanceof Error ? err.message : 'Agent request failed';
+    const code = err instanceof ApiError && (err.status === 400 || err.status === 409)
+      ? (err.body as { code?: string } | undefined)?.code?.toLowerCase() : undefined;
+    const stale = code === 'stale_agent_selection' || code === 'canvas_revision_conflict';
+    const unsaved = code === 'agent_turn_not_saved';
+    const providerMismatch = code === 'session_provider_mismatch';
+    const rejected = stale || unsaved || providerMismatch || code === 'agent_settings_conflict' || code === 'session_canvas_mismatch';
+    if (providerMismatch) void get().loadSessions(projectId, targetCanvasId);
+    if (stale) refreshRemoteCanvas(projectId, targetCanvasId);
+    if (!rejected && payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
+    const msg = providerMismatch ? getTranslations(get().locale).agentFeedback.model : unsaved
+      ? (get().locale === 'zh-CN' ? '无法读取画布或保存消息。已保留草稿，请检查项目后重试。' : 'Could not load the canvas or save your message. Draft retained. Check the project before retrying.')
+      : stale
+        ? (get().locale === 'zh-CN' ? '画布已改变。请核对最新内容与选中节点后重新发送。' : 'Canvas changed. Review the canvas and selection before resending.')
+        : err instanceof Error ? err.message : 'Agent request failed';
     const billing = linkBilling(err);
     if (billing) {
       await get().loadSessions(projectId);
-      if (showsBillingCard(get(), projectId, sessionId)) return false;
+      if (showsBillingCard(get(), projectId, sessionId)) return reject();
     }
     get().pushToast(msg, 'error', billing);
+    if (delivery === 'turn') return reject();
     set((state) => {
       const list = state.sessions[projectId] ?? [];
       const updated = list.map((s) => {
         if (s.id !== sessionId) return s;
+        if (rejected) {
+          return { ...s, messages: s.messages.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId) };
+        }
         return {
           ...s,
           messages: s.messages.map((m) =>
@@ -296,66 +361,15 @@ export async function sendMessage(
       });
       return { sessions: { ...state.sessions, [projectId]: updated } };
     });
-    return false;
+    return reject();
   } finally {
-    const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
-    if (remaining <= 0) blockingAgentSessions.delete(sessionId);
-    else blockingAgentSessions.set(sessionId, remaining);
-  }
-}
-
-export async function startTurn(
-  { store, bumpSessionLoadSeq, staleSessionResponse }: AgentContext,
-  projectId: string, sessionId: string, payload: Draft,
-) {
-  const { getState: get, setState: set } = store;
-  const targetCanvasId =
-    payload.canvasId?.trim() ||
-    get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId?.trim() ||
-    (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
-    get().projects.find((p) => p.id === projectId)?.activeCanvasId ||
-    undefined;
-  if (targetCanvasId) bumpSessionLoadSeq(canvasKey(projectId, targetCanvasId));
-  bumpSessionLoadSeq(`project:${projectId}`);
-  try {
-    const before = get().sessions[projectId]?.find(item => item.id === sessionId);
-    const res = await api.startAgentTurn(projectId, sessionId, {
-      ...payload,
-      canvasId: targetCanvasId,
-    });
-    if (res.session) {
-      const boundCanvasId = res.session.canvasId?.trim() || targetCanvasId;
-      if (boundCanvasId) bumpSessionLoadSeq(canvasKey(projectId, boundCanvasId));
-      bumpSessionLoadSeq(`project:${projectId}`);
-      const projectName = get().projects.find((p) => p.id === projectId)?.name;
-      set((state) => {
-        const prevList = state.sessions[projectId] ?? [];
-        const existing = prevList.find((s) => s.id === res.session.id);
-        if (staleSessionResponse(existing, res.session, before)) {
-          return {};
-        }
-        const summary = summarizeAgentSession(res.session, projectName);
-        return {
-          sessions: {
-            ...state.sessions,
-            [projectId]: upsertSessionInList(prevList, res.session),
-          },
-          agentTasks: sortTasksDesc([summary, ...state.agentTasks.filter((t) => t.id !== res.session.id)]),
-        };
-      });
+    if (delivery === 'message') {
+      const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
+      if (remaining <= 0) blockingAgentSessions.delete(sessionId);
+      else blockingAgentSessions.set(sessionId, remaining);
     }
-    return true;
-  } catch (err) {
-    if (err instanceof ApiError && (err.body as { code?: string })?.code === 'session_provider_mismatch') {
-      agentNotice(store, 'model');
-      void get().loadSessions(projectId, targetCanvasId);
-      return false;
-    }
-    if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
-    const msg = err instanceof Error ? err.message : getTranslations(get().locale).agentFeedback.sendFailed;
-    get().pushToast(msg, 'error', linkBilling(err));
-    return false;
   }
+  return true;
 }
 
 // The settings page replaces the modal. Only offer explicit continuation
