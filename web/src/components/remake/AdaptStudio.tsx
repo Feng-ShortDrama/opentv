@@ -2538,7 +2538,7 @@ export function AdaptStudio() {
               <Button
                 type="button"
                 variant="primary"
-                size="lg"
+                size="md"
                 loading={drafting}
                 disabled={drafting || !scriptVideo || (useCustomOnly && !customDirection.trim())}
                 onClick={() => void handleDraftScript()}
