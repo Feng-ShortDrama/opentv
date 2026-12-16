@@ -298,9 +298,10 @@ test('first stage messages and setup replay persist the actual session destinati
     ['setup-default', 'opendesign:director'], ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
   ] as const) {
     await t.test(scenario, async () => {
+      const legacy = scenario === 'setup-retry' || scenario === 'atlas' ? 'Legacy stored brief' : undefined;
       const canvas = await handle.store.createCanvas(project.id, { activate: true, nodes: [{
         id: 'stage', type: 'stage3d', position: { x: 120, y: 120 },
-        data: { nodeType: 'stage3d', label: 'Stage', status: 'idle' },
+        data: { nodeType: 'stage3d', label: 'Stage', status: 'idle', prompt: legacy },
       }] });
       const sessions = () => runtime.listSessions(project.id, { canvasId: canvas.id });
       const existing = scenario === 'setup-default'
@@ -393,7 +394,28 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.type(input, '@');
           await page.locator('.otv-mention-popover .otv-picker-row').click();
         }
-        await page.type(input, 'Build stage');
+        const build = '[data-testid="stage3d-ai-build-btn"]';
+        let writes = 0;
+        const savedPrompt = Promise.withResolvers<void>();
+        if (legacy) {
+          const canvasPath = '/canvases/' + canvas.id;
+          page.on('request', req => {
+            if (req.method() === 'PUT' && req.url().endsWith(canvasPath)) writes++;
+          });
+          page.on('response', res => {
+            if (res.request().method() === 'PUT' && res.url().endsWith(canvasPath) && res.ok()) savedPrompt.resolve();
+          });
+          assert.equal(await draft(), legacy);
+          await page.focus(input);
+          if (scenario === 'setup-retry') {
+            await page.$eval(input, el => (el as HTMLTextAreaElement).select());
+            await page.keyboard.press('Backspace');
+            assert.equal(await draft(), '');
+            assert.ok(await page.$(build + ':disabled'));
+          }
+        }
+        // Send the untouched seed directly in the Atlas case.
+        if (scenario !== 'atlas') await page.type(input, 'Build stage');
         if (scenario === 'home') {
           await Promise.all([
             page.waitForResponse(res => res.url().endsWith('/turn') && res.ok()),
@@ -468,6 +490,8 @@ test('first stage messages and setup replay persist the actual session destinati
             assert.equal(await draft(), panel ? '@node:stage Build stage' : 'Build stage');
             assert.equal(sent.length, before);
             if (scenario === 'setup-retry') {
+              assert.equal(writes, 0, 'editing and rejection must not save the canvas');
+              assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, legacy);
               // Settings unmounts the modal. Repeated detours must keep the same retry destination.
               for (let visit = 0; visit < 2; visit++) {
                 await page.keyboard.down('Control');
@@ -512,6 +536,21 @@ test('first stage messages and setup replay persist the actual session destinati
           if (scenario === 'setup') {
             assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'draft');
           }
+        }
+        if (legacy) {
+          await page.waitForSelector(input + ':enabled');
+          assert.equal(await draft(), '');
+          assert.ok(await page.$(build + ':disabled'));
+          if (scenario === 'setup-retry') {
+            assert.match(turns.at(-1)!.content, /Build stage/);
+            assert.doesNotMatch(turns.at(-1)!.content, /Legacy stored brief/);
+          }
+          await savedPrompt.promise;
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.locator('.react-flow__node[data-id="stage"]').click();
+          await page.waitForSelector(input + ':enabled');
+          assert.equal(await draft(), '', 'accepted prompt must stay cleared after reload');
+          assert.ok(await page.$(build + ':disabled'));
         }
         const saved = await sessions();
         assert.equal(saved.length, 1);

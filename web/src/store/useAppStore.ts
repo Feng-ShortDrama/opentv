@@ -743,6 +743,8 @@ export interface AppState {
   setSelectedNodeIds: (ids: string[]) => void;
   setSelectedEdgeIds: (ids: string[]) => void;
   toggleMinimap: () => void;
+  consumeStagePrompt: (projectId: string, canvasId: string, nodeId: string, prompt: string) => void;
+  saveCanvas: (projectId: string, canvasId: string, immediate?: boolean) => Promise<void>;
   saveActiveCanvas: (immediate?: boolean) => Promise<void>;
 
   pushHistorySnapshot: (explicitSnapshot?: CanvasHistorySnapshot) => void;
@@ -2739,12 +2741,27 @@ function createAppStore(
     set({ minimapVisible: next });
   },
 
+  consumeStagePrompt: (projectId, canvasId, nodeId, prompt) => {
+    // Acceptance can arrive after navigation. Only consume the original seed,
+    // without treating it as an input edit that marks downstream nodes stale.
+    const key = canvasKey(projectId, canvasId);
+    const { canvases } = get();
+    const canvas = canvases[key];
+    const stage = canvas?.nodes.find(n => n.id === nodeId);
+    if (signal.aborted || stage?.type !== 'stage3d' || stage.data.prompt !== prompt) return;
+    const nodes = canvas.nodes.map(n => n === stage ? { ...n, data: { ...n.data, prompt: '' } } : n);
+    set({ canvases: { ...canvases, [key]: { ...canvas, nodes } } });
+    void get().saveCanvas(projectId, canvasId, true);
+  },
+
   saveActiveCanvas: async (immediate = false) => {
-    const { activeProjectId, activeCanvasId, canvases } = get();
-    if (!activeProjectId || !activeCanvasId || signal.aborted) return;
+    const { activeProjectId, activeCanvasId } = get();
+    if (activeProjectId && activeCanvasId) await get().saveCanvas(activeProjectId, activeCanvasId, immediate);
+  },
+
+  saveCanvas: async (activeProjectId, activeCanvasId, immediate = false) => {
     const key = canvasKey(activeProjectId, activeCanvasId);
-    const doc = canvases[key];
-    if (!doc) return;
+    if (signal.aborted || !get().canvases[key]) return;
     canvasSaves.enqueue(key, async () => {
       // An earlier PUT may have advanced the revision since enqueue. Read
       // the latest snapshot only when this write reaches the head of the queue.

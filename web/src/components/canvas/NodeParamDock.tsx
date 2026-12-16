@@ -317,8 +317,9 @@ function subscribeStage3dDrafts(listener: () => void): () => void {
   };
 }
 
-function setStage3dDraft(key: string, value: string): void {
-  if (value) stage3dPromptDrafts.set(key, value);
+function setStage3dDraft(key: string, value: string | undefined): void {
+  // An explicit empty draft hides the legacy prompt until acceptance.
+  if (value !== undefined) stage3dPromptDrafts.set(key, value);
   else stage3dPromptDrafts.delete(key);
   for (const listener of stage3dDraftListeners) listener();
 }
@@ -343,6 +344,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
 
   const [dispatching, setDispatching] = useState(false);
   const [uploadingGlb, setUploadingGlb] = useState(false);
+  const consumeStagePrompt = useAppStore((s) => s.consumeStagePrompt);
   const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
   const promptText = useSyncExternalStore(
     subscribeStage3dDrafts,
@@ -352,7 +354,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   const glbInputRef = useRef<HTMLInputElement>(null);
 
   const setDraft = (next: string) => {
-    setStage3dDraft(draftKey, next);
+    setStage3dDraft(draftKey, next || node.data.prompt ? next : undefined);
   };
 
   const stage: Stage3DState = node.data.stage3d ?? { cameras: [], actors: [] };
@@ -434,8 +436,9 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
 
     const submittedPrompt = promptText;
     const clearDraft = () => {
-      if ((stage3dPromptDrafts.get(draftKey) ?? '') === submittedPrompt) {
-        setStage3dDraft(draftKey, '');
+      if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
+      if (stage3dPromptDrafts.get(draftKey) === submittedPrompt) {
+        setStage3dDraft(draftKey, undefined);
       }
     };
 
