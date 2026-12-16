@@ -53,8 +53,8 @@ export async function assemble(source: string, output: string, { tag, prerelease
       if (!stat.isFile() || !stat.size) throw new Error(`Invalid or empty file: ${name}`);
     }
     const marker = 'candidate-api-env.txt';
-    if (files.delete(marker)) {
-      const apiEnv = readFileSync(join(dir, marker), 'utf8').trim();
+    const apiEnv = files.delete(marker) ? readFileSync(join(dir, marker), 'utf8').trim() : undefined;
+    if (apiEnv !== undefined) {
       if (!['test', 'prod'].includes(apiEnv) || (!prerelease && apiEnv !== 'prod')) throw new Error(`API environment mismatch: ${artifact}`);
     } else if (!dryRun) {
       throw new Error(`Missing ${marker} in ${artifact}. Rebuild the candidate before drafting.`);
@@ -67,6 +67,8 @@ export async function assemble(source: string, output: string, { tag, prerelease
       if (readFileSync(join(dir, updateMarker), 'utf8').trim() !== (prerelease ? 'test' : 'stable')) {
         throw new Error('Update channel mismatch: ' + artifact);
       }
+    } else if (!prerelease && apiEnv === 'prod' && /^0\.1\.[012]$/.test(version)) {
+      console.warn(`Legacy production candidate ${artifact}: assuming stable update channel for ${version}`);
     } else if (!dryRun) {
       throw new Error('Missing candidate-update-channel.txt in ' + artifact);
     }

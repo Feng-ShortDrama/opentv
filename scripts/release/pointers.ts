@@ -105,9 +105,13 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
     if (current.minVersion && compareVersions(current.minVersion, version) <= 0) setFloor(manifest, current.minVersion);
     const revoked = new Set(current.revokedVersions);
     if (current.version !== version) revoked.add(current.version);
-    if (store && store.get(root + '/rollout.json', join(dir, 'rollout.json'))) {
-      const staged = JSON.parse(readFileSync(join(dir, 'rollout.json'), 'utf8'));
-      if (compareVersions(staged.version, current.version) > 0 && !revoked.has(staged.version)) {
+    const key = root + '/rollout.json';
+    const path = join(dir, 'rollout.json');
+    const found = store ? store.get(key, path) : await downloadPublic(new URL('/' + key, origin), path, true) !== false;
+    if (found) {
+      const staged = JSON.parse(readFileSync(path, 'utf8'));
+      if (staged.active !== false && staged.channel !== channel) throw new Error('Rollout channel mismatch');
+      if (staged.active !== false && compareVersions(staged.version, current.version) > 0 && !revoked.has(staged.version)) {
         revoked.add(staged.version);
         previous = staged.version;
       }

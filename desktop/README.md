@@ -35,9 +35,10 @@ payments. **Settings → General → API environment** lets you switch after
 confirmation. **Prod can incur real charges.** Switching saves the canvas,
 interrupts active tasks and restarts the app. The candidate remembers your
 selection, requires a new login on every switch, and keeps its Vela session,
-settings and browser storage separate from release builds. Select the separate
-`update_channel=test` on signed release-profile builds to exercise automatic
-updates. The test feed uses its own Electron profile and updater cache.
+settings and browser storage separate from release builds. Signed release builds default to
+`update_channel=auto`, selecting test for the test API and stable for prod.
+You can also select test with prod. The test API cannot select stable.
+The test feed uses its own Electron profile, logs and updater cache.
 Use a separate machine or VM because the installer identity is shared.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
@@ -200,6 +201,12 @@ You can also search Settings for “updates”. The custom Windows title bar
 has no visible native Help menu. On macOS and Linux, use **Settings → About**
 or select **Check for Updates…** in the macOS application menu or Linux Help
 menu. About shows the running desktop version until you restart.
+
+Below the minimum supported version, the app waits for generation and agent
+turns to finish, leaving the canvas available to review or cancel work. Once
+idle it prompts for a save and restart, manual download or quit. A withdrawn
+offer, offline check or failed verification cancels a requested restart and
+leaves the window and local service running.
 
 A manual check shares any pending background request,
 reports the current version or a brief failure reason, and offers **Restart

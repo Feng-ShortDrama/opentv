@@ -32,7 +32,7 @@ git diff -- desktop/package.json desktop/package-lock.json
 gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref main -f include_mac_x64=true
 ```
 
-[Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
+[Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。`update_channel=auto` 默认按初始 API 环境选择更新源，prod 对应 stable，test 对应 test。允许 prod 显式选 test，拒绝 test 选 stable。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
 桌面包默认提供 Pricing，无需传入开关。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试会从侧边栏打开 `/pricing` 并返回首页，不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
 
@@ -175,8 +175,8 @@ done
 
 ## 8. 分批推送、最低版本与回滚
 
-1. 灰度首发用第 3 节的自动发布流程，设置 `publish_and_sync=true` 和 `staging_percentage=10`。也可以从首发就指定 `mac_percentage=10`、`windows_percentage=0`。手动发布草稿会触发全量同步。灰度期间只更新两个根清单和 `rollout.json`。GitHub Latest、`latest.json` 和固定下载地址保留上一正式版。
+1. 灰度首发用第 3 节的自动发布流程，设置 `publish_and_sync=true` 和 `staging_percentage=10`。也可以从首发就指定 `mac_percentage=10`、`windows_percentage=0`。手动发布草稿会触发全量同步。灰度期间只更新两个根清单和 `rollout.json`。GitHub Latest、`latest.json` 和固定下载地址保留上一正式版。每个系统只有一份更新清单，设为 0% 时该系统的旧客户端也暂时无法自动升到上一正式版，请缩短灰度窗口。
 2. 在 `release-sync.yml` 使用 `feeds_only=true`、`tag=v0.1.3`。先按默认 `dry_run=true` 预览，再经批准执行。可以分别传 `mac_percentage=50`、`windows_percentage=0`，或用统一的 `staging_percentage=50`。观察下载失败、安装确认和崩溃情况，再将两个平台都调到 100 并传 `notify=true`。全量才切换下载入口，正式渠道会移动并回读 GitHub Latest。重复第 5 节公网核验。
-3. 仅全量时可以传 `min_version=0.1.3`，不得高于目标版本。以当前全量 tag 再跑一次即可单独调整，留空继承，`clear` 清除。低于门槛且支持此策略的客户端提供手动下载和重试。安排长时间生成任务并编辑画布，确认任务完成前不能重启，保存后才安装。断网时不得安装已下载的包。早期客户端无法追溯支持新策略。
+3. 仅全量时可以传 `min_version=0.1.3`，不得高于目标版本。以当前全量 tag 再跑一次即可单独调整，留空继承，`clear` 清除。低于门槛且支持此策略的客户端提供手动下载和重试。安排长时间生成任务并编辑画布，确认生成和 Agent 轮次运行时仍能查看或取消任务，空闲后提示保存并重启。模拟服务失联，确认可以退出，Esc 不会触发下载。在点击重启前断网或撤回更新，确认窗口仍可用、服务仍运行，恢复后可以重试。早期客户端无法追溯支持新策略。
 4. 回滚时不传 tag 或百分比。传 `from_version=0.1.3`（必须精确匹配当前 latest.json）和 `rollback_to=0.1.2`。撤回尚未全量的灰度时两者都填当前全量版本。回滚会验证历史文件、撤销问题版本、恢复根清单和下载入口，并在已配置通知时发送红色卡片。测试渠道加 `pointer_channel=test`，不会移动 GitHub Latest。已升级用户需要更高版本的修复包。
 5. R2 与 GitHub 无跨服务事务。若中途失败，核对当前 latest.json，按实际值重新填写 from_version 并重试，检查两份清单、GitHub Latest 和固定下载地址。每季度及发版前在测试渠道演练下载后撤回、过期通知点击和退出安装，再用新版本向前恢复。在发版记录中附工作流链接、版本和平台验证结果。

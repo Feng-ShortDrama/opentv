@@ -6,6 +6,8 @@ import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
 import { statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { configureTestChannel, updateChannel } from './update-channel.mjs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +18,7 @@ import { createClient } from 'electron-updater/out/providerFactory.js';
 import { parse } from 'yaml';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
 import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
-import { feedUrl, requiresUpdate, trustedUpdateUrl, validPayload } from '../src/updatePolicy.ts';
+import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from '../src/updates.ts';
 
 const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
@@ -148,8 +150,11 @@ test('NSIS disarms a downloaded installer and stale click on rollback, including
     await updates.check('startup');
     assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
     publish({ url: '1.2.2/Studio-win-x64-setup.exe', sha512 }, '1.2.2');
-    if (atQuit) assert.equal(await updates.prepareInstall(), false);
-    else await updates.check('scheduled');
+    if (atQuit) assert.equal((await updates.prepareInstall()).status, 'withdrawn');
+    else {
+      await updates.check('scheduled');
+      await updates.check('scheduled');
+    }
     assert.equal(updates.staged, undefined);
     assert.equal(updater.autoInstallOnAppQuit, false);
     fixture.click();
@@ -178,7 +183,7 @@ test('normal quit records only the pinned installer, including late errors from 
   const fixture = await nsisFixture(t);
   const { updates, updater, events } = fixture;
   await updates.check('startup');
-  assert.equal(await updates.prepareInstall(), true);
+  assert.equal((await updates.prepareInstall()).status, 'ready');
   const shutdown = createShutdown(async () => {}, () => {
     assert.deepEqual(events.at(-1), { type: 'install_started', mode: 'quit', target: '1.2.3' });
     fixture.quit(0);
@@ -269,7 +274,7 @@ async function simulate({ report, mode, error, packaged = true, platform = 'linu
   if (calls.includes('check')) {
     const automatic = platform === 'darwin' || (platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE);
     assert.equal(updater.autoDownload, automatic);
-    assert.equal(updater.autoInstallOnAppQuit, platform === 'win32' && automatic && !calls.includes('show error'));
+    assert.equal(updater.autoInstallOnAppQuit, platform === 'win32' && automatic && Boolean(updates.staged) && !calls.includes('show error'));
   }
   return calls;
 }
@@ -550,7 +555,7 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', readiness = []) {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', readiness = [], responses = [], channel = 'stable') {
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
@@ -577,7 +582,8 @@ describe('desktop update entry points', () => {
     env = { ...env, OPENTV_CONFIG_PATH: config };
     const appData = path.join(home, 'appData');
     const paths = new Map([['appData', appData], ['home', home]]);
-    const profile = path.join(appData, 'OpenTV');
+    const profileName = channel === 'test' ? 'OpenTV Test' : 'OpenTV';
+    const profile = path.join(appData, profileName);
     // Exercise both a fresh profile and an upgrade missing Crashpad and logs.
     if (platform === 'win32') {
       await mkdir(profile, { recursive: true });
@@ -587,12 +593,17 @@ describe('desktop update entry points', () => {
     const electron = {
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
+        quit() {
+          let prevented = false;
+          this.emit('before-quit', { preventDefault() { prevented = true; } });
+          if (!prevented) actions.push('quit');
+        },
         requestSingleInstanceLock() {
           assert.equal(paths.get('userData'), profile);
           assert.equal(paths.get('sessionData'), profile);
           assert.equal(paths.get('crashDumps'), path.join(profile, 'Crashpad'));
           assert.equal(paths.get('logs'), platform === 'darwin'
-            ? path.join(home, 'Library', 'Logs', 'OpenTV') : path.join(profile, 'logs'));
+            ? path.join(home, 'Library', 'Logs', profileName) : path.join(profile, 'logs'));
           return true;
         },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
@@ -606,7 +617,8 @@ describe('desktop update entry points', () => {
       BrowserWindow: class extends EventEmitter {
         static getFocusedWindow() { return null; }
         webContents = sender;
-        hide() {}
+        hide() { actions.push('hide'); }
+        setEnabled(enabled) { this.enabled = enabled; }
         isDestroyed() { return false; }
         async loadURL() {}
       },
@@ -626,9 +638,13 @@ describe('desktop update entry points', () => {
       },
       nativeTheme: {}, powerMonitor: new EventEmitter(),
       Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
+      shell: { async openExternal(url) { actions.push(url); } },
       dialog: {
+        showErrorBox(_title, message) { dialogs.push({ message }); },
         async showMessageBox(_win, options) {
           dialogs.push(options);
+          const response = responses.shift();
+          if (response !== undefined) return { response: response === 'escape' ? options.cancelId : response };
           return { response: options.type === 'warning' && options.message.startsWith('Update to ') ? 0 : 1 };
         },
         async showOpenDialog(_win, options) { dialogs.push(options); return { canceled: true }; },
@@ -645,7 +661,7 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       electron,
-      './updatePolicy.ts': { idleForUpdate: async () => readiness.shift() ?? true },
+      './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
         constructor(options) { sidecarDir = options.projectsDir; }
@@ -664,7 +680,7 @@ describe('desktop update entry points', () => {
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
         loader: 'ts', format: 'cjs', platform: 'node',
-        define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false', __OPENTV_UPDATE_CHANNEL__: '"stable"' },
+        define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false', __OPENTV_UPDATE_CHANNEL__: JSON.stringify(channel) },
       });
       runInNewContext(code, {
         module: {}, require: id => mocks[id] ?? require(id), process: { platform, versions: {}, env, argv: [] }, URL,
@@ -675,7 +691,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     return {
-      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir, app: electron.app,
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
@@ -683,17 +699,64 @@ describe('desktop update entry points', () => {
     };
   }
 
-  test('a required update waits for active jobs, then saves the canvas before restarting', async t => {
-    const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', [false, true, true]);
-    fixture.result.resolve({
-      isUpdateAvailable: true, updateInfo: { version: '0.1.1', minVersion: '0.1.1' }, downloadPromise: Promise.resolve(),
-    });
+  const requiredOffer = {
+    isUpdateAvailable: true, updateInfo: { version: '0.1.1', minVersion: '0.1.1' }, downloadPromise: Promise.resolve(),
+  };
+
+  test('a required update keeps the canvas usable during jobs and saves before restarting when idle', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', ['busy', 'busy', 'idle']);
+    fixture.result.resolve(requiredOffer);
     await fixture.updates.check('startup');
+    assert.deepEqual(fixture.actions, ['notify']);
+    assert.deepEqual(fixture.dialogs, []);
+    assert.match(fixture.toast.body, /cancel tasks/);
+    for (let count = 0; count < 2; count++) {
+      t.mock.timers.tick(30_000);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(fixture.dialogs.map(d => [...d.buttons]), [['Save and restart', 'Download manually', 'Quit…']]);
+    assert.deepEqual(fixture.actions, ['notify', 'save', 'stop', 'restart']);
+  });
+
+  test('unreachable service offers quit, Escape never opens a download, and normal quit can still save', async t => {
+    const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', ['unavailable'], ['escape', 'escape'], 'test');
+    fixture.result.resolve(requiredOffer);
+    await fixture.updates.check('startup');
+    assert.match(fixture.dialogs[0].detail, /unavailable/);
+    assert.deepEqual([...fixture.dialogs[0].buttons], ['Check again', 'Download manually', 'Quit…']);
+    assert.equal(fixture.dialogs.length, 2);
+    assert.deepEqual(fixture.actions, []);
+    fixture.app.quit();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(fixture.dialogs.map(d => [...d.buttons]), [
-      ['Check again', 'Download manually'], ['Save and restart', 'Download manually', 'Quit'],
-    ]);
-    assert.deepEqual(fixture.actions, ['save', 'stop', 'restart']);
+    assert.deepEqual(fixture.actions, ['save', 'hide', 'stop', 'quit']);
+  });
+
+  test('required retries yield between checks and only an explicit download opens the browser', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const fixture = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', ['unavailable', 'idle'], [0, 1]);
+    fixture.result.resolve(requiredOffer);
+    await fixture.updates.check('startup');
+    assert.equal(fixture.checks, 1);
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(fixture.actions, [stable + 'latest/OpenDesign-TV-win-x64-setup.exe']);
+    assert.equal(fixture.checks, 2);
+  });
+
+  test('a withdrawn restart keeps the window and service open and releases the canvas guard', async t => {
+    const f = await desktopFixture(t, 'win32', false, 'show');
+    f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
+    await f.updates.check('startup');
+    f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
+    f.toast.emit('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify', 'save']);
+    assert.match(f.dialogs[0].message, /withdrawn/);
+    assert.equal(f.updates.staged, undefined);
+    f.app.quit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify', 'save', 'save', 'hide', 'stop', 'quit']);
   });
 
   test('desktop IPC has no path opener and only accepts the app main frame', async t => {
@@ -1086,24 +1149,24 @@ test('test prereleases enforce a reachable floor, with manual fallback when down
     });
     const prompts = [];
     const updates = createDesktopUpdates({
-      packaged: true, platform: 'win32', channel: 'test', currentVersion: '1.0.0-test.9',
+      packaged: true, platform: 'win32', arch: 'arm64', channel: 'test', currentVersion: '1.0.0-test.9',
       load: async () => updater, showReady: assert.fail, confirmRestart: assert.fail,
       required: async (...args) => { prompts.push(args); return 'quit'; },
     });
     await updates.check('startup');
     assert.equal(updates.mandatory, true);
-    assert.deepEqual(prompts, [['1.0.0-test.10', !failed, feedUrl('test') + 'latest/OpenDesign-TV-win-' + process.arch + '-setup.exe']]);
+    assert.deepEqual(prompts, [['1.0.0-test.10', !failed, feedUrl('test') + 'latest/OpenDesign-TV-win-x64-setup.exe']]);
   }
 });
 
 test('Mac never hands a ZIP to Squirrel before the final online check and waits for verification', async () => {
-  for (const mode of ['same', 'withdrawn', 'offline', 'signature', 'changed-digest']) {
+  for (const mode of ['same', 'withdrawn', 'offline', 'signature', 'changed-digest', 'no-offer']) {
     let checks = 0;
     const updater = Object.assign(new EventEmitter(), {
       async checkForUpdates() {
         assert.equal(this.autoInstallOnAppQuit, false);
         if (++checks === 2 && mode === 'offline') throw new Error('offline');
-        return { isUpdateAvailable: checks === 1 || mode !== 'withdrawn', updateInfo: {
+        return { isUpdateAvailable: checks !== 2 || mode !== 'withdrawn', updateInfo: {
           version: '1.0.1', files: [{ url: 'test.zip', sha512: mode === 'changed-digest' && checks === 2 ? 'changed' : 'original' }],
         },
           downloadPromise: this.autoDownload ? Promise.resolve() : null };
@@ -1114,7 +1177,7 @@ test('Mac never hands a ZIP to Squirrel before the final online check and waits 
       checkForUpdates() {
         handoffs++;
         if (mode === 'signature') this.emit('error', new Error('bad signature'));
-        else this.emit('update-downloaded');
+        else this.emit(mode === 'no-offer' ? 'update-not-available' : 'update-downloaded');
       },
     });
     const updates = createDesktopUpdates({
@@ -1123,8 +1186,74 @@ test('Mac never hands a ZIP to Squirrel before the final online check and waits 
     });
     await updates.check('startup');
     assert.equal(handoffs, 0);
-    assert.equal(await updates.prepareInstall(), mode === 'same');
-    assert.equal(handoffs, ['same', 'signature'].includes(mode) ? 1 : 0);
+    const actions = [];
+    const events = [];
+    updater.quitAndInstall = () => actions.push('install');
+    const shutdown = createShutdown(async () => { actions.push('stop'); }, () => actions.push('quit'),
+      reason => actions.push(reason), { report: event => events.push(event), staged: () => updates.staged, flush: async () => {} },
+      updates.prepareInstall);
+    await shutdown.restartAndInstall(updater, '1.0.1');
+    assert.equal(handoffs, ['same', 'signature', 'no-offer'].includes(mode) ? 1 : 0);
+    for (const name of ['update-downloaded', 'update-not-available', 'error']) assert.equal(native.listenerCount(name), 0);
     assert.equal(Boolean(updates.staged), mode === 'same');
+    assert.equal(shutdown.active, mode === 'same');
+    if (mode === 'same') assert.deepEqual(actions, ['stop', 'install']);
+    else {
+      assert.deepEqual(actions, [mode === 'signature' ? 'failed' : mode === 'offline' ? 'offline' : 'withdrawn']);
+      assert.equal(updater.autoInstallOnAppQuit, false);
+      if (mode === 'signature' || mode === 'offline') {
+        assert.deepEqual(events, [{ type: 'install_finished', mode: 'restart', target: '1.0.1', outcome: 'failure',
+          error_category: mode === 'signature' ? 'signature' : 'network' }]);
+      } else assert.deepEqual(events, []);
+      await updates.check('scheduled');
+      assert.equal(checks, 3);
+      assert.equal(updates.staged.target, '1.0.1');
+    }
+  }
+});
+
+test('NSIS requires concrete publisher names before enabling downloads', () => {
+  for (const publisher of [undefined, null, '', ' ', [], [''], [42], ['valid', '*'], 'Acme?', ['A*B'], [['nested']]]) {
+    assert.throws(() => requirePublisher(publisher), /signing publisher/);
+  }
+  for (const publisher of ['Acme', ['Acme'], ['Acme', 'Another publisher']]) {
+    assert.doesNotThrow(() => requirePublisher(publisher));
+  }
+});
+
+test('manual installers use the packaged channel, Mac architecture and the available Windows installer', () => {
+  for (const arch of ['x64', 'arm64']) {
+    assert.equal(manualInstaller('test', 'darwin', arch), feedUrl('test') + 'latest/OpenDesign-TV-mac-' + arch + '.dmg');
+    assert.equal(manualInstaller('stable', 'win32', arch), stable + 'latest/OpenDesign-TV-win-x64-setup.exe');
+  }
+});
+
+test('the test build selects an isolated feed and updater cache', async t => {
+  assert.equal(updateChannel({}), 'none');
+  assert.equal(updateChannel({ OPENTV_UPDATE_CHANNEL: 'stable' }), 'stable');
+  assert.equal(updateChannel({ OPENTV_API_ENV: 'prod', OPENTV_UPDATE_CHANNEL: 'test' }), 'test');
+  assert.throws(() => updateChannel({ OPENTV_UPDATE_CHANNEL: 'auto' }));
+  assert.throws(() => updateChannel({ OPENTV_API_ENV: 'test', OPENTV_UPDATE_CHANNEL: 'stable' }));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-test-feed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const name of ['electron-builder.yml', 'package.json']) {
+    await writeFile(path.join(dir, name), await readFile(new URL('../' + name, import.meta.url)));
+  }
+  configureTestChannel(pathToFileURL(dir + path.sep));
+  const config = parse(await readFile(path.join(dir, 'electron-builder.yml'), 'utf8'));
+  assert.equal(config.publish.url, feedUrl('test'));
+  assert.equal(config.publish.useMultipleRangeRequest, false);
+  assert.equal(JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8')).name, '@opentv/desktop-test');
+});
+
+test('update readiness distinguishes running jobs, malformed replies and an unreachable service', async t => {
+  const responses = [Response.json({ idle: true }), Response.json({ idle: false }), Response.json({}),
+    Response.json({ idle: true }, { status: 500 })];
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (!responses.length) throw new Error('offline');
+    return responses.shift();
+  });
+  for (const expected of ['idle', 'busy', 'unavailable', 'unavailable', 'unavailable']) {
+    assert.equal(await updateReadiness('http://localhost'), expected);
   }
 });

@@ -822,6 +822,26 @@ for (const timing of ['turn finishing', 'tool writing'] as const) {
   });
 }
 
+test('an active native agent turn blocks update readiness independently of workflow jobs', async t => {
+  const { server, providers, projectId, session } = await fixture(t);
+  const complete = Promise.withResolvers<void>();
+  t.after(() => complete.resolve());
+  t.mock.method(providers, 'generateText', async () => {
+    await complete.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  const readiness = async () => (await server.app.request('/api/update-readiness')).json();
+  assert.deepEqual(await readiness(), { idle: true });
+  const { completion } = await server.agentRuntime.startMessage(projectId, session.id, { content: 'first' });
+  try {
+    assert.deepEqual(await readiness(), { idle: false });
+  } finally {
+    complete.resolve();
+    await completion;
+  }
+  assert.deepEqual(await readiness(), { idle: true });
+});
+
 test('an enqueue accepted during turn completion is drained after its session edit finishes', async t => {
   const { server, providers, store, projectId, session } = await fixture(t);
   const runtime = server.agentRuntime;

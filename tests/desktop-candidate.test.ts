@@ -21,6 +21,31 @@ function matrix(overrides: Record<string, string> = {}) {
   return JSON.parse(output.trim().replace(/^matrix=/, '')).include;
 }
 
+test('automatic updates isolate test APIs and require signed release builds', () => {
+  const { inputs } = workflow.on.workflow_dispatch;
+  const step = validate.steps.find((s: { id?: string }) => s.id === 'channel');
+  assert.equal(inputs.update_channel.default, 'auto');
+  assert.equal(validate.outputs.update_channel, '${{ steps.channel.outputs.channel }}');
+  function channel(api = 'prod', requested = inputs.update_channel.default, profile = 'release', sign = true, certum = true) {
+    const output = execFileSync('bash', ['-eo', 'pipefail', '-c', step.run.replace('>> "$GITHUB_OUTPUT"', '')], {
+      encoding: 'utf8', stdio: 'pipe', env: { API_ENV: api, UPDATE_CHANNEL: requested },
+    });
+    return runInNewContext(pkg.env.OPENTV_UPDATE_CHANNEL.slice(3, -2), {
+      inputs: { profile, sign }, matrix: { certum, runner: 'windows-2025' },
+      startsWith: (s: string, prefix: string) => s.startsWith(prefix),
+      needs: { validate: { outputs: { update_channel: output.trim().replace(/^channel=/, '') } } },
+    });
+  }
+  assert.equal(channel(), 'stable');
+  assert.equal(channel('test'), 'test');
+  assert.equal(channel('prod', 'test'), 'test');
+  assert.equal(channel('test', 'none'), 'none');
+  assert.throws(() => channel('test', 'stable'));
+  assert.equal(channel('test', 'auto', 'test'), 'none');
+  assert.equal(channel('prod', 'auto', 'release', false), 'none');
+  assert.equal(channel('test', 'auto', 'release', true, false), 'none');
+});
+
 test('release keeps both default platforms, optional architectures and signing checks', () => {
   const { inputs } = workflow.on.workflow_dispatch;
   assert.equal(inputs.profile.default, 'release');

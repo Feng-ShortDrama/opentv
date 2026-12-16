@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
-import { idleForUpdate, type UpdateChannel } from './updatePolicy.ts';
+import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
@@ -29,10 +29,11 @@ declare const __OPENTV_UPDATE_CHANNEL__: UpdateChannel;
 const updateChannel = typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined' ? 'none' : __OPENTV_UPDATE_CHANNEL__;
 
 // Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
-const profile = path.join(app.getPath('appData'), updateChannel === 'test' ? 'OpenTV Test' : 'OpenTV');
+const profileName = updateChannel === 'test' ? 'OpenTV Test' : 'OpenTV';
+const profile = path.join(app.getPath('appData'), profileName);
 const crashDumps = path.join(profile, 'Crashpad');
 const logs = platform === 'darwin'
-  ? path.join(app.getPath('home'), 'Library', 'Logs', 'OpenTV')
+  ? path.join(app.getPath('home'), 'Library', 'Logs', profileName)
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
 mkdirSync(crashDumps, { recursive: true });
@@ -175,11 +176,20 @@ const updateTracking = app.isPackaged && !candidate && updateChannel === 'stable
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
-  () => dialog.showErrorBox('OpenDesign TV', usesChinese()
-    ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
-    : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
+  reason => {
+    const zh = usesChinese();
+    const detail = reason === 'withdrawn'
+      ? (zh ? '此更新已撤回或已更换。请重新检查更新。' : 'This update was withdrawn or replaced. Check for updates again.')
+      : reason === 'offline'
+        ? (zh ? '无法联网确认更新。请连接网络后重试。' : 'Could not verify the update online. Reconnect and try again.')
+        : reason === 'failed'
+          ? (zh ? '无法验证安装包。请重新检查更新或手动下载。' : 'Could not verify the installer. Check again or download it manually.')
+          : (zh ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
+            : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.');
+    dialog.showErrorBox('OpenDesign TV', detail);
+  },
   updateTracking && { ...updateTracking, staged: () => updates?.staged },
-  async () => updates?.prepareInstall() ?? false,
+  async mode => updates ? updates.prepareInstall(mode) : { status: 'withdrawn' },
 );
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
@@ -619,11 +629,6 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', event => {
-  if (updates?.mandatory && !shutdown.active) {
-    // The required-update dialog owns quit while it protects active jobs.
-    event.preventDefault();
-    return;
-  }
   if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
@@ -633,23 +638,32 @@ app.on('before-quit', event => {
   });
 });
 
-const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
+const restartAndInstall = async (...[updater, version]: Parameters<typeof shutdown.restartAndInstall>) => {
   if (updates.staged?.target !== version) return;
-  if (!await idleForUpdate(sidecar.origin)) {
+  if (await updateReadiness(sidecar.origin) !== 'idle') {
     if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', usesChinese()
       ? '仍有任务在运行或无法确认任务状态。请在任务完成后重试更新。'
       : 'Wait for generation to finish and the local service to respond, then retry the update.');
     return;
   }
   const win = mainWindow;
-  if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
-  await afterCanvasSave('quit', () => {
-    win.hide();
-    void shutdown.restartAndInstall(updater, version);
+  if (!win || win.isDestroyed()) {
+    await shutdown.restartAndInstall(updater, version);
+    return;
+  }
+  await afterCanvasSave('quit', async () => {
+    // Never hide the window or stop the service until the final check succeeds.
+    win.setEnabled(false);
+    try {
+      return await shutdown.restartAndInstall(updater, version);
+    } finally {
+      if (!shutdown.active && !win.isDestroyed()) win.setEnabled(true);
+    }
   });
 };
 
 function createUpdates() {
+  let waitingForJobs: string | undefined;
   // The macOS application menu remains available after closing the last window.
   function show(options: MessageBoxOptions) {
     options.title = 'OpenDesign TV';
@@ -670,35 +684,53 @@ function createUpdates() {
       }
     },
     async required(version, ready, url) {
-      while (!shutdown.active) {
-        const zh = usesChinese();
-        const idle = await idleForUpdate(sidecar.origin);
-        const install = idle && ready;
-        const { response } = await show({
-          type: 'warning',
-          message: zh ? '请更新到 OpenDesign TV ' + version : 'Update to OpenDesign TV ' + version,
-          detail: !idle
-            ? (zh ? '为保护创作，请等待任务完成并确认本地服务可用，再重新检查。' : 'To protect your work, wait for jobs to finish and the local service to respond, then check again.')
-            : install
-              ? (zh ? '当前版本已停止支持。应用会先保存画布，再重启安装更新。' : 'This version is no longer supported. Your canvas will be saved before restarting.')
-              : (zh ? '当前版本已停止支持。请重试更新或手动下载安装。' : 'This version is no longer supported. Retry the update or download the installer manually.'),
-          buttons: [
-            install ? (zh ? '保存并重启' : 'Save and restart') : (zh ? '重新检查' : 'Check again'),
-            zh ? '手动下载' : 'Download manually',
-            ...(idle ? [zh ? '退出' : 'Quit'] : []),
-          ],
-          defaultId: 0, cancelId: 1,
-        });
-        if (response === 0) return install ? 'restart' : 'retry';
-        if (response === 1) {
-          await shell.openExternal(url).catch(() => dialog.showErrorBox('OpenDesign TV', url));
-        } else if (idle && await idleForUpdate(sidecar.origin)) {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            await afterCanvasSave('quit', () => { void shutdown.quit(); });
-          } else await shutdown.quit();
+      const zh = usesChinese();
+      const state = await updateReadiness(sidecar.origin);
+      if (shutdown.active) return;
+      const message = zh ? '请更新到 OpenDesign TV ' + version : 'Update to OpenDesign TV ' + version;
+      if (state === 'busy') {
+        // Leave the canvas usable so the user can inspect or cancel stuck work.
+        if (waitingForJobs !== version && Notification.isSupported()) {
+          waitingForJobs = version;
+          const notice = new Notification({
+            title: message, silent: true,
+            body: zh ? '正在等待任务完成。你可以在画布中查看或取消任务。'
+              : 'Waiting for work to finish. You can review or cancel tasks on the canvas.',
+          });
+          notice.show();
         }
+        return 'wait';
       }
-      return 'quit';
+      waitingForJobs = undefined;
+      const install = state === 'idle' && ready;
+      const { response } = await show({
+        type: 'warning', message,
+        detail: state === 'unavailable'
+          ? (zh ? '本地服务暂时无法响应，已暂停重启。你可以重试或退出。'
+            : 'The local service is unavailable. Restart is paused. You can retry or quit.')
+          : install
+            ? (zh ? '当前版本已停止支持。应用会先保存画布，再重启安装更新。' : 'This version is no longer supported. Your canvas will be saved before restarting.')
+            : (zh ? '当前版本已停止支持。请重试更新或手动下载安装。' : 'This version is no longer supported. Retry the update or download the installer manually.'),
+        buttons: [
+          install ? (zh ? '保存并重启' : 'Save and restart') : (zh ? '重新检查' : 'Check again'),
+          zh ? '手动下载' : 'Download manually',
+          zh ? '退出…' : 'Quit…',
+        ],
+        defaultId: 0, cancelId: 2,
+      });
+      if (shutdown.active) return;
+      if (response === 0) return install ? 'restart' : 'retry';
+      if (response === 1) {
+        await shell.openExternal(url).catch(() => dialog.showErrorBox('OpenDesign TV', url));
+      } else {
+        // Escape also reaches this path. Never exit or launch a browser implicitly.
+        const confirm = await show({
+          type: 'question', message: zh ? '退出 OpenDesign TV？' : 'Quit OpenDesign TV?',
+          buttons: zh ? ['取消', '退出'] : ['Cancel', 'Quit'], defaultId: 0, cancelId: 0,
+        });
+        if (confirm.response === 1) app.quit();
+      }
+      return 'wait';
     },
     async notify(notice) {
       if (shutdown.active) return;

@@ -1408,6 +1408,11 @@ export class AgentRuntime {
     return report;
   }
 
+  // activeTurns only tracks MCP access. Native and Pi turns also hold an active run.
+  get hasActiveTurns() {
+    return this.starting.size > 0 || this.activeRuns.size > 0 || this.activeTurns.size > 0;
+  }
+
   getMcpTurn(key: string) {
     return this.activeTurns.get(key);
   }

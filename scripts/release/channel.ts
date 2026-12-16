@@ -62,6 +62,8 @@ export function channelFeed(source: string, manifest: Manifest, percentage?: num
   for (const at of offsets.sort((a, b) => b - a)) {
     source = source.slice(0, at) + manifest.version + '/' + source.slice(at);
   }
+  // Omit the field for full coverage. The updater uses a strict < comparison.
+  if (percentage === 100) percentage = undefined;
   if (percentage !== undefined || manifest.minVersion) {
     if (!isMap(doc.contents) || doc.contents.flow || !doc.contents.range) throw new Error('Expected a block updater feed');
     const at = doc.contents.range[0];

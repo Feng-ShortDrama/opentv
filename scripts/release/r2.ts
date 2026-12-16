@@ -17,8 +17,9 @@ export interface Store {
   check(url: string, size: number): Promise<void>;
 }
 
-export async function downloadPublic(url: URL, path: string) {
+export async function downloadPublic(url: URL, path: string, optional = false) {
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(180_000) });
+  if (optional && response.status === 404) return false;
   if (!response.ok || !response.body) throw new Error(`Cannot read ${url.pathname} (HTTP ${response.status})`);
   await pipeline(response.body, createWriteStream(path));
 }
@@ -139,5 +140,15 @@ export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<
     const path = join(dir, feed.name);
     writeFileSync(path, feed.body);
     store.put(feed.key, path, store.get(feed.key, previous), feed.headers);
+  }
+  // Retire the candidate only once both public feeds have been restored.
+  if (mode !== 'feeds') {
+    const key = `opentv/desktop/${manifest.channel}/rollout.json`;
+    const rolloutEtag = store.get(key, previous);
+    if (rolloutEtag) {
+      const path = join(dir, 'rollout.json');
+      writeFileSync(path, JSON.stringify({ active: false }));
+      store.put(key, path, rolloutEtag, { contentType: 'application/json', cacheControl: 'no-cache' });
+    }
   }
 }

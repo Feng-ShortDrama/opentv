@@ -111,12 +111,11 @@ test('test-profile artifacts cannot be promoted even alongside a complete stable
   await assert.rejects(build(), /test profile/i);
 });
 
-function fixture(t: TestContext, prerelease = false) {
+function fixture(t: TestContext, prerelease = false, version = prerelease ? '0.1.1-test.3' : '0.1.0') {
   const dir = mkdtempSync(join(tmpdir(), 'opentv-draft-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = join(dir, 'source');
   const output = join(dir, 'assets');
-  const version = prerelease ? '0.1.1-test.3' : '0.1.0';
   const tag = 'v' + version;
   const prefix = 'OpenDesign-TV-' + version + '-';
   const options = { tag, prerelease, dryRun: false };
@@ -225,6 +224,19 @@ test('enforces tag and channel consistency, allowing unmarked legacy artifacts o
   await assert.rejects(build(), /Missing candidate-api-env/);
   options.dryRun = true;
   await build();
+});
+
+test('only legacy production candidates can omit the update channel with a warning', async t => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  for (const [version, prerelease] of [['0.1.2', false], ['0.1.3', false], ['0.1.2', true]] as const) {
+    const { arm, win, intel, build } = fixture(t, prerelease, version);
+    for (const artifact of [arm, intel, win]) rmSync(join(artifact.path, 'candidate-update-channel.txt'));
+    if (version === '0.1.2' && !prerelease) {
+      await build();
+      assert.equal(warning.mock.callCount(), 3);
+      assert.match(String(warning.mock.calls[0].arguments), /stable/);
+    } else await assert.rejects(build(), /Missing candidate-update-channel/);
+  }
 });
 
 test('test updates are independent of API selection and reject cross-channel artifacts', async t => {

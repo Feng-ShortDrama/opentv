@@ -396,7 +396,7 @@ test('R2 protects other versions from conflicts and checks public sizes before c
   assert.ok(!writes.includes(installScript));
   store.check = async () => {};
   store.get = (key, path) => {
-    if (key === latest || key === installScript) return;
+    if (key === latest || key === installScript || key.endsWith('/rollout.json')) return;
     const name = key.split('/').at(-1)!;
     writeFileSync(path, name === sums ? fixture().checksums : name);
     return 'etag';
@@ -672,7 +672,7 @@ test('feeds_only stages and refreshes all aliases on full promotion without down
     assert.ok(!events.some(e => e.startsWith('get ' + prefix) && /\.(dmg|zip|exe)$/.test(e)));
     for (const name of ['latest-mac.yml', 'latest.yml']) {
       const feed = parse(objects.get(root + name)!);
-      assert.equal(feed.stagingPercentage, percentage);
+      assert.equal(feed.stagingPercentage, percentage === 100 ? undefined : percentage);
       assert.ok(feed.files.every((f: { url: string }) => f.url.startsWith('0.1.0/OpenDesign-TV-')));
       assert.equal(parse(objects.get(prefix + name)!).stagingPercentage, undefined);
     }
@@ -694,7 +694,7 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
   assert.equal(events.filter(e => e.startsWith('check ')).length, manifest.files.length);
   assert.deepEqual(events.slice(events.indexOf('put ' + latest)), [
     'put ' + latest, ...stableDownloads.map(key => 'copy ' + root + key), 'get ' + root + 'latest-mac.yml',
-    'put ' + root + 'latest-mac.yml', 'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
+    'put ' + root + 'latest-mac.yml', 'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml', 'get ' + root + 'rollout.json',
   ]);
   const restored = JSON.parse(objects.get(latest)!);
   assert.equal(restored.version, '0.1.0');
@@ -864,6 +864,7 @@ test('independent OS staging preserves both public download pointers until full 
   assert.equal(parse(objects.get(root + 'latest-mac.yml')!).stagingPercentage, 10);
   assert.equal(parse(objects.get(root + 'latest.yml')!).stagingPercentage, 0);
   await updatePointers(dir, { ...options, percentage: rollout('', '100', '50') }, store);
+  assert.equal(parse(objects.get(root + 'latest-mac.yml')!).stagingPercentage, undefined);
   assert.equal(objects.get(root + 'latest.json'), previous);
   assert.ok(!events.some(e => e.startsWith('copy ')));
   assert.throws(() => rollout('10', '10', '50'));
@@ -878,6 +879,7 @@ test('independent OS staging preserves both public download pointers until full 
   await assert.rejects(updatePointers(dir, full, { ...store, copy() { throw new Error('copy interrupted'); } }), /copy interrupted/);
   assert.equal(JSON.parse(objects.get(root + 'latest.json')!).version, '0.1.0');
   await updatePointers(dir, { ...options, percentage: 100 }, store);
+  assert.deepEqual(JSON.parse(objects.get(root + 'rollout.json')!), { active: false });
   for (const key of ['latest-mac.yml', 'latest.yml', 'latest.json']) {
     const data = parse(objects.get(root + key)!);
     assert.equal(data.minVersion, '0.1.0');
@@ -886,6 +888,32 @@ test('independent OS staging preserves both public download pointers until full 
   assert.ok(stableDownloads.every(key => objects.has(root + key)));
   await updatePointers(dir, { ...options, minVersion: 'clear' }, store);
   assert.equal(JSON.parse(objects.get(root + 'latest.json')!).minVersion, undefined);
+});
+
+test('public withdrawal preview and rollback agree, clear the rollout and ignore inactive history', async t => {
+  const { manifest, store, root, objects, events } = existingChannel();
+  const options = { channel: 'stable', feedsOnly: false, rollbackTo: '0.1.0', fromVersion: '0.1.0' };
+  const rolloutKey = root + 'rollout.json';
+  let missingStatus = 404;
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    const content = objects.get(url.pathname.slice(1));
+    return new Response(content, { status: content ? 200 : missingStatus });
+  });
+  assert.equal((await updatePointers(temp(t), options)).previous, '0.1.0');
+  missingStatus = 503;
+  await assert.rejects(updatePointers(temp(t), options), /HTTP 503/);
+  objects.set(rolloutKey, JSON.stringify({ ...manifest, version: '0.1.3', tag: 'v0.1.3' }));
+  const preview = await updatePointers(temp(t), options);
+  assert.equal(preview.previous, '0.1.3');
+  assert.deepEqual(preview.manifest.revokedVersions, ['0.1.3']);
+  assert.deepEqual(events, []);
+  const withdrawn = await updatePointers(temp(t), options, store);
+  assert.equal(withdrawn.previous, preview.previous);
+  assert.deepEqual(JSON.parse(objects.get(rolloutKey)!), { active: false });
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.1.2' }));
+  const second = await updatePointers(temp(t), { ...options, fromVersion: '0.1.2' }, store);
+  assert.deepEqual(second.manifest.revokedVersions, ['0.1.2']);
+  assert.equal(second.previous, '0.1.2');
 });
 
 test('rollback requires exact confirmation, revokes the bad tag and checks GitHub Latest', async t => {

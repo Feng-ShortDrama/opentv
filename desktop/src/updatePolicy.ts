@@ -39,14 +39,29 @@ export function requiresUpdate(current: string, offered: string, floor: unknown)
     compareVersions(floor, offered) <= 0 && compareVersions(current, floor) < 0;
 }
 
-// An unreachable sidecar cannot confirm it is safe to restart.
-export async function idleForUpdate(origin: string) {
+export function requirePublisher(value: unknown) {
+  const names = Array.isArray(value) ? value : [value];
+  if (!names.length || !names.every(name => typeof name === 'string' && name.trim() && !/[*?]/.test(name))) {
+    throw new Error('Missing update signing publisher');
+  }
+}
+
+export function manualInstaller(channel: UpdateChannel, platform: NodeJS.Platform, arch: NodeJS.Architecture) {
+  // Windows currently publishes only the x64 installer, including for ARM emulation.
+  const suffix = platform === 'darwin' ? 'mac-' + arch + '.dmg' :
+    platform === 'win32' ? 'win-x64-setup.exe' : 'linux-x86_64.AppImage';
+  return feedUrl(channel) + 'latest/OpenDesign-TV-' + suffix;
+}
+
+export async function updateReadiness(origin: string) {
   try {
     const response = await fetch(origin + '/api/update-readiness', {
       signal: AbortSignal.timeout(3000), redirect: 'error', cache: 'no-store',
     });
-    return response.ok && (await response.json() as { idle?: boolean }).idle === true;
+    if (!response.ok) return 'unavailable';
+    const { idle } = await response.json() as { idle?: unknown };
+    return idle === true ? 'idle' : idle === false ? 'busy' : 'unavailable';
   } catch {
-    return false;
+    return 'unavailable';
   }
 }
