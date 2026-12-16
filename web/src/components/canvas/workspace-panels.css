@@ -1492,8 +1492,18 @@
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-models:not([data-odui-component]) {
-  width: min(412px, calc(100vw - var(--od-space-24)));
+  width: min(432px, calc(100vw - var(--od-space-24)));
   padding: var(--od-space-10);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.otv-dock-popover-models .otv-dock-popover-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(320px, 42vh);
+  gap: var(--od-space-2);
 }
 
 .otv-popover.otv-dock-popover.otv-dock-popover-modes:not([data-odui-component]) {

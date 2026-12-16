@@ -1,5 +1,6 @@
 import React from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiLockLine from 'open-design-ui/icons/lock-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
@@ -50,35 +51,37 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
 }) => {
   return (
     <>
-      <div className="otv-seg-tabs" style={{ marginBottom: 'var(--od-space-8)' }}>
-        {(
-          [
-            { id: 'text', label: isZh ? '文本' : 'Text' },
-            { id: 'image', label: isZh ? '图片' : 'Image' },
-            { id: 'video', label: isZh ? '视频' : 'Video' },
-            { id: 'audio', label: isZh ? '音频' : 'Audio' },
-          ] as const
-        ).map((m) => (
-          <Button
-            key={m.id}
-            type="button"
-            variant="plain"
-            className={cn('otv-seg-tab', modelTab === m.id && 'active')}
-            onClick={() => onModelTabChange(m.id)}
-          >
-            {m.label}
-          </Button>
-        ))}
-      </div>
+      <div className="otv-model-picker-header">
+        <div className="otv-seg-tabs">
+          {(
+            [
+              { id: 'text', label: isZh ? '文本' : 'Text' },
+              { id: 'image', label: isZh ? '图片' : 'Image' },
+              { id: 'video', label: isZh ? '视频' : 'Video' },
+              { id: 'audio', label: isZh ? '音频' : 'Audio' },
+            ] as const
+          ).map((m) => (
+            <Button
+              key={m.id}
+              type="button"
+              variant="plain"
+              className={cn('otv-seg-tab', modelTab === m.id && 'active')}
+              onClick={() => onModelTabChange(m.id)}
+            >
+              {m.label}
+            </Button>
+          ))}
+        </div>
 
-      <div className="otv-search-wrap" style={{ marginBottom: 'var(--od-space-8)' }}>
-        <RiSearchLine size={13} className="otv-subtle" />
-        <input
-          type="text"
-          value={modelSearch}
-          onChange={(e) => onModelSearchChange(e.target.value)}
-          placeholder={isZh ? '搜索 Seedream / Nano Banana / HappyWan / Seedance…' : 'Search models…'}
-        />
+        <div className="otv-search-wrap">
+          <RiSearchLine size={13} className="otv-subtle" />
+          <input
+            type="text"
+            value={modelSearch}
+            onChange={(e) => onModelSearchChange(e.target.value)}
+            placeholder={isZh ? '搜索模型名称…' : 'Search models…'}
+          />
+        </div>
       </div>
 
       {canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
@@ -140,10 +143,10 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
             const active = available && m === currentModel;
             const meta = getModelPresentation(m);
             const summary = isZh ? meta.summaryZh : meta.summaryEn;
-            const powerLabel =
-              meta.powerCredits !== undefined
-                ? `⚡ ${meta.powerCredits}`
-                : m.priceLabel;
+            const primaryTag = meta.tags[0];
+            const priceText =
+              m.priceLabel ??
+              (meta.powerCredits !== undefined ? `⚡ ${meta.powerCredits}` : undefined);
 
             return (
               <Button
@@ -152,11 +155,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
                 variant="plain"
                 disabled={!available}
                 data-available={available ? 'true' : 'false'}
-                title={
-                  !available
-                    ? m.disabledReason || (isZh ? '当前不可用' : 'Unavailable')
-                    : `${m.displayName} · ${summary}`
-                }
+                title={!available ? m.disabledReason || (isZh ? '当前不可用' : 'Unavailable') : undefined}
                 className={cn(
                   'otv-mention-item otv-model-row',
                   active && 'active',
@@ -170,55 +169,48 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
                   <ModelAvatar
                     modelId={m.id}
                     providerId={m.providerId}
-                    size="md"
+                    size="sm"
                     preferMark
                   />
                   <div className="otv-model-row-text">
                     <div className="otv-model-row-title-line">
                       <span className="otv-model-row-name">{m.displayName}</span>
-                      {meta.tags.map((tag) => (
+                      {primaryTag && (
                         <span
-                          key={tag.id}
                           className="otv-model-tag"
-                          data-tone={tag.tone}
+                          data-tone={primaryTag.tone}
                         >
-                          {isZh ? tag.labelZh : tag.labelEn}
+                          {isZh ? primaryTag.labelZh : primaryTag.labelEn}
                         </span>
-                      ))}
+                      )}
                     </div>
                     <div className="otv-model-row-desc">
-                      {!available && m.disabledReason
-                        ? `${m.id} · ${m.disabledReason}`
-                        : `${summary} · ${m.id}`}
+                      {!available && m.disabledReason ? m.disabledReason : summary}
                     </div>
                   </div>
+                  <span className="otv-sr-only">{m.id}</span>
                 </div>
 
                 <div className="otv-model-row-right">
                   {!available ? (
-                    <span className="otv-model-eta-pill" data-unavailable="true">
+                    <span className="otv-model-row-unavailable">
                       {isZh ? '不可用' : 'Unavailable'}
                     </span>
                   ) : (
                     <>
-                      {powerLabel && (
-                        <span
-                          className="otv-model-power-pill"
-                          title={m.priceLabel ?? powerLabel}
-                        >
-                          {m.priceLabel ?? powerLabel}
-                        </span>
+                      <div className="otv-model-row-meta">
+                        {priceText && (
+                          <span className="otv-model-row-price">{priceText}</span>
+                        )}
+                        <span className="otv-model-row-eta">~{meta.etaLabel}</span>
+                      </div>
+                      {active && (
+                        <RiCheckLine
+                          size={14}
+                          aria-hidden="true"
+                          className="otv-model-row-check"
+                        />
                       )}
-                      <span
-                        className="otv-model-eta-pill"
-                        title={
-                          isZh
-                            ? `预计生成耗时 ${meta.estimatedSeconds} 秒`
-                            : `Estimated wait ~${meta.estimatedSeconds}s`
-                        }
-                      >
-                        {meta.etaLabel}
-                      </span>
                     </>
                   )}
                 </div>
