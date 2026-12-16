@@ -4,6 +4,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { hostedApiPrefix } from '../shared/api-prefix.ts';
 import { createServer } from '../server/index.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { exportProjectZip } from '../server/projects/archive.ts';
@@ -19,14 +21,14 @@ const users = new Map([
 ]);
 const outsiders = ['other-account', 'other-workspace', 'anonymous'];
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, provideIdentity = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'hosted-isolation-'));
   const allowed = new Set<string>();
   const server = await createServer({
     projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
     enableWatcher: false, writeRuntimeState: false,
     canAccessProject: (_req, id) => allowed.has(id),
-    getUserDataScope: (req: Request) => users.get(req.headers.get('x-test-session') ?? ''),
+    getUserDataScope: provideIdentity ? req => users.get(req.headers.get('x-test-session') ?? '') : undefined,
   });
   t.after(async () => {
     await server.close();
@@ -281,5 +283,104 @@ test('single-project MCP cannot leave a new unregistered project through creatio
     const success = await callOpenTvMcpTool(name, args, hosted);
     assert.ok(success.structuredContent?.project);
     await store.deleteProject((success.structuredContent.project as { id: string }).id);
+  }
+});
+
+async function extractionFixture(t: TestContext, provideIdentity = false) {
+  const { store, request, allowed, providers } = await fixture(t, provideIdentity);
+  const { project, canvas } = await store.createProject({ name: 'Rain' });
+  allowed.add(project.id);
+  const generate = t.mock.method(providers, 'generateText', async () => ({
+    content: JSON.stringify({ entities: [{ name: 'Mira', kind: 'character' }] }),
+    modelId: 'test', providerId: 'mock', estimatedCostUsd: 0,
+  }));
+  t.mock.method(providers, 'resolveNodeModelBinding', async () => ({}));
+  const preset = t.mock.method(store, 'createUserMaterial');
+  const url = hostedApiPrefix + '/projects/' + project.id + '/extract-entities';
+  const input = { canvasId: canvas.id, text: 'Mira enters.', createCharacterNodes: true };
+  return { store, request, project, canvas, generate, preset, url, input };
+}
+
+test('hosted UI extraction without personal storage saves the character and node together', async t => {
+  const { store, request, project, generate, preset, url, input } = await extractionFixture(t);
+  const submitted = await request(url, 'owner', input);
+  assert.equal(submitted.status, 202);
+  const { jobId } = await submitted.json();
+  const deadline = AbortSignal.timeout(5000);
+  for (;;) {
+    const { job, result } = await (await request(hostedApiPrefix + '/jobs/' + jobId + '?projectId=' + project.id)).json();
+    if (!['queued', 'running'].includes(job.status)) {
+      assert.equal(job.status, 'completed', job.error);
+      assert.equal(result.createdNodes.length, 1);
+      break;
+    }
+    await delay(10, undefined, { signal: deadline });
+  }
+  const { entities } = await store.getProject(project.id);
+  const { nodes } = await store.getCanvas(project.id);
+  assert.equal(entities?.length, 1);
+  assert.equal(entities[0].name, 'Mira');
+  assert.equal(nodes.length, 1);
+  assert.equal(entities[0].refNodeId, nodes[0].id);
+  assert.equal(generate.mock.callCount(), 1);
+  assert.equal(preset.mock.callCount(), 0);
+});
+
+test('retrying an unchanged project-only extraction reuses the saved result until the script changes', async t => {
+  const { store, request, project, generate, url, input } = await extractionFixture(t);
+  const extract = (body = input) => request(url + '?wait=1', 'owner', body);
+  const first = await extract();
+  const retry = await extract();
+  assert.equal(generate.mock.callCount(), 1);
+  assert.equal(first.status, 200);
+  assert.equal(retry.status, 200);
+  const result = await retry.json();
+  assert.deepEqual(result.createdNodes, []);
+  assert.deepEqual(result.entities, (await first.json()).entities);
+  assert.equal((await store.getCanvas(project.id)).nodes.length, 1);
+  assert.equal((await store.getProject(project.id)).entities?.length, 1);
+  const changed = { ...input, text: 'Mira leaves.' };
+  assert.equal((await extract(changed)).status, 200);
+  assert.equal(generate.mock.callCount(), 2);
+  assert.equal((await store.getCanvas(project.id)).nodes.length, 1);
+  await store.updateCanvas(project.id, input.canvasId, { nodes: [] });
+  const rebuilt = await (await extract(changed)).json();
+  assert.equal(rebuilt.createdNodes.length, 1);
+  assert.equal(rebuilt.entities[0].refNodeId, rebuilt.createdNodes[0].id);
+});
+
+for (const via of ['HTTP', 'MCP']) {
+  test(via + ' refuses explicit private presets before extraction or canvas writes without an identity', async t => {
+    const { store, request, project, canvas, generate, preset, url, input } = await extractionFixture(t);
+    const before = await store.getProject(project.id);
+    const body = { ...input, createMaterialPresets: true };
+    if (via === 'HTTP') {
+      const res = await request(url + '?wait=1', 'owner', body);
+      assert.equal(res.status, 404);
+      assert.equal((await res.json()).error, 'Material library not found');
+    } else {
+      const response = await request('/mcp', 'owner', {
+        jsonrpc: '2.0', method: 'tools/call', id: 1,
+        params: { name: 'opentv_extract_entities', arguments: { projectId: project.id, ...body } },
+      });
+      assert.equal((await response.json()).result.isError, true);
+    }
+    assert.equal(generate.mock.callCount(), 0);
+    assert.equal(preset.mock.callCount(), 0);
+    assert.deepEqual(await store.getCanvas(project.id), canvas);
+    assert.deepEqual(await store.getProject(project.id), before);
+  });
+}
+
+test('authorized hosted extraction still saves default presets only in the private library', async t => {
+  const { request, preset, url, input } = await extractionFixture(t, true);
+  const response = await request(url + '?wait=1', 'owner', input);
+  assert.equal(response.status, 200);
+  assert.equal(preset.mock.callCount(), 1);
+  const saved = await preset.mock.calls[0].result;
+  assert.ok(saved);
+  for (const session of ['owner', ...outsiders]) {
+    const library = await (await request('/api/materials', session)).text();
+    assert.equal(library.includes(saved.id), session === 'owner');
   }
 });
