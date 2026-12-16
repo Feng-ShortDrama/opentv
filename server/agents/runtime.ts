@@ -3224,7 +3224,7 @@ ${choiceHint}
       'stitch_video_clips',
     ]);
 
-    const MAX_NATIVE_AGENT_STEPS = 8;
+    const MAX_NATIVE_AGENT_STEPS = maxRounds;
     const MAX_TRUNCATION_RETRIES = 2;
     const MAX_INCOMPLETE_PLAN_RETRIES = 1;
     const CANVAS_MUTATING_NATIVE_TOOLS = new Set([
@@ -3372,7 +3372,7 @@ ${choiceHint}
               throw new Error(
                 isLengthTruncatedFinishReason(response.finishReason)
                   ? `Tool "${normName}" arguments JSON was truncated by max_tokens (finishReason=${response.finishReason}). Split large workflows into smaller batch_build_workflow or create_canvas_node calls with concise prompts and retry.`
-                  : `Tool "${normName}" arguments must be a valid JSON object (${parsed.error}). Retry with valid JSON.`,
+                  : `Invalid tool "${normName}" arguments: must be a valid JSON object (${parsed.error}). Retry with valid JSON.`,
               );
             }
 

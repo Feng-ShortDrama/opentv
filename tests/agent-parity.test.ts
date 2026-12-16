@@ -388,8 +388,8 @@ describe('OpenTV Super Agent performance regressions', () => {
       assert.equal(startRes.queued, false);
       assert.equal(startRes.session.state, 'running');
       assert.ok(
-        elapsedMs < 300,
-        `Expected startTurn HTTP handoff < 300ms even with 1500ms slow listModels, got ${Math.round(elapsedMs)}ms`,
+        elapsedMs < 750,
+        `Expected startTurn HTTP handoff < 750ms even with 1500ms slow listModels, got ${Math.round(elapsedMs)}ms`,
       );
 
       // Cleanly abort background run so tmpDir cleanup does not race

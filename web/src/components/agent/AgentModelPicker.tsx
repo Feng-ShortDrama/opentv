@@ -141,6 +141,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const [search, setSearch] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [inspectingId, setInspectingId] = useState<string | null>(null);
+  const [openRefreshed, setOpenRefreshed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const preferences = useAppStore(s => s.preferences);
   const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites(preferences));
@@ -321,9 +322,16 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   }, [open, canonicalAgentId, discoveredCliAgents.length, refreshAgents]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setOpenRefreshed(false);
+      return;
+    }
+    let cancelled = false;
+    setOpenRefreshed(false);
     updatePopoverPosition();
-    void refreshAgents();
+    void refreshAgents().finally(() => {
+      if (!cancelled) setOpenRefreshed(true);
+    });
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) {
@@ -339,6 +347,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     window.addEventListener('resize', updatePopoverPosition);
     window.addEventListener('scroll', updatePopoverPosition, true);
     return () => {
+      cancelled = true;
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', updatePopoverPosition);
@@ -348,7 +357,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
 
   // Auto-inspect installed CLI agent once when browsing it if model list is empty
   useEffect(() => {
-    if (!open || !browsingAgent) return;
+    if (!open || !openRefreshed || !browsingAgent) return;
     if (
       browsingAgent.id === 'opentv-native' ||
       !browsingAgent.installed ||
@@ -364,7 +373,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     void inspectLocalAgent(browsingAgent.id).finally(() => {
       setInspectingId((cur) => (cur === browsingAgent.id ? null : cur));
     });
-  }, [open, browsingAgent, inspectLocalAgent]);
+  }, [open, openRefreshed, browsingAgent, inspectLocalAgent]);
 
   const favoriteSet = useMemo(
     () => new Set(favorites.map((f) => `${f.agentId}\0${f.modelId}`)),

@@ -645,6 +645,12 @@ export const AgentPanel: React.FC = () => {
     selectedNodes,
     mediaSources,
     draftKey,
+    setInput,
+    setMentions,
+    setAttachments,
+    canUseModel: selection.canUseModel,
+    signedIn,
+    needsSelection,
     isZh,
   });
   latestCtxRef.current = {
@@ -665,6 +671,12 @@ export const AgentPanel: React.FC = () => {
     selectedNodes,
     mediaSources,
     draftKey,
+    setInput,
+    setMentions,
+    setAttachments,
+    canUseModel: selection.canUseModel,
+    signedIn,
+    needsSelection,
     isZh,
   };
 
@@ -887,6 +899,26 @@ export const AgentPanel: React.FC = () => {
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
+      const pending = hasPendingSelection(canvasKey(ctx.activeProjectId, ctx.activeCanvasId));
+      if (!pending && ctx.activeSession && !ctx.currentModelId) {
+        const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
+        pushToast(
+          signIn
+            ? ctx.isZh
+              ? '请先登录 OpenDesign 账号。'
+              : 'Sign in to OpenDesign first.'
+            : ctx.needsSelection
+              ? ctx.isZh
+                ? '请先选择可用模型。'
+                : 'Select an available model first.'
+              : ctx.isZh
+                ? '暂无可用模型，请在设置中检查模型配置。'
+                : 'No models available. Check model settings.',
+          'warning',
+        );
+        return false;
+      }
+      if (!pending && ctx.activeSession && !ctx.canUseModel()) return false;
 
       let finalContent =
         trimmed ||
@@ -923,9 +955,9 @@ export const AgentPanel: React.FC = () => {
       const clearDraft = () => {
         setSelection((prev) => (prev?.key === ctx.draftKey ? undefined : prev));
         if (extra?.clearInput === false) return;
-        setInput((value) => (value === textToSend ? '' : value));
-        setMentions((value) => (value === ctx.mentions ? [] : value));
-        setAttachments([]);
+        ctx.setInput((value) => (value === textToSend ? '' : value));
+        ctx.setMentions((value) => (value === ctx.mentions ? [] : value));
+        ctx.setAttachments([]);
         setMentionOpen(false);
         setSlashOpen(false);
         setSettingsOpen(false);
@@ -946,8 +978,6 @@ export const AgentPanel: React.FC = () => {
           ctx.activeSession?.id,
           {
             content: finalContent,
-            agentId: ctx.currentAgentId,
-            modelId: ctx.currentModelId,
             reasoning: ctx.currentReasoning,
             mode: ctx.currentMode,
             permissionMode: ctx.currentPermissionMode,
