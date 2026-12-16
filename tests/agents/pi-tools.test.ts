@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import JSZip from 'jszip';
 import type { OpenTvToolContext, OpenTvToolResult } from '../../server/agents/pi-contract.ts';
 import { createOpenTvAgentTools } from '../../server/agents/pi-tools.ts';
 import { AgentRuntime, NATIVE_AGENT_TOOLS } from '../../server/agents/runtime.ts';
@@ -443,12 +444,18 @@ test('export ignores user paths, creates unique archives and refuses a linked ex
   const { deps, ctx, root, tool } = await fixture(t);
   const { rootDir } = await deps.projectStore.getProject(ctx.projectId);
   await deps.projectStore.updateProject(ctx.projectId, { name: '../a:b?c' });
+  await writeFile(path.join(rootDir, 'sessions', 'private.json'), JSON.stringify({
+    id: 'private', projectId: ctx.projectId, messages: [{ role: 'user', content: 'Do not publish' }],
+  }));
   const target = path.join(root, 'outside.zip');
   await writeFile(target, 'unchanged');
   for (const outputPath of [target, '../../outside.zip']) {
     const result = await tool('export_project').execute({ outputPath }, ctx);
     assert.ok(!result.isError, text(result));
-    assert.match(JSON.parse(text(result)).relativePath, /^exports\/[\w-]+\.opentv\.zip$/);
+    const { relativePath } = JSON.parse(text(result));
+    assert.match(relativePath, /^exports\/[\w-]+\.opentv\.zip$/);
+    const zip = await JSZip.loadAsync(await readFile(path.join(rootDir, relativePath)));
+    assert.equal(zip.file(/\/sessions\//).length, 0);
   }
   assert.equal(await readFile(target, 'utf8'), 'unchanged');
   const dir = path.join(rootDir, 'exports');

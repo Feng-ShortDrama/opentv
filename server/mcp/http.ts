@@ -10,6 +10,7 @@ import type { AgentRuntime } from '../agents/runtime.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import type { ProviderService } from '../providers/store.ts';
+import type { SkillStore } from '../skills/store.ts';
 import type { WorkflowExecutor } from '../workflows/executor.ts';
 import type { AdaptService } from '../remake/adapt.ts';
 import {
@@ -24,11 +25,11 @@ import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.t
 import {
   callOpenTvMcpTool,
   listMcpResourceCatalog,
+  listMcpResourceCatalogAsync,
   listMcpToolCatalog,
   listMcpToolSchemas,
   OPENTV_MCP_INSTRUCTIONS,
-  OPENTV_MCP_RESOURCE_MAP,
-  OPENTV_MCP_RESOURCES,
+  readMcpResourceByUri,
   type McpDeps,
   type McpResourceCatalogEntry,
   type McpSessionState,
@@ -90,6 +91,7 @@ export interface McpClientConfigsResult {
 export function getClientConfigs(
   baseUrl: string,
   repoDir: string,
+  resourcesOverride?: McpResourceCatalogEntry[],
 ): McpClientConfigsResult {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
   const endpoint = `${normalizedBase}/mcp`;
@@ -542,7 +544,7 @@ export function getClientConfigs(
     appVersion: OPENTV_INSTALLER_APP_VERSION,
     clients,
     tools: listMcpToolCatalog(),
-    resources: listMcpResourceCatalog(),
+    resources: resourcesOverride ?? listMcpResourceCatalog(),
   };
 }
 
@@ -742,15 +744,22 @@ async function handleJsonRpcMessage(
       return ok(result);
     }
 
-    case 'resources/list':
+    case 'resources/list': {
+      const resources = await listMcpResourceCatalogAsync(deps.skillStore);
+      return ok({ resources });
+    }
+
+    case 'resources/templates/list':
       return ok({
-        resources: OPENTV_MCP_RESOURCES.map((res) => ({
-          uri: res.uri,
-          name: res.name,
-          title: res.title,
-          description: res.description,
-          mimeType: res.mimeType,
-        })),
+        resourceTemplates: [
+          {
+            uriTemplate: 'opentv://skills/{slug}',
+            name: 'opentv-skills',
+            title: 'OpenTV Skill Playbooks',
+            description: 'Dynamic OpenTV skill playbooks (SKILL.md) enabled in the Skill Marketplace.',
+            mimeType: 'text/markdown',
+          },
+        ],
       });
 
     case 'resources/read': {
@@ -758,18 +767,17 @@ async function handleJsonRpcMessage(
       if (typeof uri !== 'string' || !uri) {
         return err(-32602, 'Invalid params: resource uri is required');
       }
-      const resource = OPENTV_MCP_RESOURCE_MAP.get(uri);
-      if (!resource) {
-        return err(-32602, `Resource not found: ${uri}`);
-      }
       try {
-        const text = await resource.read(deps);
+        const resolved = await readMcpResourceByUri(uri, deps);
+        if (!resolved) {
+          return err(-32602, `Resource not found: ${uri}`);
+        }
         return ok({
           contents: [
             {
-              uri: resource.uri,
-              mimeType: resource.mimeType,
-              text,
+              uri: resolved.uri,
+              mimeType: resolved.mimeType,
+              text: resolved.text,
             },
           ],
         });
@@ -796,6 +804,7 @@ export async function handleMcpHttp(
     templateStore?: TemplateStore;
     adaptService?: AdaptService;
     onProjectCreated?: (projectId: string) => void | Promise<void>;
+    skillStore?: SkillStore;
     agentRuntime?: Pick<AgentRuntime, 'getMcpTurn'>;
     tracker?: OpenTvTracker;
   },
@@ -977,6 +986,7 @@ export async function handleMcpHttp(
     templateStore: serverDeps.templateStore,
     ...(serverDeps.adaptService ? { adaptService: serverDeps.adaptService } : {}),
     ...(serverDeps.onProjectCreated ? { onProjectCreated: serverDeps.onProjectCreated } : {}),
+    skillStore: serverDeps.skillStore,
     turn,
     state: session?.state ?? (turn ? {} : fallbackState),
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),
