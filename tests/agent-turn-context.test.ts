@@ -215,7 +215,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     assert.match(actual, /Other canvas/);
   });
 
-  await t.test('Codex approves only current-canvas edits and persists them through the turn MCP endpoint', async () => {
+  await t.test('Codex approves only canvas edits in the current project and persists them through the turn MCP endpoint', async () => {
     await server.listen(0, '127.0.0.1');
     const target = await store.createCanvas(project.id, { name: 'Codex graph' });
     const base = { projectId: project.id, canvasId: target.id };
@@ -223,6 +223,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       ['opentv_batch_build_workflow', { nodes: [{ key: 'keep', type: 'text' }, { key: 'remove', type: 'text' }] }],
       ['opentv_update_node', { nodeId: 'keep', label: 'Updated' }],
       ['opentv_delete_node', { nodeId: 'remove' }],
+      ['opentv_create_canvas', { name: 'New tab', activate: false }],
     ] as const;
     const denied = [
       ['opentv_delete_node', { nodeId: 'keep' }],
@@ -231,6 +232,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       ['opentv_disconnect_nodes', { edgeId: 'edge' }],
       ['opentv_import_asset', { assetRelativePath: 'assets/ball.png' }],
       ['opentv_stage_update', { nodeId: 'stage' }],
+      ['opentv_instantiate_template', { templateId: 'preview' }],
     ] as const;
     const unsupported = ['opentv_run_node', 'opentv_run_workflow', 'opentv_extract_entities'];
     // Simulate only the app-server protocol. Approved calls use the real HTTP endpoint and TurnGuard.
@@ -307,6 +309,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     assert.match(localizeAgentToolLabel(summary, false), /not approved.*retry.*Approve/i);
     const persisted = await store.getCanvas(project.id, target.id);
     assert.deepEqual(persisted.nodes.map(n => [n.id, n.data.label]), [['keep', 'Updated']]);
+    assert.equal((await store.getProject(project.id)).canvases.at(-1)?.name, 'New tab');
     assert.equal(server.executor.listJobs(project.id).length, 0);
   });
 });
@@ -332,7 +335,7 @@ test('a large short-drama selection keeps exact focus and marks the graph as par
 
 test('Codex canvas approvals use the interface language for every supported edit', () => {
   for (const tool of ['batch_build_workflow', 'add_node', 'update_node', 'delete_node', 'connect_nodes',
-    'disconnect_nodes', 'import_asset', 'stage_update']) {
+    'disconnect_nodes', 'import_asset', 'stage_update', 'create_canvas', 'instantiate_template']) {
     const approval = { kind: 'tool' as const, tool: 'opentv_' + tool, title: 'fallback', detail: '{}' };
     const en = describeAgentApproval(approval, false);
     const zh = describeAgentApproval(approval, true);

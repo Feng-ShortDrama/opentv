@@ -1131,6 +1131,18 @@ export function describeAgentApproval(
     };
   }
 
+  if (['opentv_create_canvas', 'create_canvas', 'opentv_instantiate_template', 'instantiate_template'].includes(normTool)) {
+    const fromTemplate = normTool.endsWith('instantiate_template');
+    return {
+      heading: isZh ? '新建画布' : 'Create canvas',
+      summary: fromTemplate
+        ? (isZh ? '将在当前项目中从模板新建画布。' : 'Create a canvas from a template in the current project.')
+        : (isZh ? '将在当前项目中新建空画布。' : 'Create a blank canvas in the current project.'),
+      target: firstString(parsed?.name, parsed?.templateId),
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
   if (normTool === 'opentv_update_node' || normTool === 'update_node') {
     return {
       heading: isZh ? '更新画布节点' : 'Update canvas node',
