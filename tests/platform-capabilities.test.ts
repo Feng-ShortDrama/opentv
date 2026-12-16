@@ -71,13 +71,15 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
 });
 
-test('workspace defaults respect a saved model while available and stay within its pinned provider', () => {
+test('an unavailable explicit text pin stays actionable in Settings and native selection', () => {
   const saved = { ...cloud, id: 'opendesign:previous' };
   const preferred = { text: saved.id };
   rememberProvider(saved);
   assert.equal(modelDefaults([cloud, saved], preferred).text, modelKey(saved));
-  assert.equal(modelDefaults([cloud, { ...saved, available: false }], preferred).text, modelKey(cloud));
-  assert.equal(modelDefaults([cloud], preferred).text, modelKey(cloud));
+  for (const models of [[cloud, { ...saved, available: false }], [cloud]]) {
+    assert.equal(modelDefaults(models, preferred).text, undefined);
+    assert.equal(selectTextModels(models, [], true, saved.id).unavailable, true);
+  }
   assert.equal(modelDefaults([{ ...cloud, available: false }, byok], preferred).text, undefined);
 });
 
