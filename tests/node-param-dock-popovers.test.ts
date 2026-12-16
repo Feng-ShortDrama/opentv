@@ -667,7 +667,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       });
       await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
       await page.locator('.react-flow__node').click({ offset: { x: 50, y: 22 } });
-      await page.waitForSelector('.otv-dock-char-count');
+      // The counter can mount before the rich text editor restores the saved prompt.
+      await page.waitForFunction(() => {
+        const input = document.querySelector('.otv-dock-prompt-input');
+        return document.querySelector('.otv-dock-char-count') && input && input.scrollHeight > input.clientHeight;
+      }, { timeout: 5000 });
       const inspect = async (label: string) => {
         const issues = await page.evaluate(async () => {
           const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
