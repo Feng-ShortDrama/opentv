@@ -5,8 +5,9 @@ function cleanItem(text: string) {
   const cleaned = text
     .replace(/(?:https?:\/\/)?github\.com\/[^/\s]+\/[^/\s]+\/(?:pull|actions\/runs|commit)\/[\w./?=&%#-]+/gi, '')
     .replace(/\[[^[\]]*\]\(\)|<>/g, '')
-    .replace(/\b(?:PR|(?:Actions\s+)?run)\s*#?\d+|#\d+|(?:\bcommit\s+)?\b[\da-f]{7,}\b/gi, '')
-    .replace(/\b[A-Z][A-Z0-9]+-\d+\b/g, '')
+    .replace(/\bPR\s*#?\d+|\b(?:Actions\s+)?run\s*(?:#\d+|\d{5,})|#\d+/gi, '')
+    .replace(/(?:\bcommit\s+)?\b[\da-f]{7,}\b/gi, '')
+    .replace(/\b(?:OPEND|OPENTV)-\d+\b|\b[A-Z][A-Z0-9]+-\d{2,}\b/g, '')
     .replace(/`\s*`/g, '')
     .replace(/\(\s*\)|（\s*）/g, '')
     .replace(/\s+([，。！？,.!?])/g, '$1')

@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { channelFeed, compareVersions, isLatestRelease, stagingPercentage } from '../scripts/release/channel.ts';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
 import { completeRelease, installerNotes, pruneRelease, type Release } from '../scripts/release/github.ts';
-import { plan, prunePlan, sums, verify } from '../scripts/release/manifest.ts';
+import { inspectRelease, plan, prunePlan, sums, verify } from '../scripts/release/manifest.ts';
 import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
@@ -142,12 +142,12 @@ test('rejects incomplete, ambiguous and unsafe releases', () => {
   assert.throws(() => plan(release), /digest/);
 });
 
-const releaseBody = readFileSync(new URL('./fixtures/release-v0.1.1.md', import.meta.url), 'utf8');
+// Published release after GitHub cleanup. The checked-in draft has different upgrade instructions.
+const snapshot = readFileSync(new URL('./fixtures/release-v0.1.1.json', import.meta.url), 'utf8');
+const published: Parameters<typeof inspectRelease>[0] & { body: string } = JSON.parse(snapshot);
+const releaseBody = published.body;
+const stableManifest = inspectRelease(published);
 const releaseUrl = 'https://github.com/nexu-io/opendesign-tv/releases/tag/v0.1.1';
-const stableManifest = plan({
-  ...fixture(installers.slice(0, 3).map(name => name.replace('0.1.0', '0.1.1'))).release,
-  tag_name: 'v0.1.1', prerelease: false,
-});
 
 function highlights(body: string | null) {
   const [first] = buildCard(stableManifest, true, body).card.body.elements;
@@ -160,7 +160,7 @@ test('unsigned card preview reads the published v0.1.1 body and uses its first s
   const dir = join(root, 'opentv-release');
   mkdirSync(dir);
   writeFileSync(join(dir, 'latest.json'), JSON.stringify(stableManifest));
-  writeFileSync(join(dir, 'github.json'), JSON.stringify({ body: releaseBody }));
+  writeFileSync(join(dir, 'github.json'), snapshot);
   const result = spawnSync(process.execPath, ['scripts/release/sync.ts', 'card'], {
     encoding: 'utf8', env: { RUNNER_TEMP: root, SYNCED: 'true' },
   });
@@ -172,6 +172,10 @@ test('unsigned card preview reads the published v0.1.1 body and uses its first s
     `[查看完整说明](${releaseUrl})`,
   ].join('\n'));
   assert.doesNotMatch(preview, /UTC|curl|安装提示|SHA-256|Linux|项目分享|Faster downloads/);
+  for (const file of stableManifest.files) {
+    assert.ok(preview.includes(file.url));
+    assert.ok(preview.includes(`https://mirror.inner.nexu.space/f/opentv/stable/0.1.1/${file.name}`));
+  }
   const english = releaseBody.split('## 中文说明')[0];
   assert.match(highlights(english), /^\*\*本次更新\*\*\n- Faster downloads\.\n- Check for updates anytime\./);
 });
@@ -195,11 +199,11 @@ test('a curated list overrides v0.1.1 notes and drops engineering references bef
 test('only bold list leads from update and fix sections survive in the fallback', () => {
   const body = [
     "## What's new", '- **Faster downloads. (#123)** Details', '- **7654321**', '- no **lead**',
-    '### Fixes', '- **Fixed video. https://github.com/org/repo/pull/42** Details',
+    '### Fixes', '- **Fixed UTF-8 subtitles. https://github.com/org/repo/pull/42** Details',
     '- **Better audio. ABCDEF7 https://github.com/org/repo/actions/runs/135**',
     '## Installation', '- **Ignore this.**',
   ].join('\n');
-  assert.equal(highlights(body), '**本次更新**\n- Faster downloads.\n- Fixed video.\n- Better audio.');
+  assert.equal(highlights(body), '**本次更新**\n- Faster downloads.\n- Fixed UTF-8 subtitles.\n- Better audio.');
 });
 
 test('overlong or missing updates point to the full release without empty bullets', () => {
