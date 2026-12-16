@@ -64,14 +64,14 @@ export const test = base.extend({
     const errors = [];
     const linux = process.platform === 'linux';
     let current;
-    async function start({ locale = 'en-US', settings, providers, bundle, measure } = {}) {
+    async function start({ locale = 'en-US', settings, providers, activation, measure } = {}) {
       expect(current).toBeUndefined();
       if (!existsSync(config)) {
         for (const dir of [dirname(config), env.APPDATA, env.LOCALAPPDATA]) await mkdir(dir, { recursive: true });
         await writeFile(config, JSON.stringify({ settings: { locale, telemetryEnabled: false, ...settings }, providers }));
       }
       const started = performance.now();
-      const app = await _electron.launch({ ...options, args: bundle ? [...options.args, bundle] : options.args });
+      const app = await _electron.launch({ ...options, args: activation ? [...options.args, activation] : options.args });
       const child = app.process();
       current = { app, child };
       app.context().on('weberror', e => errors.push(e.error().message));
@@ -92,7 +92,7 @@ export const test = base.extend({
         expect((await probe.json()).ok).toBe(true);
         healthyMs = Math.ceil(performance.now() - started);
       }
-      await (bundle ? page.locator('.react-flow') : ui('home-view')).waitFor();
+      await (activation ? page.locator('.react-flow') : ui('home-view')).waitFor();
       if (linux && measure) checkBudgets(measure, { healthyMs, homeMs: Math.ceil(performance.now() - started) });
       const origin = new URL(page.url()).origin;
       expect(new URL(origin).hostname).toBe('127.0.0.1');
