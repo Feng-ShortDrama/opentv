@@ -68,6 +68,7 @@ const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
 const sidecar = new DesktopSidecarManager({
   storage: safeStorage,
+  resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
   packaged: app.isPackaged,
   projectsDir,
