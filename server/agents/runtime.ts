@@ -3206,6 +3206,8 @@ ${choiceHint}
             }
             const parsed = parseDshOutputLine(line);
             if (parsed.kind === 'delta' && parsed.text) {
+              // A final snapshot can repeat the answer already streamed as deltas.
+              if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
               fullText += parsed.text;
               void callbacks.onStatus('streaming');
               void callbacks.onMessageDelta(msgId, parsed.text);

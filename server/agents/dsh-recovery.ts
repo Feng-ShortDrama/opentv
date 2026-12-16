@@ -11,6 +11,7 @@ export interface ParsedDshToolCall {
 export interface ParsedDshOutputLine {
   kind: 'delta' | 'tool' | 'error' | 'ignore';
   text?: string;
+  snapshot?: boolean;
   toolCall?: ParsedDshToolCall;
 }
 
@@ -710,7 +711,7 @@ export function parseDshOutputLine(line: string): ParsedDshOutputLine {
           (typeof ev.result === 'string' ? ev.result : '');
 
         if (text) {
-          return { kind: 'delta', text };
+          return evType === 'final' ? { kind: 'delta', text, snapshot: true } : { kind: 'delta', text };
         }
         return { kind: 'ignore' };
       }
@@ -722,6 +723,9 @@ export function parseDshOutputLine(line: string): ParsedDshOutputLine {
         return { kind: 'error', text: message.trim() };
       }
 
+      // Headless DSH can print the answer itself as a single JSON line.
+      // Preserve its spelling and line boundary, but keep unknown events out of chat.
+      if (!evType) return { kind: 'delta', text: `${cleaned}\n`, snapshot: true };
       return { kind: 'ignore' };
     }
   }
