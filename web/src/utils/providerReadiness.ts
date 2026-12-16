@@ -1,5 +1,6 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',
@@ -31,13 +32,19 @@ export function isLocalOnlyNode(node: CanvasNode): boolean {
   ) {
     return true;
   }
+  if (
+    (node.type === 'text' || node.type === 'script' || node.type === 'director') &&
+    isLocalCodingAgentModel(node.data.model, node.data.providerId)
+  ) {
+    return true;
+  }
   return false;
 }
 
 function isRemoteByokReady(provider: ProviderConfig): boolean {
   if (!provider.enabled) return false;
   if (provider.kind === 'opendesign-account') return false;
-  if (provider.kind === 'local-video') return false;
+  if (provider.kind === 'local-video' || provider.kind === 'local-agent') return false;
   if (provider.kind === 'openai-compatible' && !requiresCompatibleKey(provider.id, provider.baseUrl)) {
     return Boolean(provider.baseUrl?.trim());
   }

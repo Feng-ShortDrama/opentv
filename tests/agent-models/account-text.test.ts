@@ -700,10 +700,18 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   const picker = await page.waitForSelector('.otv-param-dock .otv-dock-footer-controls .otv-dock-inline-btn');
   await picker!.evaluate(button => (button as HTMLButtonElement).click());
-  await page.waitForSelector('.otv-dock-popover .otv-mention-item');
-  const labels = await page.$$eval('.otv-dock-popover .otv-mention-item', rows => rows.map(row => row.textContent));
-  assert.equal(labels.length, 2);
-  assert.ok(labels.every(label => label?.includes('opendesign:')));
+  await page.waitForSelector('.otv-dock-popover .otv-mention-item[data-model-group="cloud"]');
+  const cloudLabels = await page.$$eval(
+    '.otv-dock-popover .otv-mention-item[data-model-group="cloud"]',
+    rows => rows.map(row => row.textContent),
+  );
+  assert.equal(cloudLabels.length, 2);
+  assert.ok(cloudLabels.every(label => label?.includes('opendesign:')));
+  const localAgentLabels = await page.$$eval(
+    '.otv-dock-popover .otv-mention-item[data-model-group="local-agent"]',
+    rows => rows.map(row => row.textContent),
+  );
+  assert.equal(localAgentLabels.length, 4);
   assert.equal(state.chats, 2);
   assert.ok(await page.$(`${card} a[href="https://go.open-design.ai/"]`));
   await page.click('.otv-session-trigger-btn');

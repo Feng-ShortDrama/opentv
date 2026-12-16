@@ -204,6 +204,14 @@ test('replaces the same published release, removes obsolete assets and uploads f
   }
 });
 
+test('replacement rebuilds a pruned release from the complete verified candidate', async t => {
+  const { options, gh, release, expected } = await replacement(t);
+  release.assets = expected.filter(name => /\.(dmg|exe|AppImage)$/.test(name))
+    .map((name, id) => ({ id, name, size: 1, digest: 'old' }));
+  await replaceLatest(options, gh);
+  assert.deepEqual(release.assets.map(a => a.name).sort(), expected.sort());
+});
+
 test('logs the observed tag and remaining assets after interrupted replacement operations', async t => {
   const log = t.mock.method(console, 'error', () => {});
   for (const failure of ['delete', 'upload', 'metadata']) {

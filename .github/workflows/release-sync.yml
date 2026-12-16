@@ -27,13 +27,17 @@ on:
         description: Verify downloads and preview channel files and the card without publishing or notifying
         default: true
         type: boolean
+      prune_github:
+        description: Publish installer checksums in the notes and remove updater assets after verified R2 sync
+        default: true
+        type: boolean
       notify:
         description: Also send the Feishu card for this manual sync
         default: false
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 # CopyObject cannot conditionally replace a destination. Serialize all writers,
 # including backfills, without cancelling queued releases or blocking previews.
@@ -48,6 +52,7 @@ jobs:
     timeout-minutes: 40
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      PRUNE_GITHUB: ${{ vars.DESKTOP_RELEASE_PRUNE != 'false' && (github.event_name == 'release' || inputs.prune_github) }}
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
       STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
@@ -91,6 +96,13 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
         run: node scripts/release/sync.ts ${{ env.POINTERS_ONLY == 'true' && 'pointers' || 'upload' }}
+
+      - name: Keep only installers on GitHub
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNCED: ${{ steps.upload.outputs.synced }}
+        run: node scripts/release/sync.ts prune
 
       - name: Preview unsigned Feishu card
         if: "!cancelled() && steps.prepare.outcome == 'success'"

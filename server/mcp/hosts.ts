@@ -1,3 +1,4 @@
+import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { execFile } from 'node:child_process';
 import { atomicWrite as writeTextAtomic, withConfigLock } from '../agent-models/engine/io.ts';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
@@ -123,9 +124,7 @@ export function resolveElectronHelperBinary(options: {
     if (path.posix.basename(macOsDir) === 'MacOS') {
       const appName = path.posix.basename(normalized);
       const frameworksDir = path.posix.resolve(macOsDir, '..', 'Frameworks');
-      const helperNames =
-        appName === 'Electron' ? ['Electron Helper'] : [`${appName} Helper`, 'Electron Helper'];
-      for (const helper of helperNames) {
+      for (const helper of macHelperNames(appName)) {
         const candidate = path.posix.join(frameworksDir, `${helper}.app`, 'Contents', 'MacOS', helper);
         if (exists(candidate)) {
           return candidate;

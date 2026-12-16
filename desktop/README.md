@@ -178,6 +178,12 @@ are silent. Development and test-environment builds never check the feed.
   window leaves the app running, so use **Quit** to install on exit.
 - OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
   to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+  Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
+  then updates an original `OpenTV.app` in place and treats a fresh
+  `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
+  Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
+  alongside the regular `OpenDesign TV Helper` so an existing Agent can run
+  `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
 - The per-user Windows installer runs silently on exit. Until publisher
   verification is configured, Windows trusts the stable HTTPS feed and
   checks the installer against its SHA-512 digest. Anyone able to replace

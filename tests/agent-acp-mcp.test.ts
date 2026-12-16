@@ -251,7 +251,7 @@ test('buildAcpMcpServers reuses the current runtime instead of PATH node, resolv
   await writeFile(path.join(sourceRoot, 'mcp', 'index.ts'), '// source mcp\n', 'utf8');
   const fakeOldNode = await writeFakeOldNode(fakeNodeDir);
 
-  const fakeMainApp = path.join(dir, 'OpenDesign TV.app', 'Contents', 'MacOS', 'OpenDesign TV');
+  const fakeMainApp = path.join(dir, 'OpenDesign TV.app', 'Contents', 'MacOS', 'OpenTV');
   const fakeMacHelper = path.join(
     dir,
     'OpenDesign TV.app',

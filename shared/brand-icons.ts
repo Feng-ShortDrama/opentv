@@ -257,8 +257,14 @@ export function resolveModelBrandId(
   modelId: string,
   fallbackBrandId?: string,
 ): string | undefined {
-  const stripped = String(modelId || '')
-    .trim()
+  const raw = String(modelId || '').trim();
+  if (raw.toLowerCase().startsWith('local-agent/')) {
+    const agentId = raw.slice('local-agent/'.length).trim();
+    const agentBrand = resolveAgentBrandId(agentId);
+    if (agentBrand) return agentBrand;
+  }
+
+  const stripped = raw
     .toLowerCase()
     .replace(/^[a-z0-9-]+:/, '');
 
