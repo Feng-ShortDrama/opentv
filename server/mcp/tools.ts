@@ -3013,7 +3013,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().optional(),
-      status: z.enum(['queued', 'running', 'completed', 'error', 'cancelled']).optional(),
+      status: z.enum(['queued', 'running', 'waiting', 'completed', 'error', 'cancelled']).optional(),
       limit: z.number().int().positive().max(200).optional(),
     },
     handler: async (args, deps) => {

@@ -143,7 +143,7 @@ export function AdaptProductionStage({
   const [frameQueue, setFrameQueue] = useState<QueuedFrame[]>([]);
   const [frameEdits, setFrameEdits] = useState<Record<string, string>>({});
   const [jobStarted, setJobStarted] = useState<number>();
-  const [recoveries, setRecoveries] = useState<{ id: string; label: string; pending: boolean }[]>([]);
+  const [recoveries, setRecoveries] = useState<{ id: string; jobId: string; label: string; pending: boolean }[]>([]);
   const recovery = recoveries[0];
   const [retrieving, setRetrieving] = useState(false);
   const [nodeProgress, setNodeProgress] = useState<string>();
@@ -234,14 +234,14 @@ export function AdaptProductionStage({
     setRecoveries([]);
     if (!canvas || isGenerating) return;
     const candidates = canvas.nodes.filter(n => n.type === 'video' && n.data.lastJobId &&
-      (n.data.status === 'error' || n.data.status === 'idle'));
+      (n.data.status === 'error' || n.data.status === 'idle' || n.data.status === 'waiting'));
     if (!candidates.length) return;
     void api.getProject(workflow.projectId).then(({ project }) => {
       if (!current) return;
       setRecoveries(candidates.flatMap(node => {
         const order = project.videoOrders?.find(o => o.canvasId === workflow.canvasId &&
-          o.nodeId === node.id && o.id === node.data.lastJobId && (o.status === 'succeeded' || o.status === 'pending'));
-        return order ? [{ id: order.id, label: node.data.label, pending: order.status === 'pending' }] : [];
+          o.nodeId === node.id && (o.jobId ?? o.id) === node.data.lastJobId && (o.status === 'succeeded' || o.status === 'pending'));
+        return order ? [{ id: order.id, jobId: order.jobId ?? order.id, label: node.data.label, pending: order.status === 'pending' }] : [];
       }));
     }).catch(() => {});
     return () => { current = false; };
@@ -1124,7 +1124,7 @@ export function AdaptProductionStage({
             const reviewingShot = adjustable && revision?.number === num;
             const direction = vidNode?.data.adaptDirection;
             const shotLabel = direction ? '改拍 · ' + direction.summary : direct ? '原分镜 · ' + shot.title : shot.title;
-            const original = recoveries.find(order => order.id === vidNode?.data.lastJobId);
+            const original = recoveries.find(order => order.jobId === vidNode?.data.lastJobId);
             const checkingOrder = isGenerating && errNode === vidNode &&
               vidNode?.data.errorMessage?.includes('still pending confirmation');
             const policyHold = needsRevision(errNode);

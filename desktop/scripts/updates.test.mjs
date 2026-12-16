@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,22 +15,35 @@ import { transformSync } from 'esbuild';
 import { createClient } from 'electron-updater/out/providerFactory.js';
 import { parse } from 'yaml';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
-import { DesktopSidecarManager } from '../src/sidecar.ts';
+import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
 import { createDesktopUpdates, createShutdown } from '../src/updates.ts';
 
 const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
 
+test('the sidecar uses the current Helper under either installed bundle name', () => {
+  for (const bundle of ['OpenTV.app', 'OpenDesign TV.app', 'Renamed.app']) {
+    const contents = path.resolve(bundle, 'Contents');
+    const execPath = path.join(contents, 'MacOS', 'OpenTV');
+    const helper = name => path.join(contents, 'Frameworks', name + ' Helper.app', 'Contents', 'MacOS', name + ' Helper');
+    const resolve = paths => resolveSidecarRuntimeBinary({
+      platform: 'darwin', execPath, env: {}, exists: candidate => paths.includes(candidate),
+    });
+    assert.equal(resolve([helper('OpenTV'), helper('OpenDesign TV')]), helper('OpenDesign TV'));
+    assert.equal(resolve([helper('OpenTV')]), helper('OpenTV'));
+  }
+});
+
 test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
   const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
   assert.deepEqual(publish, { provider: 'generic', url: stable, channel: 'latest', useMultipleRangeRequest: false });
-  const zip = version => `${version}/OpenTV-${version}-mac-arm64.zip`;
+  const zip = version => `${version}/OpenDesign-TV-${version}-mac-arm64.zip`;
   for (const [platform, manifest] of [['win32', 'latest.yml'], ['darwin', 'latest-mac.yml']]) {
     const provider = createClient(publish, {}, {
       platform,
       executor: {
         async request({ protocol, hostname, path }) {
           assert.equal(protocol + '//' + hostname + path, stable + manifest);
-          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenTV-0.1.0-win-x64-setup.exe';
+          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenDesign-TV-0.1.0-win-x64-setup.exe';
           return JSON.stringify({ version: '0.1.0', files: [{ url, sha512: 'digest' }] });
         },
       },
@@ -53,7 +67,7 @@ async function nsisFixture(t) {
   assert.equal(nsis.perMachine, false);
   await writeFile(appUpdateConfigPath, JSON.stringify({ ...publish, updaterCacheDirName: 'cache' }));
   const contents = Buffer.from('offline installer fixture');
-  const url = '1.2.3/OpenTV-1.2.3-win-x64-setup.exe';
+  const url = '1.2.3/OpenDesign-TV-1.2.3-win-x64-setup.exe';
   const sha512 = createHash('sha512').update(contents).digest('base64');
   let feed = { version: '1.2.3', files: [{ url, sha512 }] };
   let quit;
@@ -116,13 +130,23 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   assert.deepEqual(calls, [[path.basename(url), ['--updated', '/S']]]);
 });
 
+test('NSIS treats a rollback to the original OpenTV feed as current without accepting other legacy names', async t => {
+  const { publish, sha512, updates, calls } = await nsisFixture(t);
+  publish({ url: '0.1.0/OpenTV-0.1.0-win-x64-setup.exe', sha512 }, '0.1.0');
+  await updates.check('manual');
+  assert.deepEqual(calls.splice(0), ['current']);
+  publish({ url: '1.2.3/OpenTV-1.2.3-win-x64-setup.exe', sha512 });
+  await updates.check('manual');
+  assert.deepEqual(calls, ['failed']);
+});
+
 test('NSIS retains the verified installer and its notification when a broken newer build appears', async t => {
   const fixture = await nsisFixture(t);
   const { updates, updater, url, calls, checks, publish } = fixture;
   await updates.check('startup');
   assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
   const original = updater.installerPath;
-  publish({ url: '1.2.4/OpenTV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
+  publish({ url: '1.2.4/OpenDesign-TV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
   await updates.check('scheduled');
   assert.deepEqual(checks, ['1.2.3', '1.2.4']);
   assert.equal(updater.installerPath, original);
@@ -158,7 +182,7 @@ test('normal quit records only the pinned installer, including late errors from 
   const fixture = await nsisFixture(t);
   const { updates, updater, events, publish } = fixture;
   await updates.check('startup');
-  publish({ url: '1.2.4/OpenTV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
+  publish({ url: '1.2.4/OpenDesign-TV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
   await updates.check('scheduled');
   const shutdown = createShutdown(async () => {}, () => {
     assert.deepEqual(events.at(-1), { type: 'install_started', mode: 'quit', target: '1.2.3' });
@@ -328,7 +352,7 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData, env: { APPIMAGE: 'app', PORTABLE_EXECUTABLE_FILE: 'app.exe' } };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+    const installer = platform === 'win32' ? 'OpenDesign-TV-win-x64-setup.exe' : 'OpenDesign-TV-linux-x86_64.AppImage';
     assert.deepEqual(await simulate(options), [...prompt, stable + 'latest/' + installer]);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
@@ -552,11 +576,35 @@ describe('desktop update entry points', () => {
     ipcRenderer.invoke = async channel => handlers.get(channel)(event);
     let bridge;
     let menu;
+    const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const appData = path.join(home, 'appData');
+    const paths = new Map([['appData', appData], ['home', home]]);
+    const profile = path.join(appData, 'OpenTV');
+    // Exercise both a fresh profile and an upgrade missing Crashpad and logs.
+    if (platform === 'win32') {
+      await mkdir(profile, { recursive: true });
+      await writeFile(path.join(profile, 'Preferences'), 'existing');
+    }
+    const names = [];
     const electron = {
       app: Object.assign(new EventEmitter(), {
-        isPackaged: true, requestSingleInstanceLock: () => true,
+        isPackaged: true,
+        requestSingleInstanceLock() {
+          assert.equal(paths.get('userData'), profile);
+          assert.equal(paths.get('sessionData'), profile);
+          assert.equal(paths.get('crashDumps'), path.join(profile, 'Crashpad'));
+          assert.equal(paths.get('logs'), platform === 'darwin'
+            ? path.join(home, 'Library', 'Logs', 'OpenTV') : path.join(profile, 'logs'));
+          return true;
+        },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
-        getPath: () => os.tmpdir(), setName() {}, setAppUserModelId() {}, whenReady: async () => {},
+        getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
+        setPath(key, value) {
+          assert.ok(statSync(value).isDirectory(), key);
+          paths.set(key, value);
+        },
+        setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
         webContents = sender;
@@ -618,6 +666,8 @@ describe('desktop update entry points', () => {
       });
     }
     await new Promise(resolve => setImmediate(resolve));
+    if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
+    assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,

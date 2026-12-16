@@ -814,7 +814,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          status: { type: 'string', enum: ['queued', 'running', 'completed', 'error', 'cancelled'] },
+          status: { type: 'string', enum: ['queued', 'running', 'waiting', 'completed', 'error', 'cancelled'] },
           limit: { type: 'number' },
         },
       },

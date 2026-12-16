@@ -1,4 +1,4 @@
-# OpenTV 桌面端正式发版
+# OpenDesign TV 桌面端正式发版
 
 以下用 `0.1.1` 举例。换版本时，把示例中的 `0.1.1` 改成目标版本。命令从仓库根目录执行，使用已登录且有仓库权限的 GitHub CLI。安装包由 GitHub Actions 构建、整理和上传。
 
@@ -42,14 +42,14 @@ gh workflow run desktop-release.yml -R github.com/nexu-io/opendesign-tv --ref ma
 等[创建草稿的工作流](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-release.yml)成功，在 [Releases](https://github.com/nexu-io/opendesign-tv/releases) 打开草稿。核对 tag、候选构建的目标提交和发布说明。默认不构建 Linux 时，应有以下 11 个资产。
 
 ```text
-OpenTV-0.1.1-mac-arm64.dmg
-OpenTV-0.1.1-mac-arm64.zip
-OpenTV-0.1.1-mac-arm64.zip.blockmap
-OpenTV-0.1.1-mac-x64.dmg
-OpenTV-0.1.1-mac-x64.zip
-OpenTV-0.1.1-mac-x64.zip.blockmap
-OpenTV-0.1.1-win-x64-setup.exe
-OpenTV-0.1.1-win-x64-setup.exe.blockmap
+OpenDesign-TV-0.1.1-mac-arm64.dmg
+OpenDesign-TV-0.1.1-mac-arm64.zip
+OpenDesign-TV-0.1.1-mac-arm64.zip.blockmap
+OpenDesign-TV-0.1.1-mac-x64.dmg
+OpenDesign-TV-0.1.1-mac-x64.zip
+OpenDesign-TV-0.1.1-mac-x64.zip.blockmap
+OpenDesign-TV-0.1.1-win-x64-setup.exe
+OpenDesign-TV-0.1.1-win-x64-setup.exe.blockmap
 latest-mac.yml
 latest.yml
 SHA256SUMS.txt
@@ -75,11 +75,11 @@ for feed in latest-mac.yml latest.yml; do
 done
 ```
 
-三个固定地址都应返回 HTTP 200。核对 `Content-Disposition` 中的文件名包含目标版本，例如 `OpenTV-0.1.1-mac-arm64.dmg`。
+三个固定地址都应返回 HTTP 200。核对 `Content-Disposition` 中的文件名包含目标版本，例如 `OpenDesign-TV-0.1.1-mac-arm64.dmg`。
 
 ```sh
 for suffix in mac-arm64.dmg mac-x64.dmg win-x64-setup.exe; do
-  curl --suppress-connect-headers -fsSI "$base/latest/OpenTV-$suffix" | grep -Ei '^(HTTP/|content-disposition:)'
+  curl --suppress-connect-headers -fsSI "$base/latest/OpenDesign-TV-$suffix" | grep -Ei '^(HTTP/|content-disposition:)'
 done
 ```
 
@@ -88,7 +88,7 @@ done
 ```sh
 for arch in arm64 x64; do
   curl --suppress-connect-headers -fsS --range 0-0 --max-filesize 1024 -D - -o /dev/null \
-    "$base/$version/OpenTV-$version-mac-$arch.zip" | grep -Ei '^(HTTP/|content-range:)'
+    "$base/$version/OpenDesign-TV-$version-mac-$arch.zip" | grep -Ei '^(HTTP/|content-range:)'
 done
 ```
 

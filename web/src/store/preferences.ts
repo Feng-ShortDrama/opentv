@@ -1,10 +1,26 @@
 import manifest from '../../../packages/opentv/open-design.json' with { type: 'json' };
+import {
+  LEGACY_STORAGE_PREFIXES,
+  UI_PREFERENCES_SYNCED_STORAGE_KEY,
+} from '../../../shared/ui-preferences.ts';
 
 export const storagePrefix = `od.${manifest.name}.v${manifest.od.storage.schemaVersion}.`;
 
 export interface Preferences {
   get(key: string): string | null;
   set(key: string, value: string): void;
+}
+
+function legacyCandidateKeys(key: string): string[] {
+  if (key === UI_PREFERENCES_SYNCED_STORAGE_KEY) return [];
+  const candidates = [`${manifest.name}.${key}`];
+  for (const prefix of LEGACY_STORAGE_PREFIXES) {
+    const candidate = prefix + key;
+    if (candidate !== storagePrefix + key && !candidates.includes(candidate)) {
+      candidates.push(candidate);
+    }
+  }
+  return candidates;
 }
 
 export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): Preferences {
@@ -23,7 +39,7 @@ export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' |
           }
         }
       } catch {
-        // A damaged draft must not prevent the home page from opening.
+        // fail-open: a damaged draft must not prevent the home page from opening.
       }
     }
     return drafts;
@@ -31,19 +47,22 @@ export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' |
   return {
     get(key) {
       if (key.startsWith('homeDraft.')) return readDrafts().get(key) ?? null;
-      const value = (storage ?? localStorage).getItem(physical(key));
+      const target = storage ?? localStorage;
+      const value = target.getItem(physical(key));
       if (value !== null) return value;
-      const legacy = `${manifest.name}.${key}`;
-      const old = (storage ?? localStorage).getItem(legacy);
-      if (old !== null) {
-        try {
-          (storage ?? localStorage).setItem(physical(key), old);
-          (storage ?? localStorage).removeItem(legacy);
-        } catch {
-          // Keep using the old value if storage is full or read-only.
+      for (const legacy of legacyCandidateKeys(key)) {
+        const old = target.getItem(legacy);
+        if (old !== null) {
+          try {
+            target.setItem(physical(key), old);
+            target.removeItem(legacy);
+          } catch {
+            // fail-open: keep using the old value if storage is full or read-only.
+          }
+          return old;
         }
       }
-      return old;
+      return null;
     },
     set(key, value) {
       const target = storage ?? localStorage;

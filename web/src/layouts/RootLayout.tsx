@@ -155,7 +155,7 @@ export function RootLayout() {
       !hosted && typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialTheme = initialParams?.get('theme');
     if (initialTheme === 'dark' || initialTheme === 'light') {
-      setTheme(initialTheme);
+      setTheme(initialTheme, { persist: false });
     }
 
     void bootstrap().then(async () => {
@@ -199,7 +199,7 @@ export function RootLayout() {
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
-        setTheme(data.theme);
+        setTheme(data.theme, { persist: false });
         return;
       }
       if (data.type === 'opentv:navigate') {

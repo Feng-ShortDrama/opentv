@@ -48,6 +48,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
+import type { UiPreferenceSource } from '@shared/ui-preferences';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -553,6 +554,7 @@ export const api = {
   async runNode(
     projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
     expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
+    confirmedVideoOrderId?: string,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -560,7 +562,7 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation }),
+      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId }),
     });
   },
 
@@ -956,10 +958,17 @@ export const api = {
     return unwrap<UserSettingsConfig>(data, 'settings');
   },
 
-  async updateSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
+  async updateSettings(
+    patch: Partial<UserSettingsConfig>,
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+  ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+      ...(options?.keepalive ? { keepalive: true } : {}),
+      ...(options?.uiPreferenceSource
+        ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }
+        : {}),
     });
     return unwrap<UserSettingsConfig>(data, 'settings');
   },

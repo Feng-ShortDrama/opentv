@@ -1,15 +1,14 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, existsSync, mkdtempSync, realpathSync, rmSync } = require('node:fs');
+const { cpSync, mkdtempSync, realpathSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { basename, isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 function smokeMac(app) {
-  const product = basename(app, '.app');
   const root = join(app, 'Contents');
-  const helper = product + ' Helper';
+  const helper = require('../package.json').productName + ' Helper';
   const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
-  smoke(existsSync(binary) ? binary : join(root, 'MacOS', product), join(root, 'Resources'));
+  smoke(binary, join(root, 'Resources'));
 }
 
 function smoke(executable, resources) {

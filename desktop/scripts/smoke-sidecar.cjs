@@ -1,7 +1,7 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, existsSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
+const { cpSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { basename, isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 // Serialized below to run inside the packaged Electron, including on Windows.
@@ -149,19 +149,20 @@ function smoke(executable, resources) {
 }
 
 function smokeMac(app) {
-  const product = basename(app, '.app');
   const root = join(app, 'Contents');
-  const helper = product + ' Helper';
+  // Also run the full sidecar and MCP smoke through the pre-upgrade command.
+  const helper = 'OpenTV Helper';
   const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
-  smoke(existsSync(binary) ? binary : join(root, 'MacOS', product), join(root, 'Resources'));
+  smoke(binary, join(root, 'Resources'));
 }
 
 // electron-builder afterPack, before signing.
-module.exports = ({ appOutDir, electronPlatformName, packager }) => {
+module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
   require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   const product = packager.appInfo.productFilename;
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');
+    await require('./mac-helpers.cjs')(app);
     // Apple scans nested archives. Drop only the two prebuilt iOS test tools,
     // keeping all OpenH264 build sources and notices for offline rebuilds.
     const archive = join(app, 'Contents/Resources/app-server/media/sources/openh264-source.tar.gz');
