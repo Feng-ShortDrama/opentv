@@ -48,6 +48,7 @@ import {
   computeQuickSpawnPosition,
   findDownstreamNodeIds,
   getDefaultNodeDimensions,
+  getDirectorBranches,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
 import {
@@ -1732,12 +1733,17 @@ const CanvasInner: React.FC = () => {
     if (selectedHeight) makeDockRoom();
   }, [singleSelectedNode?.id, selectedHeight, stageSize, fitRevision]);
 
+  const directorBranches = useMemo(
+    () => getDirectorBranches(canvasNodes, canvasEdges),
+    [canvasNodes, canvasEdges],
+  );
   const interactionCtx = useMemo(
     () => ({
       activeConnect,
+      directorBranches,
       onPortQuickAdd: handlePortQuickAdd,
     }),
-    [activeConnect, handlePortQuickAdd],
+    [activeConnect, directorBranches, handlePortQuickAdd],
   );
 
   const quickConnectOptions = useMemo(() => {
@@ -2192,6 +2198,8 @@ const CanvasInner: React.FC = () => {
 
         {/* Bottom-Left Floating Toolbar */}
         <CanvasBottomBar
+          workflowDisabledReasonFor={workflowDisabledReasonFor}
+          staleDisabledReason={staleRunDisabledReason}
           activeTool={activeTool}
           zoomPercent={Math.round(viewport.zoom * 100)}
           onSetZoom={(z, immediate) => void reactFlow.zoomTo(z, { duration: immediate ? 0 : 200 })}

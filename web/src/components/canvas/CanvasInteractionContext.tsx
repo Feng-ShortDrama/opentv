@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { PortChannel } from '@shared/canvas-ports';
+import type { getDirectorBranches } from '@shared/canvas-graph';
 import type { NodeType } from '@shared/types';
 
 export interface ActiveConnectState {
@@ -23,6 +24,7 @@ export interface PortQuickAddPayload {
 }
 
 export interface CanvasInteractionContextValue {
+  directorBranches?: ReturnType<typeof getDirectorBranches>;
   activeConnect: ActiveConnectState | null;
   onPortQuickAdd: (payload: PortQuickAddPayload) => void;
 }

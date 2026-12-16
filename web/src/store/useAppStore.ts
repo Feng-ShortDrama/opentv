@@ -31,6 +31,7 @@ import {
 import {
   computeAlignedPositions,
   findDownstreamNodeIds,
+  getDirectorBranches,
   getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
@@ -1355,6 +1356,17 @@ function createAppStore(
       order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
       targets.some(node => node.type === 'video' && node.id === order.nodeId));
     return outstanding ? videoOrders[state.locale].regenerate : undefined;
+  }
+
+  // Refresh and Run From Here expand a selection implicitly. Keep deliberate
+  // node selections exact, but flag additional branches before these shortcuts.
+  function confirmOtherBranches(canvas: CanvasDocument, ids: string[]) {
+    const branches = getDirectorBranches(canvas.nodes, canvas.edges);
+    if (!branches) return true;
+    const count = ids.filter(id => branches.other.has(id)).length;
+    return !count || window.confirm(store.getState().locale === 'zh-CN'
+      ? `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`
+      : `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`);
   }
 
   function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
@@ -3679,14 +3691,14 @@ function createAppStore(
       );
       return;
     }
-    await get().runWorkflow({ nodeIds: staleIds });
+    if (confirmOtherBranches(canvas, staleIds)) await get().runWorkflow({ nodeIds: staleIds });
   },
 
   runFromNode: async (nodeId) => {
     const canvas = get().getActiveCanvas();
     if (!canvas) return;
     const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
+    if (confirmOtherBranches(canvas, downstream)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
   },
 
   stitchCanvas: async (opts) => {

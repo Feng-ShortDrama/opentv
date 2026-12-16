@@ -92,11 +92,15 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
   const active = useAppStore((s) => s.selectedNodeIds.length === 1 && s.selectedNodeId === id);
   const runNode = useAppStore((s) => s.runNode);
-  const { activeConnect, onPortQuickAdd } = useCanvasInteraction();
+  const { activeConnect, onPortQuickAdd, directorBranches } = useCanvasInteraction();
   const updateNodeInternals = useUpdateNodeInternals();
   const handleDownRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   const cleanupDragListenersRef = useRef<(() => void) | null>(null);
   const isZh = locale === 'zh-CN';
+  const branchLabel = directorBranches?.current.has(id)
+    ? (isZh ? '当前' : 'Current')
+    : directorBranches?.other.has(id) ? (isZh ? '其他分支' : 'Other branch') : undefined;
+  const title = branchLabel ? `${branchLabel} · ${displayLabel}` : displayLabel;
 
   useEffect(() => {
     return () => {
@@ -241,8 +245,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           <span className="otv-node-eyebrow-icon">
             {isRunning || isUploading ? <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
-          <span className="otv-node-eyebrow-title" title={displayLabel}>
-            {displayLabel}
+          <span className="otv-node-eyebrow-title" title={title}>
+            {title}
           </span>
         </div>
 
