@@ -42,45 +42,49 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification, canUseBuiltIn, acceptsVoiceId } as const;
 }
 
-const ELEVENLABS_PRESET_VOICES = new Map<
-  string,
-  { name: string; gender: 'female' | 'male' | 'neutral' }
->([
-  ['21m00Tcm4TlvDq8ikWAM', { name: 'Rachel', gender: 'female' }],
-  ['pFZP5JQG7iQjIQuC4Bku', { name: 'Lily', gender: 'female' }],
-  ['EXAVITQu4vr4xnSDxMaL', { name: 'Sarah', gender: 'female' }],
-  ['9BWtsMINqrJLrRacOk9x', { name: 'Aria', gender: 'female' }],
-  ['FGY2WhTYpPnrIDTdsKH5', { name: 'Laura', gender: 'female' }],
-  ['XB0fDUnXU5powFXDhCwa', { name: 'Charlotte', gender: 'female' }],
-  ['cgSgspJ2msm6clMCkdW9', { name: 'Jessica', gender: 'female' }],
-  ['XrExE9yKIg1WjnnlVkGX', { name: 'Matilda', gender: 'female' }],
-  ['AZnzlk1XvdvUeBnXmlld', { name: 'Domi', gender: 'female' }],
-  ['MF3mGyEYCl7XYWbV9V6O', { name: 'Elli', gender: 'female' }],
-  ['SAz9YHcvj6GT2YYXdXww', { name: 'River', gender: 'neutral' }],
-  ['ErXwobaYiN019PkySvjV', { name: 'Antoni', gender: 'male' }],
-  ['pNInz6obpgDQGcFmaJgB', { name: 'Adam', gender: 'male' }],
-  ['TxGEqnHWrfWFTfGW9XjX', { name: 'Josh', gender: 'male' }],
-  ['VR6AewLTigWG4xSOukaG', { name: 'Arnold', gender: 'male' }],
-  ['yoZ06aMxZJJ28mfd3POQ', { name: 'Sam', gender: 'male' }],
-  ['onwK4e9ZLuTAKqWW03F9', { name: 'Daniel', gender: 'male' }],
-  ['JBFqnCBsd6RMkjVDRZzb', { name: 'George', gender: 'male' }],
-  ['N2lVS1w4EtoT3dr4eOWO', { name: 'Callum', gender: 'male' }],
-  ['iP95p4xoKVk53GoZ742B', { name: 'Chris', gender: 'male' }],
-  ['nPczCjzI2devNBz1zQrb', { name: 'Brian', gender: 'male' }],
-  ['cjVigY5qzO86Huf0OWal', { name: 'Eric', gender: 'male' }],
-  ['bIHbv24MWmeRgasZH58o', { name: 'Will', gender: 'male' }],
-  ['IKne3meq5aSn9XLyUdCD', { name: 'Charlie', gender: 'male' }],
-  ['TX3LPaxmHKxFdv7VOQHJ', { name: 'Liam', gender: 'male' }],
-  ['pqHfZKP75CvOlQylNhV4', { name: 'Bill', gender: 'male' }],
-]);
+let elevenLabsVoicesCache: Map<string, readonly [string, 'f' | 'm' | 'n']> | undefined;
+
+function getElevenLabsPresetVoices() {
+  if (!elevenLabsVoicesCache) {
+    elevenLabsVoicesCache = new Map<string, readonly [string, 'f' | 'm' | 'n']>([
+      ['21m00Tcm4TlvDq8ikWAM', ['Rachel', 'f']],
+      ['pFZP5JQG7iQjIQuC4Bku', ['Lily', 'f']],
+      ['EXAVITQu4vr4xnSDxMaL', ['Sarah', 'f']],
+      ['9BWtsMINqrJLrRacOk9x', ['Aria', 'f']],
+      ['FGY2WhTYpPnrIDTdsKH5', ['Laura', 'f']],
+      ['XB0fDUnXU5powFXDhCwa', ['Charlotte', 'f']],
+      ['cgSgspJ2msm6clMCkdW9', ['Jessica', 'f']],
+      ['XrExE9yKIg1WjnnlVkGX', ['Matilda', 'f']],
+      ['AZnzlk1XvdvUeBnXmlld', ['Domi', 'f']],
+      ['MF3mGyEYCl7XYWbV9V6O', ['Elli', 'f']],
+      ['SAz9YHcvj6GT2YYXdXww', ['River', 'n']],
+      ['ErXwobaYiN019PkySvjV', ['Antoni', 'm']],
+      ['pNInz6obpgDQGcFmaJgB', ['Adam', 'm']],
+      ['TxGEqnHWrfWFTfGW9XjX', ['Josh', 'm']],
+      ['VR6AewLTigWG4xSOukaG', ['Arnold', 'm']],
+      ['yoZ06aMxZJJ28mfd3POQ', ['Sam', 'm']],
+      ['onwK4e9ZLuTAKqWW03F9', ['Daniel', 'm']],
+      ['JBFqnCBsd6RMkjVDRZzb', ['George', 'm']],
+      ['N2lVS1w4EtoT3dr4eOWO', ['Callum', 'm']],
+      ['iP95p4xoKVk53GoZ742B', ['Chris', 'm']],
+      ['nPczCjzI2devNBz1zQrb', ['Brian', 'm']],
+      ['cjVigY5qzO86Huf0OWal', ['Eric', 'm']],
+      ['bIHbv24MWmeRgasZH58o', ['Will', 'm']],
+      ['IKne3meq5aSn9XLyUdCD', ['Charlie', 'm']],
+      ['TX3LPaxmHKxFdv7VOQHJ', ['Liam', 'm']],
+      ['pqHfZKP75CvOlQylNhV4', ['Bill', 'm']],
+    ]);
+  }
+  return elevenLabsVoicesCache;
+}
 
 export function speechVoiceLabel(id: string, isZh: boolean): string {
   const trimmed = id.trim();
-  const eleven = ELEVENLABS_PRESET_VOICES.get(trimmed);
+  const eleven = getElevenLabsPresetVoices().get(trimmed);
   if (eleven) {
-    if (!isZh) return eleven.name;
-    const role = eleven.gender === 'female' ? '女声' : eleven.gender === 'male' ? '男声' : '中性';
-    return `${eleven.name} (${role})`;
+    if (!isZh) return eleven[0];
+    const role = eleven[1] === 'f' ? '女声' : eleven[1] === 'm' ? '男声' : '中性';
+    return `${eleven[0]} (${role})`;
   }
   const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(trimmed);
   if (!parts) return trimmed.length > 16 ? `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}` : trimmed;
