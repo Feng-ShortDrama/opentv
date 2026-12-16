@@ -30,11 +30,11 @@
 
 # 📺 OpenDesign TV とは
 
-OpenDesign TV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
+✨ OpenDesign TV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **💸 1/10 コストで「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
 
-- 🚀 **ネイティブ BYOA：手元のコーディング Agent でドラマ全編を演出。** **41 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
-- 🎬 **ヒット作のワークフローをワンクリックでリミックス。** ショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
-- 💰 **1 本作って世界中で収益化：制作 → 多言語展開 → グローバル配信。** **MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
+- 🤖 **ネイティブ BYOA：手元のコーディング Agent でショートドラマ全編を演出。** **41 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
+- 🎬 **210+ ヒット作のワークフローをワンクリックでリミックス。** 210+ 種のショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
+- 🌍 **1 本作って世界中で収益化：** 🎨 制作 → 🗣️ 多言語展開 → 💰 グローバル配信。**MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
 - 💻 **ローカルファースト＆並列制限なし。** 透過的なローカルフォルダ管理＋ネイティブ Electron デスクトップアプリ。**ログイン不要の 100% BYOK**（631+ モデル）に対応し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** での一括利用も可能です。
 
 <a id="quick-start"></a>

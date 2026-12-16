@@ -309,6 +309,10 @@ export const en = {
     allTemplates: 'All templates',
     categories: 'Template categories',
     oneClickUse: 'Use template',
+    refreshing: 'Refreshing...',
+    refreshSuccess: 'Templates refreshed',
+    refreshFailed: 'Failed to refresh templates. Check your connection and try again.',
+    refreshSyncFailed: 'Could not sync online templates. Showing local cached templates.',
     challengeTitle: 'Creator Challenge',
     academyTitle: 'OpenDesign TV Creator Academy',
     comingSoon: {

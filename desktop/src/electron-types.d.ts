@@ -73,6 +73,7 @@ declare module 'electron' {
   export const app: {
     readonly isPackaged: boolean;
     setName(name: string): void;
+    setAppUserModelId(id: string): void;
     getName(): string;
     getVersion(): string;
     getLocale(): string;
@@ -136,6 +137,17 @@ declare module 'electron' {
   export const contextBridge: {
     exposeInMainWorld(apiKey: string, api: unknown): void;
   };
+
+  export const autoUpdater: NodeJS.EventEmitter;
+
+  export class Notification {
+    static isSupported(): boolean;
+    constructor(options: {
+      title: string; body: string; silent: boolean; actions?: { type: 'button'; text: string }[];
+    });
+    once(event: 'click' | 'action', listener: () => void): this;
+    show(): void;
+  }
 
   export const powerMonitor: {
     on(event: 'resume', listener: () => void): void;

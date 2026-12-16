@@ -309,6 +309,10 @@ export const zh = {
     allTemplates: '全部模板',
     categories: '模板分类',
     oneClickUse: '使用模板',
+    refreshing: '刷新中...',
+    refreshSuccess: '模板列表已刷新',
+    refreshFailed: '刷新模板失败，请检查网络连接后重试',
+    refreshSyncFailed: '云端模板同步失败，当前展示本地缓存模板，请稍后重试',
     challengeTitle: '创作者挑战赛',
     academyTitle: 'OpenDesign TV 创作学院',
     comingSoon: {
