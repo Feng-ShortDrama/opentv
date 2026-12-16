@@ -357,6 +357,18 @@ select option {
   }
 }
 
+@media (max-width: 580px) {
+  .otv-row1:not(.otv-row1-with-sidebar) .otv-row1-start {
+    padding-left: 0;
+    margin-inline-end: 0;
+  }
+
+  .otv-row1:not(.otv-row1-with-sidebar) .otv-tab-pill.active:only-child {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+}
+
 .otv-brand-mark {
   display: inline-flex;
   align-items: center;
