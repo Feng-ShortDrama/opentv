@@ -156,7 +156,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const composer = '.otv-agent-composer textarea';
   await page.type(composer, 'Continue');
   await page.keyboard.press('Enter');
-  await visible('This model is unavailable. Please choose another model.');
+  await visible('Select an available model first.');
   assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'Continue');
   assert.deepEqual(changes, []);
   const modelId = 'byok:Mini-A:gpt-4o';
