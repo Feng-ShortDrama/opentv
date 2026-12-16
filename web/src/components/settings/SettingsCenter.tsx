@@ -1,3 +1,4 @@
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
@@ -447,7 +448,7 @@ export function SettingsCenter() {
                       </span>
                     </div>
                     <div className="otv-sc-row-desc">
-                      {scope.isTeam
+                      {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={accountBusy} /> : scope.isTeam
                         ? isZh
                           ? `当前所有 OpenDesign 生成与模型权限均归属团队工作区「${scope.displayName}」，独立于个人空间余额。`
                           : `OpenDesign generations and model access are billed to team workspace “${scope.displayName}”, separate from personal balance.`
@@ -674,9 +675,7 @@ export function SettingsCenter() {
                 {isZh ? '订阅与用量' : 'Subscription & usage'}
               </h1>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '查看 OpenDesign 云端工作区余额与本地项目估算花费，对比 1/10 成本模型与 Seedance 2.5 的费用。'
-                  : 'Inspect OpenDesign cloud workspace balance alongside estimated local spend and 1/10th-cost model savings.'}
+                {t.usage.subtitle}
               </p>
             </div>
 

@@ -1,6 +1,7 @@
 import { Button } from 'open-design-ui/button';
 import { showPricing, useAppStore } from '../../store/useAppStore';
-import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import type { LinkBilling } from '@shared/link-billing';
+import { AttributedOutboundLink } from './AttributedOutboundLink';
 
 export function BillingNotice({ billing, zh }: { billing: LinkBilling; zh: boolean }) {
   const standalone = useAppStore(s => s.standalone);
@@ -17,9 +18,16 @@ export function BillingNotice({ billing, zh }: { billing: LinkBilling; zh: boole
         : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. ')}
       {resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `)}
       {standalone ? (
-        <a href={safeRechargeUrl(billing.rechargeUrl)} target="_blank" rel="noopener noreferrer">
+        <AttributedOutboundLink
+          targetKind={tier ? 'billing_plan' : 'billing_recharge'}
+          hookId={tier ? 'agent_upgrade' : 'agent_topup'}
+          area="agent_error"
+          element={tier ? 'agent_upgrade' : 'agent_topup'}
+          billingUrl={billing.rechargeUrl}
+          variant="plain"
+        >
           {action}
-        </a>
+        </AttributedOutboundLink>
       ) : pricing && (
         <Button type="button" variant="plain" size="sm" onClick={() => openModal('pricing')}>
           {action}

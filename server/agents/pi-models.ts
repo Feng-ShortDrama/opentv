@@ -82,12 +82,13 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
 
 export async function selectAgentModel(
   providers: ProviderService, requested: string, signal: AbortSignal,
-  account = createVelaModelSource(providers.getAgentLinkProfile()),
+  account?: AgentModelSource,
 ) {
   const { providerId, model } = agentModelRequest(requested);
   const automatic = !requested || requested === DEFAULT_MODEL_BY_MODALITY.text;
   const explicitAccount = requested.startsWith('opendesign:');
-  const signedIn = (automatic || explicitAccount) && Boolean(await account.apiKey());
+  if (automatic || explicitAccount) account ??= createVelaModelSource(providers.getAgentLinkProfile('turn'));
+  const signedIn = (automatic || explicitAccount) && Boolean(await account?.apiKey());
   const unavailable = () => new AgentTurnError('model_unavailable', 'Select an available model and provider.');
   // Explicit selections never fall through to another endpoint. A legacy bare
   // model can still resolve to a single local source, but never by list order.
@@ -108,7 +109,7 @@ export async function selectAgentModel(
     if (matches.length === 1) return matches[0];
     if (!automatic || matches.length > 1) throw unavailable();
   }
-  if (!signedIn) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
+  if (!signedIn || !account) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
   const models = await account.listModels(signal).catch(() => {
     signal.throwIfAborted();
     throw new AgentTurnError('model_unavailable', 'Cannot load the account model catalog.');
