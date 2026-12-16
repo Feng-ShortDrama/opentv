@@ -2370,6 +2370,7 @@ esac
       // 5. opentv_update_node rejects out-of-bounds data.activeTakeIndex and syncs take metadata
       await handle.store.updateNode(projectId, canvasId, nodeId, {
         data: {
+          model: 'next-image-model',
           takeHistory: [
             {
               id: 't1',
@@ -2408,7 +2409,9 @@ esac
         activeTakeIndex: 0,
       });
       assert.notEqual(syncedTake.isError, true);
-      assert.equal(syncedTake.structuredContent?.node.data.model, 'model-take-1');
+      assert.equal(syncedTake.structuredContent?.node.data.model, 'next-image-model');
+      assert.equal(syncedTake.structuredContent?.node.data.activeTakeIndex, 0);
+      assert.equal(syncedTake.structuredContent?.node.data.takeHistory?.[0]?.modelId, 'model-take-1');
       assert.equal(syncedTake.structuredContent?.node.data.lastCostUsd, 0.12);
       assert.equal(syncedTake.structuredContent?.node.data.lastDurationMs, 2400);
 
@@ -3663,7 +3666,10 @@ if (args.at(-1).includes('FAIL')) {
     );
     await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
 
-    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id);
+    await assert.rejects(executor.runNode(projectId, execCanvas.id, bareAud.id), /choose a supported voice/);
+    assert.equal(submittedCalls.some(call => call.path === '/api/v1/media/audio/speech'), false);
+    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id, { overrides: { voiceId: 'bp1' } });
+    assert.equal(audRun.node.data.takeHistory?.at(-1)?.voiceId, 'bp1');
     assert.equal(audRun.node.data.status, 'completed');
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');

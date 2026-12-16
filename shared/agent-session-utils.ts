@@ -1,5 +1,11 @@
 import type { AgentSession, AgentTaskSummary } from './types.ts';
 
+// Failed first requests are visible for retry, but never authorize forwarding a legacy transcript.
+export function hasTextHistory(session: AgentSession): boolean {
+  return !!session.compactedSummary || session.messages.some(m =>
+    m.role === 'assistant' || (m.role === 'user' && !m.omitFromContext));
+}
+
 export function summarizeAgentSession(session: AgentSession, projectName?: string): AgentTaskSummary {
   const visibleMessages = session.messages.filter((m) => m.role !== 'tool' && m.role !== 'reasoning');
   const lastTurnId = visibleMessages.filter((m) => m.role === 'user').at(-1)?.id ?? visibleMessages.at(-1)?.id;

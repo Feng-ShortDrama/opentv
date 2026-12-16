@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Film, Focus, X } from 'lucide-react';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFocus3Line from 'open-design-ui/icons/focus-3-line';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeStatus, NodeType } from '@shared/types';
@@ -70,14 +73,14 @@ function renderModalityKinetic(nodeType: NodeType): React.ReactNode {
     case 'video':
       return (
         <div className="otv-gen-video-frame" aria-hidden="true">
-          <Film size={20} strokeWidth={1.6} />
+          <RiFilmLine size={20} />
           <span className="otv-gen-video-scan" />
         </div>
       );
     case 'image':
       return (
         <div className="otv-gen-image-canvas" aria-hidden="true">
-          <Focus size={22} strokeWidth={1.6} />
+          <RiFocus3Line size={22} />
         </div>
       );
     case 'audio':
@@ -100,7 +103,7 @@ function renderModalityKinetic(nodeType: NodeType): React.ReactNode {
     case 'stage3d':
       return (
         <div className="otv-gen-stage3d-cube" aria-hidden="true">
-          <Box size={28} strokeWidth={1.5} />
+          <RiBox3Line size={28} />
         </div>
       );
     case 'script':
@@ -201,7 +204,7 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
             className="nodrag"
             aria-label={isZh ? '取消生成' : 'Cancel generation'}
             title={isZh ? '取消' : 'Cancel'}
-            icon={<X size={12} aria-hidden="true" />}
+            icon={<RiCloseLine size={12} aria-hidden="true" />}
             data-testid={`node-cancel-job-${job.id}`}
             onClick={(e) => {
               e.stopPropagation();

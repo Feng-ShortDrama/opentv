@@ -319,19 +319,36 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.doesNotMatch(enModal.modalText, /agent conversations|agent sessions/i);
     assert.equal(enModal.bodyLeaksRootDir, false, 'UI must never display or toast local project.rootDir');
 
+    const expectDialogFocus = async () => {
+      await page.waitForSelector('[data-testid="export-modal"] [role="dialog"]:focus-within', { timeout: 3000 });
+      for (const reverse of [false, true]) {
+        if (reverse) await page.keyboard.down('Shift');
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press('Tab');
+          // Base UI forwards focus through an invisible guard at each end.
+          await page.waitForSelector('[data-testid="export-modal"] [role="dialog"]:focus-within', { timeout: 1500 });
+        }
+        if (reverse) await page.keyboard.up('Shift');
+      }
+    };
+    await expectDialogFocus();
+
     // Switch to Video tab inside modal -> Export confirm appears; Escape closes modal
     await page.click('[data-testid="export-tab-video"]');
     await page.waitForSelector('[data-testid="export-confirm"]', { visible: true, timeout: 10_000 });
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
+    await page.waitForSelector('[data-testid="share-bundle-btn"]:focus', { timeout: 3000 });
 
     // Clicking Export video opens directly on video tab
     await page.click('[data-testid="export-settings-btn"]');
     await page.waitForSelector('[data-testid="export-confirm"]', { visible: true, timeout: 10_000 });
     const videoSelected = await page.$eval('[data-testid="export-tab-video"]', (el) => el.getAttribute('aria-selected'));
     assert.equal(videoSelected, 'true');
+    await page.waitForSelector('[data-testid="export-filename"]:focus', { timeout: 3000 });
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
+    await page.waitForSelector('[data-testid="export-settings-btn"]:focus', { timeout: 3000 });
 
     // Bundle download must stay disabled while canvas sync is in-flight ('syncing')
     let releaseSave: (() => void) | null = null;
@@ -393,6 +410,12 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.equal(emptyExportDisabled, true, 'Empty canvas video export must remain disabled');
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
+
+    // When the filename is disabled, opening Export must still move focus off the canvas.
+    await page.click('[data-testid="export-settings-btn"]');
+    await expectDialogFocus();
+    await page.click('[data-testid="export-modal"] .otv-modal-header button');
+    await page.waitForSelector('[data-testid="export-settings-btn"]:focus', { timeout: 3000 });
 
     // 2. Chinese UI verification
     await page.evaluate((prefix) => {

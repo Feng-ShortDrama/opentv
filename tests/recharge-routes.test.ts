@@ -5,7 +5,12 @@ import { OPENDESIGN_API_URL } from '../server/providers/opendesign.ts';
 import { AMR_PROFILE_ENDPOINTS, rechargeIntentUrl } from '../shared/link-billing.ts';
 
 function fixture(t: TestContext) {
-  const user = { signedIn: true, accountScope: 'scope', workspaceId: 'A' };
+  const user: {
+    signedIn: boolean;
+    accountScope: string;
+    workspaceId: string;
+    workspaceConfirmationRequired?: boolean;
+  } = { signedIn: true, accountScope: 'scope', workspaceId: 'A' };
   const current = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team',
     role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true } };
   const snapshot = { ...current, plan: { tier: 'free' }, permissions: { canRecharge: true }, apiWallet: { enabled: true, balanceUsd: '0.0000' } };
@@ -64,6 +69,12 @@ test('denies invalid amounts, missing login, changed scope, stale selection and 
   assert.equal((await f.balance()).status, 409);
   assert.equal((await f.open(20)).status, 409);
   f.user.workspaceId = 'A';
+  f.user.workspaceConfirmationRequired = true;
+  const requestsBeforeConfirm = f.requests.length;
+  assert.equal((await f.balance()).status, 409);
+  assert.equal((await f.open(20)).status, 409);
+  assert.equal(f.requests.length, requestsBeforeConfirm);
+  f.user.workspaceConfirmationRequired = false;
   f.current.role = 'admin';
   assert.equal((await f.open(20)).status, 403);
   f.current.role = 'owner';

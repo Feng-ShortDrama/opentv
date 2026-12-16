@@ -3,22 +3,20 @@ import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  ArrowUpRight,
-  Bookmark,
-  Bot,
-  Check,
-  ChevronDown,
-  Eye,
-  EyeOff,
-  Info,
-  Plug,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Wrench,
-  X,
-} from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiBookmarkLine from 'open-design-ui/icons/bookmark-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiEyeLine from 'open-design-ui/icons/eye-line';
+import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
+import RiInformationLine from 'open-design-ui/icons/information-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiToolsLine from 'open-design-ui/icons/tools-line';
 import { resolveAgentBrandId } from '@shared/brand-icons';
 import { isModelAvailable } from '@shared/model-capabilities';
 import {
@@ -540,7 +538,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
             {triggerSecondaryLabel}
           </span>
         )}
-        <ChevronDown size={12} className="otv-picker-chevron" aria-hidden="true" />
+        <RiArrowDownSLine size={12} className="otv-picker-chevron" aria-hidden="true" />
       </Button>
 
       {open &&
@@ -570,7 +568,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                     setSearch('');
                   }}
                 >
-                  <Bookmark size={15} />
+                  <RiBookmarkLine size={15} />
                 </Button>
 
                 <span className="otv-picker-rail-sep" aria-hidden="true" />
@@ -634,7 +632,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                     }
                     onClick={() => setShowAllAgents((v) => !v)}
                   >
-                    {showAllAgents ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {showAllAgents ? <RiEyeOffLine size={14} /> : <RiEyeLine size={14} />}
                   </Button>
                 )}
               </div>
@@ -642,7 +640,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
               {/* Middle column: Search + Capability + Model list */}
               <div className="otv-picker-col-models">
                 <div className="otv-picker-search-wrap">
-                  <Search size={13} className="otv-picker-search-icon" aria-hidden="true" />
+                  <RiSearchLine size={13} className="otv-picker-search-icon" aria-hidden="true" />
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -668,7 +666,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                         setSearch('');
                         searchInputRef.current?.focus();
                       }}
-                      icon={<X size={12} />}
+                      icon={<RiCloseLine size={12} />}
                     />
                   )}
                   <IconButton
@@ -677,7 +675,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                     title={isZh ? '重新探测模型与登录状态' : 'Refresh models & auth'}
                     aria-label={isZh ? '重新探测模型与登录状态' : 'Refresh models & auth'}
                     onClick={() => void handleRefresh()}
-                    icon={<RefreshCw size={12} className={refreshing ? 'otv-spin' : ''} />}
+                    icon={<RiRefreshLine size={12} className={refreshing ? 'otv-spin' : ''} />}
                   />
                 </div>
 
@@ -701,7 +699,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                             className="otv-picker-empty-cta"
                             onClick={() => toggleFavorite(activeAgent.id, selectedModelMeta.id)}
                           >
-                            <Bookmark size={12} />
+                            <RiBookmarkLine size={12} />
                             <span>
                               {isZh
                                 ? `收藏 ${selectedModelMeta.label}`
@@ -742,7 +740,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                 <span className="otv-picker-tag">{agentShortBadge(ag, isZh)}</span>
                                 {hasReasoning && (
                                   <span className="otv-picker-tag" data-tone="reasoning" aria-hidden="true">
-                                    <Sparkles size={10} />
+                                    <RiSparkling2Line size={10} />
                                   </span>
                                 )}
                               </span>
@@ -757,9 +755,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                   e.stopPropagation();
                                   toggleFavorite(ag.id, item.id);
                                 }}
-                                icon={<Bookmark size={12} />}
+                                icon={<RiBookmarkLine size={12} />}
                               />
-                              {isSelected && <Check size={13} className="otv-picker-check" />}
+                              {isSelected && <RiCheckLine size={13} className="otv-picker-check" />}
                             </div>
                           </div>
                         );
@@ -799,7 +797,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                         <span className="otv-picker-agent-meta-pills">
                           {supportsTools && (
                             <span className="otv-picker-cap-pill">
-                              <Wrench size={10} />
+                              <RiToolsLine size={10} />
                               <span>{isZh ? '画布工具' : 'Canvas tools'}</span>
                             </span>
                           )}
@@ -831,7 +829,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                 openModal('settings', 'local');
                               }}
                             >
-                              <Plug size={12} />
+                              <RiPlugLine size={12} />
                               <span>{isZh ? '前往设置配置' : 'Configure in Settings'}</span>
                             </Button>
                           </div>
@@ -839,7 +837,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           <>
                             {!supportsTools && (
                               <div className="otv-picker-cap-note">
-                                <Info size={13} aria-hidden="true" />
+                                <RiInformationLine size={13} aria-hidden="true" />
                                 <div className="otv-picker-cap-note-body">
                                   <span>
                                     {isZh
@@ -897,7 +895,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                 </Button>
                                 {isDefaultSelected && (
                                   <div className="otv-picker-model-end">
-                                    <Check size={13} className="otv-picker-check" />
+                                    <RiCheckLine size={13} className="otv-picker-check" />
                                   </div>
                                 )}
                               </div>
@@ -927,7 +925,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                   </span>
                                 </Button>
                                 <div className="otv-picker-model-end">
-                                  <Check size={13} className="otv-picker-check" />
+                                  <RiCheckLine size={13} className="otv-picker-check" />
                                 </div>
                               </div>
                             )}
@@ -995,7 +993,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                           data-tone="reasoning"
                                           title={isZh ? '支持思考深度调节' : 'Supports thinking effort'}
                                         >
-                                          <Sparkles size={10} />
+                                          <RiSparkling2Line size={10} />
                                         </span>
                                       )}
                                     </span>
@@ -1028,9 +1026,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                         e.stopPropagation();
                                         toggleFavorite(browsingAgent.id, item.id);
                                       }}
-                                      icon={<Bookmark size={12} />}
+                                      icon={<RiBookmarkLine size={12} />}
                                     />
-                                    {isSelected && <Check size={13} className="otv-picker-check" />}
+                                    {isSelected && <RiCheckLine size={13} className="otv-picker-check" />}
                                   </div>
                                 </div>
                               );
@@ -1090,7 +1088,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           }
                         >
                           <span>{formatReasoningLabel(level, isZh)}</span>
-                          {isLevelActive && <Check size={13} />}
+                          {isLevelActive && <RiCheckLine size={13} />}
                         </Button>
                       );
                     })}
@@ -1109,9 +1107,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                   openModal('settings', 'local');
                 }}
               >
-                <Bot size={13} />
+                <RiRobot2Line size={13} />
                 <span>{isZh ? '管理本地 Agent 与默认模型' : 'Manage Local Agents'}</span>
-                <ArrowUpRight size={12} />
+                <RiArrowRightUpLine size={12} />
               </Button>
             </div>
           </div>,

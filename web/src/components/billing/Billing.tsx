@@ -13,7 +13,7 @@ import { isHostChromeMode } from '../../utils/hostChrome';
 import { createBalancePolling } from './balancePolling';
 import { pricingText } from '../../i18n/pricing';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Info } from 'lucide-react';
+import RiInformationLine from 'open-design-ui/icons/information-line';
 import { useAppStore } from '../../store/useAppStore';
 import { repeatPercent } from './bonus';
 
@@ -103,18 +103,21 @@ function useWallet() {
   const t = pricingText(locale);
   const enabled = canOpenPricingPage(standalone);
   const signedIn = preview ? !guestPreview : !!account?.signedIn;
+  const workspaceConfirmationRequired = !preview && Boolean(account?.workspaceConfirmationRequired);
   const scope = signedIn ? account?.accountScope : undefined;
   const workspaceId = account?.workspaceId;
   const [result, setResult] = useState<{ scope: string; wallet?: Wallet; stale: boolean }>();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const polling = useRef<ReturnType<typeof createBalancePolling> | null>(null);
-  const cached = scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId ? result.wallet : undefined;
+  const cached = !workspaceConfirmationRequired && scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId
+    ? result.wallet
+    : undefined;
   const wallet = preview ? (guestPreview ? undefined : sample) : cached;
-  const stale = !preview && signedIn && (!scope || !workspaceId || (result?.scope === scope && result?.stale === true));
+  const stale = !preview && signedIn && (workspaceConfirmationRequired || !scope || !workspaceId || (result?.scope === scope && result?.stale === true));
   useEffect(() => {
     setResult(undefined);
-    if (!enabled || preview || !scope || !workspaceId) return;
+    if (!enabled || preview || !scope || !workspaceId || workspaceConfirmationRequired) return;
     const controller = createBalancePolling({
       window, document,
       async refresh(signal) {
@@ -146,14 +149,14 @@ function useWallet() {
       controller.dispose();
       polling.current = null;
     };
-  }, [enabled, scope, workspaceId]);
+  }, [enabled, scope, workspaceId, workspaceConfirmationRequired]);
 
   async function checkout(amount: number) {
     if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < 10) return;
     if (guestPreview) return toast(t.guest);
     if (preview) return toast(t.demo.replace('{amount}', usd(amount)));
-    if (!signedIn) return useAppStore.getState().loginOpenDesign();
-    if (!wallet?.canRecharge || !scope || stale) return toast(t.unavailable, 'error');
+    if (!signedIn) return useAppStore.getState().loginOpenDesign({ hookId: 'pricing_modal_signin' });
+    if (!wallet?.canRecharge || !scope || stale || workspaceConfirmationRequired) return toast(t.unavailable, 'error');
     lock.current = true;
     setBusy(true);
     const controller = polling.current;
@@ -233,7 +236,7 @@ function StandaloneWalletBalance() {
     <strong tabIndex={0}>
       <span>{t.balance} · </span>
       {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}
-      <Info size={14} />
+      <RiInformationLine size={14} />
       <small role="tooltip">{signedIn ? hint : (t.signIn)}</small>
     </strong>
   </div>;

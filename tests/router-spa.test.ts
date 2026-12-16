@@ -812,7 +812,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector(retry);
       const creating = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`)
         && r.request().method() === 'POST' && r.ok());
-      await page.click('[data-testid="tab-add-project-btn"]');
+      await page.click('[data-testid="tab-switcher-btn"]');
+      await page.locator('[data-testid="tab-add-project-btn"]').click();
       const { project: created } = await (await creating).json();
       await page.waitForFunction(({ id, name }) => location.pathname.includes('/' + id + '/')
         && document.querySelector('.otv-tab-pill.active')?.getAttribute('title') === name,
@@ -971,6 +972,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     const tip = '.otv-icon-tooltip:popover-open';
     await page.waitForSelector(modelsBtn, { visible: true });
     for (const [selector, label] of [
+      ['.otv-row1-right [data-odui-component="icon-button"]', 'Feedback'],
       ['.otv-subbar-sync-pill', 'Synced'],
       [jobs, 'Jobs'],
       [modelsBtn, 'Model Manager'],
@@ -1131,8 +1133,15 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('.react-flow__node', { timeout: 15_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
+      const titleSelector = '.otv-tab-pill.active [data-testid="project-title-input"]';
+      assert.ok(await page.$('.otv-row1-tabs + [data-testid="tab-switcher-btn"]'));
+      assert.ok(await page.$('.otv-canvas-tabs + [data-testid="canvas-switcher-btn"]'));
+      assert.equal(await page.$('[data-testid="tab-add-project-btn"], [data-testid="add-canvas-btn"]'), null);
+      assert.equal(await page.$$eval('[data-testid="project-title-input"]', items => items.length), 1);
+      await page.type(titleSelector, ' draft');
+      await page.keyboard.press('Escape');
       const titleVal = await page.$eval(
-        '[data-testid="project-title-input"]',
+        titleSelector,
         (el) => (el as HTMLInputElement).value,
       );
       assert.equal(titleVal, 'Router Test Drama');
@@ -1264,6 +1273,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // 9. Closing the only open project tab returns cleanly to `/`
       await page.goto(`${url}${canvas2Path}`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('.react-flow__node', { timeout: 15_000 });
+      await page.locator(titleSelector).fill('Renamed project');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.otv-tab-pill.active[title="Renamed project"]');
       await page.click('.otv-row1-tabs [role="tab"] .otv-tab-close');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), '/');

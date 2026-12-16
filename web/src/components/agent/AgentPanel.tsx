@@ -1,38 +1,36 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowRight,
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  CirclePlus,
-  Compass,
-  Cpu,
-  Download,
-  FileUp,
-  Film,
-  FolderOpen,
-  FolderUp,
-  Layers,
-  Loader2,
-  Minimize2,
-  Minus,
-  PanelRight,
-  Paperclip,
-  PictureInPicture2,
-  Play,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Trash2,
-  Upload,
-  User,
-  Users,
-  Wand2,
-  Workflow,
-  X,
-  Zap,
-} from 'lucide-react';
+import RiAddCircleLine from 'open-design-ui/icons/add-circle-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
+import RiAttachment2 from 'open-design-ui/icons/attachment-2';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
+import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFileUploadLine from 'open-design-ui/icons/file-upload-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFolderUploadLine from 'open-design-ui/icons/folder-upload-line';
+import RiGroupLine from 'open-design-ui/icons/group-line';
+import RiLayoutRightLine from 'open-design-ui/icons/layout-right-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiPictureInPicture2Line from 'open-design-ui/icons/picture-in-picture-2-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiStopFill from 'open-design-ui/icons/stop-fill';
+import RiSubtractLine from 'open-design-ui/icons/subtract-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import RiUserLine from 'open-design-ui/icons/user-line';
 import type {
   AgentChoiceCardResponse,
   AgentFollowUpMode,
@@ -45,6 +43,7 @@ import {
   summarizeAgentSession,
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
+import { hasTextHistory } from '@shared/agent-session-utils';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable } from '@shared/model-capabilities';
@@ -64,7 +63,7 @@ import {
   FileKindIcon,
 } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { agentDraftKey, canvasKey, useAppStore } from '@/store/useAppStore';
+import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
 import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
 import {
   MAX_COMPOSER_FILES,
@@ -84,6 +83,7 @@ import {
   type AgentAuthRecoveryInfo,
   type AgentChoiceCardDraft,
 } from './ExecutionTimeline';
+import { TextService, textServiceId, useTextTarget } from './TextService';
 import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
@@ -181,12 +181,22 @@ export const AgentPanel: React.FC = () => {
 
   const { markRead, isUnread } = useReadTaskResults();
 
-  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined);
-  const [input, setInput] = useCanvasDraftField<string>(composerKey, '');
+  // A setup retry can create a session before the server accepts the turn.
+  // Keep the originating composer until confirmation, so rejection and acceptance use one draft.
+  const setup = useAppStore(s => {
+    const pending = s.modal?.kind === 'provider-setup' ? s.modal.pendingAction : undefined;
+    return pending?.kind === 'agent-message' && pending.delivery === 'turn' &&
+      pending.projectId === activeProjectId && pending.canvasId === activeCanvasId ? pending : undefined;
+  });
+  // A session can arrive before account status. Its verified owner already
+  // identifies the user and workspace, including when the account refreshes.
+  const composerKey = (setup?.originScope ?? activeSession?.accountOwner ?? agentDraftScope(accountStatus)) +
+    agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
+  const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
-  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, []);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
+  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
@@ -249,6 +259,16 @@ export const AgentPanel: React.FC = () => {
     'session',
   );
   const currentModelId = selection.selectedModelId;
+  const [serviceChoice, setServiceChoice] = useState<{ sessionId: string; modelId: string }>();
+  const setActiveSession = useAppStore(s => s.setActiveSession);
+  const bound = currentAgentId === 'opentv-native' ? activeSession?.textTarget : undefined;
+  const liveTarget = useTextTarget(bound?.providerId);
+  const paused = currentAgentId === 'opentv-native' && !!activeSession && (
+    bound ? liveTarget !== undefined && liveTarget?.id !== bound.id
+      : !!(activeSession.textOnly || activeSession.state !== 'running' && hasTextHistory(activeSession))
+  );
+  const switching = !!serviceChoice && serviceChoice.sessionId === activeSession?.id;
+  const isolated = !!activeSession?.textOnly || paused || switching;
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
   const previewModelId =
@@ -540,31 +560,31 @@ export const AgentPanel: React.FC = () => {
     () => [
       {
         cmd: '/plan',
-        icon: <Compass size={13} aria-hidden="true" />,
+        icon: <RiCompass3Line size={13} aria-hidden="true" />,
         label: isZh ? '切换方案规划模式' : 'Switch to Plan mode',
         action: 'mode:plan',
       },
       {
         cmd: '/ask',
-        icon: <ShieldCheck size={13} aria-hidden="true" />,
+        icon: <RiShieldCheckLine size={13} aria-hidden="true" />,
         label: isZh ? '开启逐步确认操作模式' : 'Enable step-by-step approvals',
         action: 'perm:on-request',
       },
       {
         cmd: '/compact',
-        icon: <Minimize2 size={13} aria-hidden="true" />,
+        icon: <RiCollapseDiagonalLine size={13} aria-hidden="true" />,
         label: isZh ? '压缩当前会话上下文' : 'Summarize & compact context',
         action: 'compact',
       },
       {
         cmd: '/export',
-        icon: <Download size={13} aria-hidden="true" />,
+        icon: <RiDownload2Line size={13} aria-hidden="true" />,
         label: isZh ? '导出 Markdown 剧本与记录' : 'Download Markdown transcript',
         action: 'export',
       },
       {
         cmd: '/story',
-        icon: <Film size={13} aria-hidden="true" />,
+        icon: <RiFilmLine size={13} aria-hidden="true" />,
         label: isZh ? '创建古风短剧分镜工作流' : 'Create short-drama workflow',
         text: isZh
           ? '为我策划一部 4 个镜头的古风短剧分镜，先和我分步确认风格、节奏和配音方案，再搭建完整画布。'
@@ -572,7 +592,7 @@ export const AgentPanel: React.FC = () => {
       },
       {
         cmd: '/storyboard',
-        icon: <Wand2 size={13} aria-hidden="true" />,
+        icon: <RiMagicLine size={13} aria-hidden="true" />,
         label: isZh ? '检查画布并补全下游节点' : 'Inspect canvas & complete pipeline',
         text: isZh
           ? '检查当前画布节点与人物设定，给出清晰的分步执行计划，并补全缺失的分镜生图、生视频和配音剪辑链路。'
@@ -657,6 +677,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    isolated,
     isZh,
   });
   latestCtxRef.current = {
@@ -685,6 +706,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    isolated,
     isZh,
   };
 
@@ -699,6 +721,13 @@ export const AgentPanel: React.FC = () => {
       }
       const ctx = latestCtxRef.current;
       const switchingEngine = next.agentId !== ctx.currentAgentId;
+      if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
+          ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
+        // Enter can arrive before React commits the service-switch confirmation.
+        latestCtxRef.current = { ...ctx, isolated: true };
+        setServiceChoice({ sessionId: ctx.activeSession.id, modelId: next.modelId });
+        return;
+      }
       const nextAgentLabel =
         next.agentId === 'opentv-native'
           ? ctx.isZh
@@ -898,12 +927,14 @@ export const AgentPanel: React.FC = () => {
       textToSend: string,
       extra?: {
         clearInput?: boolean;
+        retry?: AgentSession['messages'][number];
         choiceCardResponse?: AgentChoiceCardResponse;
       },
     ): Promise<boolean> => {
       const ctx = latestCtxRef.current;
+      if (ctx.isolated) return false;
       const trimmed = textToSend.trim();
-      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : [];
+      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : extra.retry?.attachments ?? [];
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
@@ -979,7 +1010,7 @@ export const AgentPanel: React.FC = () => {
         setAttachOpen(false);
       };
 
-      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
+      const currentMentions = extra?.clearInput !== false ? ctx.mentions : extra.retry?.mentions ?? [];
       const explicitSettings = Object.values(turnChoices).some(Boolean) ? turnChoices : undefined;
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
@@ -1036,7 +1067,9 @@ export const AgentPanel: React.FC = () => {
 
   const handleContinueTurn = useCallback(
     (promptText: string) => {
-      void handleSendText(promptText, { clearInput: false });
+      const last = latestCtxRef.current.activeSession?.messages.at(-1);
+      const retry = last?.role === 'user' && last.omitFromContext ? last : undefined;
+      void handleSendText(retry?.content ?? promptText, { clearInput: false, retry });
     },
     [handleSendText],
   );
@@ -1125,7 +1158,7 @@ export const AgentPanel: React.FC = () => {
         onClick={() => setAgentDock('sidebar')}
         title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
       >
-        <Sparkles size={15} />
+        <RiSparkling2Line size={15} />
         <span>Agent</span>
         {unreadCount > 0 && <span className="otv-unread-badge">{unreadCount}</span>}
       </Button>
@@ -1148,25 +1181,25 @@ export const AgentPanel: React.FC = () => {
       isZh
         ? [
             {
-              icon: <Film size={14} strokeWidth={1.6} />,
+              icon: <RiFilmLine size={14} />,
               title: '从一句话策划分镜脚本',
               prompt:
                 '策划一部 16:9 赛博古风短片《赛博长安》，先和我分步确认视觉风格、镜头节奏和配音方案，再搭建剧本、角色设定、分镜画面、动态视频与成片剪辑工作流。',
             },
             {
-              icon: <User size={14} strokeWidth={1.6} />,
+              icon: <RiUserLine size={14} />,
               title: '创建角色与场景视觉设定',
               prompt:
                 '分析当前项目中的人物与场景，提取核心外观与氛围描述为角色与场景设定卡，确保多镜头画面一致。',
             },
             {
-              icon: <Wand2 size={14} strokeWidth={1.6} />,
+              icon: <RiMagicLine size={14} />,
               title: '补全画布并批量生成镜头',
               prompt:
                 '检查当前画布缺失的下游分镜与画面提示词，列出清晰步骤并逐步补全画面、视频与配音链路。',
             },
             {
-              icon: <FolderOpen size={14} strokeWidth={1.6} />,
+              icon: <RiFolderOpenLine size={14} />,
               title: '读取本地剧本与素材目录',
               prompt:
                 '整理当前项目目录中的剧本、参考图与音视频素材，梳理可用资产并给出下一步制作方案。',
@@ -1174,25 +1207,25 @@ export const AgentPanel: React.FC = () => {
           ]
         : [
             {
-              icon: <Film size={14} strokeWidth={1.6} />,
+              icon: <RiFilmLine size={14} />,
               title: 'Plan a storyboard from one idea',
               prompt:
                 'Plan a 16:9 short film workflow — confirm visual style, pacing, and voiceover choices with me first, then build the script, character sheets, keyframes, video clips, and final cut.',
             },
             {
-              icon: <User size={14} strokeWidth={1.6} />,
+              icon: <RiUserLine size={14} />,
               title: 'Create character & scene sheets',
               prompt:
                 'Review the project and create reusable character and scene visual cards for consistent multi-shot generation.',
             },
             {
-              icon: <Wand2 size={14} strokeWidth={1.6} />,
+              icon: <RiMagicLine size={14} />,
               title: 'Complete canvas & generate shots',
               prompt:
                 'Inspect current canvas nodes, outline a clear step-by-step plan, and wire missing image, video, and audio steps.',
             },
             {
-              icon: <FolderOpen size={14} strokeWidth={1.6} />,
+              icon: <RiFolderOpenLine size={14} />,
               title: 'Import local scripts & media',
               prompt:
                 'Inspect local project scripts, reference images, and media assets, then recommend a production workflow.',
@@ -1238,7 +1271,7 @@ export const AgentPanel: React.FC = () => {
       <LazyStyle id="agent-panel" css={agentPanelCss} />
       {draggingFiles && (
         <div className="otv-agent-drop-overlay" aria-hidden="true">
-          <Upload size={24} />
+          <RiUpload2Line size={24} />
           <strong>
             {isZh ? '松开即可将文件或文件夹附加到对话' : 'Drop files or folders to attach'}
           </strong>
@@ -1267,7 +1300,7 @@ export const AgentPanel: React.FC = () => {
             {unreadCount > 0 && !isRunning && !hasPendingApproval && (
               <span className="otv-unread-badge">{unreadCount}</span>
             )}
-            <ChevronDown size={12} className="otv-session-trigger-chevron" aria-hidden="true" />
+            <RiArrowDownSLine size={12} className="otv-session-trigger-chevron" aria-hidden="true" />
           </Button>
 
           <div className="otv-agent-head-btns">
@@ -1275,7 +1308,9 @@ export const AgentPanel: React.FC = () => {
               variant="plain"
               className="otv-icon-action"
               onClick={() =>
-                selection.canUseModel() && void createSession(activeProjectId, {
+                isolated && activeSession
+                  ? setServiceChoice({ sessionId: activeSession.id, modelId: activeSession.modelId })
+                  : selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,
@@ -1286,7 +1321,7 @@ export const AgentPanel: React.FC = () => {
               }
               title={isZh ? '新建会话' : 'New session'}
               aria-label={isZh ? '新建会话' : 'New session'}
-              icon={<CirclePlus size={14} strokeWidth={1.6} />}
+              icon={<RiAddCircleLine size={14} />}
             />
             {activeSession && activeSession.messages.length > 0 && (
               <>
@@ -1296,7 +1331,7 @@ export const AgentPanel: React.FC = () => {
                   onClick={() => void compactAgentSession(activeProjectId, activeSession.id)}
                   title={isZh ? '压缩上下文' : 'Compact context'}
                   aria-label={isZh ? '压缩上下文' : 'Compact context'}
-                  icon={<Minimize2 size={13} strokeWidth={1.6} />}
+                  icon={<RiCollapseDiagonalLine size={13} />}
                 />
                 <a
                   className="otv-icon-action"
@@ -1304,7 +1339,7 @@ export const AgentPanel: React.FC = () => {
                   download={`session-${activeSession.id}.md`}
                   title={isZh ? '导出 Markdown' : 'Export Markdown'}
                 >
-                  <Download size={13} strokeWidth={1.6} />
+                  <RiDownload2Line size={13} />
                 </a>
               </>
             )}
@@ -1332,9 +1367,9 @@ export const AgentPanel: React.FC = () => {
               }
               icon={
                 agentDock === 'floating' ? (
-                  <PanelRight size={14} strokeWidth={1.6} />
+                  <RiLayoutRightLine size={14} />
                 ) : (
-                  <PictureInPicture2 size={14} strokeWidth={1.6} />
+                  <RiPictureInPicture2Line size={14} />
                 )
               }
             />
@@ -1344,7 +1379,7 @@ export const AgentPanel: React.FC = () => {
               onClick={() => setAgentDock('closed')}
               title={isZh ? '收起对话面板' : 'Collapse panel'}
               aria-label={isZh ? '收起对话面板' : 'Collapse panel'}
-              icon={<Minus size={14} strokeWidth={1.6} />}
+              icon={<RiSubtractLine size={14} />}
             />
           </div>
         </div>
@@ -1362,6 +1397,11 @@ export const AgentPanel: React.FC = () => {
         )}
       </div>
 
+      {currentAgentId === 'opentv-native' && accountStatus?.reauthRequired && (
+        <Button variant="secondary" size="sm" onClick={() => openModal('settings', 'account')}>
+          {isZh ? '授权已过期，重新登录后请手动发送' : 'Session expired. Sign in, then send manually.'}
+        </Button>
+      )}
       {/* Main timeline or empty state */}
       <div
         ref={streamRef}
@@ -1369,10 +1409,14 @@ export const AgentPanel: React.FC = () => {
         data-scroll-reveal
         onScroll={handleStreamScroll}
       >
-        {!activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
+        {isolated && activeSession && activeSession.messages.length === 0 ? (
+          <div className="otv-agent-empty">
+            {isZh ? '空白对话，不会自动读取项目资料。' : 'Blank chat. Project content stays private.'}
+          </div>
+        ) : !activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
           <div className="otv-agent-empty" data-testid="agent-empty-state">
             <div className="otv-agent-hero-icon" aria-hidden="true">
-              <Sparkles size={18} strokeWidth={1.8} />
+              <RiSparkling2Line size={18} />
             </div>
             <div className="otv-agent-empty-title">
               {isZh ? '让创作 Agent 帮你完成影视全流程' : 'Create films end-to-end with your AI Director'}
@@ -1391,7 +1435,7 @@ export const AgentPanel: React.FC = () => {
                     <span className="otv-agent-prompt-icon" aria-hidden="true">{p.icon}</span>
                     <span className="otv-agent-prompt-title otv-truncate">{p.title}</span>
                   </span>
-                  <ArrowRight size={13} strokeWidth={1.6} className="otv-agent-prompt-arrow" aria-hidden="true" />
+                  <RiArrowRightLine size={13} className="otv-agent-prompt-arrow" aria-hidden="true" />
                 </Button>
               ))}
             </div>
@@ -1432,6 +1476,14 @@ export const AgentPanel: React.FC = () => {
       )}
 
       {/* Composer */}
+      {isolated && activeSession && activeCanvasId ? (
+        <TextService key={activeSession.id} session={activeSession} canvasId={activeCanvasId} isZh={isZh}
+          paused={paused} switchTo={switching ? serviceChoice.modelId : undefined}
+          onSwitch={modelId => setServiceChoice(modelId === undefined ? undefined : { sessionId: activeSession.id, modelId })}
+          models={selection.textModels} nodes={canvas?.nodes ?? []} draft={{ content: input, mentions, attachments }}
+          setInput={setInput} onReturn={activeSession.returnSessionId && canvasSessions.some(s => s.id === activeSession.returnSessionId)
+            ? () => setActiveSession(activeProjectId, activeSession.returnSessionId!, activeCanvasId) : undefined} />
+      ) : (
       <div ref={composerRef} className="otv-agent-composer">
         {canvas && (
           <CanvasContinuation
@@ -1455,7 +1507,7 @@ export const AgentPanel: React.FC = () => {
               onClick={() => setQueueOpen((v) => !v)}
             >
               <span className="otv-queue-toggle-left">
-                {queueOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                {queueOpen ? <RiArrowDownSLine size={13} /> : <RiArrowRightSLine size={13} />}
                 <span>
                   {isZh
                     ? `待发送队列 (${queuedMessages.length})`
@@ -1527,7 +1579,7 @@ export const AgentPanel: React.FC = () => {
                         }
                         title={isZh ? '立即发送（打断当前步骤）' : 'Send now'}
                         aria-label={isZh ? '立即发送' : 'Send now'}
-                        icon={<Play size={11} />}
+                        icon={<RiPlayLine size={11} />}
                       />
                       <IconButton
                         variant="plain"
@@ -1537,7 +1589,7 @@ export const AgentPanel: React.FC = () => {
                         }
                         title={isZh ? '删除' : 'Remove'}
                         aria-label={isZh ? '删除' : 'Remove'}
-                        icon={<Trash2 size={11} />}
+                        icon={<RiDeleteBinLine size={11} />}
                       />
                     </div>
                   </div>
@@ -1553,10 +1605,10 @@ export const AgentPanel: React.FC = () => {
             <div className="otv-mention-tabs">
               {(
                 [
-                  { id: 'node', icon: <Workflow size={12} aria-hidden="true" />, label: isZh ? '节点' : 'Nodes' },
-                  { id: 'entity', icon: <Users size={12} aria-hidden="true" />, label: isZh ? '人物/场景' : 'Characters' },
-                  { id: 'model', icon: <Cpu size={12} aria-hidden="true" />, label: isZh ? '生成模型' : 'Generation models' },
-                  { id: 'file', icon: <FolderOpen size={12} aria-hidden="true" />, label: isZh ? '文件' : 'Files' },
+                  { id: 'node', icon: <RiFlowChart size={12} aria-hidden="true" />, label: isZh ? '节点' : 'Nodes' },
+                  { id: 'entity', icon: <RiGroupLine size={12} aria-hidden="true" />, label: isZh ? '人物/场景' : 'Characters' },
+                  { id: 'model', icon: <RiCpuLine size={12} aria-hidden="true" />, label: isZh ? '生成模型' : 'Generation models' },
+                  { id: 'file', icon: <RiFolderOpenLine size={12} aria-hidden="true" />, label: isZh ? '文件' : 'Files' },
                 ] as const
               ).map((tab) => (
                 <Button
@@ -1584,7 +1636,7 @@ export const AgentPanel: React.FC = () => {
                   }}
                 >
                   <span className="otv-picker-row-lead">
-                    <FileUp size={13} aria-hidden="true" />
+                    <RiFileUploadLine size={13} aria-hidden="true" />
                     <span className="otv-truncate">
                       {isZh ? '上传本地文件…' : 'Upload local files…'}
                     </span>
@@ -1609,9 +1661,9 @@ export const AgentPanel: React.FC = () => {
                     <span className="otv-picker-row-lead">
                       <span className="otv-picker-row-icon" aria-hidden="true">
                         {item.kind === 'node' ? (
-                          <Workflow size={13} />
+                          <RiFlowChart size={13} />
                         ) : item.kind === 'entity' ? (
-                          <User size={13} />
+                          <RiUserLine size={13} />
                         ) : (
                           <FileKindIcon name={item.label} size={13} />
                         )}
@@ -1647,7 +1699,7 @@ export const AgentPanel: React.FC = () => {
               }}
             >
               <span className="otv-picker-row-lead">
-                <FileUp size={13} aria-hidden="true" />
+                <RiFileUploadLine size={13} aria-hidden="true" />
                 <span className="otv-truncate">{isZh ? '上传文件' : 'Upload files'}</span>
               </span>
             </Button>
@@ -1663,7 +1715,7 @@ export const AgentPanel: React.FC = () => {
               }}
             >
               <span className="otv-picker-row-lead">
-                <FolderUp size={13} aria-hidden="true" />
+                <RiFolderUploadLine size={13} aria-hidden="true" />
                 <span className="otv-truncate">{isZh ? '上传文件夹' : 'Upload folder'}</span>
               </span>
             </Button>
@@ -1680,7 +1732,7 @@ export const AgentPanel: React.FC = () => {
               }}
             >
               <span className="otv-picker-row-lead">
-                <FolderOpen size={13} aria-hidden="true" />
+                <RiFolderOpenLine size={13} aria-hidden="true" />
                 <span className="otv-truncate">{isZh ? '引用项目文件' : 'Browse project files'}</span>
               </span>
             </Button>
@@ -1818,7 +1870,7 @@ export const AgentPanel: React.FC = () => {
                 onClick={() => setSettingsOpen((v) => !v)}
                 title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
               >
-                <ShieldCheck size={11} />
+                <RiShieldCheckLine size={11} />
                 <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
               </Button>
             )}
@@ -1843,7 +1895,7 @@ export const AgentPanel: React.FC = () => {
             )}
             {selectedNodes.length > 0 && (
               <span className="otv-user-mention-tag">
-                <Layers size={10} />
+                <RiStackLine size={10} />
                 <span>
                   {isZh
                     ? `已选 ${selectedNodes.length} 个节点`
@@ -1853,12 +1905,12 @@ export const AgentPanel: React.FC = () => {
             )}
             {selectedNodes.map(n => (
               <span key={n.id} className="otv-user-mention-tag">
-                <Layers size={10} />
+                <RiStackLine size={10} />
                 <span>{n.data.label}</span>
                 <Button variant="plain" type="button" className="otv-icon-action"
                   aria-label={isZh ? '移除节点引用' : 'Detach node'}
                   onClick={() => setSelectedNodeIds(selectedNodeIds.filter(id => id !== n.id))}>
-                  <X size={10} />
+                  <RiCloseLine size={10} />
                 </Button>
               </span>
             ))}
@@ -1868,18 +1920,18 @@ export const AgentPanel: React.FC = () => {
                 <Button variant="plain" type="button" className="otv-icon-action"
                   aria-label={isZh ? '移除附件' : 'Remove attachment'}
                   onClick={() => setAttachments(prev => prev.filter((_, i) => i !== idx))}>
-                  <X size={10} />
+                  <RiCloseLine size={10} />
                 </Button>
               </span>
             ))}
             {mentions.map((m) => (
               <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
                 {m.kind === 'node' ? (
-                  <Workflow size={10} aria-hidden="true" />
+                  <RiFlowChart size={10} aria-hidden="true" />
                 ) : m.kind === 'entity' ? (
-                  <User size={10} aria-hidden="true" />
+                  <RiUserLine size={10} aria-hidden="true" />
                 ) : m.kind === 'model' ? (
-                  <Cpu size={10} aria-hidden="true" />
+                  <RiCpuLine size={10} aria-hidden="true" />
                 ) : (
                   <FileKindIcon name={m.label} size={10} />
                 )}
@@ -1895,7 +1947,7 @@ export const AgentPanel: React.FC = () => {
                     )
                   }
                 >
-                  <X size={10} />
+                  <RiCloseLine size={10} />
                 </Button>
               </span>
             ))}
@@ -1947,7 +1999,7 @@ export const AgentPanel: React.FC = () => {
         >
           {hasPendingApproval && (
             <div className="otv-composer-lock-notice" role="status">
-              <ShieldCheck size={13} aria-hidden="true" />
+              <RiShieldCheckLine size={13} aria-hidden="true" />
               <span>
                 {isZh
                   ? '请先确认上方待执行步骤后再发送新消息。'
@@ -2059,9 +2111,9 @@ export const AgentPanel: React.FC = () => {
                 aria-expanded={attachOpen}
                 icon={
                   uploadingFiles ? (
-                    <Loader2 size={14} className="otv-spin" />
+                    <RiLoader4Line size={14} className="otv-spin" />
                   ) : (
-                    <Paperclip size={14} strokeWidth={1.75} />
+                    <RiAttachment2 size={14} />
                   )
                 }
               />
@@ -2079,7 +2131,7 @@ export const AgentPanel: React.FC = () => {
                 title={isZh ? '引用画布节点、角色或生成模型' : 'Reference nodes, characters, or generation models'}
                 aria-label={isZh ? '引用画布节点、角色或生成模型' : 'Reference nodes, characters, or generation models'}
                 aria-expanded={mentionOpen}
-                icon={<Workflow size={14} strokeWidth={1.75} />}
+                icon={<RiFlowChart size={14} />}
               />
               <IconButton
                 variant="plain"
@@ -2095,7 +2147,7 @@ export const AgentPanel: React.FC = () => {
                 title={isZh ? '快捷指令' : 'Quick commands'}
                 aria-label={isZh ? '快捷指令' : 'Quick commands'}
                 aria-expanded={slashOpen}
-                icon={<Zap size={14} strokeWidth={1.75} />}
+                icon={<RiFlashlightLine size={14} />}
               />
               <AgentModelPicker
                 agentId={currentAgentId}
@@ -2126,7 +2178,7 @@ export const AgentPanel: React.FC = () => {
                 aria-label={isZh ? '确认策略与工作模式' : 'Confirmation & workflow settings'}
                 aria-expanded={settingsOpen}
               >
-                <SlidersHorizontal size={13} strokeWidth={1.6} />
+                <RiEqualizerLine size={13} />
               </Button>
 
               {isRunning && !input.trim() && attachments.length === 0 ? (
@@ -2142,7 +2194,7 @@ export const AgentPanel: React.FC = () => {
                   title={isZh ? '停止当前执行' : 'Stop'}
                   aria-label={isZh ? '停止当前执行' : 'Stop'}
                 >
-                  <Square size={10} fill="currentColor" />
+                  <RiStopFill size={10} />
                 </Button>
               ) : (
                 <Button
@@ -2164,13 +2216,14 @@ export const AgentPanel: React.FC = () => {
                   title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'}
                   aria-label={isZh ? '发送消息' : 'Send'}
                 >
-                  <ArrowUp size={14} strokeWidth={2} />
+                  <RiArrowUpLine size={14} />
                 </Button>
               )}
             </div>
           </div>
         </div>
       </div>
+      )}
 
       <FilePreviewModal isZh={isZh} />
     </aside>

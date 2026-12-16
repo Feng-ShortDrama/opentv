@@ -24,6 +24,7 @@ export function usePreviewRetry(src: string) {
 const messages = {
   checking: ['正在核对原文件…', 'Checking original file…'],
   missing: ['找不到原文件。可选择相同文件的副本恢复。', 'File missing. Locate an identical copy to restore it.'],
+  'manual-restore': ['此磁盘无法安全地自动恢复。请将原文件手动放回项目中的以下位置，再点「重新加载」。', 'This drive cannot safely restore the file. Put the original back manually at this project path, then click Reload.'],
   'unverified-missing': ['没有原文件校验记录。请放回原路径后重试，或单独导入新素材。', 'No original checksum. Return the file to its original location or import a new asset.'],
   mismatch: ['内容与原文件不符。请放回原文件或单独导入。', 'Contents differ. Return the original file or import a new asset.'],
   wrong: ['所选文件与原版不符，未更改素材。', 'The selected file differs. Nothing was changed.'],
@@ -75,6 +76,8 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
     const controller = new AbortController();
     current.current = controller;
     setCandidate(undefined);
+    // A browser may report a network error when the server cancels an upload mid-transfer.
+    if (file && asset.sizeBytes != null && file.size > asset.sizeBytes) return setState('wrong');
     setState(file ? 'restoring' : 'checking');
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(file ? 120_000 : 15_000)]);
@@ -121,6 +124,7 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
         {candidate
           ? (zh ? `核验「${candidate.name}」，内容相同时恢复到项目原位置。` : `Restore “${candidate.name}” to the original location only if it matches.`)
           : messages[state][zh ? 0 : 1]}
+        {state === 'manual-restore' && <><br />{location.relativePath}</>}
       </span>
       {candidate ? (
         <>

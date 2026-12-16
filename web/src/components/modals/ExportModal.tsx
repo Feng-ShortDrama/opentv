@@ -1,20 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  ArrowUpRight,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Film,
-  Package,
-  ShieldCheck,
-  Sparkles,
-  Upload,
-  X,
-} from 'lucide-react';
+import { use, useEffect, useRef, useState } from 'react';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiBox2Line from 'open-design-ui/icons/box-2-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import { Dialog } from '@base-ui/react/dialog';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AssetItem, AssetRef } from '@shared/types';
+import { PortalContainer } from '../../productRoot';
 import { api } from '../../api/client';
 import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -39,6 +39,7 @@ function Preview({ asset, url, zh }: { asset: AssetRef; url: string; zh: boolean
 
 export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModalTab }) {
   const t = useI18n();
+  const filenameRef = useRef<HTMLInputElement>(null);
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const project = useAppStore(s => s.getActiveProject());
   const canvas = useAppStore(s => s.getActiveCanvas());
@@ -150,18 +151,18 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const modalTitle =
     tab === 'video' && result ? (zh ? '成片已导出' : 'Export complete') : t.modals.exportTitle;
 
-  return (
-    <div className="otv-modal-backdrop" data-testid="export-modal"
-      onClick={e => { if (!busy && e.target === e.currentTarget) close(); }}
-      onKeyDown={e => {
-        e.stopPropagation();
-        if (e.key === 'Escape' && !busy && !e.defaultPrevented && !e.nativeEvent.isComposing) close();
-      }}>
-      <div className="otv-modal otv-export" role="dialog" aria-modal="true" aria-labelledby="export-title">
+  const popup = (
+    <Dialog.Popup
+      className="otv-modal otv-export"
+      aria-modal="true"
+      initialFocus={() => filenameRef.current && !filenameRef.current.disabled ? filenameRef.current : true}
+      finalFocus
+      onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}
+    >
         <div className="otv-modal-header">
-          <h2 className="otv-modal-title" id="export-title">{modalTitle}</h2>
+          <Dialog.Title className="otv-modal-title" id="export-title">{modalTitle}</Dialog.Title>
           <IconButton type="button" variant="ghost" size="xs" aria-label={t.app.close} disabled={busy}
-            icon={<X size={16} aria-hidden="true" />} onClick={close} />
+            icon={<RiCloseLine size={16} aria-hidden="true" />} onClick={close} />
         </div>
         <div className="otv-modal-body">
           <div className="otv-export-tabs">
@@ -179,7 +180,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 <TabsTrigger
                   value="video"
                   disabled={busy}
-                  icon={<Film size={13} aria-hidden="true" />}
+                  icon={<RiFilmLine size={13} aria-hidden="true" />}
                   data-testid="export-tab-video"
                 >
                   {t.workspace.exportSettings}
@@ -187,7 +188,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 <TabsTrigger
                   value="bundle"
                   disabled={busy}
-                  icon={<Package size={13} aria-hidden="true" />}
+                  icon={<RiBox2Line size={13} aria-hidden="true" />}
                   data-testid="export-tab-bundle"
                 >
                   {t.workspace.shareBundle}
@@ -202,15 +203,15 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 <div className="otv-export-view">
                   <div className="otv-export-preview">
                     {preview ? <Preview key={preview.relativePath} asset={preview} url={url(preview)} zh={zh} /> :
-                      <><Film size={24} aria-hidden="true" /><span>{zh ? '暂无可导出的画面' : 'No footage yet'}</span></>}
+                      <><RiFilmLine size={24} aria-hidden="true" /><span>{zh ? '暂无可导出的画面' : 'No footage yet'}</span></>}
                   </div>
                   {!result && sources.length > 0 && (
                     <div className="otv-export-strip">
                       <IconButton type="button" variant="ghost" size="xs" aria-label={zh ? '上一镜' : 'Previous shot'}
-                        disabled={current <= 0} icon={<ChevronLeft size={14} aria-hidden="true" />} onClick={() => setIndex(current - 1)} />
+                        disabled={current <= 0} icon={<RiArrowLeftSLine size={14} aria-hidden="true" />} onClick={() => setIndex(current - 1)} />
                       <span aria-live="polite">{zh ? '素材预览' : 'Source preview'} · {current + 1} / {sources.length}</span>
                       <IconButton type="button" variant="ghost" size="xs" aria-label={zh ? '下一镜' : 'Next shot'}
-                        disabled={current + 1 >= sources.length} icon={<ChevronRight size={14} aria-hidden="true" />} onClick={() => setIndex(current + 1)} />
+                        disabled={current + 1 >= sources.length} icon={<RiArrowRightSLine size={14} aria-hidden="true" />} onClick={() => setIndex(current + 1)} />
                     </div>
                   )}
                 </div>
@@ -224,7 +225,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                       <span className="otv-muted">MP4 · {result.width} × {result.height} · 24 fps</span>
                       <a className={buttonClasses('secondary', buttonSizes.sm)} data-odui-component="link-button"
                         data-testid="export-download" href={url(result)} download={local ? file : result.name}>
-                        <Download size={14} aria-hidden="true" /> {zh ? '下载 MP4' : 'Download MP4'}
+                        <RiDownload2Line size={14} aria-hidden="true" /> {zh ? '下载 MP4' : 'Download MP4'}
                       </a>
                       {showFirstExportUpgrade && (
                         <div
@@ -238,7 +239,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                           data-testid="export-first-upgrade-card"
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                            <Sparkles size={14} style={{ color: 'var(--otv-cyan)', flexShrink: 0 }} aria-hidden="true" />
+                            <RiSparkling2Line size={14} style={{ color: 'var(--otv-cyan)', flexShrink: 0 }} aria-hidden="true" />
                             <strong style={{ fontSize: 'var(--od-text-sm)' }}>
                               {zh ? '首片已达成！批量做整集短剧更快' : 'First cut ready! Scale up your series'}
                             </strong>
@@ -257,7 +258,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                               recommendedPlan="plus"
                               variant="primary"
                               size="sm"
-                              icon={<ArrowUpRight size={12} aria-hidden="true" />}
+                              icon={<RiArrowRightUpLine size={12} aria-hidden="true" />}
                             >
                               <span>{zh ? '升级 Plus 解锁多模态' : 'Upgrade to Plus'}</span>
                             </AttributedOutboundLink>
@@ -287,7 +288,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                         <label className="otv-export-row">
                           <span>{zh ? '文件名' : 'File name'}</span>
                           <input className="otv-input" value={name} maxLength={76} disabled={busy || !sources.length}
-                            autoFocus data-testid="export-filename" aria-invalid={!file} onChange={e => setName(e.target.value)} />
+                            ref={filenameRef} data-testid="export-filename" aria-invalid={!file} onChange={e => setName(e.target.value)} />
                         </label>
                       ) : <span className="otv-muted">{zh ? '将用新成片更新所选合成节点，原文件仍保留在项目中。' : 'Updates the selected editor node. Previous files remain in the project.'}</span>}
                       <div className="otv-export-row"><span>{zh ? '格式' : 'Format'}</span>MP4</div>
@@ -331,7 +332,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <div className="otv-export-bundle-card">
                 <div className="otv-export-bundle-head">
                   <span className="otv-export-bundle-icon" aria-hidden="true">
-                    <Package size={16} />
+                    <RiBox2Line size={16} />
                   </span>
                   <strong className="otv-export-bundle-name" title={project.name}>{project.name}</strong>
                   <span className="otv-badge">.opentv.zip</span>
@@ -355,7 +356,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
 
               <div className="otv-export-bundle-notes">
                 <p className="otv-export-bundle-note">
-                  <ShieldCheck size={14} aria-hidden="true" />
+                  <RiShieldCheckLine size={14} aria-hidden="true" />
                   <span>
                     {zh
                       ? '打包全部画布、项目配置与媒体素材为单个 .opentv.zip 文件，自动移除本机路径。'
@@ -363,7 +364,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   </span>
                 </p>
                 <p className="otv-export-bundle-note">
-                  <Upload size={14} aria-hidden="true" />
+                  <RiUpload2Line size={14} aria-hidden="true" />
                   <span>
                     {zh
                       ? '接收方导入方式：创作 → + → 导入项目包 (.opentv.zip)，或前往 项目 → 导入项目包 (.opentv.zip)。'
@@ -415,7 +416,20 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Dialog.Popup>
+  );
+
+  return (
+    <Dialog.Root open disablePointerDismissal={busy} onOpenChange={open => { if (!open && !busy) close(); }}>
+      <Dialog.Portal container={use(PortalContainer)}>
+        <Dialog.Viewport
+          className="otv-modal-backdrop"
+          data-testid="export-modal"
+          onClick={event => { if (!busy && event.target === event.currentTarget) close(); }}
+        >
+          {popup}
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

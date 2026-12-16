@@ -1,6 +1,8 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { ChevronRight, Image as ImageIcon, Maximize2 } from 'lucide-react';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
@@ -10,6 +12,7 @@ import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from
 import { useMediaPreviewUrl } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
+import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 
 export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
@@ -23,6 +26,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
+  const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const { url: imgUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
   const eyebrowRight =
@@ -50,13 +54,14 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const activeNatural = naturalDims?.url === imgUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = resolveMediaStageLayout({
-    aspectRatio: nodeData.aspectRatio,
+    aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
     asset: imgUrl ? output : null,
     natural: activeNatural,
   });
-  const modelShort = formatShortModelName(nodeData.model, models);
-  const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
-  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase()]
+  const previewSubtitle = [
+    formatShortModelName(take?.modelId, models),
+    measuredSpecs('image', isZh, mediaWidth, mediaHeight),
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -91,7 +96,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       mode: 'upscale',
       label: isZh ? '图片高清放大' : 'HD Image Upscale',
       model: 'atlascloud/image-upscaler',
-      icon: <Maximize2 size={13} aria-hidden="true" />,
+      icon: <RiExpandDiagonalLine size={13} aria-hidden="true" />,
     },
   ];
 
@@ -130,13 +135,8 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <ImageIcon size={50} strokeWidth={1.25} />
+              <RiImageLine size={50} />
             </span>
-            {nodeData.prompt && (
-              <div className="otv-media-empty-prompt" data-has-prompt="true">
-                {nodeData.prompt}
-              </div>
-            )}
           </div>
 
           <div className="otv-empty-try-section nodrag">
@@ -157,7 +157,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   {item.icon}
                   <span className="otv-empty-try-label">{item.label}</span>
-                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                  <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>
               ))}
             </div>

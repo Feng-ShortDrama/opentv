@@ -1,17 +1,15 @@
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import {
-  Captions,
-  Clapperboard,
-  Film,
-  Loader2,
-  Pause,
-  Play,
-  RefreshCw,
-  Scissors,
-  Sparkles,
-} from 'lucide-react';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
@@ -33,6 +31,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
   const updateNode = useAppStore((s) => s.updateNode);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
+  const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -54,24 +53,37 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       return a.id.localeCompare(b.id);
     });
 
-  const videoAssets = upstreamNodes
-    .filter((n) => n.type === 'video' || n.type === 'editor')
-    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'video'));
+  const connectedVideoNodes = upstreamNodes.filter((n) => n.type === 'video' || n.type === 'editor');
+  const getNodeVideoAssets = (n: (typeof upstreamNodes)[number]) => {
+    const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+    return refs.filter((a) => a.kind === 'video');
+  };
+  const unreadyVideoNodes = connectedVideoNodes.filter(
+    (n) => n.data.status === 'error' || getNodeVideoAssets(n).length === 0,
+  );
+  const videoAssets = connectedVideoNodes.flatMap((n) => getNodeVideoAssets(n));
   const imageAssets = upstreamNodes
     .filter((n) => n.type === 'image' || n.type === 'stage3d')
-    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'image'));
+    .flatMap((n) => {
+      const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+      return refs.filter((a) => a.kind === 'image');
+    });
   const visualAssets = upstreamNodes.flatMap((n) => {
     if (n.type === 'video' || n.type === 'editor') {
-      return (n.data.outputAssets ?? []).filter((a) => a.kind === 'video');
+      return getNodeVideoAssets(n);
     }
     if (n.type === 'image' || n.type === 'stage3d') {
-      return (n.data.outputAssets ?? []).filter((a) => a.kind === 'image');
+      const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+      return refs.filter((a) => a.kind === 'image');
     }
     return [];
   });
   const audioAssets = upstreamNodes
     .filter((n) => n.type === 'audio')
-    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'audio'));
+    .flatMap((n) => {
+      const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+      return refs.filter((a) => a.kind === 'audio');
+    });
 
   const savedTimeline = nodeData.editorTimeline;
   const timelineVideoCount = savedTimeline
@@ -82,7 +94,11 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     : audioAssets.length;
   const timelineSubtitleCount = savedTimeline ? savedTimeline.subtitles.length : 0;
 
-  const hasRenderableClips = timelineVideoCount > 0 || visualAssets.length > 0;
+  const hasSavedTimelineClips = Boolean(savedTimeline && savedTimeline.clips.some((c) => c.track === 'video'));
+  const hasIncompleteUpstreamVideos = !hasSavedTimelineClips && unreadyVideoNodes.length > 0;
+  const incompleteLabels = unreadyVideoNodes.map((n) => n.data.label || n.id).join('、');
+  const hasRenderableClips =
+    hasSavedTimelineClips || (visualAssets.length > 0 && !hasIncompleteUpstreamVideos);
 
   const finalAsset = nodeData.outputAssets?.[0];
   const finalUrl = finalAsset
@@ -145,6 +161,23 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         keepClipAudio: compacted.keepClipAudio,
         burnSubtitles: compacted.burnSubtitles,
       });
+      return;
+    }
+
+    if (hasIncompleteUpstreamVideos) {
+      pushToast(
+        isZh
+          ? `上游镜头尚未就绪或生成失败（${incompleteLabels}），请先完成缺失镜头或断开连接后再合成。`
+          : `Upstream video shots are not ready (${incompleteLabels}). Finish or disconnect them before stitching.`,
+        'warning',
+      );
+      return;
+    }
+    if (visualAssets.length === 0) {
+      pushToast(
+        isZh ? '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。' : 'Connect at least one video or image clip first.',
+        'warning',
+      );
       return;
     }
 
@@ -283,7 +316,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               }}
               aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
-              {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+              {playing ? <RiPauseLine size={12} aria-hidden="true" /> : <RiPlayLine size={12} aria-hidden="true" />}
             </Button>
             <span className="otv-video-hud-time" style={{ flex: 1 }}>
               {isZh ? '成片已就绪' : 'Render Ready'}
@@ -299,17 +332,21 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     ? isZh
                       ? '快速重新渲染'
                       : 'Quick re-render'
-                    : isZh
-                      ? '请先连接视频或图片节点'
-                      : 'Connect clips first'
+                    : hasIncompleteUpstreamVideos
+                      ? isZh
+                        ? `上游镜头未就绪：${incompleteLabels}`
+                        : `Incomplete upstream clips: ${incompleteLabels}`
+                      : isZh
+                        ? '请先连接视频或图片节点'
+                        : 'Connect clips first'
                 }
                 aria-label={isZh ? '重新渲染' : 'Re-render'}
                 onClick={handleStitch}
               >
                 {isRunning ? (
-                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
+                  <RiLoader4Line ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <RefreshCw size={11} aria-hidden="true" />
+                  <RiRefreshLine size={11} aria-hidden="true" />
                 )}
               </Button>
               <Button
@@ -319,7 +356,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 data-testid="open-video-editor-btn"
                 onClick={handleOpenWorkbench}
               >
-                <Clapperboard size={11} aria-hidden="true" />
+                <RiClapperboardLine size={11} aria-hidden="true" />
                 <span>{isZh ? '打开剪辑工作台' : 'Open Editor'}</span>
               </Button>
             </div>
@@ -335,7 +372,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         >
           <div className="otv-editor-empty-head">
             <div className="otv-editor-empty-icon">
-              <Clapperboard size={19} strokeWidth={1.6} aria-hidden="true" />
+              <RiClapperboardLine size={19} aria-hidden="true" />
             </div>
             <div className="otv-editor-empty-summary">{trackSummary}</div>
           </div>
@@ -346,7 +383,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="secondary"
               size="xs"
               className="otv-editor-tpl-pill"
-              icon={<Film size={11} aria-hidden="true" />}
+              icon={<RiFilmLine size={11} aria-hidden="true" />}
               onClick={(e) => handleApplyTemplate(e, 'montage')}
             >
               <span>{isZh ? '混剪成片' : 'Montage'}</span>
@@ -356,7 +393,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="secondary"
               size="xs"
               className="otv-editor-tpl-pill"
-              icon={<Captions size={11} aria-hidden="true" />}
+              icon={<RiClosedCaptioningLine size={11} aria-hidden="true" />}
               onClick={(e) => handleApplyTemplate(e, 'talking-head')}
             >
               <span>{isZh ? '口播字幕' : 'Subtitles'}</span>
@@ -366,7 +403,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="secondary"
               size="xs"
               className="otv-editor-tpl-pill"
-              icon={<Sparkles size={11} aria-hidden="true" />}
+              icon={<RiSparkling2Line size={11} aria-hidden="true" />}
               onClick={(e) => handleApplyTemplate(e, 'drama-batch')}
             >
               <span>{isZh ? '批量短剧' : 'Short Drama'}</span>
@@ -379,7 +416,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="primary"
               size="sm"
               data-testid="open-video-editor-btn"
-              icon={<Clapperboard size={13} aria-hidden="true" />}
+              icon={<RiClapperboardLine size={13} aria-hidden="true" />}
               onClick={handleOpenWorkbench}
             >
               <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
@@ -392,7 +429,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 size="sm"
                 loading={isRunning}
                 disabled={isRunning}
-                icon={isRunning ? undefined : <Scissors size={12} aria-hidden="true" />}
+                icon={isRunning ? undefined : <RiScissorsCutLine size={12} aria-hidden="true" />}
                 onClick={handleStitch}
               >
                 <span>{isZh ? '快速合成' : 'Quick Stitch'}</span>

@@ -8,7 +8,12 @@ const selection = z.object({
   amountUsd: z.number().int().min(10).max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
 }).strict();
 
-type AccountReader = () => Promise<{ signedIn: boolean; accountScope?: string; workspaceId?: string }>;
+type AccountReader = () => Promise<{
+  signedIn: boolean;
+  accountScope?: string;
+  workspaceId?: string;
+  workspaceConfirmationRequired?: boolean;
+}>;
 
 // The browser confirms the amount and creates the order. This route can only open the wallet.
 export function rechargeRoutes(account: AccountReader, credentials = getRechargeCredentials) {
@@ -29,7 +34,7 @@ export function rechargeRoutes(account: AccountReader, credentials = getRecharge
   async function resolve(scope: string) {
     const current = await account();
     if (!current.signedIn || !scope) throw Object.assign(new Error('Sign in required'), { status: 401 });
-    if (current.accountScope !== scope || !current.workspaceId) {
+    if (current.workspaceConfirmationRequired || current.accountScope !== scope || !current.workspaceId) {
       throw Object.assign(new Error('Account changed'), { status: 409 });
     }
     const { apiUrl, token } = await credentials(scope);

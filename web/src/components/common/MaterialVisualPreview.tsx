@@ -1,12 +1,10 @@
 import React from 'react';
-import {
-  Activity,
-  Camera,
-  LayoutGrid,
-  Palette,
-  Sparkles,
-  User,
-} from 'lucide-react';
+import RiCameraLine from 'open-design-ui/icons/camera-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiPaletteLine from 'open-design-ui/icons/palette-line';
+import RiPulseLine from 'open-design-ui/icons/pulse-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiUserLine from 'open-design-ui/icons/user-line';
 import { cn } from 'open-design-ui/cn';
 import type { MaterialCategory, MaterialPreset } from '@shared/types';
 
@@ -21,7 +19,7 @@ export interface MaterialVisualPreviewProps {
 const SIZE_MAP: Record<NonNullable<MaterialVisualPreviewProps['size']>, { box: number; icon: number }> = {
   xs: { box: 24, icon: 13 },
   sm: { box: 32, icon: 16 },
-  dock: { box: 36, icon: 16 },
+  dock: { box: 18, icon: 12 },
   md: { box: 44, icon: 20 },
   lg: { box: 64, icon: 26 },
 };
@@ -43,17 +41,17 @@ const STYLE_COVER_MAP: Record<string, string> = {
 export function getMaterialCategoryIcon(category: MaterialCategory, size = 16): React.ReactNode {
   switch (category) {
     case 'character':
-      return <User size={size} aria-hidden="true" />;
+      return <RiUserLine size={size} aria-hidden="true" />;
     case 'style':
-      return <Sparkles size={size} aria-hidden="true" />;
+      return <RiSparkling2Line size={size} aria-hidden="true" />;
     case 'palette':
-      return <Palette size={size} aria-hidden="true" />;
+      return <RiPaletteLine size={size} aria-hidden="true" />;
     case 'composition':
-      return <LayoutGrid size={size} aria-hidden="true" />;
+      return <RiLayoutGridLine size={size} aria-hidden="true" />;
     case 'rhythm':
-      return <Activity size={size} aria-hidden="true" />;
+      return <RiPulseLine size={size} aria-hidden="true" />;
     case 'camera':
-      return <Camera size={size} aria-hidden="true" />;
+      return <RiCameraLine size={size} aria-hidden="true" />;
   }
 }
 

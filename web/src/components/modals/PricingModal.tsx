@@ -1,5 +1,10 @@
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
-import { ArrowUpRight, Check, Crown, Gem, LogIn, X } from 'lucide-react';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiVipCrown2Line from 'open-design-ui/icons/vip-crown-2-line';
+import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import { CURATED_MODELS, findCuratedModel, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC, quoteModelGenerationCostUsd } from '@shared/model-presets';
 import { membership } from '../../i18n/membership';
 import { formatPlanTierLabel, pendingPlanLabel } from '../../utils/accountBilling';
@@ -49,7 +54,7 @@ export function PricingModal() {
       <div className="otv-modal otv-modal-membership" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            <Gem size={16} style={{ color: 'var(--otv-member-ink)' }} />
+            <RiVipDiamondLine size={16} style={{ color: 'var(--otv-member-ink)' }} />
             <h2 className="otv-modal-title">{t.modals.pricingTitle}</h2>
           </div>
           <Button variant="plain"
@@ -58,7 +63,7 @@ export function PricingModal() {
             onClick={closeModal}
             aria-label={t.app.close}
           >
-            <X size={16} />
+            <RiCloseLine size={16} />
           </Button>
         </div>
 
@@ -68,7 +73,7 @@ export function PricingModal() {
             <div className="otv-member-pass-top">
               <div style={{ minWidth: 0 }}>
                 <div className="otv-member-eyebrow">
-                  <Crown size={12} />
+                  <RiVipCrown2Line size={12} />
                   <span>{isZh ? 'OpenTV 会员与成本优势' : 'OpenTV Membership & Cost Advantage'}</span>
                 </div>
                 <h3 className="otv-member-pass-title">
@@ -84,7 +89,7 @@ export function PricingModal() {
               </div>
 
               <span className="otv-member-status-pill">
-                <Gem size={12} style={{ color: 'var(--otv-pass-gold)' }} />
+                <RiVipDiamondLine size={12} style={{ color: 'var(--otv-pass-gold)' }} />
                 <span>
                   {copy.current(signedIn ? memberLabel : copy.local)}
                 </span>
@@ -137,15 +142,15 @@ export function PricingModal() {
 
                 <ul className="otv-plan-perks">
                   <li>
-                    <Check size={14} className="otv-plan-perk-icon" />
+                    <RiCheckLine size={14} className="otv-plan-perk-icon" />
                     <span>{isZh ? '无限画布、故事板分镜与本地成片导出' : 'Unlimited canvases, storyboards & local video export'}</span>
                   </li>
                   <li>
-                    <Check size={14} className="otv-plan-perk-icon" />
+                    <RiCheckLine size={14} className="otv-plan-perk-icon" />
                     <span>{isZh ? '支持直连 600+ 实时多模态创作模型' : 'Direct access to 600+ multimodal creative models'}</span>
                   </li>
                   <li>
-                    <Check size={14} className="otv-plan-perk-icon" />
+                    <RiCheckLine size={14} className="otv-plan-perk-icon" />
                     <span>{isZh ? '本地项目目录实时同步与外部 Agent 协同' : 'Live local folder sync & external creative agent workflow'}</span>
                   </li>
                 </ul>
@@ -167,7 +172,7 @@ export function PricingModal() {
                   <div className="otv-plan-title-row">
                     <span className="otv-plan-name">OpenDesign Cloud · Plus+</span>
                     <span className="otv-plan-tag otv-plan-tag--member">
-                      <Crown size={11} />
+                      <RiVipCrown2Line size={11} />
                       <span>
                         {isMember
                           ? isZh
@@ -186,15 +191,15 @@ export function PricingModal() {
 
                 <ul className="otv-plan-perks">
                   <li>
-                    <Check size={14} className="otv-plan-perk-icon" />
+                    <RiCheckLine size={14} className="otv-plan-perk-icon" />
                     <span>{copy.perk}</span>
                   </li>
                   <li>
-                    <Check size={14} className="otv-plan-perk-icon" />
+                    <RiCheckLine size={14} className="otv-plan-perk-icon" />
                     <span>{isZh ? '更高并发队列，适合多镜头短漫剧批量连跑' : 'Higher concurrency for multi-shot short drama batches'}</span>
                   </li>
                   <li>
-                    <Check size={14} className="otv-plan-perk-icon" />
+                    <RiCheckLine size={14} className="otv-plan-perk-icon" />
                     <span>{isZh ? '云端算力与本地自配密钥随时无缝混用切换' : 'Mix cloud models with your local keys anytime'}</span>
                   </li>
                 </ul>
@@ -218,7 +223,7 @@ export function PricingModal() {
                       variant="primary"
                       size="lg"
                       testId="pricing-modal-upgrade-link"
-                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                      icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                     >
                       <span>{isMember ? copy.manage : copy.upgrade}</span>
                     </AttributedOutboundLink>
@@ -230,7 +235,7 @@ export function PricingModal() {
                       variant="secondary"
                       size="lg"
                       testId="pricing-modal-recharge-link"
-                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                      icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                     >
                       <span>{isZh ? '充值云端积分' : 'Top up Credits'}</span>
                     </AttributedOutboundLink>
@@ -242,7 +247,7 @@ export function PricingModal() {
                       variant="primary"
                       size="lg"
                       data-testid="pricing-modal-signin-btn"
-                      icon={<LogIn size={13} aria-hidden="true" />}
+                      icon={<RiLoginBoxLine size={13} aria-hidden="true" />}
                       onClick={() => void loginOpenDesign({ hookId: 'pricing_modal_signin' })}
                     >
                       <span>{isZh ? '登录开通 OpenDesign Cloud' : 'Sign in to OpenDesign Cloud'}</span>
@@ -256,7 +261,7 @@ export function PricingModal() {
                       variant="secondary"
                       size="lg"
                       testId="pricing-modal-plans-link"
-                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                      icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                     >
                       <span>{isZh ? '查看 Plus+ 套餐' : 'View Plus+ Plans'}</span>
                     </AttributedOutboundLink>

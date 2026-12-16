@@ -2,7 +2,9 @@ import { apiFetch } from '../api/transport';
 import { Button } from 'open-design-ui/button';
 import snapshot from '../components/billing/go-pricing.json';
 import { useEffect, useState } from 'react';
-import { Check, Info, RefreshCw } from 'lucide-react';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiInformationLine from 'open-design-ui/icons/information-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates } from '../components/billing/rates';
@@ -93,7 +95,7 @@ export default function PricingPage() {
         {signedIn ? <>
           <strong aria-live="polite">{t.balance} · {wallet ? usd(wallet.balanceCents / 100) : '—'} USD</strong>
           {!preview && <Button variant="plain" type="button" onClick={() => refresh()} disabled={busy}>
-            <RefreshCw size={14} aria-hidden="true" />{t.refresh}
+            <RiRefreshLine size={14} aria-hidden="true" />{t.refresh}
           </Button>}
         </> : <span>{t.signIn}</span>}
       </div>
@@ -126,7 +128,7 @@ export default function PricingPage() {
               <img src={`/model-icons/${m.icon}.svg`} alt="" />
               <span>{m.name}</span>
               <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label + ' · ' + m.cost}>
-                <Info size={13} />
+                <RiInformationLine size={13} />
                 <span role="tooltip">{m.label}<br />{m.cost}{m.unit !== 'request' && ' / ' + (m.unit === 'clip' ? t.clip : t.image)}</span>
               </Button>
               <b>{m.output(total)}{estimateUnit(locale, m.unit, t.clip, t.image)}</b>
@@ -143,7 +145,7 @@ export default function PricingPage() {
         onChange={e => setCustom(e.target.value)} aria-describedby="tv-min" />
       {valid && examples.length > 0 && <output className="tv-examples" htmlFor="tv-amount">
         {examples.map(m => <span key={m.slug} title={m.label + ' · ' + m.cost}>
-          <Check size={14} aria-hidden="true" />
+          <RiCheckLine size={14} aria-hidden="true" />
           <b>{t.approx} {m.output(customTotal)} {m.unit === 'clip' ? t.clips : t.images}</b>
           <img src={`/model-icons/${m.icon}.svg`} alt="" />{m.name}
         </span>)}
@@ -174,7 +176,7 @@ export default function PricingPage() {
             onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
             <span className="tv-model-name">{m.name}</span>
             <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label}>
-              <Info size={13} /><span role="tooltip">{m.label}</span>
+              <RiInformationLine size={13} /><span role="tooltip">{m.label}</span>
             </Button>
           </td>
           <td>{m.cost}</td>

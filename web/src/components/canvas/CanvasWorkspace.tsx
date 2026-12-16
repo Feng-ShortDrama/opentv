@@ -24,7 +24,14 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { AudioLines, FolderPlus, History, ImagePlus, MousePointer2, Search, SquarePlay, Upload } from 'lucide-react';
+import RiVideoLine from 'open-design-ui/icons/video-line';
+import RiCursorLine from 'open-design-ui/icons/cursor-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
+import RiHistoryLine from 'open-design-ui/icons/history-line';
+import RiImageAddLine from 'open-design-ui/icons/image-add-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import {
   ASSET_UPLOAD_ACCEPT,
@@ -85,7 +92,9 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
-import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
+import { RunReviewDialog } from './RunReviewDialog';
+import { resolveUnsupportedMediaFallback } from '@shared/account-models';
+import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { useTemplateAutoLayout } from './useTemplateAutoLayout';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
@@ -162,8 +171,15 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelWarnings = useAppStore((s) => s.modelWarnings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
   const canvasMediaHealth = useAppStore((s) =>
@@ -330,10 +346,49 @@ const CanvasInner: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const canvasNodes = canvas?.nodes ?? [];
-  const missingAccountModel = useMissingAccountModel();
   const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
-  const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
+
+  // Auto-fallback unsupported template/external models on image/video nodes:
+  // Image -> GPT Image 2.6, Video -> HappyWan (never touches explicit opendesign:* / BYOK / specialized pins).
+  const autoReboundRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      !bootstrapped ||
+      accountStatus === null ||
+      providers.length === 0 ||
+      !activeProjectId ||
+      !activeCanvasId ||
+      !modelsLoaded ||
+      modelsStatus === 'loading' ||
+      modelsStatus === 'error'
+    ) {
+      return;
+    }
+    const mediaCatalogIncomplete = modelWarnings.some(
+      (w) =>
+        (w.code === 'media_catalog_failed' || w.code === 'provider_catalog_failed') &&
+        (!w.modality || w.modality === 'image' || w.modality === 'video'),
+    );
+    if (mediaCatalogIncomplete) return;
+    const signedIn = Boolean(accountStatus.signedIn);
+    for (const node of canvasNodes) {
+      if (node.type !== 'image' && node.type !== 'video') continue;
+      const modelId = node.data.model?.trim();
+      if (!modelId) continue;
+      const key = `${activeProjectId}:${activeCanvasId}:${node.id}:${modelId}:${signedIn ? 'in' : 'out'}`;
+      if (autoReboundRef.current.has(key)) continue;
+      const patch = resolveUnsupportedMediaFallback(node.type, node.data, {
+        models,
+        providers,
+        signedIn,
+      });
+      if (patch) {
+        autoReboundRef.current.add(key);
+        updateNode(node.id, patch);
+      }
+    }
+  }, [bootstrapped, accountStatus, activeProjectId, activeCanvasId, canvasNodes, models, providers, modelsLoaded, modelsStatus, modelWarnings, updateNode]);
 
   const schedule = useScopedTimeout();
 
@@ -1547,6 +1602,7 @@ const CanvasInner: React.FC = () => {
       stageW - dockHalfW - 16,
     );
 
+    const visualDock = singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video';
     const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 256;
     const bottomSafeEdge = stageH - 68;
     const gap = 14;
@@ -1562,9 +1618,9 @@ const CanvasInner: React.FC = () => {
     const overlap = nodeBottomY - maxTop;
     const panUp = overlap > 0 ? Math.min(overlap + 8, Math.max(0, nodeTopY - 44)) : 0;
 
-    // Manual pan/drag never triggers auto-pan. Use the space available now,
-    // including a scrollable top dock when a full dock fits on neither side.
-    const compactHeight = 40;
+    // Manual pans cannot trigger a refit. Keep the visual presets, one line
+    // of prompt and the entire action row accessible even beside a tall card.
+    const compactHeight = visualDock ? 200 : 40;
     const bottomLimit = stageH - 60;
     const roomBelow = bottomLimit - Math.ceil(nodeBottomY + 8);
     const flipAbove = spaceAbove >= estimatedDockH && spaceBelow < estimatedDockH;
@@ -1600,7 +1656,7 @@ const CanvasInner: React.FC = () => {
     const maxHeight = bottomLimit - preferredTop;
     // If even a compact prompt won't fit, use the wider side of the card.
     // Leave 24px for connection handles and 12px at the canvas edge.
-    if (maxHeight + panUp < 96 || maxHeight < compactHeight) {
+    if (maxHeight + panUp < 96 || maxHeight < 40) {
       const right = nodeCenterX <= stageW / 2;
       const halfCard = nodeWidth * viewport.zoom / 2;
       const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
@@ -1621,8 +1677,7 @@ const CanvasInner: React.FC = () => {
         };
       }
     }
-    // If the card fills the stage during a manual move, keep one scrollable
-    // row reachable until the next selection or resize can refit the card.
+    // When a zoomed card fills the stage, keep the compact dock within the stage.
     const clampedTop = Math.min(preferredTop, bottomLimit - compactHeight);
     const spaceAboveDock = clampedTop - 12;
     const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
@@ -1700,6 +1755,7 @@ const CanvasInner: React.FC = () => {
 
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
+      <RunReviewDialog />
       <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
@@ -1838,7 +1894,7 @@ const CanvasInner: React.FC = () => {
             <div className="otv-empty-canvas-box">
               <div className="otv-empty-hint-pill">
                 <span>{isZh ? '双击画布' : 'Double-click canvas'}</span>
-                <MousePointer2 size={13} strokeWidth={1.6} className="otv-empty-hint-icon" aria-hidden="true" />
+                <RiCursorLine size={13} className="otv-empty-hint-icon" aria-hidden="true" />
                 <span>{isZh ? '创建节点' : 'Create node'}</span>
               </div>
 
@@ -1851,7 +1907,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => requestAssetDrawerTab('local')}
                 >
                   <span className="otv-empty-card-icon">
-                    <FolderPlus size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiFolderAddLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '连接本地资产库' : 'Local Asset Library'}
@@ -1866,7 +1922,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('image')}
                 >
                   <span className="otv-empty-card-icon">
-                    <ImagePlus size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiImageAddLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成图片' : 'Generate Image'}
@@ -1881,7 +1937,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('video')}
                 >
                   <span className="otv-empty-card-icon">
-                    <SquarePlay size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiVideoLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成视频' : 'Generate Video'}
@@ -1896,7 +1952,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('audio')}
                 >
                   <span className="otv-empty-card-icon">
-                    <AudioLines size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiRhythmLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成音频' : 'Generate Audio'}
@@ -1962,7 +2018,7 @@ const CanvasInner: React.FC = () => {
                 aria-label={isZh ? '搜索节点' : 'Search nodes'}
                 data-testid="canvas-spawn-search"
               />
-              <Search size={14} className="otv-subtle" aria-hidden="true" />
+              <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
             </div>
 
             <div className="otv-spawn-picker-list">
@@ -2012,7 +2068,7 @@ const CanvasInner: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  <Upload size={15} aria-hidden="true" />
+                  <RiUpload2Line size={15} aria-hidden="true" />
                   <span>{isZh ? '上传' : 'Upload'}</span>
                 </span>
               </Button>
@@ -2027,7 +2083,7 @@ const CanvasInner: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  <History size={15} aria-hidden="true" />
+                  <RiHistoryLine size={15} aria-hidden="true" />
                   <span>{isZh ? '从生成历史选择' : 'From Generation History'}</span>
                 </span>
               </Button>
@@ -2061,7 +2117,7 @@ const CanvasInner: React.FC = () => {
         {isDragOver && (
           <div className="otv-canvas-drop-overlay" data-testid="canvas-drop-overlay" aria-hidden="true">
             <div className="otv-canvas-drop-pill">
-              <Upload size={16} strokeWidth={1.75} />
+              <RiUpload2Line size={16} />
               <span>
                 {isZh
                   ? '松开即可添加到画布（支持图片、视频、音频、文本、3D 模型）'
@@ -2099,21 +2155,6 @@ const CanvasInner: React.FC = () => {
             onDeleteEdge={(edgeId) => deleteEdges([edgeId])}
             onClose={() => setContextMenu(null)}
           />
-        )}
-
-        {!singleSelectedNode && blockedNodes.length > 0 && (
-          <div className="otv-blocked-nodes" data-testid="blocked-nodes">
-            <span>{isZh ? '部分节点尚未选择可用模型，点击节点切换模型或配置接口密钥' :
-              'No available model for these nodes. Select a node to switch models or configure an API key.'}</span>
-            {blockedNodes.map(n => (
-              <Button key={n.id} type="button" size="sm" variant="secondary" onClick={() => {
-                selectNode(n.id);
-                void reactFlow.fitView({ nodes: [{ id: n.id }], maxZoom: 1, duration: 200 });
-              }}>
-                {n.data.label}
-              </Button>
-            ))}
-          </div>
         )}
 
         {/* Floating Node Parameter Dock (single selection only, unified across all node types including Stage3D) */}

@@ -1,37 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Box,
-  Camera,
-  Check,
-  Code2,
-  Copy,
-  Eye,
-  EyeOff,
-  Film,
-  Grid3x3,
-  Image as ImageIcon,
-  Layers,
-  Loader2,
-  Maximize2,
-  Move,
-  PanelLeft,
-  Plus,
-  Redo2,
-  RefreshCw,
-  RotateCcw,
-  RotateCw,
-  Search,
-  Send,
-  Sparkles,
-  Sun,
-  Trash2,
-  Undo2,
-  Upload,
-  UserPlus,
-  Users,
-  Video,
-  X,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
+import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
+import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCameraLine from 'open-design-ui/icons/camera-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiResetRightLine from 'open-design-ui/icons/reset-right-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDragMove2Line from 'open-design-ui/icons/drag-move-2-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiEyeLine from 'open-design-ui/icons/eye-line';
+import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGridLine from 'open-design-ui/icons/grid-line';
+import RiGroupLine from 'open-design-ui/icons/group-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLayoutLeftLine from 'open-design-ui/icons/layout-left-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSendPlane2Line from 'open-design-ui/icons/send-plane-2-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiSunLine from 'open-design-ui/icons/sun-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import RiUserAddLine from 'open-design-ui/icons/user-add-line';
+import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -1198,34 +1196,34 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
     icon: React.ReactNode;
     count?: number;
   }> = [
-    { id: 'scene', zh: '场景', en: 'Scene', icon: <Layers size={16} aria-hidden="true" /> },
+    { id: 'scene', zh: '场景', en: 'Scene', icon: <RiStackLine size={16} aria-hidden="true" /> },
     {
       id: 'actors',
       zh: '角色',
       en: 'Actors',
-      icon: <Users size={16} aria-hidden="true" />,
+      icon: <RiGroupLine size={16} aria-hidden="true" />,
       count: stage.actors.length,
     },
     {
       id: 'cameras',
       zh: '机位',
       en: 'Cams',
-      icon: <Camera size={16} aria-hidden="true" />,
+      icon: <RiCameraLine size={16} aria-hidden="true" />,
       count: stage.cameras.length,
     },
     {
       id: 'props',
       zh: '白模',
       en: 'Props',
-      icon: <Box size={16} aria-hidden="true" />,
+      icon: <RiBox3Line size={16} aria-hidden="true" />,
       count: (stage.props ?? []).length,
     },
-    { id: 'lighting', zh: '灯光', en: 'Light', icon: <Sun size={16} aria-hidden="true" /> },
+    { id: 'lighting', zh: '灯光', en: 'Light', icon: <RiSunLine size={16} aria-hidden="true" /> },
     {
       id: 'snapshots',
       zh: '画廊',
       en: 'Snaps',
-      icon: <ImageIcon size={16} aria-hidden="true" />,
+      icon: <RiImageLine size={16} aria-hidden="true" />,
       count: (stage.snapshots ?? []).length,
     },
   ];
@@ -1245,11 +1243,11 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             onClick={closeModal}
             aria-label={isZh ? '关闭 3D 导演台' : 'Close 3D Director'}
             title={isZh ? '关闭 (Esc)' : 'Close (Esc)'}
-            icon={<X size={16} aria-hidden="true" />}
+            icon={<RiCloseLine size={16} aria-hidden="true" />}
           />
           <div className="otv-d3d-title-wrap">
             <span className="otv-d3d-brand-dot">
-              <Box size={14} aria-hidden="true" />
+              <RiBox3Line size={14} aria-hidden="true" />
             </span>
             <span className="otv-d3d-title">
               {isZh ? '3D 导演台' : '3D Director Desk'}
@@ -1268,7 +1266,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             onClick={() => setLeftOpen((v) => !v)}
             aria-label={isZh ? '切换左侧资源栏' : 'Toggle left panel'}
             title={isZh ? '展开/收起左侧资源栏' : 'Toggle left panel'}
-            icon={<PanelLeft size={15} aria-hidden="true" />}
+            icon={<RiLayoutLeftLine size={15} aria-hidden="true" />}
           />
           <IconButton
             type="button"
@@ -1278,7 +1276,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             onClick={handleUndo}
             aria-label={isZh ? '撤销' : 'Undo'}
             title={isZh ? '撤销 (Ctrl/Cmd+Z)' : 'Undo (Ctrl/Cmd+Z)'}
-            icon={<Undo2 size={15} aria-hidden="true" />}
+            icon={<RiArrowGoBackLine size={15} aria-hidden="true" />}
           />
           <IconButton
             type="button"
@@ -1288,7 +1286,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             onClick={handleRedo}
             aria-label={isZh ? '重做' : 'Redo'}
             title={isZh ? '重做 (Ctrl/Cmd+Shift+Z)' : 'Redo'}
-            icon={<Redo2 size={15} aria-hidden="true" />}
+            icon={<RiArrowGoForwardLine size={15} aria-hidden="true" />}
           />
         </div>
 
@@ -1303,7 +1301,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               onClick={() => setViewMode('director')}
               data-testid="d3d-mode-director"
             >
-              <Maximize2 size={12} aria-hidden="true" />
+              <RiExpandDiagonalLine size={12} aria-hidden="true" />
               <span>{isZh ? '导演视角' : 'Director View'}</span>
             </Button>
             <Button
@@ -1314,7 +1312,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               onClick={() => setViewMode('camera')}
               data-testid="d3d-mode-camera"
             >
-              <Camera size={12} aria-hidden="true" />
+              <RiCameraLine size={12} aria-hidden="true" />
               <span>{isZh ? '机位视角' : 'Camera View'}</span>
             </Button>
           </div>
@@ -1342,9 +1340,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             onClick={() => void handleSyncAllCameras()}
             icon={
               syncingAll ? (
-                <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Layers size={13} aria-hidden="true" />
+                <RiStackLine size={13} aria-hidden="true" />
               )
             }
           >
@@ -1358,9 +1356,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             onClick={() => void handleRecordABMove()}
             icon={
               recordingMove ? (
-                <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Film size={13} aria-hidden="true" />
+                <RiFilmLine size={13} aria-hidden="true" />
               )
             }
           >
@@ -1375,9 +1373,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
             data-testid="d3d-capture-to-canvas-btn"
             icon={
               capturing ? (
-                <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Camera size={13} aria-hidden="true" />
+                <RiCameraLine size={13} aria-hidden="true" />
               )
             }
           >
@@ -1429,7 +1427,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </div>
 
                 <div className="otv-d3d-search-box">
-                  <Search size={13} aria-hidden="true" />
+                  <RiSearchLine size={13} aria-hidden="true" />
                   <input
                     type="text"
                     className="otv-d3d-input-bare"
@@ -1449,7 +1447,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       size="xs"
                       onClick={handleAddActor}
                       aria-label={isZh ? '新增角色' : 'Add actor'}
-                      icon={<Plus size={12} aria-hidden="true" />}
+                      icon={<RiAddLine size={12} aria-hidden="true" />}
                     />
                   </div>
                   {filteredActors.map((actor) => {
@@ -1486,9 +1484,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                           aria-label={isZh ? '显示/隐藏' : 'Toggle visibility'}
                           icon={
                             actor.visible === false ? (
-                              <EyeOff size={12} aria-hidden="true" />
+                              <RiEyeOffLine size={12} aria-hidden="true" />
                             ) : (
-                              <Eye size={12} aria-hidden="true" />
+                              <RiEyeLine size={12} aria-hidden="true" />
                             )
                           }
                         />
@@ -1499,7 +1497,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             size="xs"
                             onClick={() => handleDeleteActor(actor.id)}
                             aria-label={isZh ? '删除' : 'Delete'}
-                            icon={<Trash2 size={12} aria-hidden="true" />}
+                            icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                           />
                         )}
                       </div>
@@ -1517,7 +1515,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       size="xs"
                       onClick={() => setLeftTab('props')}
                       aria-label={isZh ? '添加道具' : 'Add prop'}
-                      icon={<Plus size={12} aria-hidden="true" />}
+                      icon={<RiAddLine size={12} aria-hidden="true" />}
                     />
                   </div>
                   {filteredProps.length === 0 ? (
@@ -1542,7 +1540,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                               viewportRef.current?.focusObject(prop.position);
                             }}
                           >
-                            <Box size={12} aria-hidden="true" />
+                            <RiBox3Line size={12} aria-hidden="true" />
                             <span className="otv-d3d-tree-label">{prop.label}</span>
                           </Button>
                           <IconButton
@@ -1557,9 +1555,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             aria-label={isZh ? '显示/隐藏' : 'Toggle visibility'}
                             icon={
                               prop.visible === false ? (
-                                <EyeOff size={12} aria-hidden="true" />
+                                <RiEyeOffLine size={12} aria-hidden="true" />
                               ) : (
-                                <Eye size={12} aria-hidden="true" />
+                                <RiEyeLine size={12} aria-hidden="true" />
                               )
                             }
                           />
@@ -1569,7 +1567,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             size="xs"
                             onClick={() => handleDuplicateProp(prop)}
                             aria-label={isZh ? '复制' : 'Duplicate'}
-                            icon={<Copy size={12} aria-hidden="true" />}
+                            icon={<RiFileCopyLine size={12} aria-hidden="true" />}
                           />
                           <IconButton
                             type="button"
@@ -1577,7 +1575,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             size="xs"
                             onClick={() => handleDeleteProp(prop.id)}
                             aria-label={isZh ? '删除' : 'Delete'}
-                            icon={<Trash2 size={12} aria-hidden="true" />}
+                            icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                           />
                         </div>
                       );
@@ -1595,7 +1593,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       size="xs"
                       onClick={handleAddCameraFromView}
                       aria-label={isZh ? '存当前视角为机位' : 'Pin current view'}
-                      icon={<Plus size={12} aria-hidden="true" />}
+                      icon={<RiAddLine size={12} aria-hidden="true" />}
                     />
                   </div>
                   {filteredCameras.map((cam) => {
@@ -1616,7 +1614,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             setSelectedEntity({ kind: 'camera', id: cam.id });
                           }}
                         >
-                          <Camera size={12} aria-hidden="true" />
+                          <RiCameraLine size={12} aria-hidden="true" />
                           <span className="otv-d3d-tree-label">{cam.label}</span>
                           {isAct && (
                             <Badge variant="info" size="sm">
@@ -1631,7 +1629,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             size="xs"
                             onClick={() => handleDeleteCamera(cam.id)}
                             aria-label={isZh ? '删除机位' : 'Delete camera'}
-                            icon={<Trash2 size={12} aria-hidden="true" />}
+                            icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                           />
                         )}
                       </div>
@@ -1650,7 +1648,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     type="button"
                     variant="primary"
                     size="xs"
-                    icon={<UserPlus size={12} aria-hidden="true" />}
+                    icon={<RiUserAddLine size={12} aria-hidden="true" />}
                     onClick={handleAddActor}
                   >
                     {isZh ? '添加角色' : 'Add'}
@@ -1740,7 +1738,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     type="button"
                     variant="primary"
                     size="xs"
-                    icon={<Plus size={12} aria-hidden="true" />}
+                    icon={<RiAddLine size={12} aria-hidden="true" />}
                     onClick={handleAddCameraFromView}
                   >
                     {isZh ? '存当前视角' : 'Pin View'}
@@ -1766,7 +1764,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                           setViewMode('camera');
                         }}
                       >
-                        <Camera size={15} aria-hidden="true" />
+                        <RiCameraLine size={15} aria-hidden="true" />
                         <div className="otv-d3d-item-card-meta">
                           <span className="otv-d3d-item-card-title">{cam.label}</span>
                           <span className="otv-d3d-item-card-sub">
@@ -1837,7 +1835,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     size="xs"
                     disabled={previewingMove || stage.cameras.length < 2}
                     onClick={() => void handlePreviewABMove()}
-                    icon={<Video size={12} aria-hidden="true" />}
+                    icon={<RiVidiconLine size={12} aria-hidden="true" />}
                   >
                     {isZh ? 'A→B 预演' : 'Preview A→B'}
                   </Button>
@@ -1847,7 +1845,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     size="xs"
                     disabled={recordingMove || !project || stage.cameras.length < 2}
                     onClick={() => void handleRecordABMove()}
-                    icon={<Film size={12} aria-hidden="true" />}
+                    icon={<RiFilmLine size={12} aria-hidden="true" />}
                   >
                     {isZh ? '录制白模视频' : 'Record MP4'}
                   </Button>
@@ -1872,7 +1870,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       type="button"
                       variant="secondary"
                       size="xs"
-                      icon={<Plus size={11} aria-hidden="true" />}
+                      icon={<RiAddLine size={11} aria-hidden="true" />}
                       onClick={() => handleAddProp(item.kind)}
                     >
                       {isZh ? item.labelZh : item.labelEn}
@@ -1899,9 +1897,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     onClick={() => modelFileInputRef.current?.click()}
                     icon={
                       uploadingModel ? (
-                        <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                        <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
                       ) : (
-                        <Upload size={12} aria-hidden="true" />
+                        <RiUpload2Line size={12} aria-hidden="true" />
                       )
                     }
                   >
@@ -1912,7 +1910,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     variant="outline"
                     size="xs"
                     onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
-                    icon={<Code2 size={12} aria-hidden="true" />}
+                    icon={<RiCodeSSlashLine size={12} aria-hidden="true" />}
                   >
                     {isZh ? 'Sculta 代码' : 'Sculta Code'}
                   </Button>
@@ -1935,9 +1933,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                         onClick={() => void handleBuildScultaPreset(preset)}
                       >
                         {isBuilding ? (
-                          <Loader2 size={14} className="otv-spin" aria-hidden="true" />
+                          <RiLoader4Line size={14} className="otv-spin" aria-hidden="true" />
                         ) : (
-                          <Sparkles size={14} aria-hidden="true" />
+                          <RiSparkling2Line size={14} aria-hidden="true" />
                         )}
                         <div className="otv-d3d-item-card-meta">
                           <span className="otv-d3d-item-card-title">
@@ -1945,7 +1943,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                           </span>
                           <span className="otv-d3d-item-card-sub">{preset.id}</span>
                         </div>
-                        {isCurrent && <Check size={13} aria-hidden="true" />}
+                        {isCurrent && <RiCheckLine size={13} aria-hidden="true" />}
                       </Button>
                     );
                   })}
@@ -1981,12 +1979,12 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       )}
                       onClick={() => patchStage({ lightingPreset: opt.id })}
                     >
-                      <Sun size={14} aria-hidden="true" />
+                      <RiSunLine size={14} aria-hidden="true" />
                       <span className="otv-d3d-item-card-title">
                         {isZh ? opt.zh : opt.en}
                       </span>
                       {stage.lightingPreset === opt.id && (
-                        <Check size={13} aria-hidden="true" />
+                        <RiCheckLine size={13} aria-hidden="true" />
                       )}
                     </Button>
                   ))}
@@ -2029,7 +2027,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     type="button"
                     variant={stage.showGrid !== false ? 'secondary' : 'outline'}
                     size="xs"
-                    icon={<Grid3x3 size={12} aria-hidden="true" />}
+                    icon={<RiGridLine size={12} aria-hidden="true" />}
                     onClick={() => patchStage({ showGrid: stage.showGrid === false })}
                   >
                     {stage.showGrid !== false
@@ -2067,9 +2065,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     onClick={() => backdropFileInputRef.current?.click()}
                     icon={
                       uploadingBackdrop ? (
-                        <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                        <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
                       ) : (
-                        <Upload size={12} aria-hidden="true" />
+                        <RiUpload2Line size={12} aria-hidden="true" />
                       )
                     }
                   >
@@ -2081,7 +2079,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       variant="outline"
                       size="xs"
                       onClick={() => patchStage({ backdropImagePath: undefined })}
-                      icon={<Trash2 size={12} aria-hidden="true" />}
+                      icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                     >
                       {isZh ? '清除背景' : 'Clear'}
                     </Button>
@@ -2166,7 +2164,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                               }}
                               aria-label={isZh ? '发送到画布' : 'Send to canvas'}
                               title={isZh ? '发送到画布' : 'Send to canvas'}
-                              icon={<Send size={11} aria-hidden="true" />}
+                              icon={<RiSendPlane2Line size={11} aria-hidden="true" />}
                             />
                           </div>
                         </div>
@@ -2221,7 +2219,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => setTransformMode('translate')}
                 title={isZh ? '移动 (W)' : 'Move (W)'}
               >
-                <Move size={13} aria-hidden="true" />
+                <RiDragMove2Line size={13} aria-hidden="true" />
                 <span>W</span>
               </Button>
               <Button
@@ -2235,7 +2233,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => setTransformMode('rotate')}
                 title={isZh ? '旋转 (E)' : 'Rotate (E)'}
               >
-                <RotateCw size={13} aria-hidden="true" />
+                <RiResetRightLine size={13} aria-hidden="true" />
                 <span>E</span>
               </Button>
               <Button
@@ -2249,7 +2247,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => setTransformMode('scale')}
                 title={isZh ? '缩放 (R)' : 'Scale (R)'}
               >
-                <Maximize2 size={13} aria-hidden="true" />
+                <RiExpandDiagonalLine size={13} aria-hidden="true" />
                 <span>R</span>
               </Button>
               <div className="otv-d3d-divider-v" />
@@ -2264,7 +2262,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => patchStage({ showGrid: stage.showGrid === false })}
                 title={isZh ? '显示/隐藏地面网格' : 'Toggle Grid'}
               >
-                <Grid3x3 size={13} aria-hidden="true" />
+                <RiGridLine size={13} aria-hidden="true" />
                 <span>{isZh ? '网格' : 'Grid'}</span>
               </Button>
               <Button
@@ -2287,7 +2285,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => void handleCaptureCurrentViewToCanvas()}
                 title={isZh ? '截图到画布' : 'Capture to canvas'}
               >
-                <Camera size={13} aria-hidden="true" />
+                <RiCameraLine size={13} aria-hidden="true" />
                 <span>{isZh ? '截图' : 'Snap'}</span>
               </Button>
             </div>
@@ -2300,7 +2298,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 handleBuildScenePrompt();
               }}
             >
-              <Sparkles size={14} className="otv-d3d-prompt-icon" aria-hidden="true" />
+              <RiSparkling2Line size={14} className="otv-d3d-prompt-icon" aria-hidden="true" />
               <input
                 type="text"
                 className="otv-d3d-prompt-input"
@@ -2318,7 +2316,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 variant="primary"
                 size="xs"
                 disabled={!scenePromptText.trim()}
-                icon={<Plus size={12} aria-hidden="true" />}
+                icon={<RiAddLine size={12} aria-hidden="true" />}
                 data-testid="d3d-scene-prompt-submit"
               >
                 <span>{isZh ? '搭建' : 'Build'}</span>
@@ -2481,9 +2479,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       }
                       icon={
                         selectedActor.visible === false ? (
-                          <EyeOff size={12} aria-hidden="true" />
+                          <RiEyeOffLine size={12} aria-hidden="true" />
                         ) : (
-                          <Eye size={12} aria-hidden="true" />
+                          <RiEyeLine size={12} aria-hidden="true" />
                         )
                       }
                     >
@@ -2497,7 +2495,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                         variant="danger"
                         size="xs"
                         onClick={() => handleDeleteActor(selectedActor.id)}
-                        icon={<Trash2 size={12} aria-hidden="true" />}
+                        icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                       >
                         {isZh ? '删除角色' : 'Delete'}
                       </Button>
@@ -2538,7 +2536,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                       type="button"
                       variant="ghost"
                       size="xs"
-                      icon={<RotateCcw size={11} aria-hidden="true" />}
+                      icon={<RiResetLeftLine size={11} aria-hidden="true" />}
                       onClick={() =>
                         handleUpdateActor(selectedActor.id, { poseJoints: undefined })
                       }
@@ -2719,7 +2717,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="primary"
                   size="xs"
-                  icon={<Camera size={12} aria-hidden="true" />}
+                  icon={<RiCameraLine size={12} aria-hidden="true" />}
                   onClick={() => {
                     patchStage({ activeCameraId: selectedCamera.id }, { recordUndo: false });
                     setViewMode('camera');
@@ -2731,7 +2729,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<RefreshCw size={12} aria-hidden="true" />}
+                  icon={<RiRefreshLine size={12} aria-hidden="true" />}
                   onClick={() => handleOverwriteCameraWithCurrentView(selectedCamera.id)}
                 >
                   {isZh ? '覆盖当前视角' : 'Update Pose'}
@@ -2759,7 +2757,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="danger"
                   size="xs"
-                  icon={<Trash2 size={12} aria-hidden="true" />}
+                  icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                   onClick={() => handleDeleteCamera(selectedCamera.id)}
                 >
                   {isZh ? '删除此机位' : 'Delete Camera'}
@@ -2892,7 +2890,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<Copy size={12} aria-hidden="true" />}
+                  icon={<RiFileCopyLine size={12} aria-hidden="true" />}
                   onClick={() => handleDuplicateProp(selectedProp)}
                 >
                   {isZh ? '复制道具' : 'Duplicate'}
@@ -2901,7 +2899,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="danger"
                   size="xs"
-                  icon={<Trash2 size={12} aria-hidden="true" />}
+                  icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                   onClick={() => handleDeleteProp(selectedProp.id)}
                 >
                   {isZh ? '删除道具' : 'Delete'}
@@ -2916,7 +2914,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 <span>{isZh ? '属性检查器' : 'Inspector'}</span>
               </div>
               <div className="otv-d3d-empty-inspector">
-                <Box size={22} aria-hidden="true" />
+                <RiBox3Line size={22} aria-hidden="true" />
                 <div className="otv-d3d-empty-title">
                   {isZh ? '在 3D 视口中点击任意物体' : 'Click any object in the 3D scene'}
                 </div>

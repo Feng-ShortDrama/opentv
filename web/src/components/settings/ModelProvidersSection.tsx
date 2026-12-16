@@ -1,16 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
-import {
-  ArrowRight,
-  Check,
-  Eye,
-  EyeOff,
-  Filter,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-  Zap,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiEyeLine from 'open-design-ui/icons/eye-line';
+import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
+import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
+import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -22,6 +20,7 @@ import { modelKey } from '../../platform/models';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
+import { TextTargetLabel, useTextTarget } from '../agent/TextService';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 
@@ -111,6 +110,7 @@ export function ModelProvidersSection() {
 
   const activeProvider =
     providers.find((p) => p.id === selectedId) ?? filteredProviders[0] ?? providers[0] ?? null;
+  const textTarget = useTextTarget(activeProvider?.id);
 
   const result = feedback?.id === activeProvider?.id ? feedback : undefined;
   const providerModels = useMemo(() => result?.models ??
@@ -317,7 +317,7 @@ export function ModelProvidersSection() {
         <div className="otv-sc-list-top">
           <div className="otv-sc-list-search-row">
             <div className="otv-sc-search-wrap">
-              <Search size={13} />
+              <RiSearchLine size={13} />
               <input
                 className="otv-sc-search-input"
                 value={providerQuery}
@@ -331,7 +331,7 @@ export function ModelProvidersSection() {
               size="sm"
               title={isZh ? '仅显示已配置' : 'Filter configured only'}
               aria-label={isZh ? '仅显示已配置' : 'Filter configured only'}
-              icon={<Filter size={13} aria-hidden="true" />}
+              icon={<RiFilter3Line size={13} aria-hidden="true" />}
               onClick={() => setOnlyConfigured((v) => !v)}
             />
           </div>
@@ -378,7 +378,7 @@ export function ModelProvidersSection() {
             variant="secondary"
             size="sm"
             className="w-full"
-            icon={<Plus size={14} aria-hidden="true" />}
+            icon={<RiAddLine size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
           >
             <span>{isZh ? '添加供应商' : 'Add provider'}</span>
@@ -511,8 +511,9 @@ export function ModelProvidersSection() {
                           : isZh
                             ? '登录 OpenDesign 账号后自动解锁全套文本、图片、视频与音频模型'
                             : 'Sign in with OpenDesign to use all text, image, video, and audio models automatically'
-                        : activeProvider.notes || activeProvider.baseUrl || activeProvider.id}
+                        : activeProvider.notes || activeProvider.id}
                     </p>
+                    {textTarget && <TextTargetLabel target={textTarget} isZh={isZh} />}
                   </div>
                 </div>
 
@@ -525,7 +526,7 @@ export function ModelProvidersSection() {
                       onClick={() => setSettingsSection('account')}
                     >
                       <span>{isZh ? '管理账号' : 'Manage account'}</span>
-                      <ArrowRight size={13} aria-hidden="true" />
+                      <RiArrowRightLine size={13} aria-hidden="true" />
                     </Button>
                   ) : (
                     <>
@@ -535,7 +536,7 @@ export function ModelProvidersSection() {
                         size="sm"
                         disabled={!!pending || savingId === activeProvider.id}
                         loading={pending === 'test'}
-                        icon={pending === 'test' ? undefined : <Zap size={13} aria-hidden="true" />}
+                        icon={pending === 'test' ? undefined : <RiFlashlightLine size={13} aria-hidden="true" />}
                         onClick={() => void handleProviderAction(activeProvider, 'test')}
                       >
                         <span>
@@ -645,9 +646,9 @@ export function ModelProvidersSection() {
                             }
                             icon={
                               revealedId === activeProvider.id ? (
-                                <EyeOff size={13} aria-hidden="true" />
+                                <RiEyeOffLine size={13} aria-hidden="true" />
                               ) : (
-                                <Eye size={13} aria-hidden="true" />
+                                <RiEyeLine size={13} aria-hidden="true" />
                               )
                             }
                             onClick={() => setRevealedId(revealedId === activeProvider.id ? undefined : activeProvider.id)}
@@ -674,7 +675,7 @@ export function ModelProvidersSection() {
                           variant="danger"
                           size="sm"
                           disabled={savingId === activeProvider.id}
-                          icon={<Trash2 size={13} aria-hidden="true" />}
+                          icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                           onClick={() => void handleDeleteProvider(activeProvider)}
                         >
                           <span>{isZh ? '删除供应商' : 'Delete provider'}</span>
@@ -694,7 +695,7 @@ export function ModelProvidersSection() {
                   size="sm"
                   disabled={!!pending || savingId === activeProvider.id}
                   loading={pending === 'sync'}
-                  icon={pending === 'sync' ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                  icon={pending === 'sync' ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                   onClick={() => void handleProviderAction(activeProvider, 'sync')}
                 >
                   <span>
@@ -729,7 +730,7 @@ export function ModelProvidersSection() {
                 </Tabs>
 
                 <div className="otv-sc-search-wrap" style={{ width: 220 }}>
-                  <Search size={13} />
+                  <RiSearchLine size={13} />
                   <input
                     className="otv-sc-search-input"
                     value={modelQuery}
@@ -839,7 +840,7 @@ export function ModelProvidersSection() {
                           >
                             {isDefault ? (
                               <>
-                                <Check size={12} aria-hidden="true" />
+                                <RiCheckLine size={12} aria-hidden="true" />
                                 <span>{isZh ? '默认' : 'Default'}</span>
                               </>
                             ) : (

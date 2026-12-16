@@ -9,7 +9,7 @@ import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
 import { needsProviderSetupForAgent } from '../utils/providerReadiness';
 import { getTranslations } from '../i18n';
-import { agentDraftKey, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
+import { agentDraftKey, agentDraftScope, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
 
 type Draft = Parameters<AppState['sendAgentMessage']>[2];
 export type SetupDraft = Omit<Draft, 'agentId' | 'modelId' | 'canvasId'>;
@@ -48,7 +48,10 @@ function agentDestination(state: AppState, session?: AgentSession, implicitModel
 
 type SetupAction = Extract<ProviderSetupPendingAction, { kind: 'home-launch' | 'agent-message' }>;
 
-export type SetupLocation = { projectId: string; canvasId: string; sessionId?: string };
+export type SetupLocation = {
+  projectId: string; canvasId: string; sessionId?: string;
+  originScope?: string; originSessionId?: string;
+};
 
 function activeCanvasSession(state: AppState, projectId: string, canvasId: string) {
   const legacy = resolveLegacyCanvasId(state.projects.find(p => p.id === projectId)?.canvases);
@@ -62,6 +65,10 @@ export function setupSession(state: AppState, location?: SetupLocation) {
   const { projectId, canvasId, sessionId } = location;
   if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return null;
   const live = activeCanvasSession(state, projectId, canvasId);
+  // The local session disappears on first sign-in. Only the explicit Continue
+  // action can start fresh, never an automatic replay or a retry after deletion.
+  if (!live && state.accountStatus?.signedIn && location.originScope === 'local' &&
+      sessionId === location.originSessionId) return;
   return live?.id === sessionId ? live : null;
 }
 
@@ -87,6 +94,7 @@ export type SendOptions = {
 export interface AgentContext {
   store: StoreApi<AppState>;
   signal: AbortSignal;
+  setupSignal: AbortSignal;
   prepareCanvas: (projectId: string, canvasId: string) => Promise<string | undefined>;
   pendingSelections: Map<string, PendingSelection>;
   bumpSessionLoadSeq: (key: string) => void;
@@ -138,7 +146,7 @@ export function resolveAgentSend(
 // Read the selection captured by the caller, even if its PATCH settled
 // while the lazy module was loading.
 async function prepareAgentSend(
-  { store, signal, pendingSelections }: AgentContext,
+  { store, signal, setupSignal, pendingSelections }: AgentContext,
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
   pending: PendingSelection | undefined, draft: Draft, options: SendOptions,
   delivery: 'turn' | 'message', saving: Promise<string | undefined>,
@@ -178,8 +186,9 @@ async function prepareAgentSend(
     trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
     // Only a bound model survives setup. Resolve preview IDs against the refreshed catalog.
     const { agentId: _agent, modelId: _model, canvasId: _canvas, ...turn } = draft;
-    openAgentSetup(store, signal, {
-      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, revision, delivery,
+    openAgentSetup(store, setupSignal, {
+      originScope: live?.accountOwner ?? agentDraftScope(state.accountStatus),
+      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, originSessionId: live?.id, revision, delivery,
       draft: { ...turn, mode: draft.mode ?? live?.mode, reasoning: pending ? live?.reasoning : draft.reasoning },
       agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}),
     });
@@ -297,7 +306,10 @@ export async function sendMessage(
   }
   try {
     const before = get().sessions[projectId]?.find(item => item.id === sessionId);
-    const body = { ...payload, expectedRevision: target.revision };
+    const body = {
+      ...payload, expectedRevision: target.revision,
+      ...(get().standalone && get().accountStatus?.accountScope ? { expectedAccountScope: get().accountStatus?.accountScope } : {}),
+    };
     const res = delivery === 'turn'
       ? await api.startAgentTurn(projectId, sessionId, body)
       : await api.sendAgentMessage(projectId, sessionId, body, body.stagePrompt ? options.onSetupAccepted : undefined);
