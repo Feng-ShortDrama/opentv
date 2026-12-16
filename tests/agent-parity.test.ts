@@ -76,6 +76,14 @@ describe('OpenTV Super Agent parity utilities', () => {
     assert.match(nodeApprovalEn.summary, /Neon rain/);
     assert.equal(nodeApprovalEn.target, 'Shot 1 Cyber Street');
 
+    const runApproval = describeAgentApproval({
+      kind: 'tool', target: 'opentv_run_node', tool: 'opentv_run_node', title: 'Run Canvas Node',
+      detail: 'Node scene · Execute a single canvas node',
+    });
+    assert.equal(runApproval.target, 'scene');
+    assert.match(runApproval.summary, /scene/);
+    assert.doesNotMatch(runApproval.summary, /opentv_/);
+
     const stitchApproval = describeAgentApproval(
       {
         kind: 'generation',
