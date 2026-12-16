@@ -14,7 +14,7 @@ concurrency:
 jobs:
   scope:
     if: github.event.pull_request.draft != true
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
       windows: ${{ steps.diff.outputs.windows }}
@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          sparse-checkout: .github/workflows
           persist-credentials: false
       - id: diff
         run: |
