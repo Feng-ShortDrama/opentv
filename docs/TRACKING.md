@@ -198,13 +198,13 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
   - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）；`duration_ms`: 整数毫秒；`error_category`: 仅非 `success` 时上报
 - **`work_created`**
   - `work_id`: 匿名化项目 ID（必填）
-  - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip'`（必填）
+  - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake 与短剧改编 Adapt）
   - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
   - `project_kind`: `string`（可选）；`template_id`: `string`（可选，官方原值 / 自建 `'custom'`）；`aspect_ratio`: `string`（可选）
-- **`generation_finished`**（`WorkflowExecutor.runNode` 唯一发射点）
+- **`generation_finished`**（`WorkflowExecutor.runNode`、Sculta 3D 构建/渲染及 Remake/Retake 终态单点发射）
   - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带
-  - `node_type`: `'text' | 'script' | 'director' | 'image' | 'video' | 'audio' | 'editor'`
-  - `model`: 归一化模型 ID（自定义供应商归一 `'custom_model'`）；`model_provider`: 白名单供应商 ID（自定义归一 `'custom_byok'`）
+  - `node_type`: `'text' | 'script' | 'director' | 'image' | 'video' | 'audio' | 'editor' | 'stage3d'`
+  - `model`: 归一化模型 ID（自定义供应商归一 `'custom_model'`，Sculta 固定 `'sculta-3d'`）；`model_provider`: 白名单供应商 ID（自定义归一 `'custom_byok'`，Sculta 为 `'sculta'`）
   - `billing_route`: `'platform' | 'local' | 'byok'`
   - `attempt_no`: `number`（该节点第几次生成尝试，从 1 递增，便于区分首次生成与失败/不满意重试）
   - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
@@ -216,6 +216,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`error_category`: 仅非 `success` 时上报
 - **`export_finished`**
   - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'external_mcp'`
+  - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
   - 异步 `/turn`、阻塞式 `/messages` 与队列排空使用同一计数规则；预检拒绝、入队与 `steer` 追加不另计。

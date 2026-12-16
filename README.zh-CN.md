@@ -41,11 +41,17 @@ OpenDesign TV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，
 
 ## ⚡ 快速开始
 
-环境要求：**Node.js `>= 22.19.0`** 与 **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
-
 ### 1. 启动原生桌面客户端（macOS / Windows / Linux）
 
-内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)）：
+内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测。
+
+**下载最新稳定版**
+
+[macOS (Apple 芯片)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[查看全部版本、更新说明和备用下载](https://github.com/nexu-io/opendesign-tv/releases)
+
+从源码运行需先安装 **Node.js `>= 22.19.0`** 与 **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git

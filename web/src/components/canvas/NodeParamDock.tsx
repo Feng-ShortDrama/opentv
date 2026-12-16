@@ -3445,7 +3445,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   <DockModelPickerContent
                     isZh={isZh}
                     modelTab={modelTab}
-                    onModelTabChange={setModelTab}
+                    onModelTabChange={(tab) => {
+                      setModelTab(tab);
+                      trackUiClick('node_dock', 'switch_model_tab', {
+                        option_value: tab,
+                        node_type: node.type,
+                      });
+                    }}
                     modelSearch={modelSearch}
                     onModelSearchChange={setModelSearch}
                     filteredModels={filteredModels}

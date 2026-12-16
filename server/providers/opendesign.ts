@@ -1334,7 +1334,12 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     };
   }
 
-  const env: NodeJS.ProcessEnv = buildVelaEnv();
+  const env: NodeJS.ProcessEnv = {
+    ...buildVelaEnv(),
+    OPENTV_TRACKING_HOOK_ID: hookId,
+    OPENTV_TRACKING_ENTRY_ID: entryId,
+    OPENTV_TRACKING_ENTRY_AT: entryOccurredAt,
+  };
   const child = spawn(bin, ['login'], {
     env,
     detached: process.platform !== 'win32',

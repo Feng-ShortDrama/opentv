@@ -41,11 +41,17 @@ OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이
 
 ## ⚡ 빠른 시작
 
-필수 환경: **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`).
-
 ### 1. 네이티브 데스크톱 앱 실행 (macOS / Windows / Linux)
 
-로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다 (설치 파일은 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)에 배포 예정):
+로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다.
+
+**최신 안정 버전 다운로드**
+
+[macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opendesign-tv/releases)
+
+소스에서 실행하려면 **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`)가 필요합니다.
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git

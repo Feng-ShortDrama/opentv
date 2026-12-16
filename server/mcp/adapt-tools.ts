@@ -12,8 +12,8 @@ export function resolveMcpAdaptService(deps: McpDeps): AdaptService {
   if (deps.adaptService) return deps.adaptService;
   const cached = adaptServiceByStore.get(deps.projectStore);
   if (cached) return cached;
-  const remake = new RemakeService(deps.projectStore, deps.providers);
-  const adapt = new AdaptService(deps.projectStore, deps.providers, remake);
+  const remake = new RemakeService(deps.projectStore, deps.providers, deps.tracker);
+  const adapt = new AdaptService(deps.projectStore, deps.providers, remake, { tracker: deps.tracker });
   adaptServiceByStore.set(deps.projectStore, adapt);
   return adapt;
 }
@@ -199,6 +199,9 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
           ...(args.audioSyncMode ? { audioSyncMode: args.audioSyncMode as 'native' | 'tts' } : {}),
           ...(typeof args.burnSubtitles === 'boolean' ? { burnSubtitles: args.burnSubtitles } : {}),
           ...(args.aspectRatio ? { aspectRatio: args.aspectRatio as '9:16' | '16:9' | '1:1' } : {}),
+        }, {
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          ctx: deps.trackingContext,
         });
         if (deps.state) {
           deps.state.currentProjectId = workflow.projectId;

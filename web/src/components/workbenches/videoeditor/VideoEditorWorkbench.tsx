@@ -27,6 +27,7 @@ import type {
 } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { displayNodeLabel, openMediaLightbox } from '@/utils/nodeVisuals';
 import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
@@ -793,6 +794,11 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     }
 
     const currentSignature = computeExportSignature(timeline);
+    trackUiClick('video_editor', 'render_export', {
+      clip_count: videoClips.length,
+      has_subtitles: timeline.burnSubtitles !== false && timeline.subtitles.length > 0,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
     if (lastRenderedSignatureRef.current === currentSignature && latestDownloadUrl && latestAssetRef) {
       triggerFileDownload(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
       pushToast(isZh ? '已开始下载成片' : 'Download started', 'success');

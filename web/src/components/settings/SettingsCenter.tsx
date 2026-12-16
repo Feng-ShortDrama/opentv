@@ -27,7 +27,9 @@ import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
+  trackUiClick,
 } from '../../tracking/tracert';
+import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
   formatPlanTierLabel,
@@ -711,6 +713,9 @@ export function SettingsCenter() {
                   testId="settings-default-agent-picker"
                   onSelect={async (next) => {
                     await setDefaultAgent(next.agentId, next.modelId, next.reasoning);
+                    trackUiClick('settings_models', 'set_default_agent', {
+                      agent_id: normalizeTrackingAgentId(next.agentId),
+                    });
                     pushToast(isZh ? '已更新默认 Agent 与模型' : 'Default Agent & model updated', 'success');
                   }}
                 />
@@ -771,6 +776,9 @@ export function SettingsCenter() {
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
+                        trackUiClick('settings_models', 'set_default_model', {
+                          modality: row.id,
+                        });
                         pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={list.map((m) => {
