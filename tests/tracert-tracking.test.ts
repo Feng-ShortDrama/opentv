@@ -2523,7 +2523,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
   });
 
-  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async () => {
+  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async (t) => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-exec-proj-');
     const cfgDir = await makeTempDir('opentv-track-exec-cfg-');
@@ -2803,6 +2803,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
       collector.reset();
+      // Simulate losing credentials after workflow preflight. The per-node checks still
+      // run so the image fails during execution alongside a successful text node.
+      t.mock.method(handle.providers, 'listProviders', async () => [
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+      ], { times: 1 });
       const mixedWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
         method: 'POST',
         headers,
