@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "namespace": "opentv-skills",
-  "catalogVersion": "aebc58be8fd980f2",
+  "catalogVersion": "67fbfbed85570696",
   "generatedAt": "2026-12-15T14:15:00.000Z",
   "hostedBaseUrl": "https://releases.open-design.ai/open-tv/skills",
   "categories": [
@@ -149,6 +149,104 @@
           "sha256": "8eff8c1104d38434929a1a345964a924c2d33c861f8f210fb2b65786583b49c3",
           "mediaType": "image/webp",
           "objectKey": "objects/8eff8c1104d38434929a1a345964a924c2d33c861f8f210fb2b65786583b49c3"
+        }
+      ],
+      "coverImage": "assets/cover.webp"
+    },
+    {
+      "id": "opentv-cli",
+      "resourceSlug": "cli",
+      "slashCommand": "/cli",
+      "version": "1.0.0",
+      "category": "workflow-ops",
+      "mediaType": "workflow",
+      "executionBoundary": "full-pipeline-confirm",
+      "triggersGenerationCost": true,
+      "estimatedCostHint": "~$0.02–$0.35 / 次",
+      "titleZh": "OpenDesign TV CLI 命令行驱动",
+      "titleEn": "OpenDesign TV CLI Driver",
+      "summaryZh": "通过 opentv CLI 在 Codex / Claude Code / DSH / WorkBuddy 中一行直出生图生视频，或搭建完整无限画布并一键打开 Studio。",
+      "summaryEn": "Drive OpenDesign TV via the `opentv` CLI from Codex, Claude Code, DSH, or WorkBuddy for one-liner generation, full canvas DAGs, and instant Studio opening.",
+      "applicableScenariosZh": [
+        "在 Codex / Claude Code / DeepSeek Harness / WorkBuddy 中免配 MCP 直接驱动画布",
+        "一行命令直出生图、生视频、配音，并自动落进可编辑画布",
+        "批量搭建短剧/漫剧 DAG、费用预检、运行合成并一键打开客户端画布"
+      ],
+      "applicableScenariosEn": [
+        "Drive OpenDesign TV directly from Codex, Claude Code, DSH, or WorkBuddy without MCP config",
+        "Run one-liner image, video, and audio generation that auto-lands on an editable canvas",
+        "Build multi-shot DAGs, preview run costs, stitch final video, and focus Studio with `opentv open`"
+      ],
+      "requiredInputsZh": [
+        "创意提示词、参考图/视频路径或完整短剧/漫剧需求",
+        "已登录 OpenDesign 账号或已配置 BYOK 供应商"
+      ],
+      "requiredInputsEn": [
+        "Creative prompt, local reference image/video paths, or full multi-shot brief",
+        "Signed-in OpenDesign account or configured BYOK provider"
+      ],
+      "expectedDeliverablesZh": [
+        "一行直出：本地图/视频/音频文件路径 + 可编辑画布链接",
+        "完整工作流：连线画布 DAG、质检结果、成片 MP4 并唤起 OpenDesign TV 客户端画布"
+      ],
+      "expectedDeliverablesEn": [
+        "One-liner mode: local output image/video/audio path plus editable canvas URL",
+        "Workflow mode: wired canvas DAG, verified final MP4, and opened Studio canvas"
+      ],
+      "starterPromptZh": "请使用 opentv CLI 帮我先检查状态，然后直接生成或搭建 OpenDesign TV 画布并打开预览：",
+      "starterPromptEn": "Use the `opentv` CLI to check readiness, generate or build the OpenDesign TV canvas, and open Studio:",
+      "mcpTools": [
+        "opentv_doctor",
+        "opentv_account_login",
+        "opentv_account_status",
+        "opentv_create_project",
+        "opentv_batch_build_workflow",
+        "opentv_add_node",
+        "opentv_connect_nodes",
+        "opentv_list_models",
+        "opentv_import_asset",
+        "opentv_run_node",
+        "opentv_run_workflow",
+        "opentv_stitch_video",
+        "opentv_open_preview"
+      ],
+      "recommendedModels": [
+        "google/nano-banana-3/text-to-image",
+        "minimax/h3-developer/image-to-video",
+        "alibaba/happywan/image-to-video",
+        "google/gemini-2.5-flash-tts"
+      ],
+      "aspectRatios": [
+        "9:16",
+        "16:9",
+        "1:1"
+      ],
+      "tags": [
+        "CLI",
+        "命令行",
+        "一行直出",
+        "无限画布"
+      ],
+      "author": {
+        "name": "OpenDesign TV Official",
+        "official": true
+      },
+      "featured": true,
+      "entryFile": "SKILL.md",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "bytes": 8883,
+          "sha256": "c2535b1ed14358f4d09289dbac22b154668425eff42d81d7c2eb16f9b9562359",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/c2535b1ed14358f4d09289dbac22b154668425eff42d81d7c2eb16f9b9562359"
+        },
+        {
+          "path": "assets/cover.webp",
+          "bytes": 35626,
+          "sha256": "5909b2fda1cfd33d6d218fe49063d1f8b9d807f287480fa2bef686537741b4d5",
+          "mediaType": "image/webp",
+          "objectKey": "objects/5909b2fda1cfd33d6d218fe49063d1f8b9d807f287480fa2bef686537741b4d5"
         }
       ],
       "coverImage": "assets/cover.webp"

@@ -223,7 +223,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
 
     report({ type: 'check_started', trigger: 'scheduled', metadata_only: false });
     report({ type: 'check_finished', trigger: 'scheduled', metadata_only: false, target, outcome: 'available' });
-    report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true });
+    report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true, transferred_bytes: 2048, total_bytes: 4096 });
     report({ type: 'prompt_shown', target, prompt: 'restart' });
     report({ type: 'prompt_choice', target, prompt: 'restart', choice: 'restart_install' });
     report(install);
@@ -266,6 +266,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(props[1].target_version, target);
     assert.equal(props[2].duration_ms, 123);
     assert.equal(props[2].differential, true);
+    assert.equal(props[2].transferred_bytes, 2048);
+    assert.equal(props[2].total_bytes, 4096);
     for (const p of props.slice(3, 5)) {
       assert.equal(p.area, 'desktop_update');
       assert.equal(p.element, 'prompt');
@@ -287,6 +289,14 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(props[11].target_version, 'unknown');
     assert.equal(props[12].target_version, 'unknown');
     assert.doesNotMatch(JSON.stringify(events), /alice|private|invalid\.test/);
+
+    collector.reset();
+    // Squirrel may reject the ZIP before shutdown creates an install marker.
+    report({ type: 'install_finished', mode: 'restart', target, outcome: 'failure', error_category: 'signature' });
+    await flush();
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(events.map(e => e.event), ['desktop_update_install_finished']);
+    assert.equal(events[0].properties?.error_category, 'signature');
 
     collector.reset();
     report({ ...install, mode: 'quit' });

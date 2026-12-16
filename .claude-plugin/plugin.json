@@ -21,6 +21,7 @@
     "local-first"
   ],
   "skills": [
+    "./skills/opentv-cli",
     "./skills/opentv-director",
     "./skills/opentv-short-drama",
     "./skills/opentv-comic-drama",

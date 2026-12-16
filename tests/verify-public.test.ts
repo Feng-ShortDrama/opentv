@@ -53,7 +53,7 @@ function fixture(prerelease = false, installersOnly = false) {
     if (!/\.(zip|yml)$/.test(url)) assert.equal(init.method, 'HEAD');
     return responses.get(url)!();
   };
-  return { root, mirror, manifest, calls, responses, options: { request, pointersUpdated: true, readFeed, backoff: [] as number[] } };
+  return { root, mirror, manifest, calls, responses, options: { request, pointersUpdated: true, full: true, readFeed, backoff: [] as number[] } };
 }
 
 test('the hosted gate checks only the seven public endpoints on both channels', async () => {
@@ -96,9 +96,22 @@ test('DNS failures, delayed replication and stale mirror bytes never block or le
   assert.equal(calls.length, 10);
 });
 
+test('staged uploads and percentage changes verify feeds and ZIPs while aliases still serve the prior release', async () => {
+  const { manifest, options, calls, responses, root } = fixture();
+  const readFeed = (name: string) => 'stagingPercentage: ' + (name === 'latest.yml' ? 0 : 10) + '\n' + options.readFeed(name);
+  const staged = { ...options, full: false, readFeed };
+  for (const name of ['latest.yml', 'latest-mac.yml']) {
+    responses.set(root + name, () => new Response(readFeed(name), { headers: { 'Cache-Control': 'no-cache' } }));
+  }
+  assert.equal(await verifyPublic(manifest, staged), 4);
+  assert.ok(calls.every(url => !url.includes('/latest/')));
+  responses.set(root + 'latest.yml', () => new Response(options.readFeed('latest.yml'), { headers: { 'Cache-Control': 'no-cache' } }));
+  await assert.rejects(verifyPublic(manifest, staged), /differs/);
+});
+
 test('backfills check versioned URLs only and historical test installers need no ZIPs or feeds', async () => {
   const { manifest, options, calls } = fixture();
-  assert.equal(await verifyPublic(manifest, { ...options, pointersUpdated: false }), 2);
+  assert.equal(await verifyPublic(manifest, { ...options, pointersUpdated: false, full: false }), 2);
   assert.ok(calls.every(url => url.includes('/' + version + '/')));
   const legacy = fixture(true, true);
   assert.equal(await verifyPublic(legacy.manifest, legacy.options), 3);
@@ -177,18 +190,22 @@ test('retries only lagging endpoints and stops after the retry budget', async ()
   assert.equal(calls.filter(call => call === url).length, 2);
 });
 
-test('only a verified full sync can prune or notify, and verification runs without credentials', () => {
+test('verification covers promotion and rollback before notes or delivery and runs without credentials', () => {
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   const steps = workflow.jobs.sync.steps;
   assert.doesNotMatch(JSON.stringify(steps), /verify-mirror\.ts/);
   const verify = steps.findIndex((step: { id?: string }) => step.id === 'verify');
   assert.ok(verify > steps.findIndex((step: { id?: string }) => step.id === 'upload'));
   assert.equal(steps[verify].run, 'node scripts/release/verify-public.ts');
-  assert.match(steps[verify].if, /DRY_RUN == 'false'.*POINTERS_ONLY != 'true'.*steps.upload.outputs.synced == 'true'/);
-  assert.deepEqual(steps[verify].env, { POINTERS_UPDATED: '${{ steps.upload.outputs.pointers_updated }}' });
-  for (const action of ['prune', 'notify']) {
+  assert.equal(steps[verify].if, "env.DRY_RUN == 'false' && steps.upload.outputs.synced == 'true'");
+  assert.deepEqual(steps[verify].env, {
+    POINTERS_UPDATED: '${{ steps.upload.outputs.pointers_updated }}', FULL: '${{ steps.upload.outputs.full }}',
+  });
+  for (const action of ['notes', 'notify']) {
     const index = steps.findIndex((step: { run?: string }) => step.run?.endsWith('sync.ts ' + action));
     assert.ok(index > verify);
     assert.match(steps[index].if, /steps.verify.outcome == 'success'/);
+    if (action === 'notify') assert.match(steps[index].if, /inputs.rollback_to != ''.*steps.upload.outputs.full == 'true'/);
+    else assert.match(steps[index].if, /env.POINTERS_ONLY != 'true'/);
   }
 });

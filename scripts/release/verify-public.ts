@@ -6,6 +6,7 @@ import { platforms, type Manifest } from './manifest.ts';
 
 type Options = {
   pointersUpdated: boolean;
+  full: boolean;
   readFeed: (name: string) => string;
   request?: typeof fetch;
   backoff?: number[];
@@ -41,7 +42,7 @@ export async function retryPublic(label: string, backoff: number[], run: () => P
 }
 
 export async function verifyPublic(manifest: Manifest, {
-  pointersUpdated, readFeed, request = fetch, backoff = [5_000, 15_000, 45_000, 90_000, 150_000],
+  pointersUpdated, full, readFeed, request = fetch, backoff = [5_000, 15_000, 45_000, 90_000, 150_000],
 }: Options) {
   const { channel, version, files } = manifest;
   const root = new URL('../', files[0].url);
@@ -95,7 +96,7 @@ export async function verifyPublic(manifest: Manifest, {
   for (const { id, suffix } of platforms) {
     const file = files.find(f => f.platform === id);
     if (!file) continue;
-    if (pointersUpdated) {
+    if (pointersUpdated && full) {
       // v0.1.0-test.2 shipped OpenTV-0.1.0-* installers without the tag suffix.
       const legacy = installersOnly && version.startsWith('0.1.0-') && file.name === 'OpenTV-0.1.0' + suffix;
       check(new URL('latest/OpenDesign-TV' + suffix, root).href, { method: 'HEAD' }, 200, ({ headers }) => {
@@ -123,14 +124,16 @@ export async function verifyPublic(manifest: Manifest, {
 if (import.meta.main) {
   const dir = join(process.env.RUNNER_TEMP!, 'opentv-release');
   const updated = process.env.POINTERS_UPDATED;
-  if (updated !== 'true' && updated !== 'false') throw new Error('Missing channel pointer result');
+  const full = process.env.FULL;
+  if (!['true', 'false'].includes(updated ?? '') || !['true', 'false'].includes(full ?? '') ||
+      (full === 'true' && updated !== 'true')) throw new Error('Invalid channel pointer result');
   const manifest: Manifest = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'));
   const count = await verifyPublic(manifest, {
-    pointersUpdated: updated === 'true',
+    pointersUpdated: updated === 'true', full: full === 'true',
     readFeed: name => readFileSync(join(dir, name), 'utf8'),
   });
   const message = `Verified ${count} public endpoints for ${manifest.tag}` +
-    (updated === 'true' ? '.' : ' (backfill, channel pointers unchanged).');
+    (full === 'true' ? '.' : updated === 'true' ? ' (staged, installer links unchanged).' : ' (backfill, channel pointers unchanged).');
   console.log(message);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + '\n\n');
 }

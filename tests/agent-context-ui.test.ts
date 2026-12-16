@@ -1210,3 +1210,30 @@ test('OPEND-7199: expanding a run into other director branches requires confirma
   await runStaleNodes();
   assert.deepEqual(submitted[1], { nodeIds: ['old'] });
 });
+
+test('opening a project or tab publishes the canvas before media validation and ignores late diagnostics', async t => {
+  const { store, api } = await loadUi(t);
+  const doc = { ...canvasFixture(), consistencyLock: { locked: true, characterIds: [] } };
+  api.getProject = async () => ({ project: { id: 'p', activeCanvasId: 'a' }, activeCanvas: doc });
+  api.getCanvas = async () => doc;
+  api.updateProject = async () => {};
+  store.setState({ refreshProjectAssets: async () => {}, loadSessions: async () => {} });
+  const first = Promise.withResolvers<object>();
+  const second = Promise.withResolvers<object>();
+  let count = 0;
+  api.checkCanvasMediaHealth = () => ++count === 1 ? first.promise : second.promise;
+  const opening = store.getState().openProject('p');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(store.getState().activeCanvasId, 'a');
+  assert.equal((await opening).ok, true);
+  const switching = store.getState().openCanvas('p', 'a');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(store.getState().syncState, 'synced');
+  assert.equal((await switching).ok, true);
+  assert.equal(count, 2);
+  second.resolve({ current: {} });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  first.resolve({ stale: {} });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(store.getState().canvasMediaHealth['p:a'], { current: {} });
+});
