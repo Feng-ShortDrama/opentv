@@ -29,7 +29,6 @@ import { useSkillsStore } from '../../store/useSkillsStore';
 import { useI18n } from '../../store/useI18n';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { SkillMarkdownView } from '../common/SkillMarkdownView';
-import { PillRail } from './PillRail';
 import skillsViewCss from './skills-view.css?inline';
 
 type FilterGroupId = 'all' | 'film' | 'short-drama' | 'comic' | 'commercial' | 'game-mv' | 'ops';
@@ -416,7 +415,7 @@ export function SkillsView() {
         </div>
       </header>
 
-      <PillRail>
+      <div className="otv-featured-tabs" role="group" aria-label={isZh ? '技能分类' : 'Skill categories'}>
         {FILTER_GROUPS.map((item) => (
           <Button
             key={item.id}
@@ -434,7 +433,7 @@ export function SkillsView() {
             {isZh ? item.zh : item.en}
           </Button>
         ))}
-      </PillRail>
+      </div>
 
       {skillsError && skills.length === 0 ? (
         <div className="otv-skills-empty">
