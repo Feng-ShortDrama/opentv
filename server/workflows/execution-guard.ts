@@ -96,7 +96,7 @@ export class ExecutionReceipt {
     return readJob(this.pending);
   }
 
-  async clearAfterManualRun(prior: string) {
+  async clearIfPending(prior: string) {
     if (await this.pendingJob() === prior) await this.release();
   }
 

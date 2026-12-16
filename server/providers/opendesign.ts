@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
@@ -2464,9 +2464,10 @@ export async function recoverOpenDesignVideo(
   update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>,
 ) {
   const auth = await getOpenDesignBearer(scope);
-  if (!auth || !(auth.userId || auth.email) || auth.workspaceId !== order.workspaceId ||
+  if (!auth) throw new VideoRecoveryAccessError(401);
+  if (!(auth.userId || auth.email) || auth.workspaceId !== order.workspaceId ||
       videoAccountHash(auth) !== order.accountHash) {
-    throw new Error('Switch to the original account and workspace / 请切回原账号和工作区');
+    throw new VideoRecoveryAccessError(403);
   }
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(order.taskId)}`;
   if (order.status === 'pending') {

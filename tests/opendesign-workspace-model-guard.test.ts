@@ -201,7 +201,8 @@ async function createTv104Fixture(t: TestContext) {
   const state: {
     mediaStatus: number;
     running?: boolean;
-    videoCost?: number;
+    terminalStatus?: 'failed' | 'expired' | 'cancelled';
+    videoCost?: number | string;
     holdSubmit?: Promise<void>;
     submitStarted?: boolean;
     submitClosed?: boolean;
@@ -353,14 +354,15 @@ async function createTv104Fixture(t: TestContext) {
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+$/.test(url)) {
-      if (state.videoCost && wsHeader !== 'ws_plus') return json({}, 403);
+      if (state.videoCost !== undefined && wsHeader !== 'ws_plus') return json({}, 403);
       state.videoReads.push(url);
+      if (state.terminalStatus) return json({ status: state.terminalStatus });
       if (state.running) return json({ status: 'running' });
       return json({ status: 'succeeded', actual_cost_usd: state.videoCost ?? 0.18 });
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
-      if (state.videoCost && wsHeader !== 'ws_plus') return json({}, 403);
+      if (state.videoCost !== undefined && wsHeader !== 'ws_plus') return json({}, 403);
       state.videoReads.push(url);
       if (state.contentStatus) return json({}, state.contentStatus);
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
@@ -1399,7 +1401,7 @@ test('OPEND-7232: settle before download and recover the original video once', a
 
   await studio.providers.setActiveOpenDesignWorkspace('ws_free');
   const reads = state.videoReads.length;
-  assert.equal((await recover()).ok, false);
+  assert.equal((await recover()).status, 403);
   assert.equal(state.videoReads.length, reads);
   await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
   state.contentStatus = 403;
@@ -1509,4 +1511,43 @@ test('OPEND-7232: recovering a guarded run completes only its matching execution
   const original = (await read()).videoOrders![0];
   await newer.finishRecovered(original.id, original.completionDigest);
   assert.equal(await newer.pendingJob(), 'job-newer');
+});
+
+for (const terminalStatus of ['failed', 'expired', 'cancelled'] as const) {
+  test(`OPEND-7233: release interrupted guarded orders only after confirming ${terminalStatus}`, async t => {
+    const { studio, state, read, recover, takes } = await videoOrderFixture(t);
+    const { id, rootDir, activeCanvasId } = await read();
+    const receipt = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'guarded');
+    const controller = new AbortController();
+    const interrupted = assert.rejects(studio.executor.runNode(id, activeCanvasId, 'video', {
+      guarded: true, idempotencyKey: 'guarded', requiredProviderId: 'opendesign-account', signal: controller.signal,
+    }), /abort/i);
+    await t.waitFor(async () => assert.equal((await read()).videoOrders?.[0]?.status, 'pending'), { timeout: 10000 });
+    controller.abort();
+    await interrupted;
+
+    const order = (await read()).videoOrders![0];
+    assert.equal(await receipt.pendingJob(), order.id);
+    state.running = true;
+    assert.equal((await (await recover()).json()).status, 'pending');
+    assert.equal(await receipt.pendingJob(), order.id);
+    state.terminalStatus = terminalStatus;
+    assert.equal((await (await recover()).json()).status, 'failed');
+    assert.equal(await receipt.pendingJob(), undefined);
+    await receipt.check();
+    assert.equal((await read()).totalCostUsd, 0);
+    assert.equal((await takes()).length, 0);
+    assert.equal(state.videoSubmissions.length, 1);
+  });
+}
+
+test('OPEND-7232: signed-out recovery returns 401 without contacting the task endpoint', async t => {
+  const { state, run, recover } = await videoOrderFixture(t);
+  state.contentStatus = 503;
+  assert.equal((await run()).ok, false);
+  const reads = state.videoReads.length;
+  await writeFile(path.join(process.env.AMR_HOME!, 'config.json'), '{}');
+  clearOpenDesignCaches();
+  assert.equal((await recover()).status, 401);
+  assert.equal(state.videoReads.length, reads);
 });

@@ -726,7 +726,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   </div>
                   {j.videoTask && (
                     <span style={{ fontSize: 'var(--od-text-xs)', overflowWrap: 'anywhere' }}>
-                      {j.videoTask.workspaceId} · {j.videoTask.taskId}
+                      {j.videoTask.workspaceId || videoCopy.original} · {j.videoTask.taskId}
                       {j.videoTask.actualCostUsd !== undefined && ` · $${j.videoTask.actualCostUsd}`}
                       {j.videoTask.status === 'pending' && !j.finishedAt && ` · ${videoCopy.cancelRisk}`}
                     </span>

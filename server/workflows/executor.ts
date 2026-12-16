@@ -1493,6 +1493,9 @@ export class WorkflowExecutor {
 
   private async recordVideoOrder(projectId: string, order: VideoOrder) {
     const project = await this.store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
+    if (order.status === 'failed') {
+      await new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId).clearIfPending(order.id);
+    }
     emitEvent({ type: 'project:updated', projectId, payload: { project } });
   }
 
@@ -2185,7 +2188,7 @@ export class WorkflowExecutor {
       }
 
       if (guarded) await receipt.finish();
-      else if (priorPending) await receipt.clearAfterManualRun(priorPending);
+      else if (priorPending) await receipt.clearIfPending(priorPending);
       job = this.upsertJob({
         ...job,
         status: 'completed',

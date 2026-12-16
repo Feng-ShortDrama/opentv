@@ -388,6 +388,16 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.map(({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd }) =>
+      ({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd })),
+  };
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
