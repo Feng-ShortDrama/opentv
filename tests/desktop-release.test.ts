@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { parse, stringify } from 'yaml';
 import { assemble } from '../scripts/release/assemble.ts';
 import { plan, sha256, sums, verify } from '../scripts/release/manifest.ts';
-import { candidateCommit } from '../scripts/release/prepare-draft.ts';
+import { candidateCommit, checkPublication } from '../scripts/release/prepare-draft.ts';
 import { replaceLatest } from '../scripts/release/replace.ts';
 
 const repo = 'nexu-io/opendesign-tv';
@@ -26,6 +26,30 @@ test('only accepts a successful candidate dispatch from this repository', () => 
   ]) {
     assert.throws(() => candidateCommit({ ...run, ...change }, repo, '123'));
   }
+});
+
+test('automatic publication requires a main candidate with signed Windows and two notarized Macs', () => {
+  const run = {
+    id: 123, path: '.github/workflows/desktop-candidate.yml', event: 'workflow_dispatch', head_branch: 'main',
+    head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success', head_repository: { full_name: repo },
+  };
+  const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-candidate.yml', import.meta.url), 'utf8'));
+  const job = (pattern: RegExp) => ({
+    conclusion: 'success',
+    steps: workflow.jobs.package.steps.filter((step: { name?: string }) => pattern.test(step.name ?? ''))
+      .map(({ name }: { name: string }) => ({ name, conclusion: 'success' })),
+  });
+  const mac = job(/^Sign and notarize/);
+  const win = job(/^Verify NSIS/);
+  const jobs = [mac, mac, win];
+  const main = 'refs/heads/main';
+  checkPublication(run, jobs, main, false);
+  checkPublication(run, jobs, 'refs/heads/preview', true);
+  assert.throws(() => checkPublication(run, jobs, 'refs/heads/other', false), /main/);
+  assert.throws(() => checkPublication({ ...run, head_branch: 'other' }, jobs, main, false), /main/);
+  assert.throws(() => checkPublication(run, [mac, win], main, false), /notarized/);
+  win.steps[0].conclusion = 'skipped';
+  assert.throws(() => checkPublication(run, jobs, main, false), /Windows/);
 });
 
 function fixture(t: TestContext, prerelease = false) {
@@ -238,6 +262,7 @@ test('workflow keeps replacement opt-in and mutually exclusive with draft creati
   const path = new URL('../.github/workflows/desktop-release.yml', import.meta.url);
   const workflow = parse(readFileSync(path, 'utf8'));
   const { inputs } = workflow.on.workflow_dispatch;
+  assert.equal(inputs.publish_and_sync.default, false);
   assert.equal(inputs.replace_existing.default, false);
   assert.equal(inputs.dry_run.default, true);
   const steps = workflow.jobs.release.steps;
@@ -247,4 +272,15 @@ test('workflow keeps replacement opt-in and mutually exclusive with draft creati
   assert.equal(replace.env.CANDIDATE_SHA, '${{ steps.prepare.outputs.sha }}');
   const draft = steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
   assert.equal(draft.if, 'inputs.dry_run == false && inputs.replace_existing == false');
+  assert.match(draft.run, /draft=\(--draft\)/);
+  assert.match(draft.run, /if \[\[ "\$PUBLISH_AND_SYNC" == true \]\]; then draft=\(\)/);
+  assert.match(draft.run, /"\$\{draft\[@\]\}" --target "\$CANDIDATE_SHA"/);
+  const { sync } = workflow.jobs;
+  assert.equal(sync.needs, 'release');
+  assert.equal(sync.if, 'inputs.publish_and_sync && !inputs.dry_run');
+  assert.equal(sync.uses, './.github/workflows/release-sync.yml');
+  assert.deepEqual(sync.with, { tag: '${{ inputs.tag }}', dry_run: false, notify: true, prune_github: true });
+  const target = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  assert.equal(target.on.workflow_call.inputs.dry_run.default, true);
+  assert.deepEqual(Object.keys(sync.secrets).sort(), Object.keys(target.on.workflow_call.secrets).sort());
 });

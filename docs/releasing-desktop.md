@@ -2,6 +2,19 @@
 
 以下用 `0.1.1` 举例。换版本时，把示例中的 `0.1.1` 改成目标版本。命令从仓库根目录执行，使用已登录且有仓库权限的 GitHub CLI。安装包由 GitHub Actions 构建、整理和上传。
 
+## 只下载单平台测试包
+
+在可信分支上运行以下命令。将 `test_platform` 设为 `windows`（默认）、`mac-arm64` 或 `linux`，只构建所选平台。同一个非 main 分支再次触发会取消旧候选构建，包括其他平台。main 的每次构建独立运行。
+
+```sh
+gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref "$(git branch --show-current)" \
+  -f profile=test -f test_platform=windows -f api_env=test
+```
+
+在 Actions 运行页下载以 `test-` 开头的产物。Windows 测试包不签名、无需审批。Mac 测试包要求 `sign=true`，使用 Developer ID 签名，跳过公证。测试档忽略 `include_mac_x64`、`include_linux` 和 `notarize`。首次启动可能出现系统拦截提示，请参阅运行摘要。
+
+`profile` 控制打包流程，`api_env` 独立控制应用连接的环境，默认仍为 `prod`。单平台测试包不能用于发布。以下步骤使用默认的 `profile=release`。
+
 ## 1. 通过普通 PR 改桌面端版本
 
 从最新的 `main` 新建分支，执行以下命令。
@@ -28,7 +41,22 @@ gh run list -R github.com/nexu-io/opendesign-tv --workflow desktop-candidate.yml
   --limit 5 --json databaseId,headSha,conclusion,url
 ```
 
-## 3. 从候选包创建草稿
+## 3. 从候选包发布或创建草稿
+
+### 在 CI 内发布并同步
+
+将 `RUN_ID` 设为成功的 main 候选运行 ID，从 main 触发。以下命令先预演，核对摘要中的提交和文件并获得发布批准后才将 `dry_run` 改为 `false`。预演不会创建 Release，也不会调用同步工作流。
+
+```sh
+gh workflow run desktop-release.yml -R github.com/nexu-io/opendesign-tv --ref main \
+  -f candidate_run_id="$RUN_ID" -f tag=v0.1.1 -f publish_and_sync=true -f dry_run=true
+```
+
+`publish_and_sync=true` 要求两种 Mac 均完成公证、Windows 通过签名校验。CI 下载候选产物、校验并合并更新清单，上传全部附件后发布，再直接调用同一次运行中的 `sync` 作业。无需本地搬运安装包或手动发布。飞书通知仍受仓库开关和 Webhook 配置控制。
+
+仅在明确批准替换当前 Latest 版本时追加 `-f replace_existing=true`。这会移动 tag 并删除原附件，替换成功后才同步。同步失败时按第 4 节单独重试同步，勿重复替换。需要发送通知时显式传 `-f notify=true`，先确认此前没有发出。
+
+### 保留草稿供人工核对
 
 运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。只想预演时改用 `-f dry_run=true`，不会创建草稿。
 
@@ -57,9 +85,9 @@ SHA256SUMS.txt
 
 草稿和刚发布的 Release 暂时保留全套文件，供同步工作流下载和校验。**已安装原版 0.1.0 的用户仍从 GitHub 检查更新。清理更新文件后，原版 0.1.0 无法再自动升级，请从 [Releases](https://github.com/nexu-io/opendesign-tv/releases/latest) 手动下载安装新版。** 从 0.1.1 起，客户端只从 R2 检查更新。
 
-## 4. 人工发布并确认 R2 同步
+## 4. 确认发布和 R2 同步
 
-在草稿中勾选「Set as the latest release」，确认未勾选预发布，再点「Publish release」。发布会自动触发 [Sync desktop release](https://github.com/nexu-io/opendesign-tv/actions/workflows/release-sync.yml)。
+使用 CI 自动发布时直接查看同一次运行的 `sync` 作业。若选择保留草稿，在草稿中勾选「Set as the latest release」，确认未勾选预发布，再点「Publish release」。发布会自动触发 [Sync desktop release](https://github.com/nexu-io/opendesign-tv/actions/workflows/release-sync.yml)。
 
 确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.1/`。同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下的三个固定下载地址。
 
