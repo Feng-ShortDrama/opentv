@@ -888,10 +888,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
+  const extendingVideo = node.type === 'video' && canonicalizeVideoMode(node.data.mode) === 'video-extend';
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     const list = (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
+      if (extendingVideo && m.modality === 'video' && !modelMatchesMediaMode(m, 'video', 'video-extend')) return false;
       if (!q) return true;
       return (
         m.displayName.toLowerCase().includes(q) ||
@@ -909,7 +911,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       }
       return 0;
     });
-  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey]);
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, extendingVideo]);
 
   const modeOptions = useMemo(() => {
     if (node.type === 'video') {

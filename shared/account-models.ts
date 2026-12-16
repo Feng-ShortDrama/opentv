@@ -44,9 +44,15 @@ export function accountCandidates(
 }
 
 export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[], mode?: string) {
-  const videoMode = modality === 'video' ? canonicalizeVideoMode(mode) : undefined;
+  const resolved = resolveModelAlias(model);
+  const videoMode = modality === 'video' ? accountVideoMode(mode, resolved) : undefined;
   const request = videoMode === 'video-extend' || videoMode === 'video-to-video' ? { mode: videoMode } : undefined;
-  return matchOpenDesignModel(model, resolveModelAlias(model), modality, candidates, request);
+  return matchOpenDesignModel(model, resolved, modality, candidates, request);
+}
+
+export function accountVideoMode(mode: string | undefined, resolvedModel: string) {
+  const explicit = canonicalizeVideoMode(mode);
+  return !explicit && resolvedModel.endsWith('/video-extend') ? 'video-to-video' : explicit;
 }
 
 function isSpecializedMode(mode: string): boolean {

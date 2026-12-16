@@ -1515,6 +1515,9 @@ export class ProviderService {
             );
           }
         }
+        if (fallbackModality === 'video' && canonicalizeVideoMode(context?.mode) === 'video-extend') {
+          throw new ModelUnavailableError(resolvedId, `Cannot confirm video-extend support for "${resolvedId}" in the OpenDesign catalog.`);
+        }
         return {
           model: {
             id: resolvedId,
@@ -1939,6 +1942,9 @@ export class ProviderService {
               audioTrackKind: input.audioTrackKind,
             })
           ) {
+            if (modality === 'video' && canonicalizeVideoMode(input.mode) === 'video-extend') {
+              return { model: rawModel, providerId: 'opendesign-account' };
+            }
             const odModels = odCatalog.filter(isModelAvailable);
             const userDefaults = (await this.getUserSettings()).defaultModels;
             const picked = pickPreferredOpenDesignModel(modality, odModels, {

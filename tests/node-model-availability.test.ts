@@ -749,6 +749,18 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
   });
 
+  it('OPEND-7190: legacy HappyWan nodes can run ordinary video input but cannot request unsupported extension', () => {
+    const ready = (mode?: string) => evaluateCanvasNodeAvailability({
+      node: makeVideoNode({ model: 'alibaba/happywan/video-extend', providerId: 'atlascloud', mode }),
+      models: [{ ...MAGI_VIDEO, id: 'opendesign:happywan', supportedModes: ['video-to-video'] }],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY], accountStatus: SIGNED_IN_SINGLE_WS,
+      modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+    }).ready;
+    assert.equal(ready(), true);
+    assert.equal(ready('video-to-video'), true);
+    assert.equal(ready('video-extend'), false);
+  });
+
   it('maps aliases with mode filtering, excludes fal/wavespeed from OD mapping, and respects disabled OpenDesign + BYOK text', () => {
     const videoNode = makeVideoNode({ model: 'magi2', providerId: 'atlascloud', mode: 'image-to-video' });
     const mappedAlias = resolveMappedOpenDesignModel({

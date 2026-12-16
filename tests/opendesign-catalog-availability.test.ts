@@ -793,7 +793,7 @@ test('OPEND-7190: picking HappyWan preserves extension, its source edge and the 
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
   const { state, signIn, providers, home } = await createCatalogFixture(t);
-  state.mediaModels = [extensionModel];
+  state.mediaModels = [extensionModel, { ...extensionModel, model: 'regular-only', input_schema: undefined }];
   await signIn();
   const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
   await studio.store.updateCanvas(project.id, canvas.id, {
@@ -808,6 +808,9 @@ test('OPEND-7190: picking HappyWan preserves extension, its source edge and the 
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.react-flow__node', 'Train');
   await page.click('[data-testid="dock-models-btn"]');
+  const picker = '.otv-dock-popover-models .otv-mention-item';
+  await page.waitForSelector(picker);
+  assert.doesNotMatch(await page.$$eval(picker, items => items.map(item => item.textContent).join()), /regular-only/);
   await Promise.all([
     page.waitForResponse(response => response.request().method() === 'PUT' &&
       response.request().postData()?.includes('"model":"opendesign:happywan"') === true),
@@ -826,12 +829,16 @@ test('OPEND-7190: picking HappyWan preserves extension, its source edge and the 
   await page.click('[data-testid="dock-modes-btn"]');
   await choose('.otv-dock-popover-modes .otv-mention-item', '文生视频');
   assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /16:9/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose(picker, 'opendesign:regular-only');
 });
 
 test('OPEND-7190: extension requires video input and an explicit schema enum, even for HappyWan presets', () => {
   const preset = 'alibaba/happywan/video-extend';
   const ordinary = normalizeOpenDesignRow({ ...extensionModel, input_schema: undefined })!;
-  const noVideo = normalizeOpenDesignRow({ ...extensionModel, capabilities: {} })!;
+  const noVideo = normalizeOpenDesignRow({
+    ...extensionModel, capabilities: { max_input_videos: 0 }, recommended_capabilities: ['video-to-video'],
+  })!;
   const extension = normalizeOpenDesignRow({ ...extensionModel, model: 'happywan-lite' })!;
   const request = { mode: 'video-extend', preferredModelId: ordinary.id };
   for (const model of [ordinary, noVideo]) {
@@ -849,7 +856,18 @@ test('OPEND-7190: extension requires video input and an explicit schema enum, ev
   assert.equal(matchOpenDesignModel('extend', preset, 'video', [ordinary]), undefined);
   assert.equal(modelMatchesMediaMode({ ...ordinary, categories: ['VIDEO-EXTEND'] }, 'video', 'extend'), false);
   assert.equal(missingAccountRequirement('video', { model: preset, mode: 'video-to-video' }, [ordinary], []), undefined);
+  assert.equal(missingAccountRequirement('video', { model: preset }, [ordinary], []), undefined);
   assert.equal(missingAccountRequirement('video', { model: preset, mode: 'video-extend' }, [ordinary], []), 'specialized');
+});
+
+test('OPEND-7190: an incompatible OpenDesign extension pin cannot fall back to configured AtlasCloud', async t => {
+  const { state, providers, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ ...extensionModel, input_schema: undefined }];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
+  const pin = { model: 'opendesign:happywan', providerId: 'opendesign-account' };
+  assert.deepEqual(await providers.resolveNodeModelBinding({ nodeType: 'video', ...pin, mode: 'extend' }), pin);
+  await assert.rejects(() => providers.resolveModel(pin.model, 'video', pin.providerId, undefined, { mode: 'extend' }), ModelUnavailableError);
 });
 
 test('OPEND-7190: unsupported or unavailable catalogs block extension before uploading the source', async t => {
@@ -863,6 +881,7 @@ test('OPEND-7190: unsupported or unavailable catalogs block extension before upl
   }
   state.mediaStatus = 503;
   clearOpenDesignCaches();
+  await assert.rejects(() => providers.resolveModel(request.model, 'video', undefined, undefined, request), ModelUnavailableError);
   await assert.rejects(() => providers.generateVideo(request), /video-extend/);
   assert.ok(!state.requests.includes('POST /api/v1/media/uploads'));
   assert.deepEqual(state.videoTasks, []);

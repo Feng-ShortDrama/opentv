@@ -1255,7 +1255,10 @@ function parseOpenDesignCapabilities(
     }
     const schema = row.input_schema as { properties?: { omni_reference_task_type?: { enum?: unknown } } } | undefined;
     const taskTypes = schema?.properties?.omni_reference_task_type?.enum;
-    if (Array.isArray(taskTypes) && taskTypes.includes('extend')) result.supportsOmniReferenceExtend = true;
+    if (typeof caps.max_input_videos === 'number' && caps.max_input_videos > 0 &&
+      Array.isArray(taskTypes) && taskTypes.includes('extend')) {
+      result.supportsOmniReferenceExtend = true;
+    }
   }
 
   if (caps.durations && typeof caps.durations === 'object') {
@@ -1624,7 +1627,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
     if (supportsVideoInput) supportedModes.push('video-to-video');
-    if (supportsVideoInput && capabilities?.supportsOmniReferenceExtend) supportedModes.push('video-extend');
+    if (capabilities?.supportsOmniReferenceExtend) supportedModes.push('video-extend');
     if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
       supportedModes.push('reference-to-video');
     }

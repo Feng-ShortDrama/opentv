@@ -1,5 +1,6 @@
 import {
   accountModality,
+  accountVideoMode,
   missingAccountRequirement,
 } from '../../../../shared/account-models.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
@@ -280,13 +281,14 @@ export function resolveMappedOpenDesignModel(params: {
       (m) => m.id === modelId || m.aliases?.some((alias) => alias.toLowerCase() === modelId.toLowerCase()),
     );
   }
+  const resolved = resolveModelAlias(modelId);
   return matchOpenDesignModel(
     modelId,
-    resolveModelAlias(modelId),
+    resolved,
     nodeModality,
     odModelsForModality as ModelDescriptor[],
     {
-      mode: node.data.mode,
+      mode: nodeModality === 'video' ? accountVideoMode(node.data.mode, resolved) : node.data.mode,
       audioTrackKind: node.data.audioTrackKind,
     },
   );
