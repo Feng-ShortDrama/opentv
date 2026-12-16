@@ -123,10 +123,9 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from './providers/h3-install.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
   runLocalH3Doctor,
   verifyLocalH3Engine,
 } from './providers/local-video.ts';
@@ -2748,8 +2747,6 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-      h3cBin?: string;
-      h3cModelDir?: string;
     };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     const engine =
@@ -2761,15 +2758,9 @@ export async function createServer(
     if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
       return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
     }
-    const baseUrl =
-      body.baseUrl?.trim() ||
-      report.activeEndpoint ||
-      (engine === 'h3c'
-        ? `h3c://${body.h3cBin || 'h3'}`
-        : DEFAULT_LOCAL_H3_URL);
-    const noteParts = [`engine=${engine}`];
-    if (body.h3cBin?.trim()) noteParts.push(`h3cBin=${body.h3cBin.trim()}`);
-    if (body.h3cModelDir?.trim()) noteParts.push(`h3cModelDir=${body.h3cModelDir.trim()}`);
+    const baseUrl = engine === 'h3c'
+      ? report.services.find((item) => item.engine === 'h3c')?.endpoint
+      : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
 
     const provider = await providers.upsertProvider({
       id: 'local-minimax-h3',
@@ -2779,20 +2770,21 @@ export async function createServer(
       baseUrl,
       defaultVideoModel: 'local/minimax-h3-fl2va',
       defaultImageModel: 'local/minimax-h3-image',
-      notes: noteParts.join('; '),
+      notes: `engine=${engine}`,
     });
     return c.json({ provider, report });
   });
 
   api.post('/local-h3/start', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      mirror?: 'default' | 'cn';
-      engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-      port?: number;
-    };
-    const result = await launchLocalH3StartScript(REPO_ROOT, body);
-    return c.json(result);
+    try {
+      const raw = await c.req.text();
+      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
+    } catch {
+      return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
+    }
   });
+
+  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3() }));
 
   api.get('/local-h3/logs', async (c) => {
     const status = await getLocalH3LaunchStatus();

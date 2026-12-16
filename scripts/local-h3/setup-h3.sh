@@ -88,7 +88,7 @@ mkdir -p "$INSTALL_DIR"
 
 # 1. Run doctor-h3.mjs first to inspect hardware and existing services
 if ! command -v node >/dev/null 2>&1; then
-  echo "[setup-h3] Node.js is required (v20+). Please install Node.js and retry." >&2
+  echo "[setup-h3] Source setup requires Node.js v22.19+. Please install Node.js and retry." >&2
   exit 1
 fi
 
@@ -145,23 +145,6 @@ fi
 
 log "Selected local engine: ${ENGINE} (platform: ${PLATFORM}/${ARCH}, dir: ${INSTALL_DIR})"
 
-link_offline_weights() {
-  local target_models_dir="$1"
-  if [[ -n "$OFFLINE_DIR" ]]; then
-    if [[ ! -d "$OFFLINE_DIR" ]]; then
-      echo "[setup-h3] --offline-dir does not exist: ${OFFLINE_DIR}" >&2
-      exit 1
-    fi
-    mkdir -p "$(dirname "$target_models_dir")"
-    if [[ ! -e "$target_models_dir" ]]; then
-      ln -s "$OFFLINE_DIR" "$target_models_dir"
-      log "Linked offline weights ${OFFLINE_DIR} -> ${target_models_dir}"
-    else
-      log "Target models directory already exists (${target_models_dir}); skipping symlink."
-    fi
-  fi
-}
-
 # 4A. ComfyUI reuse path
 if [[ "$ENGINE" == "comfyui" ]]; then
   log "Configuring OpenDesign TV to connect to ComfyUI at http://127.0.0.1:${PORT}."
@@ -177,13 +160,7 @@ if [[ "$ENGINE" == "h3c" ]]; then
   MODEL_DIR="${INSTALL_DIR}/models/MiniMax-H3"
 
   if [[ "$BUILD_ONLY" == 0 ]]; then
-    if [[ -n "$OFFLINE_DIR" ]]; then
-      if ! node "$SCRIPT_DIR/doctor-h3.mjs" --check-weights "$OFFLINE_DIR"; then
-        log "未找到完整的 FL2VA 权重，请检查 --offline-dir 指向的 MiniMax-H3 目录。"
-        exit 1
-      fi
-      OFFLINE_DIR="$(cd "$OFFLINE_DIR" && pwd -P)"
-    elif [[ "$(read_doctor_field h3c.lowDisk)" == true ]]; then
+    if [[ -z "$OFFLINE_DIR" && "$(read_doctor_field h3c.lowDisk)" == true ]]; then
       log "磁盘空间不足：可用 $(read_doctor_field hardware.freeDiskGb) GB，已缓存 $(read_doctor_field h3c.cachedGb) GB。FL2VA 权重约 135 GB，请预留 140 GB（含缓存）后重试。"
       log '已有完整权重？请替换外接盘名称后执行：bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir "/Volumes/SSD/MiniMax-H3"'
       exit 20
@@ -221,78 +198,8 @@ if [[ "$ENGINE" == "h3c" ]]; then
 
   if [[ "$BUILD_ONLY" == 1 ]]; then
     exit 0
-  else
-    if [[ -n "$OFFLINE_DIR" ]]; then
-      if [[ ( -e "$MODEL_DIR" || -L "$MODEL_DIR" ) && ! "$MODEL_DIR" -ef "$OFFLINE_DIR" ]]; then
-        rmdir "$MODEL_DIR" 2>/dev/null || {
-          log "请先移走已有模型目录 ${MODEL_DIR}，再用 --offline-dir 指定外接盘。"
-          exit 1
-        }
-      fi
-      link_offline_weights "$MODEL_DIR"
-    else
-      mkdir -p "$MODEL_DIR"
-      if [[ "$(read_doctor_field h3c.weightsReady)" != true ]]; then
-        DL_OK=0
-
-        # When --mirror cn is enabled, try ModelScope (MiniMax/MiniMax-H3) FIRST over direct domestic CDN
-        if [[ "$MIRROR" == "cn" ]]; then
-          MS_CMD=()
-          if command -v modelscope >/dev/null 2>&1; then
-            MS_CMD=(modelscope download)
-          elif command -v uvx >/dev/null 2>&1; then
-            MS_CMD=(uvx --from modelscope-hub modelscope download)
-          fi
-          if [[ ${#MS_CMD[@]} -gt 0 ]]; then
-            log "Downloading MiniMax/MiniMax-H3 FL2VA weights via ModelScope domestic CDN (~134 GB, resumable)..."
-            if env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
-              "${MS_CMD[@]}" MiniMax/MiniMax-H3 --include "FL2VA/*" --local_dir "$MODEL_DIR"; then
-              DL_OK=1
-            else
-              log "ModelScope download returned an error; falling back to HuggingFace mirror / Hub..."
-            fi
-          fi
-        fi
-
-        if [[ "$DL_OK" -eq 0 ]]; then
-          HF_CMD=()
-          if command -v hf >/dev/null 2>&1; then
-            HF_CMD=(hf download)
-          elif command -v huggingface-cli >/dev/null 2>&1; then
-            HF_CMD=(huggingface-cli download)
-          elif command -v uvx >/dev/null 2>&1; then
-            HF_CMD=(uvx --from huggingface_hub hf download)
-          fi
-          if [[ ${#HF_CMD[@]} -gt 0 ]]; then
-            log "Downloading MiniMaxAI/MiniMax-H3 FL2VA weights (~134 GB, resumable, HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
-            if "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
-              DL_OK=1
-            elif [[ "${HF_ENDPOINT:-}" == *"hf-mirror.com"* ]]; then
-              log "hf-mirror.com returned an error; automatically falling back to https://huggingface.co..."
-              if HF_ENDPOINT="https://huggingface.co" "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
-                DL_OK=1
-              fi
-            fi
-          elif [[ "$MIRROR" != "cn" ]]; then
-            log "Neither hf, huggingface-cli, nor uvx was found. Install uv or huggingface_hub and run:"
-            log "  uvx --from huggingface_hub hf download MiniMaxAI/MiniMax-H3 --include \"FL2VA/*\" --local-dir \"${MODEL_DIR}\""
-          else
-            log "Neither modelscope, hf, huggingface-cli, nor uvx was found. Install uv and run:"
-            log "  uvx --from modelscope-hub modelscope download MiniMax/MiniMax-H3 --include \"FL2VA/*\" --local_dir \"${MODEL_DIR}\""
-          fi
-        fi
-
-        if [[ "$DL_OK" -eq 1 ]] && node "$SCRIPT_DIR/doctor-h3.mjs" --check-weights "$MODEL_DIR"; then
-          touch "${MODEL_DIR}/.fl2va-complete"
-          log "Verified MiniMax-H3 FL2VA weights complete in ${MODEL_DIR}!"
-        else
-          log "Weight download interrupted — re-run setup-h3.sh / click Retry to resume from downloaded shards."
-          exit 1
-        fi
-      fi
-    fi
-
   fi
+  MODEL_DIR="$(node "$SCRIPT_DIR/prepare-weights.ts" "$INSTALL_DIR" "$MIRROR" "$OFFLINE_DIR")"
   "$H3C_BIN" --info -d "$MODEL_DIR"
   node "$SCRIPT_DIR/register-h3.mjs" \
     --base-url "h3c://${MODEL_DIR}" \
@@ -310,26 +217,5 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
   exec bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR" --port "$PORT" ${OFFLINE_DIR:+--offline-dir "$OFFLINE_DIR"}
 fi
 
-# Linux NVIDIA FreeVideo source setup
-FV_DIR="${INSTALL_DIR}/FreeVideo"
-if [[ -d "${FV_DIR}/.git" ]]; then
-  log "Updating existing FreeVideo checkout in ${FV_DIR}..."
-  git -C "$FV_DIR" pull --ff-only || true
-else
-  log "Cloning https://github.com/FlashML-org/FreeVideo.git into ${FV_DIR}..."
-  git clone --depth 1 https://github.com/FlashML-org/FreeVideo.git "$FV_DIR"
-fi
-
-if [[ -n "$OFFLINE_DIR" ]]; then
-  link_offline_weights "${FV_DIR}/models"
-fi
-
-if [[ -f "${FV_DIR}/setup.sh" ]]; then
-  log "Running FreeVideo ./setup.sh..."
-  (cd "$FV_DIR" && bash ./setup.sh)
-else
-  log "No setup.sh found inside ${FV_DIR}; check ${FV_DIR}/README.md if extra Python deps are needed."
-fi
-
-node "$SCRIPT_DIR/register-h3.mjs" --base-url "http://127.0.0.1:${PORT}" --engine freevideo
-log "Setup complete! Start FreeVideo with: bash scripts/local-h3/start-h3.sh"
+log "Start FreeVideo or ComfyUI first, then rescan Local H3 in OpenDesign TV."
+exit 1
