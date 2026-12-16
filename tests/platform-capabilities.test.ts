@@ -165,9 +165,10 @@ async function storeFixture(t: TestContext) {
   session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
   const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
+  const { AttributedOutboundLink } = await vite.ssrLoadModule('/src/components/common/AttributedOutboundLink.tsx');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary };
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink };
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
@@ -281,6 +282,63 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(storage.get('od.opentv.v1.defaultModel.text'), prior);
   assert.equal(state().userSettings.defaultModels.text, cloud.id);
   assert.equal(await state().loginOpenDesign(), false);
+});
+
+test('OPEND-7210: dashboard billing notices require the current verified workspace', async t => {
+  const { store, BillingNotice, AttributedOutboundLink } = await storeFixture(t);
+  // React server rendering reads the initial Zustand snapshot.
+  const snapshot = store.useAppStore.getState();
+  const notice = () => renderToStaticMarkup(React.createElement(BillingNotice, {
+    billing: { code: 'insufficient_balance', rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=stale' },
+    zh: false,
+  }));
+  const upgrade = (targetKind = 'billing_plan', billingUrl?: string) => renderToStaticMarkup(React.createElement(AttributedOutboundLink, {
+    targetKind, billingUrl, hookId: 'export_first_upgrade', area: 'export_modal', element: 'export_first_upgrade',
+  }, 'Upgrade'));
+  snapshot.accountStatus = signedOut;
+  for (const link of [upgrade(), upgrade('billing_recharge'), upgrade('billing_plan', 'https://open-design.ai/cloud/dashboard?billing=plan'), notice()]) {
+    assert.match(link, /href="https:\/\/open-design\.ai\/(zh\/)?pricing\/"/);
+  }
+  snapshot.accountStatus = { ...signedOut, reauthRequired: true };
+  assert.doesNotMatch(upgrade(), /href=/);
+  assert.doesNotMatch(notice(), /href=/);
+  snapshot.accountStatus = signedIn;
+  assert.doesNotMatch(notice(), /href=/);
+  snapshot.accountStatus = { ...signedIn, activeWorkspace: { workspaceId: 'current' } };
+  assert.match(notice(), /workspaceId=current/);
+  assert.doesNotMatch(notice(), /workspaceId=stale/);
+  snapshot.accountStatus = { ...snapshot.accountStatus, workspaceConfirmationRequired: true };
+  assert.doesNotMatch(upgrade(), /href=/);
+  assert.doesNotMatch(notice(), /href=/);
+  snapshot.accountStatus = { ...signedIn, personalWithoutWorkspace: true };
+  assert.match(upgrade(), /href="https:\/\/open-design\.ai\/cloud\/dashboard\?billing=plan"/);
+  assert.match(notice(), /href="https:\/\/open-design\.ai\/cloud\/dashboard\?billing=recharge"/);
+  snapshot.sessionExpired = true;
+  assert.doesNotMatch(upgrade(), /href=/);
+  assert.doesNotMatch(notice(), /href=/);
+});
+
+test('OPEND-7211: a workspace failure refreshes the account without opening provider setup', async t => {
+  const { store } = await storeFixture(t);
+  const { useAppStore } = store;
+  const node = { id: 'text', type: 'text', data: { nodeType: 'text', status: 'idle', prompt: 'hello' } };
+  const canvas = { projectId: 'p', id: 'c', revision: 'r1', nodes: [node], edges: [] };
+  const refreshes: boolean[] = [];
+  useAppStore.setState({
+    locale: 'en-US', activeProjectId: 'p', activeCanvasId: 'c', canvases: { 'p:c': canvas },
+    accountStatus: signedIn, modelsLoaded: true, modelsStatus: 'ready', bootstrapped: true,
+    saveActiveCanvas: async () => {},
+    refreshAccount: async (force: boolean) => { refreshes.push(force); },
+  });
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ code: 'workspace_unavailable', error: 'Mock 409' }, { status: 409 }));
+  for (const run of [() => useAppStore.getState().runNode('text'), () => useAppStore.getState().runWorkflow({ all: true })]) {
+    await run();
+    assert.notEqual(useAppStore.getState().modal?.kind, 'provider-setup');
+    assert.match(useAppStore.getState().toasts.at(-1)?.message, useAppStore.getState().locale === 'en-US' ? /original workspace/ : /原工作区/);
+    useAppStore.setState({ locale: 'zh-CN' });
+  }
+  assert.deepEqual(refreshes, [true, true]);
 });
 
 test('standalone account changes discard the previous cloud catalog even when the new request fails', async t => {
