@@ -357,6 +357,7 @@ interface ActiveRunEntry {
   stopped: boolean;
   guard: TurnGuard;
   pendingStageCleanup?: Promise<void>;
+  stopChecks?: Set<Promise<AgentSession | null>>;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -5023,6 +5024,10 @@ ${choiceHint}
         const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true);
         // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
         await yieldToEventLoop();
+        // An immediate stop may still be checking the session owner on disk.
+        // Allow authorized stops to abort before loading Pi, without trusting a stale client.
+        const stopChecks = this.activeRuns.get(runKey(projectId, sessionId))?.stopChecks;
+        if (stopChecks?.size) await Promise.all(stopChecks);
         abortController.signal.throwIfAborted();
         const { runPiTurn } = await import('./pi-embedded.ts');
         const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
@@ -5280,7 +5285,10 @@ ${choiceHint}
 
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
-    const session = await this.getMutableSession(projectId, sessionId);
+    const check = this.getMutableSession(projectId, sessionId);
+    if (active) (active.stopChecks ??= new Set()).add(check);
+    const session = await check;
+    active?.stopChecks?.delete(check);
     if (!session || session.state === 'failed') return session;
     if (active?.projectId === projectId) {
       active.guard.advanceQueue(active.session);

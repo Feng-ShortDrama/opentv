@@ -133,6 +133,11 @@ test('OPEND-7254: signing out revokes a running turn and old cards stay with the
   assert.equal((await turn()).messages.at(-1)?.content, 'accepted');
   const inFlight = turn();
   await started.promise;
+  const owner = identity;
+  identity = { owner: 'B/one', login: 'other' };
+  assert.equal(await runtime.stopSession(projectId, old.id), null);
+  assert.equal(signal?.aborted, false, 'another account cannot stop an active turn');
+  identity = owner;
   const logout = await server.app.request('/api/account/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(logout.status, 200);
   assert.equal(signal?.aborted, true);
