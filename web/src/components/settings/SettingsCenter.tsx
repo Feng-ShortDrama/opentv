@@ -42,8 +42,9 @@ import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
+import { LazyStyle } from '../common/LazyStyle';
+import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
-import './settings-center.css';
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
@@ -1520,6 +1521,7 @@ export function SettingsCenter() {
 
   return (
     <div className="otv-sc" data-testid="settings-modal">
+      {settingsCss && <LazyStyle id="settings-center" css={settingsCss} />}
       <SettingsNavRail
         section={section}
         onSelectSection={setSettingsSection}

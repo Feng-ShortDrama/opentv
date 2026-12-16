@@ -30,9 +30,19 @@ export function AssetsView() {
     void refreshAllAssets();
   }, [refreshAllAssets]);
 
-  const visibleAssets = allAssets.filter(
-    (a) => !(a.kind === 'script' && a.source === 'local' && /^readme(\.(md|markdown|txt))?$/i.test(a.name)),
-  );
+  const visibleAssets = allAssets.filter((a) => {
+    if (a.kind === 'script' && a.source === 'local' && /^readme(\.(md|markdown|txt))?$/i.test(a.name)) return false;
+    const base = a.name.toLowerCase();
+    // Hide intermediate remake pipeline artifacts (raw shot cuts, intermediate keyframes/clips).
+    if (
+      /^(orig-shot-|orig-clip-|orig-audio-|remake-image-|remake-video-|remake-audio-|role-)/.test(
+        base,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   const counts = {
     all: visibleAssets.length,
