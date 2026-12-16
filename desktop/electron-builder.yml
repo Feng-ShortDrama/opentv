@@ -83,6 +83,11 @@ dmg:
       path: /Applications
 
 win:
+  verifyUpdateCodeSignature: true
+  signtoolOptions:
+    # The custom Certum hook has no local PFX from which to infer the signer CN.
+    publisherName:
+      - 上海智启心源人工智能科技有限公司
   # Preserve the installed executable, NSIS directory and managed MCP command from 0.1.0.
   executableName: OpenTV
   icon: build/icon.png
