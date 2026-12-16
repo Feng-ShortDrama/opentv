@@ -607,8 +607,16 @@ for (const scenario of ['success', 'disconnect', 'download', 'reject', 'versions
     await turn;
     const node = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
     assert.equal(state.videoSubmissions.length, ['reject', 'versions'].includes(scenario) ? 2 : 1);
-    assert.equal(node.data.takeHistory?.length ?? 0, scenario === 'disconnect' ? 0 : scenario === 'versions' ? 2 : 1);
-    if (scenario === 'download') assert.deepEqual(state.videoReads.filter(url => url.endsWith('/content')), Array(2).fill('/api/v1/media/videos/tasks/vid-task-1/content'));
+    const expected = scenario === 'disconnect' ? 0 : scenario === 'versions' ? 2 : 1;
+    const saved = await studio.store.getProject(project.id);
+    assert.equal(node.data.takeHistory?.length ?? 0, expected);
+    assert.equal(saved.videoOrders?.length ?? 0, expected);
+    assert.ok(saved.videoOrders?.every(order => order.status === 'saved') ?? !expected);
+    assert.equal(saved.totalCostUsd ?? 0, 0.18 * expected);
+    if (scenario === 'download') {
+      assert.deepEqual(state.videoReads.filter(url => url.endsWith('/content')),
+        Array(2).fill('/api/v1/media/videos/tasks/vid-task-1/content'));
+    }
     if (scenario === 'versions') assert.equal(state.taskKeys.size, 2);
     if (scenario === 'disconnect') {
       assert.match(node.data.errorMessage ?? '', /Check workspace orders/);
@@ -621,9 +629,37 @@ for (const scenario of ['success', 'disconnect', 'download', 'reject', 'versions
       assert.equal(replies.length, 2);
       assert.ok(replies.every(message => JSON.stringify(message.content).includes(node.data.lastJobId!)));
     }
-    assert.equal((await studio.store.getProject(project.id)).totalCostUsd ?? 0, scenario === 'disconnect' ? 0 : scenario === 'versions' ? 0.36 : 0.18);
   });
 }
+
+test('OPEND-7249: a settled agent order survives repeated download failures and recovers once', async t => {
+  const { studio, project, canvas, state, run, approve, pending } = await chargeFixture(t);
+  state.contentStatus = 503;
+  state.scriptedToolCall = () => state.chatRequests.length <= 2
+    ? { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } }
+    : { kind: 'text', text: 'done' };
+  const turn = run();
+  await approve((await pending(turn)).id, 'session');
+  await turn;
+  const read = () => studio.store.getProject(project.id);
+  const settled = await read();
+  assert.equal(settled.videoOrders?.length, 1);
+  const order = settled.videoOrders![0];
+  assert.equal(order.status, 'succeeded');
+  assert.equal(settled.totalCostUsd, 0.18);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal(state.videoReads.filter(url => url.endsWith('/content')).length, 2);
+  state.contentStatus = undefined;
+  const reads = state.videoReads.length;
+  await studio.executor.recoverVideoOrder(project.id, order.id);
+  await studio.executor.recoverVideoOrder(project.id, order.id);
+  assert.deepEqual(state.videoReads.slice(reads), ['/api/v1/media/videos/tasks/vid-task-1/content']);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await read()).totalCostUsd, 0.18);
+  assert.equal((await read()).videoOrders?.[0].status, 'saved');
+  const node = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
+  assert.deepEqual(node.data.takeHistory?.map(take => take.id), [order.take.id]);
+});
 
 for (const action of ['logout', 'logout then switch', 'switch without logout', 'deny', 'legacy logout'] as const) {
   test('OPEND-7254: invalidate pending card on ' + action, async t => {
