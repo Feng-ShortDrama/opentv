@@ -4,6 +4,16 @@ run-name: Desktop candidates · ${{ inputs.api_env }} · Pricing ${{ inputs.enab
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Test builds one platform, signs Mac without notarization and leaves Windows unsigned
+        type: choice
+        default: release
+        options: [release, test]
+      test_platform:
+        description: Only for profile=test (ignores include_linux, include_mac_x64 and notarize)
+        type: choice
+        default: windows
+        options: [windows, mac-arm64, linux]
       api_env:
         description: Default API environment (test enables switching and requires a fresh login)
         type: choice
@@ -41,6 +51,14 @@ on:
 permissions:
   contents: read
 
+# A shared main group would still evict pending runs, even with cancellation disabled.
+concurrency:
+  group: desktop-candidate-${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' }}
+
+env:
+  NOTARIZE: ${{ inputs.profile == 'release' && inputs.notarize }}
+
 jobs:
   validate:
     permissions:
@@ -53,7 +71,7 @@ jobs:
       # GitHub would silently create an unprotected environment if it did not exist.
       - name: Check for the Windows signing environment
         id: signing
-        if: inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
+        if: inputs.profile == 'release' && inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -64,9 +82,10 @@ jobs:
       - name: Check signing options and build matrix
         id: plan
         env:
+          PROFILE: ${{ inputs.profile }}
+          TEST_PLATFORM: ${{ inputs.test_platform }}
           SIGN: ${{ inputs.sign }}
           WINDOWS_SIGNER: ${{ vars.WINDOWS_SIGNER || 'none' }}
-          NOTARIZE: ${{ inputs.notarize }}
           MAC_ARM64_RUNNER: ${{ inputs.mac_arm64_runner }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
           INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
@@ -76,7 +95,12 @@ jobs:
             exit 1
           fi
           matrix=$(node -e '
-            const signer = process.env.SIGN === "true" ? process.env.WINDOWS_SIGNER : "none";
+            const test = process.env.PROFILE === "test";
+            if (!test && process.env.PROFILE !== "release") throw new Error("Invalid profile");
+            if (test && process.env.TEST_PLATFORM === "mac-arm64" && process.env.SIGN !== "true") {
+              throw new Error("Mac test builds require sign=true.");
+            }
+            const signer = !test && process.env.SIGN === "true" ? process.env.WINDOWS_SIGNER : "none";
             if (!["none", "ssign"].includes(signer)) {
               throw new Error("WINDOWS_SIGNER must be none or ssign.");
             }
@@ -85,15 +109,19 @@ jobs:
               throw new Error("Unsupported Apple silicon runner.");
             }
             // Keep artifact names and prewarmed R2 keys tied to the OS image.
-            const include = [
-              { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
-              { runner: macHost === "macos-26" ? "macos-26" : "macos-15", host: macHost, arch: "arm64" },
-            ];
-            if (process.env.INCLUDE_MAC_X64 === "true") {
-              include.push({ runner: "macos-15-intel", arch: "x64" });
-            }
-            if (process.env.INCLUDE_LINUX === "true") {
-              include.push({ runner: "ubuntu-24.04", arch: "x64" });
+            const platforms = {
+              windows: { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
+              "mac-arm64": { runner: macHost === "macos-26" ? "macos-26" : "macos-15", host: macHost, arch: "arm64" },
+              linux: { runner: "ubuntu-24.04", arch: "x64" },
+            };
+            const include = [];
+            if (test) {
+              if (!Object.hasOwn(platforms, process.env.TEST_PLATFORM)) throw new Error("Invalid test platform");
+              include.push(platforms[process.env.TEST_PLATFORM]);
+            } else {
+              include.push(platforms.windows, platforms["mac-arm64"]);
+              if (process.env.INCLUDE_MAC_X64 === "true") include.push({ runner: "macos-15-intel", arch: "x64" });
+              if (process.env.INCLUDE_LINUX === "true") include.push(platforms.linux);
             }
             console.log(JSON.stringify({ include }));
           ')
@@ -104,10 +132,11 @@ jobs:
     needs: validate
     environment: >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
-          !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+          inputs.profile == 'release' && !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
     concurrency:
       group: ${{ matrix.certum && 'opentv-windows-signing' || format('desktop-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.runner) }}
-      cancel-in-progress: false
+      # Serialize Certum sessions without evicting other pending releases.
+      queue: max
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
@@ -126,7 +155,7 @@ jobs:
           WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
         run: |
           if ($env:SIGN_WINDOWS -ne 'true') {
-            Write-Host '::warning::Windows candidate will be unsigned. Signing requires sign=true and WINDOWS_SIGNER=ssign.'
+            Write-Host '::warning::Windows candidate will be unsigned. Signing requires profile=release, sign=true and WINDOWS_SIGNER=ssign.'
           } elseif ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
             throw 'Certum signing requires an ephemeral GitHub-hosted Windows runner.'
           } elseif ($env:SIGNING_READY -ne 'true') {
@@ -234,7 +263,7 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
@@ -365,7 +394,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.mac.identity=null -c.mac.notarize=false --publish never
       - name: Sign macOS app without notarization
-        if: runner.os == 'macOS' && inputs.sign && !inputs.notarize
+        if: runner.os == 'macOS' && inputs.sign && env.NOTARIZE != 'true'
         working-directory: desktop
         env:
           CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
@@ -376,7 +405,7 @@ jobs:
       - name: Sign and notarize macOS app and DMG
         id: notarize
         shell: bash
-        if: runner.os == 'macOS' && inputs.sign && inputs.notarize
+        if: runner.os == 'macOS' && inputs.sign && env.NOTARIZE == 'true'
         working-directory: desktop
         env:
           CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
@@ -460,8 +489,6 @@ jobs:
         if: runner.os == 'macOS' && inputs.sign
         shell: bash
         working-directory: desktop
-        env:
-          NOTARIZE: ${{ inputs.notarize }}
         run: |
           apps=(release/mac*/"OpenDesign TV.app")
           app="${apps[0]}"
@@ -550,8 +577,22 @@ jobs:
           esac
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
+      - name: Upload candidates and update metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/candidate-api-env.txt
+            desktop/release/OpenDesign-TV-*.AppImage
+            desktop/release/OpenDesign-TV-*.dmg
+            desktop/release/OpenDesign-TV-*.zip
+            desktop/release/OpenDesign-TV-*-setup.exe
+            desktop/release/OpenDesign-TV-*.blockmap
+            desktop/release/latest*.yml
       - name: Save Electron cache to R2
-        if: github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
@@ -581,34 +622,21 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir" \
             "${paths[@]}"
-      - name: Upload candidates and update metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            desktop/release/candidate-api-env.txt
-            desktop/release/OpenDesign-TV-*.AppImage
-            desktop/release/OpenDesign-TV-*.dmg
-            desktop/release/OpenDesign-TV-*.zip
-            desktop/release/OpenDesign-TV-*-setup.exe
-            desktop/release/OpenDesign-TV-*.blockmap
-            desktop/release/latest*.yml
       - name: Show first-launch instructions for internal testers
-        if: runner.os == 'macOS' && !inputs.notarize
+        shell: bash
+        if: (runner.os == 'macOS' && env.NOTARIZE != 'true') || (runner.os == 'Windows' && inputs.profile == 'test')
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ### 内部测试包首次打开说明
-          macOS 包未经公证，仅供内部测试。请先确认安装包来自本次构建。
+          仅供内部测试。请先确认安装包来自本次构建。
 
-          - macOS 首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
+          - macOS 包未经公证，首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
           - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
           EOF
 
   screenshots:
     needs: package
-    if: ${{ !cancelled() && needs.package.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.package.result != 'skipped' && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Collect UI screenshots from the package matrix

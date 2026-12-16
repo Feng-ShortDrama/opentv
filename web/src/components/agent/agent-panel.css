@@ -320,8 +320,8 @@
   height: 30px;
   padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-3);
 }
 
@@ -747,8 +747,8 @@
   height: 28px;
   padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-3);
   flex-shrink: 0;
 }
@@ -3055,9 +3055,9 @@
   min-width: 0;
   height: 28px;
   padding: 0 var(--od-space-8);
-  border: 1px solid transparent;
+  border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-surface-1);
+  background: var(--otv-composer-bg);
   color: var(--otv-text-1);
   font-size: var(--od-text-xs);
   outline: none;
