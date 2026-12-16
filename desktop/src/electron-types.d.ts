@@ -36,7 +36,7 @@ declare module 'electron' {
     constructor(options?: BrowserWindowConstructorOptions);
     static getFocusedWindow(): BrowserWindow | null;
     readonly webContents: {
-      mainFrame: unknown;
+      mainFrame: { url: string };
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
       getURL(): string;
@@ -126,7 +126,7 @@ declare module 'electron' {
   export const ipcMain: {
     handle(
       channel: string,
-      listener: (event: { sender: BrowserWindow['webContents']; senderFrame: unknown }, ...args: any[]) => unknown,
+      listener: (event: { sender: BrowserWindow['webContents']; senderFrame: { url: string } | null }, ...args: any[]) => unknown,
     ): void;
     on(
       channel: string,
@@ -173,7 +173,6 @@ declare module 'electron' {
 
   export const shell: {
     openExternal(url: string): Promise<void>;
-    openPath(path: string): Promise<string>;
   };
 
   export const Menu: {
