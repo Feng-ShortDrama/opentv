@@ -2,15 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { channelObjects } from './channel.ts';
+import type { Release } from './github.ts';
 import { plan, sha256, sums, verify, versionOf } from './manifest.ts';
-
-type Published = Parameters<typeof plan>[0];
-type Release = Omit<Published, 'assets'> & {
-  id: number;
-  immutable: boolean;
-  body: string | null;
-  assets: (Published['assets'][number] & { id: number })[];
-};
 
 type Replacement = {
   repo: string;

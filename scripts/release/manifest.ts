@@ -30,7 +30,14 @@ export function channelOf(release: Pick<Release, 'tag_name' | 'prerelease'>) {
   return release.prerelease || release.tag_name.includes('-') ? 'test' : 'stable';
 }
 
-export function plan(release: Release, origin = 'https://releases.open-design.ai') {
+// Only validated assets from the draft assembler or release manifest reach this plan.
+// Keep the checksum index until last so an interrupted cleanup can resume.
+export function prunePlan<T extends { name: string }>(assets: T[]) {
+  return assets.filter(asset => !platforms.some(p => asset.name.endsWith(p.suffix)))
+    .sort((a, b) => Number(a.name === sums) - Number(b.name === sums));
+}
+
+export function inspectRelease(release: Release, origin = 'https://releases.open-design.ai') {
   const version = versionOf(release.tag_name);
   if (release.draft || !Number.isFinite(Date.parse(release.published_at))) throw new Error('Unpublished release');
   const base = new URL(origin);
@@ -54,15 +61,19 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
     }
     return { platform, name, size, sha256: digest.slice(7), url: `${base.origin}/${prefix}/${version}/${name}` };
   });
-  if (new Set(files.map(f => f.name)).size !== files.length || !files.some(f => f.name === sums)) {
-    throw new Error('Duplicate asset or missing SHA256SUMS.txt');
-  }
+  if (new Set(files.map(f => f.name)).size !== files.length) throw new Error('Duplicate asset');
   for (const { id, optional } of platforms) {
     const count = files.filter(f => f.platform === id).length;
     if ((optional || (channel === 'test' && id === 'mac-x64')) && count === 0) continue;
     if (count !== 1) throw new Error(`Expected one installer for ${id}`);
   }
   return { tag: release.tag_name, version, channel, publishedAt: release.published_at, files };
+}
+
+export function plan(release: Release, origin?: string) {
+  const manifest = inspectRelease(release, origin);
+  if (!manifest.files.some(f => f.name === sums)) throw new Error('Missing SHA256SUMS.txt');
+  return manifest;
 }
 
 export type Manifest = ReturnType<typeof plan>;
