@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { LocalH3DoctorReport, ProviderConfig } from '../shared/types.ts';
@@ -13,6 +14,8 @@ import {
   clearLocalH3DoctorCache,
   detectLocalVideoEngine,
   generateLocalVideo,
+  getLocalH3LaunchStatus,
+  launchLocalH3StartScript,
   listLocalVideoModels,
   runLocalH3Doctor,
   testLocalVideoConnection,
@@ -74,8 +77,34 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     }
   });
 
-  it('OPEND-7356 stops before git, make or registration on low disk or an unusable SDK', async () => {
-    if (process.platform === 'win32') return;
+  it('launches PowerShell from a path with spaces and maps the Unix-only h3c engine to auto', {
+    skip: process.platform !== 'win32' && 'Requires Windows PowerShell',
+    timeout: 15_000,
+  }, async t => {
+    const root = await makeTempDir('opentv h3 launcher-');
+    t.mock.method(os, 'homedir', () => root);
+    const scripts = path.join(root, 'scripts', 'local-h3');
+    await mkdir(scripts, { recursive: true });
+    // Exercise the real launcher without starting a model or downloading weights.
+    await writeFile(path.join(scripts, 'start-h3.ps1'), `
+      param($Mirror, $Engine, [int]$Port)
+      Write-Output "fixture $Mirror $Engine $Port"
+    `);
+    const launch = await launchLocalH3StartScript(root, { mirror: 'cn', engine: 'h3c', port: 8199 });
+    assert.equal(launch.started, true);
+    assert.match(launch.command, /^powershell\.exe -NoProfile /);
+    let status = await getLocalH3LaunchStatus();
+    while (status.exitCode === null && !t.signal.aborted) {
+      await delay(50, undefined, { signal: t.signal });
+      status = await getLocalH3LaunchStatus();
+    }
+    assert.equal(status.exitCode, 0, status.lines.join('\n'));
+    assert.ok(status.lines.includes('fixture cn auto 8199'));
+  });
+
+  it('OPEND-7356 stops before git, make or registration on low disk or an unusable SDK', {
+    skip: process.platform === 'win32' && 'Uses POSIX executable fixtures',
+  }, async () => {
     const home = await makeTempDir('opentv-h3-preflight-');
     const preload = path.join(home, 'disk.mjs');
     await writeFile(preload, `
@@ -116,8 +145,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     await assert.rejects(readFile(path.join(home, 'config.json')), { code: 'ENOENT' });
   });
 
-  it('OPEND-7356 retries a checkout at the pinned revision and reports a failed rebuild', async () => {
-    if (process.platform === 'win32') return;
+  it('OPEND-7356 retries a checkout at the pinned revision and reports a failed rebuild', {
+    skip: process.platform === 'win32' && 'Uses POSIX executable fixtures',
+  }, async () => {
     const home = await makeTempDir('opentv-h3-retry-');
     await mkdir(path.join(home, 'h3.c', '.git'), { recursive: true });
     for (const [name, body] of Object.entries({
@@ -562,8 +592,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
   });
 
-  it('Completes h3.c CLI adapter round-trip using a mock executable', async () => {
-    if (process.platform === 'win32') return;
+  it('Completes h3.c CLI adapter round-trip using a mock executable', {
+    skip: process.platform === 'win32' && 'Uses POSIX executable fixtures',
+  }, async () => {
 
     const tmp = await makeTempDir('opentv-h3c-mock-');
     const mockModelDir = path.join(tmp, 'MiniMax-H3');
