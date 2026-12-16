@@ -1267,6 +1267,8 @@ export function AdaptProductionStage({
                     )}
                     {checkingOrder ? null : original ? (
                       <Button type="button" variant="secondary" size="sm" disabled={busy}
+                        data-testid={'adapt-recover-video-' + num}
+                        aria-label={'第 ' + num + ' 镜' + (original.pending ? '查询原订单' : '取回原视频')}
                         onClick={() => retrieveOriginal(original.id)}>
                         {original.pending ? '查询原订单' : '取回原视频'}
                       </Button>
