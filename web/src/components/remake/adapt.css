@@ -248,20 +248,33 @@
 }
 
 .adp-poster-strip {
+  --poster-gap: calc(var(--od-space-2) * 1.5);
+  --visible-posters: 7;
   position: absolute;
   z-index: -1;
   inset: 0 calc(-1 * var(--adp-gutter)) auto;
   max-height: 320px;
-  display: flex;
-  justify-content: center;
-  gap: calc(var(--od-space-2) * 1.5);
   overflow: hidden;
   pointer-events: none;
   user-select: none;
   mask-image: linear-gradient(to bottom, currentColor 12%, transparent 97%);
 }
 
-.adp-poster-strip img {
+/* Each half includes the trailing gap, so the two ends meet at exactly the same frame. */
+.adp-poster-track {
+  display: flex;
+  width: calc((100% + var(--poster-gap)) * var(--poster-count) * 2 / var(--visible-posters));
+}
+
+.adp-poster-set {
+  display: flex;
+  flex: 0 0 50%;
+  min-width: 0;
+  gap: var(--poster-gap);
+  padding-right: var(--poster-gap);
+}
+
+.adp-poster-set img {
   flex: 1 1 0;
   align-self: flex-start;
   min-width: 0;
@@ -272,17 +285,26 @@
   filter: blur(1.4px);
 }
 
-/* Keep whole posters at both edges instead of cropping a sliver of the next one. */
 @container (max-width: 960px) {
-  .adp-poster-strip img:is(:first-child, :last-child) {
-    display: none;
+  .adp-poster-strip {
+    --visible-posters: 5;
   }
 }
 
 @container (max-width: 480px) {
-  .adp-poster-strip img:is(:nth-child(2), :nth-last-child(2)) {
-    display: none;
+  .adp-poster-strip {
+    --visible-posters: 3;
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .adp-poster-track {
+    animation: adp-poster-drift 100s linear infinite;
+  }
+}
+
+@keyframes adp-poster-drift {
+  to { transform: translateX(-50%); }
 }
 
 /* Let the upper edges read as covers, then progressively soften the artwork under the title. */

@@ -1708,15 +1708,21 @@ export function AdaptStudio() {
       <div ref={rootRef} className="adp-root" data-view="hub" data-testid="adapt-hub">
         <section className="adp-hub-hero" aria-labelledby="adp-hub-title">
           <div className="adp-poster-strip" aria-hidden="true">
-            {POSTER_STILLS.map(({ name, focus }) => (
-              <img
-                key={name}
-                src={productMediaUrl(`/stills/${name}.webp`)}
-                style={{ objectPosition: focus }}
-                alt=""
-                decoding="async"
-              />
-            ))}
+            <div className="adp-poster-track" style={{ '--poster-count': POSTER_STILLS.length } as React.CSSProperties}>
+              {[0, 1].map(copy => (
+                <div className="adp-poster-set" key={copy}>
+                  {POSTER_STILLS.map(({ name, focus }) => (
+                    <img
+                      key={name}
+                      src={productMediaUrl(`/stills/${name}.webp`)}
+                      style={{ objectPosition: focus }}
+                      alt=""
+                      decoding="async"
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
           </div>
           <div className="adp-hub-intro">
             <h1 id="adp-hub-title" className="adp-hub-title">
