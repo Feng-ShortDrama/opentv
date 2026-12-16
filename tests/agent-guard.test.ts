@@ -148,6 +148,25 @@ test('OPEND-7137 creating B freezes every write in A, even an explicit target an
   assert.ok(!(await mcp(bind('canvas-only'), 'update_node', { nodeId: 'one', prompt: 'next turn' })).isError);
 });
 
+test('OPEND-7137 creating B closes writes on A even while login verification is pending', async t => {
+  const { bind, canvas, canvasId, mcp, projectId, store } = await fixture(t);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let checks = 0;
+  const turn = new TurnGuard(bind('auto').binding, 'create B', async () => {
+    if (++checks !== 1) return;
+    started.resolve();
+    await resume.promise;
+  });
+  const edit = mcp(turn, 'delete_node', { nodeId: 'one', canvasId });
+  await started.promise;
+  const created = await mcp(turn, 'create_canvas', { name: 'B' });
+  resume.resolve();
+  assert.ok(!created.isError);
+  assert.equal((await edit).isError, true);
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
+
 test('OPEND-7137 standalone stage writes cannot infer a target from the last active canvas', async t => {
   const { server, store, projectId, canvasId } = await fixture(t);
   const state = { currentProjectId: projectId, currentCanvasId: canvasId };
@@ -187,7 +206,7 @@ test('OPEND-7137 on B only the bound revision and matching edge are editable, no
   assert.ok((await mcp(undefined, 'update_node', { nodeId: 'one', prompt: 'unbound' })).isError);
   const receipts: AgentMessage['canvasReceipt'][] = [];
   const turn = new TurnGuard({ ...bind('canvas-only').binding, canvasId: b.id, revision: b.revision! },
-    'edit B', receipt => receipts.push(receipt));
+    'edit B', undefined, receipt => receipts.push(receipt));
   const result = await mcp(turn, 'update_node', { nodeId: 'one', prompt: 'B only' });
   assert.ok(!result.isError);
   assert.deepEqual(receipts[0]?.changes?.updated, ['one']);
@@ -404,6 +423,35 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
     assert.equal((await post(base + session.id + '/queue', 'later')).status, 200);
   }
   assert.equal(cli.mock.callCount(), 2);
+});
+
+test('OPEND-7249: external Studio MCP turns reuse videos and honor an explicit version count', async t => {
+  const { server, providers, projectId, canvasId, store, mcp, send } = await fixture(t);
+  await store.addNode(projectId, canvasId, {
+    id: 'clip', type: 'video', data: { mode: 'text-to-video', prompt: 'Rain' },
+  });
+  const generate = t.mock.method(providers, 'generateVideo', async () => ({
+    modelId: 'test', providerId: 'mock', estimatedCostUsd: 0, outputs: [],
+  }));
+  const session = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
+  const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
+  const jobs: string[] = [];
+  t.mock.method(runtime, 'runLocalCliTurn', async (...args: Parameters<typeof runtime.runLocalCliTurn>) => {
+    const turn = server.agentRuntime.getMcpTurn(new URL(args[4]).searchParams.get('turn')!);
+    assert.ok(turn);
+    for (let i = 0; i < 3; i++) {
+      const result = await mcp(turn, 'run_node', { nodeId: 'clip' });
+      assert.ok(!result.isError, String(result.structuredContent?.error));
+      jobs.push((result.structuredContent?.job as { id: string }).id);
+    }
+  });
+  for (const content of ['Generate one version', 'Generate two versions']) {
+    const res = await send({ content, selectedNodeIds: ['clip'] }, session.id);
+    assert.equal(res.status, 200, await res.text());
+  }
+  assert.equal(generate.mock.callCount(), 3);
+  assert.equal(new Set(jobs).size, 3);
+  assert.deepEqual(jobs, [jobs[0], jobs[0], jobs[0], jobs[3], jobs[4], jobs[4]]);
 });
 
 test('async turns and queue keep the original target, revision and choices until dispatch', async t => {

@@ -2141,7 +2141,8 @@ export async function createServer(
   });
 
   api.post('/account/logout', async (c) => {
-    const account = await providers.logoutAccount();
+    // Stop dispatch synchronously, even while the account CLI is still logging out.
+    const [, account] = await Promise.all([agentRuntime.invalidateAccountTurns(), providers.logoutAccount()]);
     return c.json({ account });
   });
 

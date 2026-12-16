@@ -674,9 +674,7 @@ export function SettingsCenter() {
                 {isZh ? '订阅与用量' : 'Subscription & usage'}
               </h1>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '查看 OpenDesign 云端工作区余额与本地项目估算花费，对比 1/10 成本模型与 Seedance 2.5 的费用。'
-                  : 'Inspect OpenDesign cloud workspace balance alongside estimated local spend and 1/10th-cost model savings.'}
+                {t.usage.subtitle}
               </p>
             </div>
 

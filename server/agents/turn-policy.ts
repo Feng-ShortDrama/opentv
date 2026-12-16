@@ -85,6 +85,20 @@ export function workflowPreflight(guard: TurnGuard, text: string, args: Record<s
   if (workflowRun.test(command) && !guard.binding.executionScope) return 'scope';
 }
 
+// Only the current user's direct instruction for one selected target can
+// increase the version count. Tool arguments and history cannot opt in.
+export function requestedVideoVersions(text: string, selected: string[]) {
+  if (selected.length !== 1) return 1;
+  const command = currentCommand(text).replace(/\.$/, '');
+  const zh = command.replace(/^先确认再运行(?:选中的?|所选)(?:视频)?节点[，,]\s*/, '');
+  const count = /^(?:生成|制作)\s*([两二三四五六七八九十]|10|[2-9])\s*个?版本?(?:视频)?$/.exec(zh)?.[1];
+  if (count) return Number(count) || '零一二三四五六七八九十'.indexOf(count.replace('两', '二'));
+  const en = /^(?:generate|make|create) ([a-z]+|10|[2-9]) (?:video )?(?:versions|variants|takes)$/i.exec(command)?.[1];
+  if (!en) return 1;
+  const words = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  return Number(en) || words.indexOf(en.toLowerCase()) + 2;
+}
+
 // Match a complete imperative, never a substring of a question, negative,
 // example or quoted instruction. Spend each named target at most once.
 export function turnAuthorization(text: string, selected: string[], nodes: CanvasNode[], canvasId?: string, scope?: 'all' | 'selected') {

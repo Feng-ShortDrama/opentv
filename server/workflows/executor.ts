@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
+import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
 import {
   computeEstimatedCostUsd,
 } from '../../shared/model-presets.ts';
@@ -41,6 +42,7 @@ import type {
   WorkflowJob,
   VideoOrder,
 } from '../../shared/types.ts';
+import { LinkError } from '../providers/link.ts';
 import { OpenDesignMediaError, type BeforeVideoDispatch, type VideoReceipt } from '../providers/opendesign.ts';
 import { emitEvent } from '../events.ts';
 import {
@@ -197,6 +199,8 @@ export interface ProviderGatewayLike extends AudioModelSource {
 
 export interface RunNodeOptions extends ExecutionOptions {
   workflowJobId?: string;
+  videoRuns?: Map<string, { count: number; fingerprint: string; job: WorkflowJob }>;
+  videoVersionLimit?: number;
   jobId?: string;
   conversationKey?: string;
   idempotencyKey?: string;
@@ -727,16 +731,7 @@ export class WorkflowExecutor {
   }
 
   private async resolvePresetSnippets(node: CanvasNode): Promise<string[]> {
-    const presets = node.data.presets;
-    if (!presets) return [];
-    const ids = [
-      presets.styleId,
-      presets.paletteId,
-      presets.compositionId,
-      presets.rhythmId,
-      presets.cameraId,
-      ...(presets.characterIds ?? []),
-    ].filter((id): id is string => Boolean(id));
+    const ids = getAllSelectedPresetIds(node.data.presets);
     if (ids.length === 0) return [];
     const materials = await this.store.listMaterials();
     const byId = new Map<string, MaterialPreset>(materials.map((m) => [m.id, m]));
@@ -1440,12 +1435,19 @@ export class WorkflowExecutor {
     // Visual style/palette/composition/camera presets must never pollute audio dialogue/SFX prompts.
     const presetSnippets =
       node.type === 'audio' ? [] : await this.resolvePresetSnippets(node);
-    const parts = [
-      node.data.prompt?.trim(),
-      ...upstreamPromptParts,
-      ...presetSnippets,
-    ].filter((p): p is string => Boolean(p && p.length > 0));
-    return parts.join('\n\n');
+    const existingBlocks = [node.data.prompt?.trim(), ...upstreamPromptParts].filter(
+      (p): p is string => Boolean(p && p.length > 0),
+    );
+    const missingPresetSnippets = presetSnippets.filter((snippet, index) => {
+      const trimmed = snippet.trim();
+      if (!trimmed) return false;
+      const protectedSnippets = presetSnippets
+        .filter((_, otherIndex) => otherIndex !== index)
+        .map((other) => other.trim())
+        .filter(Boolean);
+      return !existingBlocks.some((block) => hasDelimitedPresetSnippet(block, trimmed, protectedSnippets));
+    });
+    return [...existingBlocks, ...missingPresetSnippets].join('\n\n');
   }
 
   private async saveVideoOutputs(
@@ -1607,6 +1609,21 @@ export class WorkflowExecutor {
       new Map([[effectiveNode.id, validationContext]]),
     );
 
+    // Reuse only an unchanged target in this turn. Unrelated canvas edits can
+    // advance the revision, so return the current canvas with the original job.
+    const videos = targetNode.type === 'video' ? options.videoRuns : undefined;
+    const previous = videos?.get(nodeId);
+    const fingerprint = (node: CanvasNode) => createHash('sha256').update(JSON.stringify([
+      node.data, Object.entries(options.overrides ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+      requiredProviderId, project.aspectRatio, combinedPrompt, firstFramePath, lastFramePath,
+      upstream.referenceImagePaths, upstream.videoClipPaths[0]?.path, upstream.audioTracks[0]?.path,
+    ])).digest('hex');
+    if (previous && previous.count >= (options.videoVersionLimit ?? 1)
+      && previous.fingerprint === fingerprint(targetNode)) {
+      options.signal?.throwIfAborted();
+      return { node: targetNode, canvas, job: previous.job };
+    }
+
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const receipt = new ExecutionReceipt(project.rootDir, canvas.id, nodeId, options.idempotencyKey?.trim());
@@ -1661,6 +1678,7 @@ export class WorkflowExecutor {
       controller.signal.throwIfAborted();
     };
     const beforeDispatch: BeforeVideoDispatch = async submission => {
+      await options.checkLogin?.();
       await checkCurrent();
       dispatched = true;
       if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
@@ -2216,6 +2234,7 @@ export class WorkflowExecutor {
       });
 
       const finalNode = canvas.nodes.find((n) => n.id === nodeId)!;
+      videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(finalNode), job });
       return { node: finalNode, canvas, job };
     } catch (error) {
       const isCancelled =
@@ -2228,15 +2247,18 @@ export class WorkflowExecutor {
         : error instanceof Error
           ? error.message
           : String(error);
-      const rejectionCode = error instanceof OpenDesignMediaError
-        ? error.billing?.code ?? (error.authExpired ? 'auth_expired' : undefined)
+      // Only definite submit rejections can release a dispatched operation.
+      const rejected = (error instanceof OpenDesignMediaError || error instanceof LinkError)
+        && [400, 401, 402, 403, 429].includes(error.status ?? 0);
+      const rejectionCode = rejected
+        ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
+          ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      // Authentication and billing rejections never produced a provider task.
-      if (claimed && (!dispatched || error instanceof MissingProviderCredentialsError || rejectionCode)) {
+      if (claimed && (!dispatched || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {
-        await this.setNodeStatus(
+        const failed = await this.setNodeStatus(
           project.id,
           canvas.id,
           nodeId,
@@ -2252,6 +2274,7 @@ export class WorkflowExecutor {
           jobId,
           revision,
         ).catch(() => undefined);
+        if (rejected && failed?.revision && !isCancelled) options.onRejected?.(failed.revision);
       }
       this.upsertJob({
         ...job,
@@ -2760,10 +2783,13 @@ export class WorkflowExecutor {
         for (let i = 0; i < level.length; i += concurrency) {
           signal.throwIfAborted();
           const batch = level.slice(i, i + concurrency);
+          let rejected = false;
           const results = await Promise.allSettled(
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 guarded,
+                checkLogin: options.checkLogin,
+                onRejected: () => { rejected = true; },
                 authorizedNodeIds: options.authorizedNodeIds,
                 requiredProviderId: options.requiredProviderId,
                 requiredProviderIds: options.requiredProviderIds,
@@ -2778,6 +2804,9 @@ export class WorkflowExecutor {
           );
 
           signal.throwIfAborted();
+          // A sibling can finish after a rejection. Advance only from the last
+          // committed write in this batch, never from a fresh canvas read.
+          if (rejected && revision.current) options.onRejected?.(revision.current);
           for (const res of results) {
             completedCount += 1;
             if (res.status === 'fulfilled') {
