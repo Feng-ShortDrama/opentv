@@ -352,13 +352,26 @@ The optional portable target has its own filename and only prompts for updates.
   runtime.json is removed. Repeat while upgrading from the previous
   version using the manually downloaded NSIS installer. Confirm shortcuts,
   the chosen install path and projects survive without duplicate entries.
-- For a staged background update, let the banner expire. Click the retained
-  notification in Notification Center and verify a single restart into the
-  new version. Repeat with the live banner. Use the default project directory
+- Start with the new NSIS build installed as the **running** version and
+  stage a higher version in the background. Check registration with
+  `pwsh -File desktop/e2e/windows.ps1 VerifyProtocol -Root "<install directory>" -Scope HKCU`.
+  Repeat with `-Scope HKLM` after switching to an all-users install. Verify
+  that only the selected hive contains the command. Let the banner expire, then
+  click the retained card in Notification Center. Expect a brief second
+  OpenTV process with an `opentv-update://restart/` URI (or
+  `opentv-update-candidate://restart/` for isolated builds), one canvas save
+  and one restart into the new version. Repeat with the live banner.
+  During generation, expect one busy warning and no restart, even if both
+  a native callback and a second process deliver the click.
+  Check that stale, mixed-case and multi-argument protocol launches never
+  focus the window, navigate or install. With the app closed, a protocol
+  launch must exit without a window or sidecar. If the handler cannot be
+  verified, Electron's foreground/COM behavior applies.
+  Use the default project directory
   for the relaunch check. A process-local `OPENTV_PROJECTS_DIR` override is
   not a saved preference and may be absent from the installer-launched app.
 - Uninstall while open and after a normal exit. Confirm shortcuts and
-  program files are removed, projects survive and no sidecar remains.
+  program files and both protocol keys are removed, projects survive and no sidecar remains.
 
 ## Manual candidate workflow
 

@@ -296,6 +296,7 @@ test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated 
 
 test('NSIS cleanup targets the packaged entry only for actual uninstalls and has a deadline', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  assert.equal(hook.split('!macro customInstall').length, 2, 'NSIS requires a single install hook');
   const uninstall = hook.split('!macro customUnInstall');
   assert.equal(uninstall.length, 2, 'NSIS requires a single uninstall hook');
   const macro = uninstall[1].split('!macroend')[0];
