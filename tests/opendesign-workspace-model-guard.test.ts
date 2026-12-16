@@ -543,43 +543,42 @@ test('OPEND-7222: quote the active workspace and submitted spec without generati
 test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote on failure', async t => {
   const executablePath = resolveChromePath();
   if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
-  const { studio, url, state } = await createTv104Fixture(t);
-  const { project, canvas } = await studio.store.createProject({ name: 'Magi-2' });
-  await studio.store.addNode(project.id, canvas.id, {
-    id: 'video', type: 'video', position: { x: 240, y: 180 },
-    data: { label: '视频', nodeType: 'video', status: 'idle', model: 'opendesign:magi-2', providerId: 'opendesign-account',
-      mode: 'text-to-video', prompt: 'waves', aspectRatio: '9:16', resolution: '1080p', durationSec: 4 },
-  });
   const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
-  await page.waitForSelector('.react-flow__node[data-id="video"]');
-  await page.$eval('.react-flow__node[data-id="video"]', element => (element as HTMLElement).click());
+  const { studio, url, state } = await createTv104Fixture(t);
+  const openDock = async (model: string, providerId: string) => {
+    const { project, canvas } = await studio.store.createProject({ name: `Magi-2 ${providerId}` });
+    await studio.store.addNode(project.id, canvas.id, {
+      id: 'video', type: 'video', position: { x: 240, y: 180 },
+      data: { label: '视频', nodeType: 'video', status: 'idle', model, providerId,
+        mode: 'text-to-video', prompt: 'waves', aspectRatio: '9:16', resolution: '1080p', durationSec: 4 },
+    });
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', request => new URL(request.url()).pathname === '/api/agents'
+      ? request.respond({ contentType: 'application/json', body: '{"agents":[]}' })
+      : request.continue());
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.waitForSelector('.react-flow__node[data-id="video"]');
+    await page.$eval('.react-flow__node[data-id="video"]', element => (element as HTMLElement).click());
+    return page;
+  };
+  const page = await openDock('opendesign:magi-2', 'opendesign-account');
   const expectLabel = (label: string) => page.waitForFunction(
     text => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.includes(text), {}, label);
   await expectLabel('$0.320');
-  await page.click('[data-testid="dock-params-btn"]');
-  await page.click('button.otv-chip::-p-text(5s)');
+  await page.locator('[data-testid="dock-params-btn"]').click();
+  await page.locator('button.otv-chip::-p-text(5s)').click();
   await expectLabel('$0.400');
   state.estimateStatus = 500;
   const failed = page.waitForResponse(response => response.url().endsWith('/api/models/estimate'));
-  await page.click('button.otv-chip::-p-text(4s)');
+  await page.locator('button.otv-chip::-p-text(4s)').click();
   assert.deepEqual(await (await failed).json(), { costUsd: null });
   await expectLabel('估价待定');
   await page.close();
-  const legacy = await studio.store.createProject({ name: 'Legacy preset' });
-  await studio.store.addNode(legacy.project.id, legacy.canvas.id, {
-    id: 'preset', type: 'video', position: { x: 240, y: 180 },
-    data: { label: '视频', nodeType: 'video', status: 'idle', model: 'sand-ai/magi-2/text-to-video',
-      providerId: 'atlascloud', mode: 'text-to-video', resolution: '1080p', durationSec: 4 },
-  });
   state.mediaStatus = 403;
   clearOpenDesignCaches();
-  const reopened = await browser.newPage();
-  await reopened.goto(`${url}/projects/${legacy.project.id}/canvas/${legacy.canvas.id}`);
-  await reopened.waitForSelector('.react-flow__node[data-id="preset"]');
-  await reopened.$eval('.react-flow__node[data-id="preset"]', element => (element as HTMLElement).click());
+  const reopened = await openDock('sand-ai/magi-2/text-to-video', 'atlascloud');
   await reopened.waitForSelector('[data-testid="dock-catalog-error-notice"]');
   assert.match(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent ?? ''), /估价待定/);
   assert.equal(state.videoSubmissions.length, 0);
