@@ -1170,7 +1170,7 @@ export function describeAgentApproval(
       heading: isZh ? '编辑 3D 场景' : 'Edit 3D stage',
       summary: nodeId
         ? (isZh ? '将修改场景节点的设置。' : 'Update the stage settings.')
-        : (isZh ? '将在画布上创建场景节点。' : 'Create a stage node on the canvas.'),
+        : (isZh ? '将在画布上创建或更新场景节点。' : 'Create or update a stage node on the canvas.'),
       target: nodeId,
       technicalDetail: rawDetail || undefined,
     };

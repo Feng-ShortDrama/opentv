@@ -342,3 +342,17 @@ test('Codex canvas approvals use the interface language for every supported edit
     assert.match(zh.summary, /[一-龥]/u, tool);
   }
 });
+
+test('Codex can discover the stage edit tool with fixed-length numeric coordinates', async () => {
+  const { listMcpToolSchemas } = await import('../server/mcp/tools.ts');
+  const stage = listMcpToolSchemas(true).find(tool => tool.name === 'opentv_stage_update');
+  const fields = stage?.inputSchema.properties as Record<string, {
+    items: { properties: Record<string, { items: unknown; minItems: number; maxItems: number }> };
+  }>;
+  for (const vector of [fields.cameras.items.properties.position, fields.cameras.items.properties.target,
+    fields.actors.items.properties.position]) {
+    assert.deepEqual(vector.items, { type: 'number' });
+    assert.equal(vector.minItems, 3);
+    assert.equal(vector.maxItems, 3);
+  }
+});
