@@ -1713,6 +1713,21 @@ export function AdaptStudio() {
               </TabsList>
             </Tabs>
 
+            {sourceTab === 'story' && (
+              <label className="otv-composer-card adp-story-title-field">
+                <input
+                  className="adp-story-title"
+                  type="text"
+                  value={storyTitle}
+                  disabled={busy}
+                  maxLength={256}
+                  onChange={(e) => { setStoryTitle(e.target.value); setAnalyzeError(null); }}
+                  placeholder={t.optionalTitle}
+                  aria-label={t.storyTitle}
+                />
+              </label>
+            )}
+
             <div className="otv-composer-card adp-composer-card" data-dragging={dropActive || undefined}>
               {sourceTab === 'link' && (
                 <div className="adp-field">
@@ -1749,30 +1764,18 @@ export function AdaptStudio() {
 
               {sourceTab === 'story' && (
                 <>
-                  <div className="adp-story">
-                    <input
-                      className="adp-story-title"
-                      type="text"
-                      value={storyTitle}
-                      disabled={busy}
-                      maxLength={256}
-                      onChange={(e) => { setStoryTitle(e.target.value); setAnalyzeError(null); }}
-                      placeholder={t.optionalTitle}
-                      aria-label={t.storyTitle}
-                    />
-                    <textarea
-                      ref={storyRef}
-                      className="adp-story-text"
-                      value={storyText}
-                      disabled={busy}
-                      onChange={(e) => { setStoryText(e.target.value); setAnalyzeError(null); }}
-                      placeholder={t.storyHint}
-                      aria-label={t.storyBody}
-                      aria-describedby="adp-source-status"
-                      aria-invalid={storyLength > max}
-                      data-testid="adapt-story-input"
-                    />
-                  </div>
+                  <textarea
+                    ref={storyRef}
+                    className="adp-story-text"
+                    value={storyText}
+                    disabled={busy}
+                    onChange={(e) => { setStoryText(e.target.value); setAnalyzeError(null); }}
+                    placeholder={t.storyHint}
+                    aria-label={t.storyBody}
+                    aria-describedby="adp-source-status"
+                    aria-invalid={storyLength > max}
+                    data-testid="adapt-story-input"
+                  />
                   {!storyText && !storyTitle && (
                     <div className="adp-chip-row">
                       <span className="adp-note">{t.example}</span>

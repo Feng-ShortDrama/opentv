@@ -373,15 +373,14 @@
   color: var(--od-placeholder);
 }
 
-.adp-story {
-  display: flex;
-  flex-direction: column;
+.adp-story-title-field {
+  cursor: text;
 }
 
 .adp-story-title {
   width: 100%;
   border: 0;
-  padding: var(--od-space-8) var(--od-space-6);
+  padding: var(--od-space-4) var(--od-space-6);
   background: transparent;
   color: var(--od-strong);
   font: inherit;
@@ -394,11 +393,6 @@
   min-height: 112px;
   max-height: 320px;
   resize: vertical;
-}
-
-.adp-story :is(input, textarea):focus-visible {
-  background: var(--od-hover);
-  border-radius: var(--od-radius-md);
 }
 
 .adp-composer-empty {
