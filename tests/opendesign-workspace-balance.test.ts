@@ -1587,6 +1587,10 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   // Open Billing & Spend popover and verify clear distinction between cloud balance ($42.5750) and local project spend ($0.2250).
   await page.click('[data-testid="canvas-cost-pill"]');
   await page.waitForSelector('[data-testid="canvas-billing-popover"]', { visible: true });
+  // Project cost loads asynchronously alongside account balance after navigating to the canvas.
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="canvas-popover-project-spend"]')?.textContent?.trim() === '$0.2250',
+  );
   const popWorkspace = await page.$eval(
     '[data-testid="canvas-popover-workspace-badge"]',
     (el) => el.textContent?.trim() ?? '',
