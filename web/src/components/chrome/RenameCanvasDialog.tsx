@@ -15,7 +15,7 @@ interface Props {
 }
 
 export function RenameCanvasDialog({ projectId, id, isZh, onClose, returnFocus }: Props) {
-  const flush = useAppStore(s => s.canvasSaves.flush);
+  const { flush, hasUnsavedChanges } = useAppStore(s => s.canvasSaves);
   const rename = useAppStore(s => s.renameCanvas);
   const [base, setBase] = useState<CanvasDocument>();
   const [value, setValue] = useState('');
@@ -27,7 +27,13 @@ export function RenameCanvasDialog({ projectId, id, isZh, onClose, returnFocus }
   useEffect(() => {
     const controller = new AbortController();
     const load = async () => {
-      await flush(`${projectId}:${id}`);
+      const key = `${projectId}:${id}`;
+      await flush(key);
+      if (controller.signal.aborted) return;
+      if (hasUnsavedChanges(key)) {
+        setError(true);
+        return;
+      }
       const canvas = await api.getCanvas(projectId, id, AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]));
       if (controller.signal.aborted) return;
       setBase(canvas);
@@ -35,7 +41,7 @@ export function RenameCanvasDialog({ projectId, id, isZh, onClose, returnFocus }
     };
     void load().catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [projectId, id, flush]);
+  }, [projectId, id, flush, hasUnsavedChanges]);
   useEffect(() => { input.current?.select(); }, [base]);
 
   const disabled = saving || !base?.revision || !value.trim() || value.trim() === base.name;
@@ -85,7 +91,7 @@ export function RenameCanvasDialog({ projectId, id, isZh, onClose, returnFocus }
                     readOnly={!base || saving} onChange={e => setValue(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter' && e.nativeEvent.isComposing) e.preventDefault(); }} />
                 </label>
-                {error && <div role="alert">{isZh ? '无法更新画布，请检查连接后重试。' : 'Check the connection and try again.'}</div>}
+                {error && <div role="alert">{isZh ? '无法同步画布，请确认更改已保存后重试。' : 'Could not sync the canvas. Save pending edits and try again.'}</div>}
               </div>
               <div className="otv-modal-footer">
                 <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={onClose} data-testid="rename-cancel">

@@ -147,6 +147,14 @@ test('take selection, entity extraction and stitching wait for the latest save a
     assert.equal(useAppStore.getState().getActiveCanvas().updatedAt, version);
   }
 
+  // A failed flush resolves but retains the pending document. Never rename against that stale base.
+  api.renameCanvas = async () => { calls.push('rename'); return doc; };
+  canvasSaves.enqueue('p:a', async () => { throw new Error('503'); });
+  await canvasSaves.flush('p:a');
+  assert.ok(canvasSaves.hasUnsavedChanges('p:a'));
+  await assert.rejects(state.renameCanvas(doc, 'Unsaved'), /pending edits/);
+  assert.ok(!calls.includes('rename'));
+
   // A job can write after our final PUT commits but before its response arrives.
   const ready = Promise.withResolvers<void>();
   api.getCanvas = async () => {

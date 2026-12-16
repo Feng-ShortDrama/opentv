@@ -2152,6 +2152,7 @@ function createAppStore(
     const { projectId, id, revision } = canvas;
     const name = input.trim();
     if (!name || !revision) throw new Error('Invalid canvas name or revision');
+    if (hasUnsavedChanges(canvasKey(projectId, id))) throw new Error('Save pending edits before renaming.');
     let result: CanvasDocument;
     let conflict = false;
     try {
