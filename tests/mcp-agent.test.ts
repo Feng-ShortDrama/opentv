@@ -4275,6 +4275,38 @@ describe('desktop rename and managed MCP startup sync', () => {
     }
   });
 
+  it('keeps the desktop version in managed stdio handshakes across launcher upgrades', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-stdio-version-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const home = path.join(root, '.opentv');
+    const env = { HOME: root, USERPROFILE: root, OPENTV_HOME: home, OPENTV_TELEMETRY: '0' };
+    const options = { home, projectsDir: root, env: { ...env, OPENTV_DESKTOP_APP: '1' }, appVersion: '8.7.6' };
+    const setup = { host: 'cursor', launcherOnly: true, installSkills: false };
+    const { launcherPath } = await setupMcpHost({ ...options, ...setup });
+    async function checkVersion(version: string) {
+      const client = new Client({ name: 'external-host', version: '1' });
+      // An external client starts the launcher without Electron's environment.
+      const transport = new StdioClientTransport({ command: process.execPath, args: [launcherPath], env });
+      try {
+        await client.connect(transport);
+        assert.deepEqual(client.getServerVersion(), { name: 'opentv', version });
+      } finally {
+        await client.close();
+      }
+    }
+    await checkVersion(options.appVersion);
+    const upgrade = { ...options, appVersion: '8.7.7' };
+    assert.equal((await inspectMcpHostStatuses(upgrade)).hosts.cursor.launcherUpToDate, false);
+    assert.equal((await syncInstalledMcpHosts(upgrade)).launcherUpdated, true);
+    assert.equal((await inspectMcpHostStatuses(upgrade)).hosts.cursor.launcherUpToDate, true);
+    await checkVersion(upgrade.appVersion);
+    assert.equal((await syncInstalledMcpHosts(upgrade)).synced, false);
+
+    // Pre-upgrade launchers had the same content as standalone launchers.
+    await setupMcpHost({ ...options, ...setup, env });
+    assert.equal((await syncInstalledMcpHosts(upgrade)).launcherUpdated, true);
+  });
+
   it('refreshes an installer-generated launcher prepared for a deep link without claiming host files', async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-deeplink-'));
     t.after(() => rm(root, { recursive: true, force: true }));
