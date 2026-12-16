@@ -45,11 +45,11 @@ Requires **Node.js `>= 22.19.0`** and **FFmpeg / FFprobe** (`brew install ffmpeg
 
 ### 1. Launch Native Desktop App (macOS, Windows & Linux)
 
-Includes a bundled local engine, native folder picker, and automatic local CLI agent discovery (installers coming to [GitHub Releases](https://github.com/nexu-io/opentv/releases)):
+Includes a bundled local engine, native folder picker, and automatic local CLI agent discovery (installers coming to [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)):
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ Located in [`skills/`](skills/) and exposed as 5 MCP Resources (plus live canvas
 ### 4. Run Web Studio from Source (Browser Mode)
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # add ATLASCLOUD_API_KEY (or sign in to OpenDesign Go in Settings)
 npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for hot reload)
 ```
@@ -385,7 +385,7 @@ Exposes full headless control via managed Stdio (`~/.opentv/run-mcp.mjs`) or Str
 
 Contributions welcome across drama/ad templates ([`server/projects/templates.ts`](server/projects/templates.ts)), craft Skills ([`skills/`](skills/)), local GPU / BYOK adapters ([`server/providers/`](server/providers/)), and Feishu / Notion / 3D bridge plugins.
 
-[Open an Issue](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Open an Issue](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign Open-Source Family:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -401,17 +401,17 @@ Contributions welcome across drama/ad templates ([`server/projects/templates.ts`
 
 ## Contributors
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

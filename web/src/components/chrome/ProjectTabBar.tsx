@@ -31,7 +31,7 @@ let starRequest: { expires: number; count: Promise<number | undefined> } | undef
 
 function getGitHubStars() {
   if (starRequest && starRequest.expires > Date.now()) return starRequest.count;
-  const count = fetch('https://api.github.com/repos/nexu-io/opentv', {
+  const count = fetch('https://api.github.com/repos/nexu-io/opendesign-tv', {
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(5000),
@@ -65,7 +65,7 @@ function GitHubStarLink() {
     <a
       className={buttonClasses('ghost', buttonSizes.xs, 'otv-github-stars')}
       data-odui-component="link-button"
-      href="https://github.com/nexu-io/opentv"
+      href="https://github.com/nexu-io/opendesign-tv"
       target="_blank"
       rel="noopener noreferrer"
       title={label}

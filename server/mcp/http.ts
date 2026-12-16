@@ -379,7 +379,7 @@ export function getClientConfigs(
       stdioSetupCommand: 'npm run setup -- --host claude',
       httpSetupCommand: 'npm run setup -- --host claude --transport http',
       pluginInstallCommand:
-        'claude plugin marketplace add nexu-io/opentv && claude plugin install opentv@opentv',
+        'claude plugin marketplace add nexu-io/opendesign-tv && claude plugin install opentv@opentv',
       supportsOneClickSetup: true,
       configText: claudeStdio,
       stdioConfigText: claudeStdio,
@@ -395,7 +395,7 @@ export function getClientConfigs(
       stdioSetupCommand: 'npm run setup -- --host codex',
       httpSetupCommand: 'npm run setup -- --host codex --transport http',
       pluginInstallCommand:
-        'codex plugin marketplace add https://github.com/nexu-io/opentv && codex plugin add opentv@opentv',
+        'codex plugin marketplace add https://github.com/nexu-io/opendesign-tv && codex plugin add opentv@opentv',
       supportsOneClickSetup: true,
       configText: codexStdio,
       stdioConfigText: codexStdio,

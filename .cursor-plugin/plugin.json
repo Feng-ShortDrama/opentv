@@ -8,6 +8,6 @@
   ],
   "mcpServers": "./.claude-plugin/mcp.json",
   "homepage": "https://opendesign.tv",
-  "repository": "https://github.com/nexu-io/opentv",
+  "repository": "https://github.com/nexu-io/opendesign-tv",
   "license": "Apache-2.0"
 }
