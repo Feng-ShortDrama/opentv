@@ -56,13 +56,23 @@ export function missingAccountModelMessage(
     : `Your OpenDesign account has no available ${modality} models. Switch to an available model or configure your own API key in Settings.`;
 }
 
+export function isLocalModelId(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  return lower.startsWith('local/') || lower.startsWith('local-') || lower === 'minimax-h3-local';
+}
+
+function isNonAccountModelId(modelId: string): boolean {
+  const trimmed = modelId.trim();
+  return isLocalModelId(trimmed) || /^(?:fal:|wavespeed:)/i.test(trimmed);
+}
+
 // Plain text and manually authored shots don't need inference. Leave other providers' pins alone.
 export function accountModality(type: NodeType, data: Partial<CanvasNodeData>): ModelModality | undefined {
   if (type === 'editor' || type === 'stage3d') return;
   if (type === 'text' && !data.model && data.mode !== 'llm') return;
   if (type === 'script' && data.mode === 'manual' && data.scriptShots?.length) return;
   if (data.providerId && !['atlascloud', 'opendesign-account'].includes(data.providerId)) return;
-  if (/^(local\/|fal:|wavespeed:)/.test(data.model ?? '')) return;
+  if (isNonAccountModelId(data.model ?? '')) return;
   return type === 'script' || type === 'director' ? 'text' : type;
 }
 
@@ -134,11 +144,6 @@ export function missingAccountRequirement(
  * Explicitly pinned `opendesign:*` models, explicit BYOK provider pins, local models, and
  * specialized modes (upscale / lipsync / video-extend) are left untouched.
  */
-function isLocalModelId(modelId: string): boolean {
-  const lower = modelId.trim().toLowerCase();
-  return lower.startsWith('local/') || lower.startsWith('local-') || lower === 'minimax-h3-local';
-}
-
 export function resolveUnsupportedMediaFallback(
   type: NodeType,
   data: Partial<CanvasNodeData>,
@@ -154,7 +159,7 @@ export function resolveUnsupportedMediaFallback(
   const requested = data.model?.trim() ?? '';
   if (!requested) return undefined;
   if (requested.startsWith('opendesign:')) return undefined;
-  if (isLocalModelId(requested) || /^(?:fal:|wavespeed:)/i.test(requested)) return undefined;
+  if (isNonAccountModelId(requested)) return undefined;
   if (data.providerId) {
     if (!opts.allowAtlasCloudProvider || data.providerId !== 'atlascloud') return undefined;
   }

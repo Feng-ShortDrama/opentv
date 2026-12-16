@@ -246,3 +246,31 @@ test('loadGraphModels skips signed-in template substitution when media_catalog_f
   graph.bind('video', videoData, true, true);
   assert.equal(videoData.model, 'star-video2.5', 'must not rebind video node when media_catalog_failed');
 });
+
+test('loadGraphModels preserves local H3 aliases during signed-in template binding', async () => {
+  const fakeService = {
+    listProviders: async () => [OD_PROVIDER, ATLAS_NO_KEY],
+    getAccountStatus: async () => ({ signedIn: true }),
+    listModelsWithWarnings: async () => ({ models: OD_MODELS, warnings: [] }),
+    mediaCatalog: async () => () => ({ model: '', providerId: undefined, entry: undefined, conflict: false }),
+    getUserSettings: async () => ({ defaultModels: {} }),
+  } as unknown as ProviderService;
+
+  const graph = await loadGraphModels(fakeService, [], { allowFallbackOnly: true });
+  assert.ok(graph);
+
+  const localVideo: { model: string; providerId?: string } = { model: 'local-h3' };
+  graph.bind('video', localVideo, true, true);
+  assert.equal(localVideo.model, 'local-h3');
+  assert.equal(localVideo.providerId, undefined);
+
+  const localAlias: { model: string; providerId?: string } = { model: 'minimax-h3-local' };
+  graph.bind('video', localAlias, true, true);
+  assert.equal(localAlias.model, 'minimax-h3-local');
+  assert.equal(localAlias.providerId, undefined);
+
+  const localImage: { model: string; providerId?: string } = { model: 'local-h3-image' };
+  graph.bind('image', localImage, true, true);
+  assert.equal(localImage.model, 'local-h3-image');
+  assert.equal(localImage.providerId, undefined);
+});
