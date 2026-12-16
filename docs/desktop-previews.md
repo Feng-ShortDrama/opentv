@@ -1,0 +1,39 @@
+# 桌面端 PR 预览包与 Nightly
+
+## 从 PR 拿包
+
+工作流进入默认分支后，有仓库写权限的成员可在同仓、目标为 main 的开放 PR 上触发。触发前先审查当前提交，包括依赖和打包脚本。Mac 构建会运行该提交的代码并使用签名证书，触发即表示信任该提交。请勿为来源不明的代码签名。
+
+| PR 评论（单独一行） | 等价标签 | 产物 |
+| --- | --- | --- |
+| `/pack win` | `preview:win` | Windows x64，未签名 NSIS |
+| `/pack mac` | `preview:mac` | Apple Silicon，Developer ID 签名，免公证 |
+| `/pack all` | `preview:all` | 两个独立的单平台任务 |
+
+也接受命令末尾的 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。无需新增签名密钥。复用现有 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`，以及可选的缓存公共地址 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
+
+- 标签事件先排除 fork。评论事件需要只读查询 PR 才能判断来源。外部 fork、无写权限、过期请求均不会进入构建或评论步骤。若请求排队期间 PR 有变化，请重新评论。后续 push 不会自动打包。
+- 成功后 GitHub Actions 按平台更新自己的评论。核对版本、完整 SHA 和构建链接，登录 GitHub 下载产物及冒烟截图，保留 7 天。评论中的 SHA-256 校验下载的整个 artifact ZIP。若 PR 已更新，旧构建不会回贴到新提交。两平台一起请求时要等两者都成功。失败时从 Actions 运行页检查日志和已上传的分平台截图。
+- 真机验证时，先核验 ZIP，再解压。Windows 运行安装程序，核对 SmartScreen 提示和安装后的首次启动。Mac 挂载 DMG，把应用拖入 Applications，检查 Developer ID 和未经公证的首次打开提示。仅对已核验的包使用系统的“仍要运行”或“仍要打开”。确认连接测试环境，重新登录，新建、保存、重开项目并导出，记录平台和结果。CI 冒烟的生成服务是本地模拟服务。
+
+## 把证据交给 Plane
+
+在可信 main 检出中使用 Node 24 和已登录的 `gh`。PR 标题或正文只出现一个不同的工单号，例如 `Plane: OPEND-1234`。从评论的 Build 链接取得运行 ID。以下数字均为示例。
+
+```sh
+node scripts/ci/preview-plane.ts --pr 123 --run 456
+```
+
+预演只读 GitHub。确认工单、SHA、下载与截图链接正确后，使用已有的 `plane auth login` 登录态，在 plane.toml 中配置 workspace_slug 或设置 `PLANE_WORKSPACE_SLUG`。无交互环境支持 Plane CLI 自带的 `PLANE_API_KEY`。账号需要 OPEND 项目的状态和工单读取、评论和修改状态权限。GitHub Actions 不需要 Plane secret。
+
+```sh
+node scripts/ci/preview-plane.ts --pr 123 --run 456 --apply OPEND-1234
+```
+
+脚本要求当前非草稿 PR、预览运行成功、当前提交的包及截图未过期，且 OpenTV checks 和 Windows platform tests 均实际通过。若 Windows 按范围跳过，脚本也会停止。脚本查找唯一的“待测试”或“Ready for QA”状态，先写评论，再改状态。若状态更新失败，重跑同一条命令会复用已有证据评论。关闭的工单不会流转。两次独立构建请分别提交证据。
+
+## 每日测试包
+
+每天 UTC 18:23（北京时间次日 02:23）从 main 构建上述两个平台。在 [Desktop test previews](https://github.com/nexu-io/opendesign-tv/actions/workflows/pr-desktop-preview.yml) 选择 Nightly，下载 `test-nightly-<sha>-*` 和分平台截图。默认仅保留 7 天 Actions 产物。
+
+若需免登录直链，管理员须先批准公开测试包，给 `opentv/desktop/test/nightly/` 配置 7 天生命周期，确认已有发布桶变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`、`CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN` 和密钥 `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 可用，再设置仓库变量 `DESKTOP_NIGHTLY_R2=true`。仅定时任务把两个安装包放在该前缀下按运行 ID 分隔的目录，运行摘要列出下载地址和各安装包 SHA-256。不会更新 test 的 latest.json、自动更新源、stable 或 GitHub Release。PR 包始终只留在 Actions。

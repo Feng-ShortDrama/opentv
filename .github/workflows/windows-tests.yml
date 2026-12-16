@@ -39,6 +39,8 @@ jobs:
             'tests/media-*.test.ts' 'tests/ffmpeg-*.test.ts' tests/unit.test.ts \
             tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts \
             tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts \
+            .github/workflows/pr-desktop-preview.yml .github/scripts/desktop-preview.ts \
+            scripts/ci/preview-plane.ts tests/desktop-preview.test.ts \
             tests/dsh-integration.test.ts tests/local-h3.test.ts .github/workflows/windows-tests.yml \
             ':(exclude,icase)*.md' ':(exclude,icase)*.mdx' ':(exclude)*.css'; then
             echo "windows=false" >> "$GITHUB_OUTPUT"
@@ -103,7 +105,7 @@ jobs:
           tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts
           tests/media-input-validation.test.ts tests/media-recovery.test.ts tests/ffmpeg-burn-subtitles.test.ts
           tests/agent-acp-mcp.test.ts tests/agent-stdio.test.ts tests/agent-hermes.test.ts
-          tests/dsh-integration.test.ts tests/local-h3.test.ts
+          tests/dsh-integration.test.ts tests/local-h3.test.ts tests/desktop-preview.test.ts
       - name: Offline agents and agent models
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         env:
