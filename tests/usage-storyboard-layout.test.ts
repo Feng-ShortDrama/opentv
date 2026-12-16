@@ -299,14 +299,14 @@ describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)'
           });
           await Promise.all([
             page.waitForSelector('.otv-sb-video-card .otv-sb-tile-hit', { visible: true, timeout: 15_000 }),
-            page.waitForSelector('aside[aria-label="OpenTV Agent"]', { visible: true, timeout: 15_000 }),
+            page.waitForSelector('[data-testid="agent-panel"]', { visible: true, timeout: 15_000 }),
           ]);
           await page.evaluate(() => document.fonts.ready);
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
           const overview = await page.evaluate(() => {
             const root = document.querySelector<HTMLElement>('[data-testid="storyboard-browser"]');
-            const agent = document.querySelector<HTMLElement>('aside[aria-label="OpenTV Agent"]');
+            const agent = document.querySelector<HTMLElement>('[data-testid="agent-panel"]');
             if (!root) return null;
             const rootR = root.getBoundingClientRect();
             const pillsOverflow = [...root.querySelectorAll<HTMLElement>('.otv-sb-filter-pills')].some(
