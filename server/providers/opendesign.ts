@@ -45,6 +45,11 @@ import {
   pickClosestDuration,
   resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
+import {
+  AMR_PROFILE_ENDPOINTS,
+  parseAmrProfileName,
+  type AmrProfileEndpoints,
+} from '../../shared/link-billing.ts';
 import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import {
@@ -58,7 +63,26 @@ import { mimeTypeFromPath } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const OPENDESIGN_API_URL = 'https://amr-api.open-design.ai';
+export const OPENDESIGN_API_URL = AMR_PROFILE_ENDPOINTS.prod.apiUrl;
+
+export function resolveAmrProfile(): AmrProfileEndpoints {
+  const profileName = parseAmrProfileName(
+    process.env.OPENTV_AMR_PROFILE ||
+      process.env.VELA_PROFILE ||
+      process.env.OPEN_DESIGN_AMR_PROFILE,
+  );
+  return AMR_PROFILE_ENDPOINTS[profileName];
+}
+
+function buildVelaEnv(amrHome?: string): NodeJS.ProcessEnv {
+  const { profileName } = resolveAmrProfile();
+  return {
+    ...process.env,
+    ...(amrHome ? { AMR_HOME: amrHome } : {}),
+    OPEN_DESIGN_AMR_PROFILE: profileName,
+    VELA_PROFILE: profileName,
+  };
+}
 export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
 export const OPENDESIGN_WORKSPACES_PATH = '/api/v1/workspaces';
 export const OPENDESIGN_BILLING_SUMMARY_PATH = '/api/v1/billing/summary';
@@ -173,7 +197,7 @@ export async function withWorkflowAccount<T>(
   const tokenHash = hashToken(profile?.pendingLogin ? undefined : nonEmptyString(profile?.controlKey));
   const cached = cachedStatus?.tokenHash === tokenHash && cachedStatus?.selectionKey === buildSelectionKey(options)
     ? cachedStatus.status : undefined;
-  const apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   const userId = nonEmptyString(profile?.user?.id);
   const preferred = resolvePreferredWorkspaceId(cached?.userId ?? userId, options);
   const status: AccountStatus = cached ? { ...cached } : {
@@ -768,9 +792,10 @@ async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const profiles = (parsed as VelaConfigFile).profiles;
     if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
-    const prod = profiles.prod;
-    if (!prod || typeof prod !== 'object' || Array.isArray(prod)) return null;
-    return prod;
+    const { profileName } = resolveAmrProfile();
+    const active = profiles[profileName];
+    if (!active || typeof active !== 'object' || Array.isArray(active)) return null;
+    return active;
   } catch {
     return null;
   }
@@ -815,7 +840,7 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions, gen
   if (bound) {
     return {
       runtimeKey: nonEmptyString(bound.profile.runtimeKey),
-      linkBaseUrl: nonEmptyString(bound.profile.linkBaseUrl) || nonEmptyString(bound.profile.linkUrl) || 'https://amr-link.open-design.ai',
+      linkBaseUrl: nonEmptyString(bound.profile.linkBaseUrl) || nonEmptyString(bound.profile.linkUrl) || resolveAmrProfile().linkUrl,
       workspaceId: bound.workspaceId,
     };
   }
@@ -859,7 +884,7 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions, gen
     linkBaseUrl:
       nonEmptyString(profile?.linkBaseUrl) ||
       nonEmptyString(profile?.linkUrl) ||
-      'https://amr-link.open-design.ai',
+      resolveAmrProfile().linkUrl,
     ...(workspaceId ? { workspaceId } : {}),
   };
 }
@@ -889,7 +914,7 @@ async function runVelaWhoami(
   amrHome?: string,
 ): Promise<{ ok: boolean; email?: string; userId?: string; failed?: boolean }> {
   try {
-    const env = amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env;
+    const env = buildVelaEnv(amrHome);
     const { stdout } = await execFileAsync(bin, ['whoami'], {
       env,
       timeout: 5_000,
@@ -919,7 +944,7 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
     };
     if (!(await matchesCli())) return null;
     const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
-      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
+      env: buildVelaEnv(amrHome),
       timeout: 5_000,
       windowsHide: true,
     });
@@ -985,7 +1010,7 @@ export async function getRechargeCredentials(expectedScope: string): Promise<{ a
   if (!token || profile?.pendingLogin || pendingLogin || !current?.status.signedIn || !current.token) {
     throw Object.assign(new Error('Sign in to OpenDesign to recharge.'), { status: 401 });
   }
-  const apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   const userId = nonEmptyString(profile?.user?.id);
   if (!nonEmptyString(expectedScope) || expectedScope !== current.status.accountScope ||
       token !== current.token || apiUrl !== current.apiUrl || (userId && userId !== current.status.userId)) {
@@ -1057,7 +1082,7 @@ export async function getAccountStatus(
   let runtimeHash: string | undefined;
   let connectorVersion: string | undefined;
   let token: string | undefined;
-  let apiUrl = OPENDESIGN_API_URL;
+  let apiUrl = resolveAmrProfile().apiUrl;
 
   if (!bin) {
     const { profile } = await resolveActiveCredentials();
@@ -1067,7 +1092,7 @@ export async function getAccountStatus(
     userId = nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
-    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+    apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   } else {
     connectorInstalled = true;
     const [{ amrHome, profile }, version] = await Promise.all([
@@ -1090,7 +1115,7 @@ export async function getAccountStatus(
     userId = whoami.userId || nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
-    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+    apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   }
 
   const nextTokenHash = hashToken(token);
@@ -1289,11 +1314,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     };
   }
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    OPEN_DESIGN_AMR_PROFILE: 'prod',
-    VELA_PROFILE: 'prod',
-  };
+  const env: NodeJS.ProcessEnv = buildVelaEnv();
   const child = spawn(bin, ['login'], {
     env,
     detached: process.platform !== 'win32',
@@ -1400,7 +1421,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
   if (bin) {
     const { amrHome } = await resolveActiveCredentials();
     await execFileAsync(bin, ['logout'], {
-      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
+      env: buildVelaEnv(amrHome),
       timeout: 10_000,
       windowsHide: true,
     }).catch(() => {});

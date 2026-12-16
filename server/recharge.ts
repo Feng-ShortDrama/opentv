@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { getRechargeCredentials, OPENDESIGN_API_URL, fetchOpenDesignJson } from './providers/opendesign.ts';
+import { getRechargeCredentials, resolveAmrProfile, fetchOpenDesignJson } from './providers/opendesign.ts';
 import { readRechargeWallet } from './recharge-wallet.ts';
 
 const selection = z.object({
@@ -59,8 +59,9 @@ export function rechargeRoutes(account: AccountReader, credentials = getRecharge
     const { wallet, apiUrl, token } = await resolve(scope);
     if (parsed.data.workspaceId !== wallet.workspaceId) return c.json({ error: 'workspace_changed' }, 409);
     if (!wallet.canRecharge) return c.json({ error: 'owner_required' }, 403);
-    // Never forward an intent from a non-production environment to the production browser.
-    if (apiUrl !== OPENDESIGN_API_URL) return c.json({ error: 'unknown_cloud_origin' }, 503);
+    // Never forward an intent across AMR environments or to an untrusted origin.
+    const activeProfile = resolveAmrProfile();
+    if (apiUrl !== activeProfile.apiUrl) return c.json({ error: 'unknown_cloud_origin' }, 503);
     const query = new URLSearchParams({
       workspaceId: wallet.workspaceId, billing: 'recharge', rechargeAmount: String(parsed.data.amountUsd),
     });
@@ -71,7 +72,10 @@ export function rechargeRoutes(account: AccountReader, credentials = getRecharge
     const intent = z.object({ intentId: z.string().trim().min(1) }).safeParse(response.data);
     if (!intent.success) return c.json({ error: 'invalid_intent' }, 502);
     await credentials(scope);
-    return c.json({ intentId: intent.data.intentId });
+    return c.json({
+      intentId: intent.data.intentId,
+      ...(activeProfile.profileName !== 'prod' ? { loginBaseUrl: activeProfile.loginUrl } : {}),
+    });
   });
   return routes;
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { rechargeRoutes } from '../server/recharge.ts';
 import { OPENDESIGN_API_URL } from '../server/providers/opendesign.ts';
+import { AMR_PROFILE_ENDPOINTS, rechargeIntentUrl } from '../shared/link-billing.ts';
 
 function fixture(t: TestContext) {
   const user = { signedIn: true, accountScope: 'scope', workspaceId: 'A' };
@@ -87,4 +88,47 @@ test('failed intent and malformed response do not fall back to a different payme
   f.intent.intentId = '';
   assert.equal((await f.open(20)).status, 502);
   assert.equal(f.requests.length, 6);
+});
+
+test('supports explicit OPENTV_AMR_PROFILE=test and feature-test while blocking cross-environment origins', async t => {
+  const prevProfile = process.env.OPENTV_AMR_PROFILE;
+  t.after(() => {
+    if (prevProfile === undefined) delete process.env.OPENTV_AMR_PROFILE;
+    else process.env.OPENTV_AMR_PROFILE = prevProfile;
+  });
+
+  process.env.OPENTV_AMR_PROFILE = 'test';
+  const f = fixture(t);
+
+  // Prod apiUrl must be rejected when OPENTV_AMR_PROFILE=test.
+  assert.equal((await f.open(20)).status, 503);
+
+  // Matching test apiUrl succeeds and returns the paired test loginBaseUrl.
+  f.profile.apiUrl = AMR_PROFILE_ENDPOINTS.test.apiUrl;
+  const testRes = await f.open(20);
+  assert.equal(testRes.status, 200);
+  assert.deepEqual(await testRes.json(), {
+    intentId: 'browser-id',
+    loginBaseUrl: AMR_PROFILE_ENDPOINTS.test.loginUrl,
+  });
+
+  // Feature-test profile routes to amr-feature login origin.
+  process.env.OPENTV_AMR_PROFILE = 'feature-test';
+  f.profile.apiUrl = AMR_PROFILE_ENDPOINTS['feature-test'].apiUrl;
+  const featureRes = await f.open(40);
+  assert.equal(featureRes.status, 200);
+  assert.deepEqual(await featureRes.json(), {
+    intentId: 'browser-id',
+    loginBaseUrl: AMR_PROFILE_ENDPOINTS['feature-test'].loginUrl,
+  });
+
+  // rechargeIntentUrl accepts only allowlisted AMR login origins.
+  assert.equal(
+    rechargeIntentUrl('id-1', AMR_PROFILE_ENDPOINTS.test.loginUrl),
+    'https://vela.powerformer.net/cloud/login?intentId=id-1',
+  );
+  assert.equal(
+    rechargeIntentUrl('id-2', 'https://evil.example/login'),
+    'https://open-design.ai/cloud/login?intentId=id-2',
+  );
 });

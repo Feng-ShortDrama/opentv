@@ -182,10 +182,10 @@ function useWallet() {
         }
         throw Error();
       }
-      const { intentId } = await res.json();
+      const { intentId, loginBaseUrl } = await res.json();
       if (!controller || controller !== polling.current) return;
       if (typeof intentId !== 'string' || !intentId.trim()) throw Error();
-      const url = rechargeIntentUrl(intentId);
+      const url = rechargeIntentUrl(intentId, typeof loginBaseUrl === 'string' ? loginBaseUrl : undefined);
       if (native) {
         const opened = await host.invoke<{ ok: boolean }>(external, 'openExternal', { url });
         if (!opened.ok || !opened.data.ok) throw Error();
