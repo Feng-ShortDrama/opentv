@@ -870,7 +870,7 @@ export interface AppState {
       targetHandle?: string | null;
     },
   ) => CanvasNode | undefined;
-  updateNode: (nodeId: string, dataPatch: Partial<CanvasNodeData>, persist?: boolean) => void;
+  updateNode: (nodeId: string, dataPatch: Partial<CanvasNodeData>, persist?: boolean, recordHistory?: boolean) => void;
   deleteNode: (nodeId: string) => void;
   deleteNodes: (nodeIds: string[]) => void;
   deleteEdges: (edgeIds: string[]) => void;
@@ -2451,7 +2451,7 @@ function createAppStore(
     return newNode;
   },
 
-  updateNode: (nodeId, dataPatch, persist = true) => {
+  updateNode: (nodeId, dataPatch, persist = true, recordHistory = false) => {
     const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
@@ -2485,6 +2485,7 @@ function createAppStore(
     const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
     const anyChanged = patchKeys.some((k) => !isFieldEqual(existingNode.data[k], dataPatch[k]));
     if (!anyChanged) return;
+    if (recordHistory) get().pushHistorySnapshot();
 
     const { changed: staleChanged, isInputEdit } = patchChangesStaleKeys(
       existingNode.data,
