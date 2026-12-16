@@ -190,27 +190,25 @@
     scale: 1.14;
   }
 
-  :is(.otv-hero-card:enabled:is(:hover, :focus-visible), .otv-hero-drop-wrap[data-drag-over]) .otv-hero-folder-icon {
-    & > svg {
-      opacity: 0.45;
-    }
+  :is(.otv-hero-card:enabled:is(:hover, :focus-visible), .otv-hero-drop-wrap[data-drag-over]) .otv-hero-folder-icon > svg {
+    opacity: 0.45;
+  }
 
-    & .otv-hero-folder-sheets::before {
-      transform: translate(-4px, -11px) rotate(-14deg);
-      transition-duration: 320ms;
-      transition-delay: 30ms;
-    }
+  :is(.otv-hero-card:enabled:is(:hover, :focus-visible), .otv-hero-drop-wrap[data-drag-over]) .otv-hero-folder-icon .otv-hero-folder-sheets::before {
+    transform: translate(-4px, -11px) rotate(-14deg);
+    transition-duration: 320ms;
+    transition-delay: 30ms;
+  }
 
-    & .otv-hero-folder-sheets::after {
-      transform: translate(4px, -8px) rotate(10deg);
-      transition-duration: 320ms;
-      transition-delay: 70ms;
-    }
+  :is(.otv-hero-card:enabled:is(:hover, :focus-visible), .otv-hero-drop-wrap[data-drag-over]) .otv-hero-folder-icon .otv-hero-folder-sheets::after {
+    transform: translate(4px, -8px) rotate(10deg);
+    transition-duration: 320ms;
+    transition-delay: 70ms;
+  }
 
-    &::after {
-      transform: perspective(72px) rotateX(-50deg) skewX(-9deg);
-      box-shadow: 0 -1px 1px var(--otv-hover);
-    }
+  :is(.otv-hero-card:enabled:is(:hover, :focus-visible), .otv-hero-drop-wrap[data-drag-over]) .otv-hero-folder-icon::after {
+    transform: perspective(72px) rotateX(-50deg) skewX(-9deg);
+    box-shadow: 0 -1px 1px var(--otv-hover);
   }
 
   .otv-home-shell .otv-project-open .otv-media-stage > img,
