@@ -1033,6 +1033,8 @@
 }
 
 .otv-param-dock {
+  max-height: var(--otv-dock-max-h, none);
+  overflow-y: auto;
   background: var(--otv-elevated);
   border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-lg);
@@ -1487,7 +1489,7 @@
   }
 }
 
-@container canvas-stage (max-width: 480px) {
+@container canvas-stage (max-width: 540px) {
   .otv-param-dock-wrap {
     bottom: var(--od-space-56);
     width: calc(100% - var(--od-space-16));
@@ -1495,6 +1497,9 @@
   .otv-param-dock {
     padding: var(--od-space-8) var(--od-space-10);
     gap: var(--od-space-6);
+  }
+  .otv-dock-inline-btn {
+    padding-inline: var(--od-space-4);
   }
   .otv-dock-inline-label {
     max-width: 84px;
