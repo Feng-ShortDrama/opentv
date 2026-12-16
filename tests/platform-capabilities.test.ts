@@ -9,7 +9,7 @@ import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
-import { agentSelection, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
+import { agentSelection, defaultModelChoices, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
 
 const signedOut: AccountStatus = {
   mode: 'byok', signedIn: false, connectorInstalled: true, checkedAt: '2026-01-01',
@@ -52,6 +52,34 @@ test('standalone maps the v1 actions without a second account probe or a fabrica
   assert.equal(catalog.models[1].modelId, cloud.id);
   assert.equal(catalog.models[1].descriptor, cloud);
   assert.equal(data(await adapter.models!.listModels({ kind: 'embedding' })).status, 'empty');
+});
+
+test('OPEND-7328: default choices check output modes, keep vision readers and put keyless presets last', () => {
+  const atlas = CURATED_MODELS[0];
+  const reader = { ...cloud, id: 'opendesign:gemini-3-pro', categories: ['REASONING', 'IMAGE-TO-TEXT'] };
+  const image = { ...cloud, id: 'opendesign:gpt-image-2', modality: 'image' } as const;
+  const models: ModelDescriptor[] = [
+    atlas, reader, byok, image,
+    { ...cloud, id: 'legacy', displayName: 'Gemini 3.1 Flash Image' },
+    { ...cloud, id: 'art', categories: ['TEXT-TO-IMAGE'] },
+    { ...cloud, id: 'vendor/illustrator/text-to-image' },
+    { ...cloud, id: 'movie', supportedModes: ['image_to_video'] },
+    { ...cloud, id: 'speech', supportedModes: ['text-to-speech'] },
+    { ...image, id: 'wrong-image', supportedModes: ['text-to-video'] },
+    { ...image, id: 'wrong-video', modality: 'video', supportedModes: ['text-to-image'] },
+    { ...image, id: 'wrong-audio', modality: 'audio', supportedModes: ['text-to-video'] },
+  ];
+  const choices = defaultModelChoices(models, []);
+  assert.deepEqual(choices.text, [reader, byok, { ...atlas, available: false }]);
+  assert.deepEqual(choices.image, [image]);
+  assert.deepEqual(choices.video, []);
+  assert.deepEqual(choices.audio, []);
+
+  const provider = { id: atlas.providerId, kind: atlas.providerKind, name: 'AtlasCloud', enabled: true, hasApiKey: true };
+  assert.deepEqual(defaultModelChoices([atlas, byok], [provider]).text, [atlas, byok]);
+  assert.deepEqual(defaultModelChoices([{ ...atlas, available: false }, byok], [provider]).text,
+    [byok, { ...atlas, available: false }]);
+  assert.deepEqual(defaultModelChoices([atlas]).text, [atlas]); // Host owns credentials.
 });
 
 test('native account text keeps the Link default, explicit choices and configured AtlasCloud priority', () => {

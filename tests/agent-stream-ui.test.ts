@@ -265,7 +265,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   for (const [id, label] of [['one', 'Deny'], ['two', 'Allow charges for this tool this session']]) {
     const charge = id === 'two' ? { workspace: 'Team B', changed: true, videoAudio: [{ id: 'clip', enabled: true }] } : undefined;
     snapshot({ state: 'waiting', approvals: [{ id, target: 'opentv_run_node', title: 'Generate ' + id, detail: 'Test', charge }] });
-    await visible('Generate ' + id);
+    await visible('Generate node output');
     await visible(charge ? 'OpenDesign charges may apply to Team B' : 'This action may use credits.');
     if (charge) {
       await visible('Account, workspace or settings changed. Confirm again.');
@@ -281,7 +281,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     id: 'file', kind: 'file', target: 'opentv_write_canvas_file', title: 'legacy', detail: 'assets/scripts/one.md',
   }] });
   await visible('Write or replace a canvas script');
-  await visible('assets/scripts/one.md');
+  await visible('one.md');
   await click('Deny');
   await until(() => decisions.length === 3);
   await page.waitForSelector(stopButton, { visible: true });

@@ -15,7 +15,7 @@ import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
 import {
   buildInitialTimelineFromCanvas,
-  rippleCompactVideoTrack,
+  buildExportTimeline,
 } from '@/components/workbenches/videoeditor/timelineUtils';
 import { useAppStore } from '@/store/useAppStore';
 import { displayNodeLabel, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
@@ -29,10 +29,14 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
+  const selectNode = useAppStore((s) => s.selectNode);
   const updateNode = useAppStore((s) => s.updateNode);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
   const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
+  const ensureSelected = () => {
+    if (!selected) selectNode(id);
+  };
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -147,11 +151,9 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const handleStitch = (e: React.MouseEvent) => {
     e.stopPropagation();
+    ensureSelected();
     if (savedTimeline && savedTimeline.clips.some((c) => c.track === 'video')) {
-      const compacted: EditorTimelineState = {
-        ...savedTimeline,
-        clips: rippleCompactVideoTrack(savedTimeline.clips),
-      };
+      const compacted = buildExportTimeline(savedTimeline);
       void stitchCanvas({
         nodeId: id,
         timeline: compacted,
@@ -185,17 +187,18 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       nodeId: id,
       clipPaths: visualAssets.map((a) => a.relativePath),
       audioPaths: audioAssets.map((a) => a.relativePath),
-      aspectRatio: nodeData.aspectRatio ?? '9:16',
     });
   };
 
   const handleOpenWorkbench = (e: React.MouseEvent) => {
     e.stopPropagation();
+    ensureSelected();
     openVideoEditor(id);
   };
 
   const handleApplyTemplate = (e: React.MouseEvent, tpl: EditorQuickTemplate) => {
     e.stopPropagation();
+    ensureSelected();
     const base = savedTimeline ?? buildInitialTimelineFromCanvas(id, canvas, activeProjectId);
     let next: EditorTimelineState = base;
 
@@ -295,6 +298,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             onLoadedMetadata={(e) => syncNaturalDimensions(e.currentTarget, finalUrl)}
             onClick={(e) => {
               e.stopPropagation();
+              ensureSelected();
               const v = videoRef.current;
               if (!v) return;
               if (v.paused) void v.play().catch(() => {});
@@ -302,7 +306,13 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             }}
           />
 
-          <div className="otv-video-hud nodrag" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="otv-video-hud nodrag"
+            onClick={(e) => {
+              e.stopPropagation();
+              ensureSelected();
+            }}
+          >
             <Button
               type="button"
               variant="plain"
@@ -364,9 +374,10 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       ) : (
         <div
-          className="otv-editor-empty nodrag"
+          className="otv-editor-empty"
           onDoubleClick={(e) => {
             e.stopPropagation();
+            ensureSelected();
             openVideoEditor(id);
           }}
         >
@@ -377,7 +388,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <div className="otv-editor-empty-summary">{trackSummary}</div>
           </div>
 
-          <div className="otv-editor-templates">
+          <div className="otv-editor-templates nodrag">
             <Button
               type="button"
               variant="secondary"
@@ -410,7 +421,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             </Button>
           </div>
 
-          <div className="otv-editor-card-actions">
+          <div className="otv-editor-card-actions nodrag">
             <Button
               type="button"
               variant="primary"

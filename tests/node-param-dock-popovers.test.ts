@@ -258,11 +258,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    t.after(() => handle.close());
     const browser = await puppeteer.launch({
       executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
     });
     t.after(() => browser.close());
+    t.after(() => handle.close());
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const types = ['text', 'script', 'director', 'image', 'video', 'audio', 'stage3d', 'editor'] as const;
@@ -298,6 +298,68 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     }
   });
 
+  it('OPEND-7349: locates each invalid image without covering the node actions or dock', async t => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const root = await makeTempDir('opentv-workflow-errors-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), prismCatalog: { env: 'off' }, tracking: { spmA: null },
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const { project, canvas } = await handle.store.createProject({ name: 'Workflow errors' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: ['first', 'second'].map((id, index) => ({
+        id, type: 'image', position: { x: index * 1500, y: 0 },
+        data: { label: 'image', nodeType: 'image', status: 'completed', stale: index === 1, aspectRatio: '16:9' },
+      })),
+      edges: [],
+    });
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
+    page.setDefaultTimeout(6000);
+    const submissions: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/run')) submissions.push(request.url());
+    });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'networkidle2' });
+    const action = '.otv-workflow-errors [data-slot="alert-action"] button';
+    const check = async (id: string, number: number) => {
+      await page.waitForFunction(target => {
+        const card = document.querySelector(`.react-flow__node.selected[data-id="${target}"] .preflight-error`)?.getBoundingClientRect();
+        const stage = document.querySelector('.otv-flow-wrap')?.getBoundingClientRect();
+        return card && stage && Math.abs(card.left + card.right - stage.left - stage.right) < 1;
+      }, {}, id);
+      const layout = await page.evaluate(() => {
+        const selectors = ['[data-testid="canvas-sub-bar"]', '.otv-workflow-errors .otv-toast',
+          '.otv-node-actions', '.react-flow__node.selected .otv-node-surface', '.otv-param-dock', '.otv-canvas-bottom-bar'];
+        const boxes = selectors.map(selector => document.querySelector(selector)!.getBoundingClientRect());
+        return {
+          clear: boxes.every((box, index) => !index || boxes[index - 1].bottom < box.top),
+          label: document.querySelector('.otv-workflow-errors strong')?.textContent,
+          title: document.querySelector('.react-flow__node.selected .otv-node-eyebrow-title')?.textContent,
+        };
+      });
+      assert.deepEqual(layout, { clear: true, label: `#${number} image`, title: `#${number} image` });
+    };
+    await page.click('.otv-bar-run-btn');
+    await check('first', 1);
+    await page.click(`${action}:nth-child(2)`);
+    await check('second', 2);
+    await page.click('.otv-canvas-bottom-bar .otv-badge-stale');
+    await page.waitForSelector(`${action}:only-child`);
+    await check('second', 2);
+    assert.equal(await page.$$eval('.preflight-error', nodes => nodes.length), 1);
+    assert.deepEqual(submissions, []);
+  });
+
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -313,11 +375,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    t.after(() => handle.close());
     const browser = await puppeteer.launch({
       executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
     });
     t.after(() => browser.close());
+    t.after(() => handle.close());
     for (const [width, height] of [[1280, 800], [1366, 768], [1440, 900]]) {
       for (const type of ['image', 'video', 'stage3d']) {
         const page = await browser.newPage();
@@ -336,8 +398,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         await page.waitForFunction(() => {
           const card = document.querySelector('.react-flow__node.selected')?.getBoundingClientRect();
           const stage = document.querySelector('.react-flow')?.getBoundingClientRect();
-          return card && stage && Math.abs(card.left + card.right - stage.left - stage.right) < 0.001;
-        });
+          const dock = document.querySelector('.otv-param-dock')?.getBoundingClientRect();
+          return card && stage && dock && card.bottom <= dock.top &&
+            Math.abs(card.left + card.right - stage.left - stage.right) < 0.001;
+        }, { timeout: 5000 });
         const geometry = await page.evaluate(async selector => {
           // React Flow resolves fitView on the final frame. Allow React to commit the dock adjustment.
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -438,19 +502,148 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     await page.mouse.up({ button: 'middle' });
     await page.waitForSelector('.otv-param-dock-wrap[data-placement="top"]', { timeout: 5000 });
     await page.locator('[data-testid="stage3d-ai-prompt-input"]').fill('test');
-    const reachable = await page.$eval('[data-testid="stage3d-ai-build-btn"]', button => {
-      button.scrollIntoView({ block: 'nearest' });
+    const checkAction = () => page.$eval('[data-testid="stage3d-ai-build-btn"]', button => {
       const rect = button.getBoundingClientRect();
       const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
       const dock = document.querySelector('.otv-param-dock')!.getBoundingClientRect();
       const stage = document.querySelector('.react-flow')!.getBoundingClientRect();
+      const prompt = document.querySelector('[data-testid="stage3d-ai-prompt-input"]')!.getBoundingClientRect();
       return {
+        visible: prompt.height >= 20 && prompt.top >= dock.top && prompt.bottom <= rect.top && rect.bottom <= dock.bottom,
         hit: button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
-        clear: dock.top >= stage.top && dock.bottom < card.top,
+        clear: dock.top >= stage.top && (dock.bottom < card.top || dock.top > card.bottom),
         offset: card.top - stage.top,
       };
     });
-    assert.ok(reachable.hit && reachable.clear && Math.abs(reachable.offset - 200) < 2, JSON.stringify(reachable));
+    const reachable = await checkAction();
+    assert.ok(reachable.hit && reachable.visible && reachable.clear && Math.abs(reachable.offset - 200) < 2, JSON.stringify(reachable));
+    await page.mouse.move(stage.left + 12, startY);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(stage.left + 12, startY - 38, { steps: 4 });
+    await page.mouse.up({ button: 'middle' });
+    await page.waitForFunction(() => {
+      const dock = document.querySelector('.otv-param-dock')!.getBoundingClientRect();
+      const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
+      return dock.top > card.bottom && dock.height >= 96;
+    }, { timeout: 5000 });
+    const adjusted = await checkAction();
+    assert.ok(adjusted.hit && adjusted.visible && adjusted.clear, JSON.stringify(adjusted));
+  });
+
+  it('keeps errors, prompts and actions clear after pan and resize (OPEND-7281, OPEND-7293, OPEND-7309)', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const root = await makeTempDir('opentv-dock-clearance-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    t.after(() => handle.close());
+    const failures: string[] = [];
+    for (const type of ['image', 'video', 'script', 'audio'] as const) {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 800 });
+      const { project, canvas } = await handle.store.createProject({ name: type });
+      const prompt = '月光透过薄云，远处山脊与水面相接，灯光渐亮。'.repeat(30).slice(0, 588);
+      const errorMessage = '图片生成失败，当前输出尺寸与所选模型不匹配。请修改画幅或调整分辨率后重试。';
+      await handle.store.updateCanvas(project.id, canvas.id, {
+        nodes: [{
+          id: 'card', type, position: { x: 260, y: 160 },
+          data: {
+            label: type, nodeType: type, prompt,
+            status: type === 'image' ? 'error' : 'idle',
+            ...(type === 'image' && { errorMessage, aspectRatio: '9:16' as const }),
+          },
+        }],
+      });
+      await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+      await page.locator('.react-flow__node').click({ offset: { x: 50, y: 22 } });
+      await page.waitForSelector('.otv-dock-char-count');
+      const inspect = async (label: string) => {
+        const issues = await page.evaluate(async () => {
+          const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          await nextFrame();
+          await nextFrame();
+          const element = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+          const rect = (selector: string) => element(selector).getBoundingClientRect();
+          const card = rect('.react-flow__node.selected');
+          const dock = rect('.otv-param-dock');
+          const stage = rect('.otv-flow-wrap');
+          const issues: string[] = [];
+          const clearance = Math.max(dock.left - card.right, card.left - dock.right, dock.top - card.bottom, card.top - dock.bottom);
+          if (clearance < 7) issues.push('card');
+          if (dock.bottom > rect('.otv-canvas-bottom-bar').top - 8 || dock.top < stage.top ||
+            dock.left < stage.left || dock.right > stage.right) issues.push('toolbar or stage');
+          for (const action of ['models', 'run']) {
+            const button = element(`[data-testid="dock-${action}-btn"]`);
+            const box = button.getBoundingClientRect();
+            const target = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            if (box.top < dock.top || box.bottom > dock.bottom || !button.contains(target)) {
+              issues.push(action);
+            }
+          }
+          const input = element('.otv-dock-prompt-input');
+          input.scrollTop = input.scrollHeight;
+          const counter = rect('.otv-dock-char-count');
+          const body = rect('.otv-dock-body');
+          const footer = rect('.otv-dock-footer-bar');
+          if (!input.scrollTop || input.getBoundingClientRect().bottom > counter.top ||
+            counter.bottom > Math.min(body.bottom || footer.top, footer.top, dock.bottom)) issues.push('counter');
+          return issues;
+        });
+        if (issues.length) failures.push(`${type} ${label}: ${issues.join(', ')}`);
+      };
+      await inspect('selected');
+      if (type === 'image') {
+        const before = await page.$eval('.otv-node-error-strip', strip => strip.clientHeight);
+        await page.$eval('.otv-node-error-strip span', span => { span.textContent = span.textContent!.repeat(3); });
+        await page.waitForFunction(height => document.querySelector('.otv-node-error-strip')!.clientHeight > height, {}, before);
+        await inspect('expanded error');
+        await page.locator('.otv-bar-zoom-btn').click();
+        await page.locator('.otv-canvas-bottom-bar ::-p-text(75%)').click();
+        await page.waitForFunction(() => document.querySelector('.otv-bar-zoom-btn')?.textContent === '75%');
+        const stage = (await page.$('.otv-flow-wrap'))!;
+        const frame = (await stage.boundingBox())!;
+        const bottom = await page.$eval('.react-flow__node.selected', node => node.getBoundingClientRect().bottom);
+        const start = frame.y + frame.height / 2;
+        await page.mouse.move(frame.x + 8, start);
+        await page.mouse.down({ button: 'middle' });
+        await page.mouse.move(frame.x + 8, start + frame.y + frame.height - 192 - bottom, { steps: 8 });
+        await page.mouse.up({ button: 'middle' });
+        await inspect('manual pan');
+        await page.setViewport({ width: 960, height: 730 });
+        await inspect('narrow stage');
+        const narrow = (await stage.boundingBox())!;
+        const center = await page.$eval('.react-flow__node.selected', node => {
+          const box = node.getBoundingClientRect();
+          return box.left + box.width / 2;
+        });
+        await page.mouse.move(narrow.x + narrow.width - 16, start);
+        await page.mouse.down({ button: 'middle' });
+        await page.mouse.move(narrow.x + narrow.width - 16 + narrow.x + narrow.width / 2 - center, start, { steps: 8 });
+        await page.mouse.up({ button: 'middle' });
+        await page.waitForFunction(() => {
+          const error = document.querySelector('.otv-node-error-strip')!.getBoundingClientRect();
+          const dock = document.querySelector('.otv-param-dock')!.getBoundingClientRect();
+          return dock.height >= 200 && dock.top >= error.bottom;
+        }, { timeout: 5000 });
+        await inspect('no side space');
+      }
+      if (type === 'video') {
+        await page.$eval('.otv-canvas-bottom-bar', bar => { (bar as HTMLElement).style.paddingBottom = '48px'; });
+        await inspect('taller toolbar');
+      }
+      await page.close();
+    }
+    assert.deepEqual(failures, []);
   });
 
   it('verifies OPEND-7065 unclipped popovers/empty states and OPEND-7061 generate/outside dismissal in headless Chrome', async (t) => {

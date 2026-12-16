@@ -34,5 +34,5 @@
     "electron-builder": "26.18.1",
     "esbuild": "0.25.12"
   },
-  "homepage": "https://github.com/nexu-io/opentv"
+  "homepage": "https://github.com/nexu-io/opendesign-tv"
 }

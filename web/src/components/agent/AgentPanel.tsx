@@ -56,6 +56,7 @@ import type {
   LocalAgentInfo,
   MentionItem,
 } from '@shared/types';
+import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { api } from '@/api/client';
 import { GenerationModelMentions } from './GenerationModelMentions';
 import {
@@ -64,6 +65,7 @@ import {
 } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
+import { useSkillsStore } from '@/store/useSkillsStore';
 import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
 import {
   MAX_COMPOSER_FILES,
@@ -92,6 +94,7 @@ import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
 import agentPanelCss from './agent-panel.css?inline';
+import slashSkillsCss from '../home/slash-skills.css?inline';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
 
@@ -117,7 +120,7 @@ function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key:
   return [fields[key] ?? initial, update] as const;
 }
 
-export const AgentPanel: React.FC = () => {
+export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock }) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -147,6 +150,12 @@ export const AgentPanel: React.FC = () => {
   const agentTasks = useAppStore((s) => s.agentTasks);
   const pendingAgentMention = useAppStore((s) => s.pendingAgentMention);
   const queueAgentMention = useAppStore((s) => s.queueAgentMention);
+  const skills = useSkillsStore((s) => s.skills);
+  const skillsLoaded = useSkillsStore((s) => s.skillsLoaded);
+  const skillsLoading = useSkillsStore((s) => s.skillsLoading);
+  const skillsError = useSkillsStore((s) => s.skillsError);
+  const refreshSkills = useSkillsStore((s) => s.refreshSkills);
+  const trackSkillMarketplaceAction = useSkillsStore((s) => s.trackSkillMarketplaceAction);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -220,6 +229,7 @@ export const AgentPanel: React.FC = () => {
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionTab, setMentionTab] = useState<MentionTab>('node');
   const [slashOpen, setSlashOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const portalContainer = React.use(PortalContainer);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -652,6 +662,10 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelsLoading = modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle');
+
   const latestCtxRef = useRef({
     activeProjectId,
     activeCanvasId,
@@ -678,6 +692,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    modelsLoading,
     isolated,
     isZh,
   });
@@ -707,6 +722,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    modelsLoading,
     isolated,
     isZh,
   };
@@ -949,17 +965,21 @@ export const AgentPanel: React.FC = () => {
       if (!pending && ctx.activeSession && !ctx.currentModelId) {
         const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
         pushToast(
-          signIn
+          ctx.modelsLoading
             ? ctx.isZh
-              ? '请先登录 OpenDesign 账号。'
-              : 'Sign in to OpenDesign first.'
-            : ctx.needsSelection
+              ? '正在加载模型…'
+              : 'Loading models…'
+            : signIn
               ? ctx.isZh
-                ? '请先选择可用模型。'
-                : 'Select an available model first.'
-              : ctx.isZh
-                ? '暂无可用模型，请在设置中检查模型配置。'
-                : 'No models available. Check model settings.',
+                ? '请先登录 OpenDesign 账号。'
+                : 'Sign in to OpenDesign first.'
+              : ctx.needsSelection
+                ? ctx.isZh
+                  ? '请先选择可用模型。'
+                  : 'Select an available model first.'
+                : ctx.isZh
+                  ? '暂无可用模型，请在设置中检查模型配置。'
+                  : 'No models available. Check model settings.',
           'warning',
         );
         return false;
@@ -1120,8 +1140,53 @@ export const AgentPanel: React.FC = () => {
     ta?.focus();
   }, [pendingAgentMention, addMention, queueAgentMention]);
 
+  useEffect(() => {
+    if (slashOpen && !skillsLoaded && !skillsLoading && !skillsError) {
+      void refreshSkills();
+    }
+  }, [slashOpen, skillsLoaded, skillsLoading, skillsError, refreshSkills]);
+
+  const filteredSlashSkills = useMemo(() => {
+    const enabled = skills.filter((s) => s.enabled);
+    const q = slashQuery.trim().toLowerCase();
+    if (!q) return enabled;
+    return enabled.filter(
+      (s) =>
+        s.slashCommand.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        s.titleZh.toLowerCase().includes(q) ||
+        s.titleEn.toLowerCase().includes(q) ||
+        s.tags.some((tag) => tag.toLowerCase().includes(q)),
+    );
+  }, [skills, slashQuery]);
+
+  const applySlashSkill = (skill: (typeof skills)[number]) => {
+    setMentions((prev) =>
+      prev.some((m) => m.kind === 'skill' && m.id === skill.id)
+        ? prev
+        : [
+            ...prev,
+            {
+              kind: 'skill',
+              id: skill.id,
+              label: isZh ? skill.titleZh : skill.titleEn,
+              sublabel: skill.slashCommand,
+              value: skill.slashCommand,
+            },
+          ],
+    );
+    trackSkillMarketplaceAction('mount_skill', {
+      skill_id: publicSkillTrackingId(skill),
+      source: 'agent_slash',
+    });
+    setInput((prev) => prev.replace(/(^|\s)\/[a-z0-9-]*$/i, '$1'));
+    setSlashQuery('');
+    setSlashOpen(false);
+  };
+
   const applySlashCommand = async (cmd: (typeof slashCommands)[number]) => {
     setSlashOpen(false);
+    setSlashQuery('');
     if (cmd.action === 'mode:plan') {
       await changeSession({ mode: 'plan' });
       setInput('');
@@ -1147,7 +1212,7 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
-  if (!activeProjectId || agentDock === 'closed') return null;
+  if (!activeProjectId) return null;
 
   const isRunning = activeSession?.state === 'running';
   const pendingApprovals = activeSession?.approvals ?? [];
@@ -1159,7 +1224,7 @@ export const AgentPanel: React.FC = () => {
     currentPermissionMode === 'on-request' ||
     Boolean(choices.executionScope) ||
     Boolean(choices.requiredProviderId);
-  const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
+  const panelClass = dock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const sessionScopeLabel =
     currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
 
@@ -1216,6 +1281,7 @@ export const AgentPanel: React.FC = () => {
   return (
     <aside
       className={panelClass}
+      inert={agentDock === 'closed'}
       aria-label="OpenDesign TV Agent"
       data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}
@@ -1248,6 +1314,7 @@ export const AgentPanel: React.FC = () => {
       }}
     >
       <LazyStyle id="agent-panel" css={agentPanelCss} />
+      <LazyStyle id="otv-slash-skills" css={slashSkillsCss} />
       {draggingFiles && (
         <div className="otv-agent-drop-overlay" aria-hidden="true">
           <RiUpload2Line size={24} />
@@ -1736,6 +1803,29 @@ export const AgentPanel: React.FC = () => {
                 </span>
               </Button>
             ))}
+            {filteredSlashSkills.length > 0 && (
+              <>
+                <div className="otv-slash-section-label">{isZh ? '技能广场' : 'Skills'}</div>
+                {filteredSlashSkills.map((skill) => (
+                  <Button
+                    variant="plain"
+                    key={skill.id}
+                    type="button"
+                    className="otv-picker-row"
+                    data-testid={`agent-slash-skill-${skill.id}`}
+                    onClick={() => applySlashSkill(skill)}
+                  >
+                    <span className="otv-picker-row-lead">
+                      <RiMagicLine size={13} aria-hidden="true" />
+                      <span className="otv-truncate">
+                        {isZh ? skill.titleZh : skill.titleEn}
+                      </span>
+                    </span>
+                    <span className="otv-mention-sublabel">{skill.slashCommand}</span>
+                  </Button>
+                ))}
+              </>
+            )}
           </div>
         )}
 
@@ -1996,6 +2086,8 @@ export const AgentPanel: React.FC = () => {
                   <RiUserLine size={10} aria-hidden="true" />
                 ) : m.kind === 'model' ? (
                   <RiCpuLine size={10} aria-hidden="true" />
+                ) : m.kind === 'skill' ? (
+                  <RiMagicLine size={10} aria-hidden="true" />
                 ) : (
                   <FileKindIcon name={m.label} size={10} />
                 )}
@@ -2083,13 +2175,21 @@ export const AgentPanel: React.FC = () => {
               if (val.endsWith('@')) {
                 setMentionOpen(true);
                 setSlashOpen(false);
+                setSlashQuery('');
                 setSettingsOpen(false);
                 setAttachOpen(false);
-              } else if (val === '/') {
-                setSlashOpen(true);
-                setMentionOpen(false);
-                setSettingsOpen(false);
-                setAttachOpen(false);
+              } else {
+                const slashMatch = /(?:^|\s)\/([a-z0-9-]*)$/i.exec(val);
+                if (slashMatch) {
+                  setSlashQuery(slashMatch[1] ?? '');
+                  setSlashOpen(true);
+                  setMentionOpen(false);
+                  setSettingsOpen(false);
+                  setAttachOpen(false);
+                } else if (slashOpen) {
+                  setSlashOpen(false);
+                  setSlashQuery('');
+                }
               }
             }}
             onPaste={(e) => {
@@ -2165,6 +2265,7 @@ export const AgentPanel: React.FC = () => {
                 disabled={hasPendingApproval}
                 data-testid="agent-commands-btn"
                 onClick={() => {
+                  setSlashQuery('');
                   setSlashOpen((v) => !v);
                   setAttachOpen(false);
                   setMentionOpen(false);

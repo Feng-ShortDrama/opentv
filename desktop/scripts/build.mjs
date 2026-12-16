@@ -11,10 +11,18 @@ for (const dir of ['dist', '.stage']) {
   await rm(dir, { recursive: true, force: true });
 }
 
+const apiEnv = process.env.OPENTV_API_ENV || 'prod';
+if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
+const candidate = apiEnv === 'test';
+const environment = candidate
+  ? { inject: ['src/candidate.ts'] }
+  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
 const common = { platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
+    ...(name === 'main' ? environment : {}),
+    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,
@@ -37,7 +45,8 @@ const { metafile } = await build({
   alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
   // Use pi's embedded module loader and jiti/static, which bundles Babel
   // instead of requiring ../dist/babel.cjs relative to a generated chunk.
-  define: { PI_BUNDLED_NODE: 'true' },
+  ...environment,
+  define: { ...environment.define, PI_BUNDLED_NODE: 'true' },
   // Photon reads its WASM relative to its CommonJS __dirname.
   external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',

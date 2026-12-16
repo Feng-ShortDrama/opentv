@@ -20,6 +20,7 @@ import RiGlobeLine from 'open-design-ui/icons/globe-line';
 import RiListCheck3 from 'open-design-ui/icons/list-check-3';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiLockLine from 'open-design-ui/icons/lock-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
 import RiPauseLine from 'open-design-ui/icons/pause-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
@@ -50,6 +51,7 @@ import type {
 import {
   CANVAS_EDIT_DECLINED,
   describeAgentApproval,
+  formatAgentToolSummary,
   formatConsumerAgentError,
   hasStreamingChoiceCardFence,
   isReadOnlyAgentTool,
@@ -576,7 +578,7 @@ const ToolStepRow = React.memo<{
   const isOpen = hasDetail && expanded;
   const summary = msg.actionBlockReason
     ? actionBlockMessage(msg.actionBlockReason, isZh)
-    : ev.summary === CANVAS_EDIT_DECLINED ? localizeAgentToolLabel(ev.summary, isZh) : ev.summary;
+    : formatAgentToolSummary(ev, isZh);
   const localizedLabel = generationLabel(ev, msg.actionBlockReason, isZh) ?? localizeAgentToolLabel(ev.label || ev.tool, isZh);
   const fileOp = ev.fileOp ?? ev.files?.[0];
 
@@ -1131,6 +1133,8 @@ const UserMessageBubble = React.memo<{
                   <RiUserLine size={10} aria-hidden="true" />
                 ) : m.kind === 'model' ? (
                   <RiCpuLine size={10} aria-hidden="true" />
+                ) : m.kind === 'skill' ? (
+                  <RiMagicLine size={10} aria-hidden="true" />
                 ) : (
                   <FileKindIcon name={m.label || m.relativePath || m.value} size={10} />
                 )}
@@ -1308,11 +1312,6 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
             ? copy.chargeWorkspace + approval.charge.workspace : copy.charge}</strong>}
           <p className="otv-approval-summary">
             {display.summary}
-            {!approval.charge && approval.target !== 'opentv_run_workflow' && approval.detail &&
-              approval.detail.length <= 160 &&
-              !display.summary.includes(approval.detail) && (
-                <> · <code>{approval.detail}</code></>
-              )}
           </p>
         </div>
       </div>

@@ -241,6 +241,48 @@ test('canvas and workflow requests require an explicit target and the captured r
   ]);
 });
 
+test('OPEND-7349: workflow errors focus in dependency order and stale runs replace the list', async t => {
+  const { store, api } = await loadUi(t);
+  const nodes = ['child', 'first', 'second', 'valid'].map(id => ({
+    id, type: 'image', data: {
+      label: 'image', status: 'completed', stale: id === 'second', prompt: id === 'valid' ? 'Sunset' : '',
+    },
+  }));
+  const canvas = { ...canvasFixture(), nodes, edges: [{ id: 'edge', source: 'first', target: 'child' }] };
+  const original = structuredClone(canvas);
+  const run = t.mock.fn();
+  api.runWorkflow = run;
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas } });
+  const { getState } = store;
+  await getState().runWorkflow({ all: true });
+  assert.equal(getState().focusNodeId, 'first');
+  assert.deepEqual(getState().workflowErrors.issues.map((issue: { nodeId: string }) => issue.nodeId),
+    ['first', 'second', 'child']);
+  for (const id of ['second', 'child', 'first']) {
+    getState().locateWorkflowError(true);
+    assert.equal(getState().focusNodeId, id);
+  }
+  store.setState({ locale: 'en-US' });
+  await getState().runStaleNodes();
+  assert.equal(getState().workflowErrors.issues.length, 1);
+  assert.match(getState().workflowErrors.issues[0].message, /prompt/i);
+  getState().requestFocusNode(null);
+  getState().locateWorkflowError();
+  assert.equal(getState().focusNodeId, 'second');
+  assert.equal(run.mock.callCount(), 0);
+  assert.deepEqual(canvas, original);
+  store.setState({ activeCanvasId: 'b' });
+  assert.equal(getState().workflowErrors, undefined);
+  assert.equal(getState().focusNodeId, null);
+  store.setState({ activeCanvasId: 'a' });
+  await getState().runWorkflow({ nodeIds: ['first'] });
+  store.setState({ canvasMediaHealth: { 'p:a': {} } });
+  assert.equal(getState().workflowErrors, undefined);
+  await getState().runWorkflow({ nodeIds: ['first'] });
+  store.setState({ canvases: { 'p:a': { ...canvas, nodes: nodes.slice(2) } } });
+  assert.equal(getState().workflowErrors, undefined);
+});
+
 test('OPEND-7245: node and workflow toasts localize a 403 plan rejection in both languages', async t => {
   const { store, api, ApiError } = await loadUi(t);
   const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }] };

@@ -2,16 +2,17 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { CanvasSubBar } from '../components/chrome/CanvasSubBar';
@@ -39,6 +40,42 @@ const MIN_CANVAS_STAGE_WIDTH = 340;
 const SPLITTER_STEP_PX = 24;
 const SPLITTER_SHIFT_STEP_PX = 64;
 
+function AgentLauncher({ onOpen }: { onOpen: (rect: DOMRect) => void }) {
+  const isZh = useAppStore((s) => s.locale === 'zh-CN');
+  const projectId = useAppStore((s) => s.activeProjectId);
+  const canvasId = useAppStore((s) => s.activeCanvasId);
+  const waitingSession = useAppStore((s) => projectId && canvasId
+    ? s.sessions[projectId]?.find((session) => session.canvasId === canvasId && session.approvals?.length)?.id
+    : undefined);
+  const label = waitingSession
+    ? isZh ? '等待确认' : 'Awaiting approval'
+    : isZh ? '打开 Agent 导演助手' : 'Open Super Agent';
+
+  return (
+    <div className="otv-agent-launcher">
+      <Button
+        type="button"
+        size="lg"
+        variant="primary"
+        aria-label={label}
+        title={label}
+        data-testid="reopen-agent-btn"
+        icon={<RiRobot2Line size={20} aria-hidden="true" />}
+        onClick={(event) => {
+          const store = useAppStore.getState();
+          if (waitingSession && projectId && canvasId) {
+            store.setActiveSession(projectId, waitingSession, canvasId);
+          }
+          onOpen(event.currentTarget.getBoundingClientRect());
+        }}
+      />
+      {waitingSession && (
+        <span className="otv-agent-approval" role="status" aria-label={label}>!</span>
+      )}
+    </div>
+  );
+}
+
 export function WorkspaceLayout() {
   const { projectId, canvasId } = useParams<{ projectId: string; canvasId?: string }>();
   const location = useLocation();
@@ -50,7 +87,6 @@ export function WorkspaceLayout() {
   const activeDrawer = useAppStore((s) => s.activeDrawer);
   const drawerPinned = useAppStore((s) => s.drawerPinned);
   const agentDock = useAppStore((s) => s.agentDock);
-  const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openProject = useAppStore((s) => s.openProject);
   const openCanvas = useAppStore((s) => s.openCanvas);
   const syncWorkspaceView = useAppStore((s) => s.syncWorkspaceView);
@@ -68,6 +104,51 @@ export function WorkspaceLayout() {
   const [maxAgentWidth, setMaxAgentWidth] = useState(MAX_AGENT_WIDTH);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
+  // Keep the panel out of layout but mounted until it reaches the launcher.
+  const [retainedDock, setRetainedDock] = useState(agentDock);
+  const panelDock = agentDock === 'closed' ? retainedDock : agentDock;
+  const openingRect = useRef<DOMRect | null>(null);
+  const openAgent = (rect: DOMRect) => {
+    openingRect.current = rect;
+    useAppStore.getState().setAgentDock('sidebar');
+  };
+
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    const panel = workspace?.querySelector<HTMLElement>('.otv-agent-sidebar, .otv-agent-floating');
+    const closing = agentDock === 'closed';
+    const launcher = closing
+      ? workspace?.querySelector('.otv-agent-launcher')?.getBoundingClientRect()
+      : openingRect.current;
+    openingRect.current = null;
+    if (!panel || !launcher || !window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      setRetainedDock(agentDock);
+      return;
+    }
+
+    // Reveal the panel from the button's actual bounds without stretching the chat.
+    const rect = panel.getBoundingClientRect();
+    const x = launcher.right - rect.right;
+    const y = launcher.bottom - rect.bottom;
+    const open = { clipPath: 'inset(0 round 12px)', transform: 'translate(0, 0)', opacity: 1 };
+    const closed = {
+      clipPath: `inset(calc(100% - ${launcher.height}px) 0 0 calc(100% - ${launcher.width}px) round ${launcher.width / 2}px)`,
+      transform: `translate(${x}px, ${y}px)`,
+      opacity: 0,
+    };
+    if (!closing) setRetainedDock(agentDock);
+    const animation = panel.animate(closing ? [open, closed] : [closed, open], {
+      duration: closing ? 190 : 250,
+      easing: closing ? 'cubic-bezier(.4, 0, .8, .45)' : 'cubic-bezier(.16, 1, .3, 1)',
+      fill: closing ? 'forwards' : 'none',
+    });
+    if (closing) animation.onfinish = () => setRetainedDock('closed');
+    return () => {
+      animation.onfinish = null;
+      animation.cancel();
+    };
+  }, [agentDock]);
+
   const dragStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -394,10 +475,11 @@ export function WorkspaceLayout() {
   }
 
   const hostChrome = !use(PortalContainer) && isHostChromeMode();
+  const showAgentLauncher = !hostChrome && agentDock === 'closed';
   const showDockedAgent = !hostChrome && agentDock === 'sidebar';
   const rawActiveWidth = dragAgentWidth ?? savedAgentWidth;
   const effectiveAgentWidth =
-    showDockedAgent && rawActiveWidth !== null
+    panelDock === 'sidebar' && rawActiveWidth !== null
       ? clampAgentWidth(rawActiveWidth, maxAgentWidth)
       : null;
   const workspaceStyle =
@@ -418,7 +500,7 @@ export function WorkspaceLayout() {
         data-resizing={isResizing ? 'true' : undefined}
       >
         {viewMode !== 'storyboard' && <LeftToolRail />}
-        <div className="otv-canvas-stage">
+        <div className="otv-canvas-stage" data-agent-launcher={showAgentLauncher || undefined}>
           <LazyBoundary
             variant={viewMode === 'storyboard' ? 'storyboard' : 'canvas'}
             resetKey={`${projectId ?? ''}:${canvasId ?? ''}:${viewMode ?? ''}`}
@@ -426,6 +508,7 @@ export function WorkspaceLayout() {
           >
             <Outlet />
           </LazyBoundary>
+          {showAgentLauncher && <AgentLauncher onOpen={openAgent} />}
         </div>
         {showDockedAgent && (
           <div
@@ -450,29 +533,14 @@ export function WorkspaceLayout() {
             <span className="otv-workspace-splitter-pill" aria-hidden="true" />
           </div>
         )}
-        {!hostChrome && agentDock === 'closed' && (
-          <Button
-            variant="primary"
-            size="sm"
-            type="button"
-            className="otv-agent-reopen-pill"
-            data-testid="floating-reopen-agent-btn"
-            onClick={() => setAgentDock('sidebar')}
-            title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
-            aria-label={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
-          >
-            <RiSparkling2Line size={15} aria-hidden="true" />
-            <span>Agent</span>
-          </Button>
-        )}
-        {!hostChrome && agentDock !== 'closed' && (
+        {!hostChrome && panelDock !== 'closed' && (
           <LazyBoundary
-            variant={agentDock === 'sidebar' ? 'panel' : 'floating-panel'}
+            variant={panelDock === 'sidebar' ? 'panel' : 'floating-panel'}
             resetKey={`agent:${projectId ?? ''}`}
             label={isZh ? '正在加载 Agent 面板…' : 'Loading Agent Panel…'}
             onGoHome={() => void navigate('/')}
           >
-            <AgentPanel />
+            <AgentPanel dock={panelDock} />
           </LazyBoundary>
         )}
       </div>

@@ -27,7 +27,7 @@ jobs:
   checks:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     name: OpenTV checks
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 40
     steps:
       - name: Checkout repository
@@ -64,7 +64,7 @@ jobs:
           # Only skip work on a successful diff with an explicit false output.
           if [[ -z "$BASE_SHA" ]] || ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD --); then
             echo "::warning::No usable diff. Running all checks."
-            printf '%s\n' run_core=true run_readme=false run_desktop=true run_product=true run_ui_lint=true run_templates=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
+            printf '%s\n' run_core=true run_readme=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
@@ -72,6 +72,8 @@ jobs:
           detect_scope() {
             run_core=false
             run_readme=false
+            run_browser=false
+            run_heavy_3d=false
             run_desktop=false
             run_product=false
             run_ui_lint=false
@@ -91,6 +93,24 @@ jobs:
                 *)
                   run_core=true
                   run_templates=true
+                  ;;
+              esac
+
+              case "$file" in
+                web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
+                  run_browser=true
+                  ;;
+                tests/*)
+                  if [[ -f "$file" ]] && grep -qE "puppeteer|CHROME_PATH|web/dist|WEB_DIST|'web',[[:space:]]*'dist'" "$file"; then
+                    run_browser=true
+                  fi
+                  ;;
+              esac
+
+              case "$file" in
+                *director3d*|*Director3D*|*stage3d*|*Stage3D*|*three*|*3d*|*3D*|web/src/components/canvas/*|web/src/pages/CanvasPage.tsx|server/media/*|server/providers/opendesign.ts|shared/types.ts|packages/opentv/*|package.json|package-lock.json|scripts/test-*.mjs|.github/workflows/ci.yml)
+                  run_heavy_3d=true
+                  run_browser=true
                   ;;
               esac
 
@@ -122,15 +142,17 @@ jobs:
           done
 
           detect_scope "$changed"
-          # Pushes to main always validate templates and the mounted product bundle.
+          # Pushes to main always validate templates, full browser/3D suites, and the mounted product bundle.
           if [ "$EVENT_NAME" != "pull_request" ]; then
             run_templates=true
             if [ "$run_core" = "true" ]; then
+              run_browser=true
+              run_heavy_3d=true
               run_product=true
             fi
           fi
-          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_readme=$run_readme run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_readme=$run_readme run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
       # Always set up Node: the storage gate runs on docs-only diffs too and
       # needs --experimental-strip-types, which the runner's default Node lacks.
@@ -224,8 +246,18 @@ jobs:
         run: npm run templates:check
 
       # ---- Core chain (fail-fast) ----
-      - run: npm run typecheck
+      - name: Typecheck server and web
         if: steps.scope.outputs.run_core != 'false'
+        run: |
+          set -euo pipefail
+          npm run typecheck:server &
+          pid_server=$!
+          npm run typecheck:web &
+          pid_web=$!
+          rc=0
+          wait "$pid_server" || rc=$?
+          wait "$pid_web" || rc=$?
+          exit "$rc"
       - name: Run icon import lint
         if: steps.scope.outputs.run_ui_lint != 'false'
         run: npm run lint:icons
@@ -250,30 +282,15 @@ jobs:
           exit "$lint_exit"
 
       - name: Build web app
-        if: steps.scope.outputs.run_core != 'false'
+        if: steps.scope.outputs.run_core != 'false' && steps.scope.outputs.run_browser != 'false'
         run: |
           npm run build
           test -s web/dist/index.html
-      - name: Restore FFmpeg from R2 release cache
-        id: ffmpeg_r2
-        if: steps.scope.outputs.run_core != 'false'
-        env:
-          R2_CACHE_PUBLIC_ORIGIN: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN }}
-          R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
-          R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          MEDIA_KEY: ubuntu-24.04-x64-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
-        run: |
-          node scripts/ci/r2-cache.ts restore \
-            --channel release \
-            --namespace media \
-            --key "$MEDIA_KEY" \
-            --base-dir "$RUNNER_TEMP/media-cache"
       - name: Ensure FFmpeg is available
         if: steps.scope.outputs.run_core != 'false'
         run: |
-          # Desktop builds can decode the audio formats without the encoders used by the test fixtures.
+          # Offline media fixture tests require audio encoders (libmp3lame, libopus,
+          # vorbis, flac) that the minimal desktop LGPL R2 build intentionally omits.
           has_fixture_encoders() {
             local encoders encoder
             encoders=$("$1" -hide_banner -encoders 2>/dev/null | awk '{print $2}') || return 1
@@ -281,20 +298,12 @@ jobs:
               grep -Fxq "$encoder" <<< "$encoders" || return 1
             done
           }
-          media_dir="$RUNNER_TEMP/media-cache/desktop/.media"
-          if [[ -x "$media_dir/ffmpeg" && -x "$media_dir/ffprobe" ]] \
-            && has_fixture_encoders "$media_dir/ffmpeg" \
-            && "$media_dir/ffprobe" -version >/dev/null 2>&1; then
-            echo "$media_dir" >> "$GITHUB_PATH"
-            echo "Using R2-cached FFmpeg from $media_dir"
-            ffmpeg_path="$media_dir/ffmpeg"
-            ffprobe_path="$media_dir/ffprobe"
-          elif has_fixture_encoders ffmpeg && ffprobe -version >/dev/null 2>&1; then
+          if has_fixture_encoders ffmpeg && ffprobe -version >/dev/null 2>&1; then
             ffmpeg_path=$(command -v ffmpeg)
             ffprobe_path=$(command -v ffprobe)
           else
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
+            sudo apt-get update -qq -o Acquire::Languages=none
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg
             has_fixture_encoders /usr/bin/ffmpeg
             /usr/bin/ffprobe -version >/dev/null
             ffmpeg_path=/usr/bin/ffmpeg
@@ -304,7 +313,7 @@ jobs:
           echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-test-browser
-        if: steps.scope.outputs.run_core != 'false'
+        if: steps.scope.outputs.run_core != 'false' && steps.scope.outputs.run_browser != 'false'
       - name: Run README checks
         if: steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_readme == 'true'
         run: |
@@ -313,8 +322,12 @@ jobs:
 
       - name: Run offline core tests
         if: steps.scope.outputs.run_core != 'false'
+        timeout-minutes: 15
         env:
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
+          OPENTV_SKIP_BROWSER_TESTS: ${{ steps.scope.outputs.run_browser == 'false' && '1' || '' }}
+          OPENTV_SKIP_HEAVY_3D_TESTS: ${{ steps.scope.outputs.run_heavy_3d == 'false' && '1' || '' }}
+          OPENTV_TEST_CONCURRENCY: ${{ steps.scope.outputs.run_browser == 'false' && '6' || '4' }}
         run: npm run test:offline
       - name: Desktop checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_desktop != 'false' }}

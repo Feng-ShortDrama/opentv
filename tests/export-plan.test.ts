@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AssetRef, CanvasNode } from '../shared/types.ts';
-import { exportPlan, fileStem } from '../web/src/components/modals/exportPlan.ts';
+import type { AspectRatio, AssetRef, CanvasNode } from '../shared/types.ts';
+import {
+  exportPlan,
+  exportSizes,
+  fileStem,
+  inferAspectRatioFromDimensions,
+  resolveDefaultExportAspectRatio,
+} from '../web/src/components/modals/exportPlan.ts';
 
 function node(type: 'audio' | 'video' | 'image' | 'editor', x: number, y: number, ...ids: string[]): CanvasNode {
   const outputAssets = ids.map((id): AssetRef => ({
@@ -41,4 +47,66 @@ test('local names keep Unicode, omit the MP4 extension and strip path separators
   assert.equal(fileStem(' 赛博长安/第二版.MP4 '), '赛博长安-第二版');
   assert.equal(fileStem(' .mp4 '), '');
   assert.equal(fileStem('...'), '');
+});
+
+function sizedNode(
+  type: 'video' | 'image',
+  opts: { width?: number; height?: number; aspectRatio?: AspectRatio; x?: number },
+): CanvasNode {
+  const asset: AssetRef = {
+    id: `${type}-asset`,
+    kind: type,
+    name: `${type}.mp4`,
+    relativePath: `assets/${type}.mp4`,
+    url: '',
+    createdAt: '',
+    durationSec: 5,
+    ...(opts.width !== undefined ? { width: opts.width } : {}),
+    ...(opts.height !== undefined ? { height: opts.height } : {}),
+  };
+  return {
+    id: `${type}-${opts.x ?? 0}`,
+    type,
+    position: { x: opts.x ?? 0, y: 0 },
+    data: {
+      nodeType: type,
+      label: type,
+      status: 'completed',
+      ...(opts.aspectRatio ? { aspectRatio: opts.aspectRatio } : {}),
+      outputAssets: [asset],
+    },
+  };
+}
+
+test('resolveDefaultExportAspectRatio follows 9:16 portrait video dimensions even in 16:9 projects', () => {
+  const portraitVideo = sizedNode('video', { width: 720, height: 1280 });
+  const ratio = resolveDefaultExportAspectRatio([portraitVideo], '16:9');
+  assert.equal(ratio, '9:16');
+  assert.equal(exportSizes[ratio], '1080 × 1920');
+
+  const fhdPortrait = sizedNode('video', { width: 1080, height: 1920 });
+  assert.equal(resolveDefaultExportAspectRatio([fhdPortrait], '16:9'), '9:16');
+});
+
+test('resolveDefaultExportAspectRatio keeps 16:9 landscape default for landscape footage and projects', () => {
+  const landscapeVideo = sizedNode('video', { width: 1280, height: 720 });
+  const ratio = resolveDefaultExportAspectRatio([landscapeVideo], '16:9');
+  assert.equal(ratio, '16:9');
+  assert.equal(exportSizes[ratio], '1280 × 720');
+
+  assert.equal(resolveDefaultExportAspectRatio([], '16:9'), '16:9');
+  assert.equal(resolveDefaultExportAspectRatio([], '9:16'), '9:16');
+  assert.equal(resolveDefaultExportAspectRatio([], 'auto'), '9:16');
+});
+
+test('resolveDefaultExportAspectRatio falls back to source node aspectRatio when media dimensions are absent', () => {
+  const portraitNodeNoDims = sizedNode('video', { aspectRatio: '9:16' });
+  assert.equal(resolveDefaultExportAspectRatio([portraitNodeNoDims], '16:9'), '9:16');
+
+  const portraitStillFallback = sizedNode('image', { width: 720, height: 1280 });
+  assert.equal(resolveDefaultExportAspectRatio([portraitStillFallback], '16:9'), '9:16');
+
+  assert.equal(inferAspectRatioFromDimensions(1080, 1080), '1:1');
+  assert.equal(inferAspectRatioFromDimensions(1080, 1440), '3:4');
+  assert.equal(inferAspectRatioFromDimensions(1440, 1080), '4:3');
 });

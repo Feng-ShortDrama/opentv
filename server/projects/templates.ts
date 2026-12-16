@@ -431,7 +431,44 @@ export function getTemplatesFilePath(): string {
   );
 }
 
+function buildRemixDirectorNode(template: WorkflowTemplate): CanvasNode {
+  const parts: string[] = [];
+  if (template.creationPrompt?.trim()) {
+    parts.push(template.creationPrompt.trim());
+  } else {
+    parts.push(`基于模板「${template.name}」复刻同款短片（画幅 ${template.aspectRatio ?? '9:16'}）。`);
+    if (template.description?.trim()) parts.push(template.description.trim());
+    if (template.beats?.length) {
+      parts.push(
+        '参考分镜节奏：\n' +
+          template.beats
+            .map((b, idx) => `${idx + 1}. ${b.title}${b.description ? `：${b.description}` : ''}`)
+            .join('\n'),
+      );
+    }
+  }
+  return {
+    id: `node-${randomUUID().slice(0, 8)}`,
+    type: 'director',
+    position: { x: 160, y: 160 },
+    data: {
+      label: `AI 导演台 · ${template.name}`.slice(0, 60),
+      nodeType: 'director',
+      status: 'idle',
+      prompt: parts.join('\n\n'),
+      aspectRatio: template.aspectRatio ?? '9:16',
+      autoCreateWorkflow: true,
+    },
+  };
+}
+
 async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
+  if (template.nodes.length === 0) {
+    const directorNode = buildRemixDirectorNode(template);
+    const routing = providers ? await loadGraphModels(providers, [{ ...directorNode.data, type: directorNode.type }]) : undefined;
+    routing?.bind(directorNode.type, directorNode.data, true, true);
+    return { nodes: [directorNode], edges: [] as CanvasEdge[], ...routing?.report([directorNode]) };
+  }
   const routing = template.builtin && providers
     ? await loadGraphModels(
         providers,
@@ -527,18 +564,33 @@ export class TemplateStore {
     await writeJsonAtomic(this.templatesPath, list);
   }
 
+  private static builtinTemplates(): WorkflowTemplate[] {
+    return BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
+      ...t,
+      source: 'builtin' as const,
+      nodeCount: t.nodeCount ?? t.nodes.length,
+      canvasCount: t.canvasCount ?? 1,
+    }));
+  }
+
+  private readRepositoryTemplates(refresh?: boolean): Promise<WorkflowTemplate[]> {
+    // fail-open: unreadable repository templates fall back to built-in/empty catalog
+    return this.prismCatalog.getRepositoryTemplates(Boolean(refresh)).catch(() => []);
+  }
+
   async listTemplates(
     category?: WorkflowTemplate['category'],
     opts: ListTemplatesOptions = {},
   ): Promise<WorkflowTemplate[]> {
     const locale = opts.locale ?? 'zh-CN';
-    const [custom, prism, repository] = await Promise.all([
+    const [custom, prism] = await Promise.all([
       this.readCustomTemplates(),
       this.prismCatalog.listPrismTemplates(locale, Boolean(opts.refresh)).catch(() => []),
-      this.prismCatalog.getRepositoryTemplates(Boolean(opts.refresh)).catch(() => []),
     ]);
 
-    // Merge priority: user custom > Prism CMS published > repository templates > inline fallback
+    // Merge priority: user custom > Prism CMS published.
+    // Repository & inline built-in starters act strictly as offline fallbacks when Prism returns none,
+    // so legacy starter cards are not mixed into the published Prism catalog.
     const merged: WorkflowTemplate[] = [];
     const seen = new Set<string>();
     const add = (list: WorkflowTemplate[], shouldLocalize: boolean) => {
@@ -551,23 +603,28 @@ export class TemplateStore {
 
     add(custom, false);
     add(prism, false);
-    add(repository, true);
-    add(
-      BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
-        ...t,
-        source: 'builtin' as const,
-        nodeCount: t.nodeCount ?? t.nodes.length,
-        canvasCount: t.canvasCount ?? 1,
-      })),
-      true,
-    );
+    if (prism.length === 0) {
+      const repository = await this.readRepositoryTemplates(opts.refresh);
+      add(repository, true);
+      add(TemplateStore.builtinTemplates(), true);
+    }
 
     return category ? merged.filter((t) => t.category === category) : merged;
   }
 
   async getTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
     const all = await this.listTemplates(undefined, opts);
-    return all.find((t) => t.id === id);
+    const direct = all.find((t) => t.id === id);
+    if (direct) return direct;
+
+    // Keep legacy repository/built-in starters resolvable by explicit ID (e.g. DSH deep links
+    // and existing project/template references) even when omitted from online catalog listings.
+    const locale = opts.locale ?? 'zh-CN';
+    const repository = await this.readRepositoryTemplates(opts.refresh);
+    const repoMatch = repository.find((t) => t.id === id);
+    if (repoMatch) return localizeTemplate(repoMatch, locale);
+    const builtinMatch = TemplateStore.builtinTemplates().find((t) => t.id === id);
+    return builtinMatch ? localizeTemplate(builtinMatch, locale) : undefined;
   }
 
   async getCatalogStatus(): Promise<PrismTemplateCatalogStatus> {

@@ -15,6 +15,7 @@ interface ModelPickerProps extends SelectDropdownProps {
   trigger: ReactElement;
   defaultId: string;
   historyKey: string;
+  collapseUnavailable?: boolean;
 }
 
 // Each mount owns a fresh portal. Keep history across page changes without
@@ -31,7 +32,7 @@ function readRecent(key: string): string[] {
 }
 
 export function ModelPicker({
-  trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled, defaultId, historyKey,
+  trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled, defaultId, historyKey, collapseUnavailable,
 }: ModelPickerProps) {
   const t = useI18n().home;
   const portal = use(PortalContainer);
@@ -51,23 +52,26 @@ export function ModelPicker({
   const groups = useMemo(() => {
     const byProvider = new Map<string, SelectDropdownOption[]>();
     for (const item of options) {
-      const name = item.provider || t.allModels;
+      if (collapseUnavailable && !item.disabled) continue;
+      const name = collapseUnavailable ? t.unavailableModels : item.provider || t.allModels;
       const group = byProvider.get(name);
       if (group) group.push(item);
       else byProvider.set(name, [item]);
     }
     return byProvider;
-  }, [options, t.allModels]);
+  }, [options, collapseUnavailable, t.allModels, t.unavailableModels]);
 
   // A single provider would just put the entire catalog behind one more click.
-  const grouped = options.length > 6 && groups.size > 1;
+  const grouped = !collapseUnavailable && options.length > 6 && groups.size > 1;
+  const collapsed = collapseUnavailable && groups.size > 0;
 
   // Search always covers the entire catalog, even when browsing one provider.
   const items = term
     ? options.filter(item => item.label.toLowerCase().includes(term) || item.value.toLowerCase().includes(term)
       || item.provider?.toLowerCase().includes(term))
     : provider ? groups.get(provider) ?? []
-    : grouped ? shortcuts : [...shortcuts, ...options.filter(item => !shortcuts.includes(item))];
+    : grouped ? shortcuts
+    : [...shortcuts, ...options.filter(item => !(collapsed && item.disabled) && !shortcuts.includes(item))];
 
   function browse(name?: string) {
     setProvider(name);
@@ -136,7 +140,7 @@ export function ModelPicker({
               </Button>
             )}
             <div className="otv-model-scroll" key={term ? 'search' : provider ?? 'overview'}>
-              <Combobox.Empty className="otv-model-empty">{t.noModelsFound}</Combobox.Empty>
+              {!(overview && collapsed) && <Combobox.Empty className="otv-model-empty">{t.noModelsFound}</Combobox.Empty>}
               <Combobox.List className="otv-model-results" aria-label={ariaLabel}>
                 {(item: SelectDropdownOption, index) => (
                   <Fragment key={item.value}>
@@ -165,11 +169,12 @@ export function ModelPicker({
                   </Fragment>
                 )}
               </Combobox.List>
-              {overview && grouped && (
+              {overview && (grouped || collapsed) && (
                 <>
-                  <div className="otv-model-heading">{t.allModels} · {options.length}</div>
+                  {grouped && <div className="otv-model-heading">{t.allModels} · {options.length}</div>}
                   {Array.from(groups, ([name, models]) => (
                     <Button type="button" key={name} variant="ghost" size="sm" className="otv-model-provider"
+                      data-testid={collapsed && testId ? `${testId}-unavailable` : undefined}
                       onClick={() => browse(name)}>
                       <span className="otv-select-option-label">{name}</span>
                       <span className="otv-model-count">{models.length}</span>
