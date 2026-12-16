@@ -2539,7 +2539,6 @@ export function AdaptStudio() {
                 type="button"
                 variant="primary"
                 size="lg"
-                icon={<Sparkles size={14} aria-hidden="true" />}
                 loading={drafting}
                 disabled={drafting || !scriptVideo || (useCustomOnly && !customDirection.trim())}
                 onClick={() => void handleDraftScript()}
