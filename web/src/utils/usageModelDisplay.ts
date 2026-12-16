@@ -1,9 +1,10 @@
-import { CURATED_MODELS } from '../../../shared/model-presets.ts';
+import { CURATED_MODELS, MODEL_ALIASES } from '../../../shared/model-presets.ts';
 import type { ModelDescriptor, UsageAnalyticsSummary, UsageCostSources } from '../../../shared/types.ts';
 
 export interface UsageModelCatalogEntry {
   canonicalId: string;
   catalogModelId: string;
+  curatedModelId?: string;
   displayName: string;
   modality?: string;
 }
@@ -23,6 +24,18 @@ export interface AggregatedUsageModelRow extends UsageCostSources {
   costUsd: number;
   count: number;
 }
+
+type CanonicalTaskKey =
+  | 'video-extend'
+  | 'reference-to-video'
+  | 'image-to-video'
+  | 'text-to-video'
+  | 'text-to-image'
+  | 'image-edit'
+  | 'text-to-speech'
+  | 'music'
+  | 'sfx'
+  | '';
 
 const KNOWN_PROVIDER_PREFIXES = new Set([
   'opendesign',
@@ -115,6 +128,14 @@ export function normalizeModelToken(raw: string): string {
     .replace(/[^a-z0-9]+/g, '');
 }
 
+function resolveAliasedEndpoint(rawId: string): string | undefined {
+  const strippedLower = stripProviderPrefix(rawId).toLowerCase();
+  if (Object.hasOwn(MODEL_ALIASES, strippedLower)) {
+    return MODEL_ALIASES[strippedLower];
+  }
+  return undefined;
+}
+
 function cleanCatalogDisplayName(raw: string): string {
   const trimmed = raw.trim();
   const sep = trimmed.indexOf('·');
@@ -161,6 +182,38 @@ function extractModelCoreSegments(stripped: string): string[] {
   return withoutVendor;
 }
 
+function canonicalTaskFromId(rawId: string): CanonicalTaskKey {
+  const lower = stripProviderPrefix(rawId).toLowerCase();
+  if (lower.includes('video-extend') || /(^|[-_/ ])extend($|[-_/ ])/.test(lower)) {
+    return 'video-extend';
+  }
+  if (lower.includes('reference-to-video') || /(^|[-_/ ])ref2v($|[-_/ ])/.test(lower)) {
+    return 'reference-to-video';
+  }
+  if (lower.includes('image-to-video') || /(^|[-_/ ])i2v($|[-_/ ])/.test(lower)) {
+    return 'image-to-video';
+  }
+  if (lower.includes('text-to-video') || /(^|[-_/ ])t2v($|[-_/ ])/.test(lower)) {
+    return 'text-to-video';
+  }
+  if (lower.includes('text-to-image') || /(^|[-_/ ])t2i($|[-_/ ])/.test(lower)) {
+    return 'text-to-image';
+  }
+  if (lower.includes('image-edit') || /[-_/]edit($|[-_/])/.test(lower)) {
+    return 'image-edit';
+  }
+  if (lower.includes('text-to-speech') || lower.includes('tts') || lower.includes('speech')) {
+    return 'text-to-speech';
+  }
+  if (lower.includes('music') || lower.includes('suno') || /(^|[-_/ ])udio($|[-_/ ])/.test(lower)) {
+    return 'music';
+  }
+  if (lower.includes('sfx') || lower.includes('sound-') || lower.includes('sound_')) {
+    return 'sfx';
+  }
+  return '';
+}
+
 function mergeEntry(
   existing: UsageModelCatalogEntry | undefined,
   incoming: UsageModelCatalogEntry,
@@ -169,9 +222,16 @@ function mergeEntry(
   if (!existing) return incoming;
   if (!overwrite) return existing;
   const keepExistingName = isRawSlugLabel(incoming.displayName) && !isRawSlugLabel(existing.displayName);
+  const incomingTask = canonicalTaskFromId(incoming.catalogModelId);
+  const curatedModelId =
+    incoming.curatedModelId ??
+    (!incomingTask || incomingTask === canonicalTaskFromId(existing.curatedModelId ?? '')
+      ? existing.curatedModelId
+      : undefined);
   return {
     canonicalId: keepExistingName ? existing.canonicalId : incoming.canonicalId,
     catalogModelId: incoming.catalogModelId,
+    ...(curatedModelId ? { curatedModelId } : {}),
     displayName: keepExistingName ? existing.displayName : incoming.displayName,
     modality: incoming.modality ?? existing.modality,
   };
@@ -187,20 +247,24 @@ function registerEntry(
   if (!rawLabel) return;
 
   const stripped = stripProviderPrefix(model.id);
+  const aliased = resolveAliasedEndpoint(model.id);
   const slashParts = stripped.split('/').filter(Boolean);
   const rawLeaf = slashParts.length >= 2 ? slashParts.slice(1).join('/') : stripped;
   const leaf = isGenericTaskKey(rawLeaf) ? stripped : rawLeaf;
   const coreSegments = extractModelCoreSegments(stripped);
   const coreLeaf = coreSegments.join('/') || leaf;
 
-  // If a runtime model only provides a raw slug as displayName (e.g. `deepseek-v4.1-flash` or `happywan`),
-  // prefer a prettier display name already registered from CURATED_MODELS or prettify the slug.
+  // Locate any matching curated entry (by stripped ID, alias, display name, or normalized token)
+  // so runtime models inherit curated capitalization and canonical endpoint task info.
   const existingCurated =
+    (aliased ? byExact.get(aliased.toLowerCase()) : undefined) ??
     byExact.get(stripped.toLowerCase()) ??
     (!isGenericTaskKey(leaf) ? byExact.get(leaf.toLowerCase()) : undefined) ??
     (!isGenericTaskKey(coreLeaf) ? byExact.get(coreLeaf.toLowerCase()) : undefined) ??
+    byExact.get(rawLabel.toLowerCase()) ??
     byToken.get(normalizeModelToken(stripped)) ??
-    (!isGenericTaskKey(coreLeaf) ? byToken.get(normalizeModelToken(coreLeaf)) : undefined);
+    (!isGenericTaskKey(coreLeaf) ? byToken.get(normalizeModelToken(coreLeaf)) : undefined) ??
+    byToken.get(normalizeModelToken(rawLabel));
 
   const displayName =
     isRawSlugLabel(rawLabel) && existingCurated && !isRawSlugLabel(existingCurated.displayName)
@@ -210,13 +274,24 @@ function registerEntry(
         : rawLabel;
 
   const canonicalId =
-    existingCurated && isRawSlugLabel(rawLabel)
+    existingCurated && (isRawSlugLabel(rawLabel) || existingCurated.modality === model.modality)
       ? existingCurated.canonicalId
       : normalizeModelToken(displayName) || normalizeModelToken(coreLeaf) || stripped.toLowerCase();
+
+  const ownTask = canonicalTaskFromId(model.id);
+  const inheritedCuratedId =
+    !overwrite
+      ? model.id
+      : existingCurated?.curatedModelId &&
+          existingCurated.modality === model.modality &&
+          (!ownTask || ownTask === canonicalTaskFromId(existingCurated.curatedModelId))
+        ? existingCurated.curatedModelId
+        : undefined;
 
   const entry: UsageModelCatalogEntry = {
     canonicalId,
     catalogModelId: model.id,
+    ...(inheritedCuratedId ? { curatedModelId: inheritedCuratedId } : {}),
     displayName,
     modality: model.modality,
   };
@@ -270,6 +345,7 @@ function findCatalogEntry(
   const trimmed = rawModelId.trim();
   if (!trimmed) return undefined;
   const stripped = stripProviderPrefix(trimmed);
+  const aliased = resolveAliasedEndpoint(trimmed);
   const slashParts = stripped.split('/').filter(Boolean);
   const rawLeaf = slashParts.length >= 2 ? slashParts.slice(1).join('/') : stripped;
   const leaf = isGenericTaskKey(rawLeaf) ? undefined : rawLeaf;
@@ -277,6 +353,7 @@ function findCatalogEntry(
   const exactHit =
     lookup.byExact.get(trimmed.toLowerCase()) ??
     lookup.byExact.get(stripped.toLowerCase()) ??
+    (aliased ? lookup.byExact.get(aliased.toLowerCase()) : undefined) ??
     (leaf ? lookup.byExact.get(leaf.toLowerCase()) : undefined);
   if (exactHit) return exactHit;
 
@@ -420,36 +497,55 @@ export function resolveUsageModelModality(
   return inferModalityFromId(modelId) ?? 'text';
 }
 
-function taskHintFromId(rawId: string, isZh: boolean): string | undefined {
-  const lower = stripProviderPrefix(rawId).toLowerCase();
-  if (lower.includes('video-extend') || /(^|[-_/ ])extend($|[-_/ ])/.test(lower)) {
-    return isZh ? '视频续写' : 'Video Extend';
+function resolveCanonicalTaskKey(
+  modelId: string,
+  lookup?: UsageModelLookup,
+): CanonicalTaskKey {
+  const direct = canonicalTaskFromId(modelId);
+  if (direct) return direct;
+
+  const aliased = resolveAliasedEndpoint(modelId);
+  if (aliased) {
+    const aliasedTask = canonicalTaskFromId(aliased);
+    if (aliasedTask) return aliasedTask;
   }
-  if (lower.includes('reference-to-video') || /(^|[-_/ ])ref2v($|[-_/ ])/.test(lower)) {
-    return isZh ? '参考生视频' : 'Reference to Video';
+
+  const catalogEntry = findCatalogEntry(modelId, lookup);
+  if (catalogEntry) {
+    const catalogTask = canonicalTaskFromId(catalogEntry.catalogModelId);
+    if (catalogTask) return catalogTask;
+    if (catalogEntry.curatedModelId) {
+      const curatedTask = canonicalTaskFromId(catalogEntry.curatedModelId);
+      if (curatedTask) return curatedTask;
+    }
   }
-  if (lower.includes('image-to-video') || /(^|[-_/ ])i2v($|[-_/ ])/.test(lower)) {
-    return isZh ? '图生视频' : 'Image to Video';
+
+  return '';
+}
+
+function labelForTaskKey(taskKey: CanonicalTaskKey, isZh: boolean): string | undefined {
+  switch (taskKey) {
+    case 'video-extend':
+      return isZh ? '视频续写' : 'Video Extend';
+    case 'reference-to-video':
+      return isZh ? '参考生视频' : 'Reference to Video';
+    case 'image-to-video':
+      return isZh ? '图生视频' : 'Image to Video';
+    case 'text-to-video':
+      return isZh ? '文生视频' : 'Text to Video';
+    case 'text-to-image':
+      return isZh ? '文生图' : 'Text to Image';
+    case 'image-edit':
+      return isZh ? '图像编辑' : 'Image Edit';
+    case 'text-to-speech':
+      return isZh ? '语音配音' : 'Voice';
+    case 'music':
+      return isZh ? '音乐生成' : 'Music';
+    case 'sfx':
+      return isZh ? '音效生成' : 'Sound FX';
+    default:
+      return undefined;
   }
-  if (lower.includes('text-to-video') || /(^|[-_/ ])t2v($|[-_/ ])/.test(lower)) {
-    return isZh ? '文生视频' : 'Text to Video';
-  }
-  if (lower.includes('text-to-image') || /(^|[-_/ ])t2i($|[-_/ ])/.test(lower)) {
-    return isZh ? '文生图' : 'Text to Image';
-  }
-  if (lower.includes('image-edit') || /[-_/]edit($|[-_/])/.test(lower)) {
-    return isZh ? '图像编辑' : 'Image Edit';
-  }
-  if (lower.includes('text-to-speech') || lower.includes('tts') || lower.includes('speech')) {
-    return isZh ? '语音配音' : 'Voice';
-  }
-  if (lower.includes('music') || lower.includes('suno') || /(^|[-_/ ])udio($|[-_/ ])/.test(lower)) {
-    return isZh ? '音乐生成' : 'Music';
-  }
-  if (lower.includes('sfx') || lower.includes('sound-') || lower.includes('sound_')) {
-    return isZh ? '音效生成' : 'Sound FX';
-  }
-  return undefined;
 }
 
 export function formatModelCategoryHint(
@@ -458,18 +554,8 @@ export function formatModelCategoryHint(
   lookup?: UsageModelLookup,
   observedModality?: string,
 ): string {
-  const catalogEntry = findCatalogEntry(modelId, lookup);
-  // Check explicit task suffix on the recorded modelId first, then on the matched catalog endpoint
-  // (e.g. alias `happywan` resolves to `alibaba/happywan/image-to-video` -> Image to Video,
-  // while `opendesign:happywan` has its own runtime catalogModelId without a task suffix -> Video).
-  const directHint = taskHintFromId(modelId, isZh);
-  if (directHint) return directHint;
-
-  const catalogHint =
-    catalogEntry && !modelId.includes(':')
-      ? taskHintFromId(catalogEntry.catalogModelId, isZh)
-      : undefined;
-  if (catalogHint) return catalogHint;
+  const taskHint = labelForTaskKey(resolveCanonicalTaskKey(modelId, lookup), isZh);
+  if (taskHint) return taskHint;
 
   const modality = resolveUsageModelModality(modelId, lookup, observedModality);
   switch (modality) {
@@ -504,6 +590,7 @@ export function aggregateUsageModels(
         : undefined;
     const modality = resolveUsageModelModality(row.modelId, lookup, observed);
     const friendlyName = formatFriendlyModelName(row.modelId, lookup, isZh);
+    const taskKey = resolveCanonicalTaskKey(row.modelId, lookup);
     const categoryHint = formatModelCategoryHint(row.modelId, isZh, lookup, observed);
     const catalogEntry = findCatalogEntry(row.modelId, lookup);
     const identity =
@@ -511,8 +598,9 @@ export function aggregateUsageModels(
       normalizeModelToken(friendlyName) ||
       normalizeModelToken(row.modelId) ||
       row.modelId.toLowerCase();
-    // Keep distinct task variants (e.g. image-to-video vs video-extend) in separate rows.
-    const key = `${identity}::${modality}::${categoryHint}`;
+    // Key by canonical model identity + modality + non-localized task key so equivalent
+    // provider-prefixed/curated/display IDs merge consistently while distinct task endpoints stay separate.
+    const key = `${identity}::${modality}::${taskKey}`;
 
     const existing = grouped.get(key);
     if (!existing) {

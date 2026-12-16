@@ -116,13 +116,13 @@ test('usage model display strips provider prefixes, classifies modern multimodal
   assert.equal(formatFriendlyModelName('opendesign:elevenlabs-v3', lookup, true), 'ElevenLabs V3');
   assert.equal(formatFriendlyModelName('custom', lookup, true), '自定义模型');
 
-  assert.equal(formatModelCategoryHint('Seedance 2.5', true, lookup), '视频生成');
-  assert.equal(formatModelCategoryHint('opendesign:doubao-seedance-2-5-260628', true, lookup), '视频生成');
-  assert.equal(formatModelCategoryHint('opendesign:nano-banana-3', true, lookup), '图片生成');
+  assert.equal(formatModelCategoryHint('Seedance 2.5', true, lookup), '图生视频');
+  assert.equal(formatModelCategoryHint('opendesign:doubao-seedance-2-5-260628', true, lookup), '图生视频');
+  assert.equal(formatModelCategoryHint('opendesign:nano-banana-3', true, lookup), '文生图');
   assert.equal(formatModelCategoryHint('imagen-4/text-to-image', true, lookup), '文生图');
   assert.equal(formatModelCategoryHint('GPT Image 2.5 Flare', true, lookup), '文生图');
   assert.equal(formatModelCategoryHint('Magi 2', true, lookup), '图生视频');
-  assert.equal(formatModelCategoryHint('opendesign:happywan', true, lookup), '视频生成');
+  assert.equal(formatModelCategoryHint('opendesign:happywan', true, lookup), '图生视频');
   assert.equal(formatModelCategoryHint('opendesign:elevenlabs-v3', true, lookup), '音频与配音');
   assert.equal(formatModelCategoryHint('opendesign:elevenlabs-sound-v3', true, lookup), '音效生成');
   assert.equal(formatModelCategoryHint('opendesign:elevenlabs-music-v2', true, lookup), '音乐生成');
@@ -137,6 +137,7 @@ test('usage model display strips provider prefixes, classifies modern multimodal
   const happywanRows = aggregateUsageModels(
     [
       { modelId: 'happywan', costUsd: 0.2, count: 1 },
+      { modelId: 'opendesign:happywan', costUsd: 0.1, count: 1 },
       { modelId: 'alibaba/happywan/image-to-video', costUsd: 0.3, count: 2 },
       { modelId: 'happywan-extend', costUsd: 0.4, count: 1 },
       { modelId: 'alibaba/happywan/video-extend', costUsd: 0.5, count: 1 },
@@ -150,7 +151,36 @@ test('usage model display strips provider prefixes, classifies modern multimodal
     happywanRows.map((r) => [r.friendlyName, r.categoryHint, r.count, r.costUsd]),
     [
       ['HappyWan', '视频续写', 2, 0.9],
-      ['HappyWan', '图生视频', 3, 0.5],
+      ['HappyWan', '图生视频', 4, 0.6],
+    ],
+  );
+
+  // Runtime colon-prefixed IDs must merge with equivalent curated endpoints (same canonical task)
+  // while keeping distinct task endpoints separate.
+  const mixedRuntimeRows = aggregateUsageModels(
+    [
+      { modelId: 'opendesign:happywan', costUsd: 0.25, count: 2 },
+      { modelId: 'alibaba/happywan/image-to-video', costUsd: 0.35, count: 3 },
+      { modelId: 'alibaba/happywan/video-extend', costUsd: 0.4, count: 1 },
+      { modelId: 'opendesign:doubao-seedance-2-5-260628', costUsd: 1.5, count: 4 },
+      { modelId: 'bytedance/seedance-2.5/image-to-video', costUsd: 2.5, count: 6 },
+    ],
+    {
+      'opendesign:happywan': 'video',
+      'alibaba/happywan/image-to-video': 'video',
+      'alibaba/happywan/video-extend': 'video',
+      'opendesign:doubao-seedance-2-5-260628': 'video',
+      'bytedance/seedance-2.5/image-to-video': 'video',
+    },
+    lookup,
+    true,
+  );
+  assert.deepEqual(
+    mixedRuntimeRows.map((r) => [r.friendlyName, r.categoryHint, r.count, r.costUsd]),
+    [
+      ['Seedance 2.5', '图生视频', 10, 4],
+      ['HappyWan', '图生视频', 5, 0.6],
+      ['HappyWan', '视频续写', 1, 0.4],
     ],
   );
 
@@ -185,7 +215,7 @@ test('usage model display strips provider prefixes, classifies modern multimodal
 
   assert.equal(aggregated.length, 8);
   assert.equal(aggregated[0].friendlyName, 'Seedance 2.5');
-  assert.equal(aggregated[0].categoryHint, '视频生成');
+  assert.equal(aggregated[0].categoryHint, '图生视频');
   assert.equal(aggregated[0].count, 10);
   assert.equal(aggregated[0].costUsd, 4);
 
