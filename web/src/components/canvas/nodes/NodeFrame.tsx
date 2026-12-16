@@ -24,7 +24,7 @@ import { useElementViewed } from '@/tracking/useElementViewed';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
-import { useNodeModelAvailability } from '../useMissingAccountModel';
+import { useNodeRunAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
 import { RecoverableMedia } from './RecoverableMedia';
 
@@ -135,7 +135,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
     [id, nodeType, data],
   );
-  const modelAvailability = useNodeModelAvailability(nodeSnapshot);
+  const modelAvailability = useNodeRunAvailability(nodeSnapshot);
   const mediaIssue = useMemo(
     () =>
       validateCanvasNodeMediaHealth(activeCanvas, nodeSnapshot, {

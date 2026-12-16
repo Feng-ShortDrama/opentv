@@ -69,9 +69,6 @@ export const UI_VIEW_REGISTRY = {
   canvas_empty_state: {
     guide_cards: { tier: 'core' },
   },
-  canvas_workspace: {
-    blocked_nodes_banner: { tier: 'core' },
-  },
   canvas_left_rail: {
     drawer: { tier: 'navigation' },
   },

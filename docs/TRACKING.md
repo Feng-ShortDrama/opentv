@@ -123,7 +123,6 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `export_modal` | `modal` / `upgrade_banner` | `core` | `hook_id`、`entry_id`（仅升级横幅）、`work_id` | 导出成片 / ZIP 弹窗或内嵌首次升级横幅曝光 |
 | `template_detail` | `modal` | `core` | `template_id`（官方原值 / 自建 `custom`） | 模板详情预览弹窗打开 |
 | `canvas_empty_state` | `guide_cards` | `core` | `work_id` | 空白画布冷启动 4 张引导卡片曝光 |
-| `canvas_workspace` | `blocked_nodes_banner` | `core` | `work_id` | 画布存在缺少账号/模型凭据的受阻节点横幅曝光 |
 | `canvas_left_rail` | `drawer` | `navigation` | `option_value`（`nodes \| materials \| assets \| add \| tools`）、`work_id` | 画布左侧 5 大功能抽屉展开 |
 | `canvas_header` | `jobs_popover` / `billing_popover` / `save_template_popover` | `navigation` / `core` | `work_id` | 画布顶栏任务队列、余额花费或存为模板浮层打开 |
 | `canvas_node_error` | `paywall_cta` / `signin_cta` | `core` | `hook_id`（`node_402_topup \| node_403_upgrade \| session_expired_401`）、`entry_id`、`node_type`、`work_id` | 画布节点出现 402/403 计费或 401 登录过期引导条 |
