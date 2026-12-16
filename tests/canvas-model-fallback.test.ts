@@ -10,6 +10,8 @@ import {
 import { pickPreferredOpenDesignModel } from '../shared/model-capabilities.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { ModelDescriptor, ProviderConfig } from '../shared/types.ts';
+import { loadGraphModels } from '../server/projects/account-models.ts';
+import type { ProviderService } from '../server/providers/store.ts';
 
 const OD_PROVIDER: ProviderConfig = {
   id: 'opendesign-account',
@@ -190,4 +192,57 @@ test('resolveUnsupportedMediaFallback preserves enabled BYOK compatible models e
     { models: [...OD_MODELS, customImageModel], providers: [OD_PROVIDER, ATLAS_NO_KEY, customProvider], signedIn: true },
   );
   assert.equal(patch, undefined);
+});
+
+test('resolveUnsupportedMediaFallback preserves all documented local H3 model aliases', () => {
+  const localAliases = ['local/h3', 'local-h3', 'local-h3-ref', 'local-h3-image', 'minimax-h3-local'];
+  for (const signedIn of [true, false]) {
+    const opts = {
+      models: signedIn ? OD_MODELS : [],
+      providers: signedIn ? [OD_PROVIDER, ATLAS_NO_KEY] : [ATLAS_NO_KEY],
+      signedIn,
+    };
+    for (const model of localAliases) {
+      assert.equal(
+        resolveUnsupportedMediaFallback('video', { model }, opts),
+        undefined,
+        `expected local video alias ${model} to remain untouched (signedIn=${signedIn})`,
+      );
+      assert.equal(
+        resolveUnsupportedMediaFallback('image', { model }, opts),
+        undefined,
+        `expected local image alias ${model} to remain untouched (signedIn=${signedIn})`,
+      );
+    }
+  }
+});
+
+test('loadGraphModels skips signed-in template substitution when media_catalog_failed warning is active', async () => {
+  const fakeService = {
+    listProviders: async () => [OD_PROVIDER, ATLAS_NO_KEY],
+    getAccountStatus: async () => ({ signedIn: true }),
+    listModelsWithWarnings: async () => ({
+      models: OD_MODELS,
+      warnings: [
+        {
+          providerId: 'opendesign-account',
+          code: 'media_catalog_failed',
+          message: 'Upstream media catalog unavailable',
+        },
+      ],
+    }),
+    mediaCatalog: async () => () => ({ model: '', providerId: undefined, entry: undefined, conflict: false }),
+    getUserSettings: async () => ({ defaultModels: {} }),
+  } as unknown as ProviderService;
+
+  const graph = await loadGraphModels(fakeService, [], { allowFallbackOnly: true });
+  assert.ok(graph);
+
+  const imageData = { model: 'libtv/image' };
+  graph.bind('image', imageData, true, true);
+  assert.equal(imageData.model, 'libtv/image', 'must not rebind image node when media_catalog_failed');
+
+  const videoData = { model: 'star-video2.5' };
+  graph.bind('video', videoData, true, true);
+  assert.equal(videoData.model, 'star-video2.5', 'must not rebind video node when media_catalog_failed');
 });

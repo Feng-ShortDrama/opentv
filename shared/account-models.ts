@@ -134,6 +134,11 @@ export function missingAccountRequirement(
  * Explicitly pinned `opendesign:*` models, explicit BYOK provider pins, local models, and
  * specialized modes (upscale / lipsync / video-extend) are left untouched.
  */
+function isLocalModelId(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  return lower.startsWith('local/') || lower.startsWith('local-') || lower === 'minimax-h3-local';
+}
+
 export function resolveUnsupportedMediaFallback(
   type: NodeType,
   data: Partial<CanvasNodeData>,
@@ -149,7 +154,7 @@ export function resolveUnsupportedMediaFallback(
   const requested = data.model?.trim() ?? '';
   if (!requested) return undefined;
   if (requested.startsWith('opendesign:')) return undefined;
-  if (/^(?:local\/|fal:|wavespeed:)/i.test(requested)) return undefined;
+  if (isLocalModelId(requested) || /^(?:fal:|wavespeed:)/i.test(requested)) return undefined;
   if (data.providerId) {
     if (!opts.allowAtlasCloudProvider || data.providerId !== 'atlascloud') return undefined;
   }

@@ -81,9 +81,13 @@ export async function loadGraphModels(
     : opts.allowFallbackOnly
       ? await service.listModelsWithWarnings()
       : { models: [], warnings: [] };
-  const hasProviderCatalogFailure = warnings.some(
-    w => w.code === 'provider_catalog_failed' || w.code === 'media_catalog_failed',
-  );
+  const hasCatalogFailureForModality = (modality: ModelModality) =>
+    warnings.some(
+      w =>
+        (w.code === 'provider_catalog_failed' ||
+          (modality === 'text' ? w.code === 'text_catalog_failed' : w.code === 'media_catalog_failed')) &&
+        (!w.modality || w.modality === modality),
+    );
   const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
@@ -105,8 +109,8 @@ export async function loadGraphModels(
       if (
         allowUnsupportedExternal &&
         allowAlternative &&
-        !hasProviderCatalogFailure &&
-        (type === 'image' || type === 'video')
+        (type === 'image' || type === 'video') &&
+        !hasCatalogFailureForModality(type)
       ) {
         const fallback = resolveUnsupportedMediaFallback(type, data, {
           models,
@@ -136,8 +140,9 @@ export async function loadGraphModels(
     const match = modality === 'audio' && !allowAlternative
       ? candidates.find(model => model.id === requested && model.providerId === data.providerId)
       : matchAccountPreset(requested, modality, candidates, data.mode);
-    // Only substitute a different family for new Atlas presets (or unsupported template models when allowed).
-    if (!match && (!allowAlternative || requiresSpecializedModel(data))) return;
+    // Only substitute a different family for new Atlas presets (or unsupported template models when allowed),
+    // and never substitute from an incomplete/stale catalog when a provider/media catalog warning is active.
+    if (!match && (!allowAlternative || requiresSpecializedModel(data) || hasCatalogFailureForModality(modality))) return;
     if (!match && requested && (modality === 'audio' || (!allowUnsupportedExternal && data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
     const target =
       match ??

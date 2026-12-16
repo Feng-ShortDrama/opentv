@@ -163,6 +163,7 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const models = useAppStore((s) => s.models);
@@ -344,7 +345,16 @@ const CanvasInner: React.FC = () => {
   // Image -> GPT Image 2.6, Video -> HappyWan (never touches explicit opendesign:* / BYOK / specialized pins).
   const autoReboundRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!activeProjectId || !activeCanvasId || !modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'error') {
+    if (
+      !bootstrapped ||
+      accountStatus === null ||
+      providers.length === 0 ||
+      !activeProjectId ||
+      !activeCanvasId ||
+      !modelsLoaded ||
+      modelsStatus === 'loading' ||
+      modelsStatus === 'error'
+    ) {
       return;
     }
     const mediaCatalogIncomplete = modelWarnings.some(
@@ -353,7 +363,7 @@ const CanvasInner: React.FC = () => {
         (!w.modality || w.modality === 'image' || w.modality === 'video'),
     );
     if (mediaCatalogIncomplete) return;
-    const signedIn = Boolean(accountStatus?.signedIn);
+    const signedIn = Boolean(accountStatus.signedIn);
     for (const node of canvasNodes) {
       if (node.type !== 'image' && node.type !== 'video') continue;
       const modelId = node.data.model?.trim();
@@ -370,7 +380,7 @@ const CanvasInner: React.FC = () => {
         updateNode(node.id, patch);
       }
     }
-  }, [activeProjectId, activeCanvasId, canvasNodes, models, providers, accountStatus?.signedIn, modelsLoaded, modelsStatus, modelWarnings, updateNode]);
+  }, [bootstrapped, accountStatus, activeProjectId, activeCanvasId, canvasNodes, models, providers, modelsLoaded, modelsStatus, modelWarnings, updateNode]);
 
   const schedule = useScopedTimeout();
 
