@@ -32,6 +32,7 @@ export function LocalH3Card() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
+  const summaryLocale = isZh ? 'zh-CN' : 'en-US';
 
   const [report, setReport] = useState<LocalH3DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -289,7 +290,7 @@ export function LocalH3Card() {
                     ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
                     : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
                   : report
-                    ? formatLocalH3Summary(report, locale)
+                    ? formatLocalH3Summary(report, summaryLocale)
                     : null}
           </div>
         </div>
@@ -386,7 +387,7 @@ export function LocalH3Card() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
           <span className="otv-badge" data-testid="local-h3-gpu-badge">
             <RiCpuLine size={11} />
-            <span>{formatLocalH3HardwareBadge(report.hardware, locale)}</span>
+            <span>{formatLocalH3HardwareBadge(report.hardware, summaryLocale)}</span>
           </span>
           <span className="otv-badge">
             <RiHardDrive2Line size={11} />

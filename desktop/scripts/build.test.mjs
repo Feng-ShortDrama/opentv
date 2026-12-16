@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Arch, MacPackager, Packager, WinPackager } from 'electron-builder';
@@ -50,6 +51,7 @@ test('desktop notices cover both production locks and embedded license texts', (
   assert.ok(text.includes('dist/fonts/IBM-Plex-Mono-OFL.txt\n\n'));
   assert.ok(text.includes('专有，经授权再分发'));
   assert.ok(text.includes(`@powerformer/vela-cli-${process.platform}-${process.arch}@`));
+  assert.ok(text.includes('@powerformer/prism-client@1.0.1 (UNLICENSED)\n\nProprietary.'));
   assert.ok(!text.includes('\nelectron-builder@'));
 });
 
@@ -62,6 +64,18 @@ async function fixture(t, file) {
   await copyFile(path.join(import.meta.dirname, file), path.join(root, 'scripts', file));
   return root;
 }
+
+test('desktop notices reject unreviewed private package versions', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-license-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = '@powerformer/prism-client';
+  const dir = `node_modules/${name}`;
+  const version = '99.0.0';
+  await mkdir(path.join(root, dir), { recursive: true });
+  await writeFile(path.join(root, dir, 'package.json'), JSON.stringify({ name, version, license: 'UNLICENSED' }));
+  await writeFile(path.join(root, 'package-lock.json'), JSON.stringify({ packages: { [dir]: { version } } }));
+  assert.throws(() => generateLicenses(path.join(root, 'desktop')), /Unrecognized private dependency: @powerformer\/prism-client@99\.0\.0/);
+});
 
 test('package preflight checks platform and requires nonempty third-party licenses', async t => {
   const root = await fixture(t, 'check-media.cjs');

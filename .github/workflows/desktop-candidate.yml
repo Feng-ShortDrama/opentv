@@ -23,6 +23,11 @@ on:
         description: Build for Intel Macs (x64). This must be enabled for stable releases.
         type: boolean
         default: false
+      enable_pricing:
+        description: Enable Pricing in the desktop candidate
+        type: boolean
+        required: false
+        default: false
       sign:
         description: Sign macOS and enable Windows signing when WINDOWS_SIGNER is configured
         type: boolean
@@ -269,6 +274,8 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
       - name: Build application
+        env:
+          VITE_OPENTV_PRICING: ${{ inputs.enable_pricing }}
         run: npm --prefix desktop run build
       - name: Package AppImage
         if: runner.os == 'Linux'

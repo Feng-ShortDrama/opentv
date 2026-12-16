@@ -66,8 +66,13 @@ x64 and Linux x64 copy its platform-specific vela executable into
 To recover from `npm ci --omit=optional`, run `npm ci --include=optional`
 in the repository root. Account commands use the binary directly, without a Node shim or
 the unrelated OpenCode payload. OPENTV_VELA_BIN and VELA_BIN still take
-precedence. Confirm the proprietary connector's redistribution permission
-before distribution.
+precedence.
+
+The desktop server also bundles `@powerformer/prism-client` for Pricing.
+Its npm metadata declares `UNLICENSED`. The notices generator records the
+reviewed version separately and rejects unknown private dependencies.
+Confirm redistribution permission for both Prism and the connector before
+distributing a release.
 
 The Linux smoke test checks the real local account status and connector
 version with a temporary home and empty PATH. It holds the settings login

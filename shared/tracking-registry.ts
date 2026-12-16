@@ -46,6 +46,9 @@ export interface UiClickSpecEntry {
  * (use `page_view` filtered by `page` as their denominator).
  */
 export const UI_VIEW_REGISTRY = {
+  desktop_update: {
+    prompt: { tier: 'utility' },
+  },
   home_banner: {
     promo_banner: { tier: 'core' },
   },
@@ -115,6 +118,9 @@ export type UiViewElement<A extends UiViewArea> = keyof (typeof UI_VIEW_REGISTRY
  * Organized by spatial UI zone (`area`) and concise `snake_case` action (`element`).
  */
 export const UI_CLICK_REGISTRY = {
+  desktop_update: {
+    prompt: { tier: 'utility' },
+  },
   skill_marketplace: {
     filter_category: { tier: 'core', navTarget: 'none' },
     view_detail: { tier: 'core', navTarget: 'modal' },

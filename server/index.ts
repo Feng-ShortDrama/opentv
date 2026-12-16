@@ -1,3 +1,6 @@
+import { rechargeRoutes } from './recharge.ts';
+import { goPricing } from './go-pricing.ts';
+import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { createAdaptorServer } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -3528,6 +3531,12 @@ export async function createServer(
   });
 
   registerProductCovers(api, webDistDir);
+  app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
+  api.get('/pricing/go', async c => c.json(await goPricing()));
+  api.get('/pricing/config', async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale') }));
+  });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 

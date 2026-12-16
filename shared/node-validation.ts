@@ -53,7 +53,7 @@ export type NormalizedAudioMode =
   | 'text-to-sfx'
   | 'text-to-music';
 
-export type NodeValidationLocale = 'zh-CN' | 'en-US';
+export type NodeValidationLocale = 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR';
 
 export type NodeValidationReasonCode =
   | 'text_missing_input'
@@ -288,7 +288,7 @@ export function formatMediaInputDiagnostics(
   if (diagnostics.length === 1) {
     const diag = diagnostics[0];
     const label = diag.name?.trim() || mediaBaseName(diag.relativePath) || diag.relativePath;
-    if (locale === 'en-US') {
+    if (locale !== 'zh-CN') {
       const kindEn = kindLabelEn[diag.kind];
       const fileWord = diag.kind === 'audio' ? 'audio file' : kindEn;
       switch (diag.reason) {
@@ -346,7 +346,7 @@ export function formatMediaInputDiagnostics(
 
   const parts = diagnostics.map((diag) => {
     const label = diag.name?.trim() || mediaBaseName(diag.relativePath) || diag.relativePath;
-    if (locale === 'en-US') {
+    if (locale !== 'zh-CN') {
       const reasonText =
         diag.reason === 'empty'
           ? 'empty 0 bytes'
@@ -371,7 +371,7 @@ export function formatMediaInputDiagnostics(
   return {
     code,
     message:
-      locale === 'en-US'
+      locale !== 'zh-CN'
         ? `Invalid input media — replace before running: ${parts.join(', ')}.`
         : `以下输入素材无效，请先替换后再运行：${parts.join('、')}。`,
   };
@@ -382,7 +382,7 @@ function validationMessage(
   locale: NodeValidationLocale,
 ): string {
   const entry = VALIDATION_MESSAGES[code];
-  return locale === 'en-US' ? entry.en : entry.zh;
+  return locale !== 'zh-CN' ? entry.en : entry.zh;
 }
 
 export function imageReferenceModelError(
@@ -1486,7 +1486,7 @@ export function formatWorkflowValidationIssue(
   return {
     ...issue,
     message:
-      locale === 'en-US'
+      locale !== 'zh-CN'
         ? `Node "${label}": ${issue.message}`
         : `节点「${label}」：${issue.message}`,
   };

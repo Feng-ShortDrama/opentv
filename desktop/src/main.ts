@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
@@ -140,12 +141,17 @@ async function drainPendingBundleImports(): Promise<void> {
     drainingBundles = false;
   }
 }
+// Installation errors can arrive after the sidecar has exited.
+const updateTracking = app.isPackaged && !candidate
+  ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
+  : undefined;
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', app.getLocale().startsWith('zh')
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
     : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
+  updateTracking && { ...updateTracking, staged: () => updates?.staged },
 );
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
@@ -561,6 +567,7 @@ function createUpdates() {
 
   return createDesktopUpdates({
     // A release update would replace a candidate with a production-only app.
+    report: updateTracking?.report,
     packaged: app.isPackaged,
     candidate: Boolean(candidate),
     async notify(notice) {
@@ -586,9 +593,9 @@ function createUpdates() {
     },
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
-    async promptRelease(version) {
-      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return 'later';
-      const { response } = await show({
+    async promptRelease(version, shown) {
+      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
+      const dialog = show({
         type: 'info',
         message: zh ? `发现新版本 OpenDesign TV ${version}` : `OpenDesign TV ${version} is available`,
         detail: zh ? '可通过浏览器下载安装包，手动更新。' : 'Download the installer in your browser to update manually.',
@@ -596,11 +603,13 @@ function createUpdates() {
         defaultId: 1,
         cancelId: 1,
       });
+      shown();
+      const { response } = await dialog;
       if (response === 0) return 'open';
       return response === 2 ? 'skip' : 'later';
     },
     nativeMacUpdater: autoUpdater,
-    showReady(version, restart) {
+    showReady(version, restart, shown, failed) {
       if (shutdown.active || !Notification.isSupported()) return;
       const notification = new Notification({
         title: zh ? `OpenDesign TV ${version} 已准备好` : `OpenDesign TV ${version} is ready`,
@@ -608,13 +617,15 @@ function createUpdates() {
         silent: true,
         ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: zh ? '立即重启' : 'Restart now' }] } : {}),
       });
+      notification.once('show', shown);
+      notification.once('failed', failed);
       notification.once('click', restart);
       notification.once('action', restart);
       notification.show();
     },
-    async confirmRestart(version) {
+    async confirmRestart(version, shown) {
       if (shutdown.active) return;
-      const result = await show({
+      const dialog = show({
         type: 'info',
         message: zh ? `OpenDesign TV ${version} 已下载，是否重启安装？` : `Restart to install OpenDesign TV ${version}?`,
         detail: zh ? '选择稍后，退出应用时将自动更新。' : 'Choose Later to update automatically when you quit.',
@@ -622,14 +633,16 @@ function createUpdates() {
         defaultId: 1,
         cancelId: 1,
       });
-      return result.response === 0 && !shutdown.active;
+      shown();
+      const result = await dialog;
+      if (!shutdown.active) return result.response === 0;
     },
-    async restartAndInstall(updater) {
+    async restartAndInstall(updater, version) {
       const win = mainWindow;
-      if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater);
+      if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
       await afterCanvasSave('quit', () => {
         win.hide();
-        void shutdown.restartAndInstall(updater);
+        void shutdown.restartAndInstall(updater, version);
       });
     },
   });

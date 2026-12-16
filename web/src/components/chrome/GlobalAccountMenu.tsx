@@ -10,6 +10,7 @@ import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
+import { pricingLabels } from '../../i18n/pricing';
 import { PortalContainer } from '../../productRoot';
 import { showAccountAction, showPricing, useAppStore } from '../../store/useAppStore';
 import { trackUiClick } from '../../tracking/tracert';
@@ -22,6 +23,7 @@ import {
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
 } from '../../utils/accountBilling';
+import { canOpenPricingPage } from '../billing/Billing';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -35,6 +37,9 @@ export function GlobalAccountMenu() {
   const accountAction = useAppStore(showAccountAction);
   const pricing = useAppStore(showPricing);
   const standalone = useAppStore((s) => s.standalone);
+  const openPricingPage = useAppStore((s) => s.openPricingPage);
+  const showWallet = canOpenPricingPage(standalone);
+  const pricingLabel = showWallet ? pricingLabels[locale] : t.workspace.openMembership;
   const hostBalance = useAppStore((s) => (!s.standalone && s.billing.available ? s.billing.balance : null));
   const openModal = useAppStore((s) => s.openModal);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
@@ -92,6 +97,7 @@ export function GlobalAccountMenu() {
 
   const openMembership = () => {
     setMenuOpen(false);
+    if (showWallet) return openPricingPage('canvas_header_pricing');
     trackUiClick('canvas_header', 'open_pricing', {
       hook_id: 'canvas_header_pricing',
       nav_target: standalone ? 'settings' : 'modal',
@@ -114,11 +120,11 @@ export function GlobalAccountMenu() {
         icon={<RiVipDiamondLine size={13} aria-hidden="true" />}
         onClick={openMembership}
         disabled={!pricing}
-        title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
-        aria-label={t.workspace.openMembership}
+        title={pricing ? pricingLabel : t.app.hostBillingUnavailable}
+        aria-label={pricingLabel}
         data-testid="open-pricing-btn"
       >
-        <span className="otv-row1-btn-label">{t.workspace.openMembership}</span>
+        <span className="otv-row1-btn-label">{pricingLabel}</span>
       </Button>
 
       {!accountStatus?.signedIn && (
