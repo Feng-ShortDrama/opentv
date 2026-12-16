@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1328,7 +1328,13 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // 7. Corrupt config.json fails closed on /api/settings (prevents renderer consent fail-open)
       const cfgPath = path.join(cfgDir, 'config.json');
+      // Rapid writes can share the same mtime on CI and coarse-grained filesystems.
+      const stamp = new Date('2026-01-01T00:00:00Z');
+      await utimes(cfgPath, stamp, stamp);
+      assert.equal(handle.tracker.isActive(), true);
       await writeFile(cfgPath, '{corrupt json', 'utf8');
+      await utimes(cfgPath, stamp, stamp);
+      assert.equal(handle.tracker.isActive(), false, 'Same-mtime corruption must revoke consent before another event');
       const corruptSettingsRes = await fetch(`${url}/api/settings`);
       assert.equal(corruptSettingsRes.status, 200);
       const corruptSettings = (await corruptSettingsRes.json()) as {
