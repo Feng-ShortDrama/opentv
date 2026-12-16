@@ -57,9 +57,11 @@ async function smoke(attempt) {
     await writeFile(join(testHome, 'config.json'), contents);
     app = await _electron.launch({
       executablePath,
-      args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu'],
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs'],
       env: {
         ...process.env, HOME: home, USERPROFILE: home, AMR_HOME: join(home, 'vela'),
+        // Keep Chromium's DevTools endpoint on the pipe Playwright reads on Windows.
+        ...(process.platform === 'win32' ? { ELECTRON_NO_ATTACH_CONSOLE: '1', ELECTRON_ENABLE_LOGGING: '1' } : {}),
         OPENTV_CONFIG_PATH: config, OPENTV_PROJECTS_DIR: projects,
         OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off',
       },
