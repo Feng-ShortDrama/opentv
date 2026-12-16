@@ -249,6 +249,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       applyOpenCodeSession(url, headers, deps.conversationKey);
       // This hook runs again for every tool continuation, with the exact route and credential used by Pi.
       await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
+      await deps.turn?.checkLogin?.();
       signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
       if (!response.ok) {

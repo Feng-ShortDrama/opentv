@@ -16,8 +16,10 @@ import type {
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
+import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export type { NodeStylePresets };
 
 export type NodeType =
   | 'text'
@@ -187,15 +189,6 @@ export interface AssetRef {
   durationSec?: number;
   sizeBytes?: number;
   createdAt: string;
-}
-
-export interface NodeStylePresets {
-  styleId?: string;
-  paletteId?: string;
-  compositionId?: string;
-  rhythmId?: string;
-  cameraId?: string;
-  characterIds?: string[];
 }
 
 export interface Stage3DCameraPin {
@@ -390,7 +383,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
-  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;

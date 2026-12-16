@@ -1,6 +1,6 @@
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
-import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
+import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
@@ -83,6 +83,7 @@ import {
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { agentLoginIdentity } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
 import { LinkError, storedLinkBilling } from '../providers/link.ts';
@@ -1268,6 +1269,7 @@ export class AgentRuntime {
   private defaultMcpUrl: string;
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
+  private grantLogin?: string;
   private readonly selecting = new Set<string>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
@@ -2032,6 +2034,7 @@ ${choiceHint}
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped || active.abortController.signal.aborted) return false;
 
+    await active.guard.checkLogin?.();
     const session = active.session;
     const approvalMeta = typeof meta === 'string' ? { target: meta, tool: meta } : meta;
     const toolName = typeof meta === 'string' ? meta : meta?.target ?? meta?.tool;
@@ -2089,6 +2092,28 @@ ${choiceHint}
     }
   }
 
+  private async currentLogin() {
+    const login = await agentLoginIdentity();
+    // A CLI profile switch bypasses the Studio logout route. All sessions
+    // share this account, so discard every prior grant on a login change.
+    if (login !== this.grantLogin) {
+      this.grants.clear();
+      this.grantLogin = login;
+    }
+    return login;
+  }
+
+  async invalidateAccountTurns() {
+    this.grants.clear();
+    this.grantLogin = undefined;
+    const runs = [...this.activeRuns.values()].filter(run => run.session.agentId === NATIVE_AGENT_ID);
+    for (const run of runs) {
+      run.stopped = true;
+      run.abortController.abort();
+    }
+    await Promise.allSettled(runs.map(run => run.promise));
+  }
+
   async approveAction(
     projectId: string,
     sessionId: string,
@@ -2108,6 +2133,13 @@ ${choiceHint}
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
 
+    try {
+      await active.guard.checkLogin?.();
+    } catch {
+      active.abortController.abort();
+      return null;
+    }
+    if (active.abortController.signal.aborted || !active.pendingApprovals.has(approvalId)) return null;
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
@@ -2148,6 +2180,8 @@ ${choiceHint}
     try {
       await this.saveSession(session);
       if (decision === 'session' && tool && !active.stopped) {
+        // Saving an approval may have overlapped another session's account switch.
+        await active.guard.checkLogin?.();
         const grants = this.grants.get(key) ?? new Set<string>();
         grants.add(tool);
         this.grants.set(key, grants);
@@ -3383,7 +3417,9 @@ ${choiceHint}
       };
 
       const request = agentModelRequest(modelId);
+      await guard.checkLogin?.();
       const response = await this.providers.generateText({
+        beforeDispatch: guard.checkLogin,
         conversationKey: conversationKey(session),
         ...request,
         requireExactProvider: true,
@@ -4470,11 +4506,16 @@ ${choiceHint}
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
+    const login = native ? await this.currentLogin() : undefined;
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
-    }, turn);
+      videoVersions: requestedVideoVersions(input.content, selected),
+    }, turn, native ? async () => {
+      if (await this.currentLogin() !== login) abortController.abort();
+      abortController.signal.throwIfAborted();
+    } : undefined);
     if (existingRun) {
       const live = existingRun.session;
       const binding = existingRun.guard.binding;
@@ -4838,6 +4879,7 @@ ${choiceHint}
         if (input.singleReference) messages.push({ role: 'user', content: input.singleReference });
         const result = await this.providers.generateText({
           ...agentModelRequest(turn.modelId), requireExactProvider: true, authorizeText: context.authorizeText,
+          beforeDispatch: context.guard.checkLogin,
           messages, signal: abortController.signal, stream: true,
           onDelta: delta => callbacks.onMessageDelta(messageId, delta),
         });

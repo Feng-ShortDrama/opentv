@@ -232,6 +232,35 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
   assert.equal(cli.mock.callCount(), 2);
 });
 
+test('OPEND-7249: external Studio MCP turns reuse videos and honor an explicit version count', async t => {
+  const { server, providers, projectId, canvasId, store, mcp, send } = await fixture(t);
+  await store.addNode(projectId, canvasId, {
+    id: 'clip', type: 'video', data: { mode: 'text-to-video', prompt: 'Rain' },
+  });
+  const generate = t.mock.method(providers, 'generateVideo', async () => ({
+    modelId: 'test', providerId: 'mock', estimatedCostUsd: 0, outputs: [],
+  }));
+  const session = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
+  const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
+  const jobs: string[] = [];
+  t.mock.method(runtime, 'runLocalCliTurn', async (...args: Parameters<typeof runtime.runLocalCliTurn>) => {
+    const turn = server.agentRuntime.getMcpTurn(new URL(args[4]).searchParams.get('turn')!);
+    assert.ok(turn);
+    for (let i = 0; i < 3; i++) {
+      const result = await mcp(turn, 'run_node', { nodeId: 'clip' });
+      assert.ok(!result.isError, String(result.structuredContent?.error));
+      jobs.push((result.structuredContent?.job as { id: string }).id);
+    }
+  });
+  for (const content of ['Generate one version', 'Generate two versions']) {
+    const res = await send({ content, selectedNodeIds: ['clip'] }, session.id);
+    assert.equal(res.status, 200, await res.text());
+  }
+  assert.equal(generate.mock.callCount(), 3);
+  assert.equal(new Set(jobs).size, 3);
+  assert.deepEqual(jobs, [jobs[0], jobs[0], jobs[0], jobs[3], jobs[4], jobs[4]]);
+});
+
 test('async turns and queue keep the original target, revision and choices until dispatch', async t => {
   const { server, providers, projectId, canvasId, canvas, store, session, post } = await fixture(t);
   const url = '/agent/sessions/' + session.id;
