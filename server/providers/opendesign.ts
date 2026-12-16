@@ -402,6 +402,9 @@ export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWo
       (typeof rec.name === 'string' && rec.name.trim()) ||
       (workspaceType === 'team' ? workspaceId : 'Personal Workspace');
     const role = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : undefined;
+    const permissions = rec.permissions && typeof rec.permissions === 'object'
+      ? rec.permissions as Record<string, unknown>
+      : undefined;
     const isDefault = rec.isDefault === true || rec.is_default === true;
     const memberCount =
       typeof rec.memberCount === 'number' && Number.isFinite(rec.memberCount)
@@ -416,6 +419,10 @@ export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWo
       workspaceName,
       workspaceType,
       ...(role ? { role } : {}),
+      ...(typeof permissions?.canManageBilling === 'boolean'
+        ? { permissions: { canManageBilling: permissions.canManageBilling } }
+        : {}),
+      ...(typeof rec.canManageBilling === 'boolean' ? { canManageBilling: rec.canManageBilling } : {}),
       ...(isDefault ? { isDefault: true } : {}),
       ...(memberCount !== undefined ? { memberCount } : {}),
       ...(lifecycleState ? { lifecycleState } : {}),

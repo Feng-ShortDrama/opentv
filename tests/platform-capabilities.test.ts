@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { createServer } from 'vite';
+import { parseOpenDesignWorkspacesPayload } from '../server/providers/opendesign.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
@@ -326,21 +327,30 @@ test('OPEND-7358: explicit billing permission takes priority over workspace role
   const snapshot = store.useAppStore.getState();
   snapshot.locale = 'en-US';
   const render = (workspace: object) => {
-    snapshot.accountStatus = {
-      ...signedIn, activeWorkspace: { workspaceId: 'current', workspaceType: 'team', ...workspace },
-    };
+    const [activeWorkspace] = parseOpenDesignWorkspacesPayload({
+      items: [{ workspaceId: 'current', workspaceType: 'team', ...workspace }],
+    });
+    snapshot.accountStatus = { ...signedIn, activeWorkspace };
     return renderToStaticMarkup(React.createElement(PricingModal));
   };
   for (const workspace of [
-    { role: 'Member' }, { role: 'owner', permissions: { canManageBilling: false } },
-    { role: 'owner', canManageBilling: false }, {},
+    { role: 'Member' },
+    { role: 'owner', permissions: { canManageBilling: false } },
+    { role: 'owner', canManageBilling: false },
+    { role: 'member', canManageBilling: 'true' },
+    {},
   ]) {
     const html = render(workspace);
     assert.match(html, /Contact the workspace owner/);
     assert.doesNotMatch(html, /before paying/);
     assert.doesNotMatch(html, /href=/);
   }
-  for (const workspace of [{ role: 'Owner' }, { role: 'member', permissions: { canManageBilling: true } }]) {
+  for (const workspace of [
+    { role: 'Owner' },
+    { role: 'member', permissions: { canManageBilling: true } },
+    { role: 'member', canManageBilling: true },
+    { role: 'owner', permissions: { canManageBilling: 'false' } },
+  ]) {
     const html = render(workspace);
     assert.match(html, /billing=plan.*workspaceId=current/);
     assert.match(html, /billing=recharge.*workspaceId=current/);
