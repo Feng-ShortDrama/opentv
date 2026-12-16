@@ -245,7 +245,34 @@ test('future, unzoned and impossible revisions cannot become the desktop baselin
     assert.equal(list.source.mode, 'bundled-fallback');
     const cache = await new SkillStore({ ...options, fetcher: offline }).listCatalog();
     assert.equal(cache.source.mode, 'bundled-fallback');
+    const recovered = new SkillStore({ ...options, fetcher: async () => Response.json(newer) });
+    assert.equal((await recovered.listCatalog()).source.mode, 'hosted');
   }
+});
+
+test('rolling the clock back can hide a verified snapshot but cannot lower its revision', async t => {
+  const options = await fixture(t);
+  const verified = Date.parse(bundled.generatedAt) + 3_600_000;
+  let now = verified;
+  t.mock.method(Date, 'now', () => now);
+  const current = { ...bundled, catalogVersion: '2.0.0', generatedAt: new Date(verified).toISOString() };
+  const older = { ...bundled, catalogVersion: '1.9.0', generatedAt: new Date(verified - 120_000).toISOString() };
+  const restart = async (manifest?: SkillCatalogManifest) => {
+    const fetcher = manifest ? async () => Response.json(manifest) : offline;
+    return (await new SkillStore({ ...options, fetcher }).listCatalog()).source;
+  };
+  assert.equal((await restart(current)).mode, 'hosted');
+  now = verified - 300_000;
+  assert.equal((await restart()).mode, 'cached');
+  now = verified - 301_000;
+  assert.equal((await restart()).mode, 'bundled-fallback');
+  now = verified - 360_000;
+  const slow = await restart(older);
+  now = verified;
+  const restored = await restart();
+  assert.equal(restored.mode, 'cached');
+  assert.equal(restored.catalogVersion, '2.0.0');
+  assert.equal(slow.mode, 'bundled-fallback');
 });
 
 test('repository checks reject future revisions and sync refuses to move the timestamp backwards', async t => {

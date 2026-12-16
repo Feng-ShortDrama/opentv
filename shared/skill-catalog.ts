@@ -166,6 +166,7 @@ export interface SkillCatalogSourceInfo {
   mode: 'repository' | 'hosted' | 'cached' | 'bundled-fallback';
   catalogVersion: string;
   catalogUrl?: string;
+  generatedAt?: string;
   lastSyncedAt?: string;
   stale?: boolean;
   warning?: string;

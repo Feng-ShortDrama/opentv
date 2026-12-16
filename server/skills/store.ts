@@ -80,6 +80,7 @@ interface SkillsUserStateFile {
 
 interface CachedCatalogEnvelope {
   fetchedAt: string;
+  desktopVerifiedAtMs?: number;
   catalogUrl: string;
   manifest: SkillCatalogManifest;
 }
@@ -407,13 +408,15 @@ async function scanImportableSkillDir(sourceDir: string): Promise<Array<{ entry:
   );
 }
 
-function acceptDesktopCatalog(manifest: SkillCatalogManifest, baseline: SkillCatalogManifest | null): boolean {
+function acceptDesktopCatalog(
+  manifest: SkillCatalogManifest, baseline: SkillCatalogManifest | null, now = Date.now(),
+): boolean {
   // The publisher only serves objects under this exact prefix. Apply this to disk snapshots too.
   const base = `${DEFAULT_HOSTED_SKILLS_ORIGIN}/${DEFAULT_HOSTED_SKILLS_PREFIX}`;
   if (manifest.hostedBaseUrl && manifest.hostedBaseUrl.replace(/\/+$/, '') !== base) return false;
 
   const generated = Date.parse(manifest.generatedAt);
-  if (!Number.isFinite(generated) || generated > Date.now() + SKILL_CATALOG_CLOCK_SKEW_MS) return false;
+  if (!Number.isFinite(generated) || generated > now + SKILL_CATALOG_CLOCK_SKEW_MS) return false;
   if (!baseline) return true;
   const previous = Date.parse(baseline.generatedAt);
   // Historical catalogs reused generatedAt. Neither commit IDs nor content hashes sort by age.
@@ -639,12 +642,19 @@ export class SkillStore {
   }
 
   private async readCatalogSnapshot(
-    file: string, url: string, bundled: SkillCatalogManifest | null,
+    file: string, url: string, bundled: SkillCatalogManifest | null, purpose: 'display' | 'baseline',
   ): Promise<CachedCatalogEnvelope | null> {
     const cached = await readJsonSafe<CachedCatalogEnvelope>(file);
     if (cached?.catalogUrl !== url) return null;
     const validated = validateSkillCatalogManifest(cached.manifest);
-    if (!validated.ok || (this.packagedDesktop && !acceptDesktopCatalog(validated.manifest, bundled))) return null;
+    if (!validated.ok) return null;
+    // A clock rollback can temporarily hide a snapshot without permitting a downgrade.
+    // Legacy snapshots lack a desktop verification time and still use the current clock.
+    const verifiedAt = cached.desktopVerifiedAtMs;
+    const now = purpose === 'baseline' && typeof verifiedAt === 'number' && Number.isSafeInteger(verifiedAt)
+      ? Math.max(Date.now(), verifiedAt)
+      : Date.now();
+    if (this.packagedDesktop && !acceptDesktopCatalog(validated.manifest, bundled, now)) return null;
     return cached;
   }
 
@@ -663,10 +673,12 @@ export class SkillStore {
       onCompromised: () => { lost = true; },
     });
     try {
-      const cached = await this.readCatalogSnapshot(file, envelope.catalogUrl, bundled);
-      if (lost || !acceptDesktopCatalog(envelope.manifest, cached?.manifest ?? bundled)) {
+      const cached = await this.readCatalogSnapshot(file, envelope.catalogUrl, bundled, 'baseline');
+      const verifiedAt = Date.now();
+      if (lost || !acceptDesktopCatalog(envelope.manifest, cached?.manifest ?? bundled, verifiedAt)) {
         throw new Error('Cannot safely advance the desktop catalog revision');
       }
+      envelope.desktopVerifiedAtMs = verifiedAt;
       await write();
     } finally {
       if (!lost) await release();
@@ -731,7 +743,7 @@ export class SkillStore {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const cached = cacheManifestPath && normalizedCatalogUrl
-        ? await this.readCatalogSnapshot(cacheManifestPath, normalizedCatalogUrl, bundled)
+        ? await this.readCatalogSnapshot(cacheManifestPath, normalizedCatalogUrl, bundled, 'display')
         : null;
       if (cached) {
         return {
@@ -863,7 +875,7 @@ export class SkillStore {
     return {
       skills: filtered,
       categories: SKILL_CATEGORY_CATALOG,
-      source: bundle.source,
+      source: { ...bundle.source, generatedAt: bundle.manifest.generatedAt },
       hosts: this.includeCustom ? this.getInstallTargets() : [],
     };
   }
