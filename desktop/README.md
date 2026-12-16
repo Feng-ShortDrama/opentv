@@ -198,8 +198,8 @@ verify the Windows installer publisher before checking for updates.
 | Main process startup modules | 188,369 | 210,000 |
 | All main process modules | 351,816 | 390,000 |
 | Sidecar entry | 1,071,889 | 1,270,000 |
-| Sidecar entry and transitive static imports | 3,447,831 | 3,680,000 |
-| All shared and lazy sidecar chunks | 14,162,438 | 15,450,000 |
+| Sidecar entry and transitive static imports | 3,447,854 | 3,680,000 |
+| All shared and lazy sidecar chunks | 14,162,461 | 15,450,000 |
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside

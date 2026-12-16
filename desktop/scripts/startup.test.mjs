@@ -132,7 +132,7 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   const { project } = await server.store.createProject({ name: 'Test' });
   const file = join(project.rootDir, 'assets', 'clip.mp4');
   await writeFile(file, '1234');
-  const old = new Date(Date.now() - 120_000);
+  const old = new Date(Math.floor(Date.now() / 1000) * 1000 - 120_000);
   await utimes(file, old, old);
   const url = '/api/projects/' + project.id + '/assets/file?path=assets/clip.mp4';
   const get = headers => server.app.request(url, { headers });
@@ -140,6 +140,7 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   assert.equal(await first.text(), '1234');
   const etag = first.headers.get('etag');
   const date = first.headers.get('last-modified');
+  assert.equal(date, old.toUTCString());
   assert.match(etag, /^W\//);
   const cached = await get({ 'if-none-match': '"other", ' + etag });
   assert.equal(cached.status, 304);
@@ -159,9 +160,27 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   const range = await get({ range: 'bytes=1-2' });
   assert.equal(range.status, 206);
   assert.equal(await range.text(), '23');
+  // The HTTP date still looks identical after a second write 500 ms later.
+  await writeFile(file, '5678');
+  const withinSecond = new Date(old.getTime() + 500);
+  await utimes(file, withinSecond, withinSecond);
+  const ambiguous = await get({ range: 'bytes=1-2', 'if-range': date });
+  assert.equal(ambiguous.status, 200);
+  assert.equal(await ambiguous.text(), '5678');
+  assert.equal(ambiguous.headers.has('last-modified'), false);
+  assert.notEqual(ambiguous.headers.get('etag'), etag);
+  const revalidated = await get({ 'if-modified-since': date });
+  assert.equal(revalidated.status, 200);
+  assert.equal(await revalidated.text(), '5678');
+  const partial = await get({ range: 'bytes=1-2' });
+  assert.equal(partial.status, 206);
+  assert.equal(await partial.text(), '67');
   await writeFile(file, 'changed');
+  const later = new Date(old.getTime() + 1000);
+  await utimes(file, later, later);
   const stale = await get({ range: 'bytes=1-2', 'if-range': date });
   assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get('last-modified'), later.toUTCString());
   assert.equal(await stale.text(), 'changed');
   const updated = await get({ 'if-none-match': etag, 'if-modified-since': date });
   assert.equal(updated.status, 200);
