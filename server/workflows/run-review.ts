@@ -18,7 +18,8 @@ async function fileDigest(store: ProjectStore, projectId: string, relativePath: 
 
 // Exclude execution state and the available versions. Editing the request, its incoming
 // connections or the selected upstream take must invalidate the previous result.
-export async function fingerprint(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode) {
+export async function fingerprint(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode,
+  plannedUpstreamNodeIds?: ReadonlySet<string>) {
   const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
     lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
   const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
@@ -26,8 +27,12 @@ export async function fingerprint(store: ProjectStore, project: ProjectMetadata,
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
   });
   const files: string[] = [];
-  for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities })) {
-    files.push(await fileDigest(store, project.id, ref.relativePath));
+  for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds })) {
+    try {
+      files.push(await fileDigest(store, ref.sourceProjectId || project.id, ref.relativePath));
+    } catch {
+      throw new NodeValidationError('无法读取输入素材，请检查原文件。 Check the source file before running.', 'media_input_missing');
+    }
   }
   return digest([project.id, canvas.id, node.id, inputs, incoming, project.aspectRatio, project.entities,
     canvas.consistencyLock, files]);
@@ -36,7 +41,7 @@ export async function fingerprint(store: ProjectStore, project: ProjectMetadata,
 export async function takeFingerprint(store: ProjectStore, projectId: string, inputs: string, assets: AssetRef[]) {
   const files = [];
   for (const ref of assets) {
-    files.push([ref.id, ref.relativePath, await fileDigest(store, projectId, ref.relativePath)]);
+    files.push([ref.id, ref.relativePath, await fileDigest(store, ref.sourceProjectId || projectId, ref.relativePath)]);
   }
   return digest([inputs, files]);
 }
@@ -50,28 +55,23 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const nodes = canvas.nodes.filter(n => targets.has(n.id));
   if (!nodes.length || targets.size !== nodes.length) throw new NodeValidationError('Check the selected nodes again.');
   const rows = nodes.map(node => reviewRow(canvas, node, models, targets));
-  const inputs = [];
+  const verified = new Map<string, string>();
   for (const [i, node] of nodes.entries()) {
-    const model = reviewModel(node, models);
-    const input = await fingerprint(store, project, canvas, node);
-    const alternatives = rows[i].choices.flatMap(choice => choice.model
-      ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
-        .map(m => [m.id, m.supportedModes, m.capabilities])
-      : []);
-    inputs.push([input, model?.providerId, model?.id, model?.available, model?.supportedModes, model?.capabilities,
-      model && models.includes(model), alternatives]);
-    const take = node.data.takeHistory?.[node.data.activeTakeIndex ?? -1];
+    const takes = node.data.takeHistory ?? [];
+    const take = takes[node.data.activeTakeIndex ?? takes.length - 1];
     const assets = node.data.outputAssets;
     if (rows[i].state !== 'run' || node.data.stale || node.data.status !== 'completed' ||
         !take?.inputFingerprint || !assets?.length || !['image', 'video'].includes(node.type) ||
         take.modelId !== node.data.model || (node.data.providerId && take.providerId !== node.data.providerId)) continue;
     try {
+      const input = await fingerprint(store, project, canvas, node);
       if (take.inputFingerprint !== await takeFingerprint(store, projectId, input, assets)) continue;
       for (const ref of assets) {
         if (ref.kind !== 'image' && ref.kind !== 'video') throw new Error('Unexpected take output');
-        await assertValidMediaInputs([{ kind: ref.kind, absPath: await store.resolveAssetAbsolutePath(projectId, ref.relativePath) }]);
+        await assertValidMediaInputs([{ kind: ref.kind, absPath: await store.resolveAssetAbsolutePath(ref.sourceProjectId || projectId, ref.relativePath) }]);
       }
       rows[i].state = 'reuse';
+      verified.set(node.id, input);
     } catch {
       // A missing or damaged prior result must be regenerated.
     }
@@ -83,9 +83,23 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
       const downstream = edge.source === row.id && byId.get(edge.target);
       if (downstream && downstream.state === 'reuse') {
         downstream.state = 'run';
+        verified.delete(downstream.id);
         pending.push(downstream);
       }
     }
+  }
+  // Only rerun nodes may supply future inputs. All other references have to exist now.
+  const planned = new Set(pending.map(row => row.id));
+  const inputs = [];
+  for (const [i, node] of nodes.entries()) {
+    const model = reviewModel(node, models);
+    const input = verified.get(node.id) ?? await fingerprint(store, project, canvas, node, planned);
+    const alternatives = rows[i].choices.flatMap(choice => choice.model
+      ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
+        .map(m => [m.id, m.supportedModes, m.capabilities])
+      : []);
+    inputs.push([input, model?.providerId, model?.id, model?.available, model?.supportedModes, model?.capabilities,
+      model && models.includes(model), alternatives]);
   }
   return { rows, signature: digest([canvas.id, revision, scope, rows, inputs]) };
 }

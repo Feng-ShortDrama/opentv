@@ -276,3 +276,63 @@ test('single shot uses only its reviewed choice and rejects additional unreviewe
   assert.equal(saved.data.durationSec, 8);
   assert.equal(saved.data.resolution, '1080p');
 });
+
+test('review uses the last verified take when a legacy selection has no index', async t => {
+  const { studio, original, read } = await fourShots(t);
+  const nodes = structuredClone(original.nodes);
+  delete nodes[0].data.activeTakeIndex;
+  await studio.store.updateCanvas(original.projectId, original.id, { nodes });
+  const res = await studio.app.request(`/api/projects/${original.projectId}/canvases/${original.id}/run-review`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ all: true, expectedRevision: (await read()).revision }),
+  });
+  const review = await res.json() as RunReview;
+  assert.equal(review.rows[0].state, 'reuse');
+});
+
+test('a missing upstream output is only required when its owner is outside the run', async t => {
+  const { studio, original, read, reusablePath, zeroDispatch } = await fourShots(t);
+  await studio.store.updateCanvas(original.projectId, original.id, {
+    edges: [{ id: 'ref', source: '01', target: '03' }],
+  });
+  await rm(reusablePath);
+  const url = `/api/projects/${original.projectId}/canvases/${original.id}/run-review`;
+  const expectedRevision = (await read()).revision;
+  const check = (scope: object) => studio.app.request(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...scope, expectedRevision }),
+  });
+  const all = await check({ all: true });
+  assert.equal(all.status, 200);
+  assert.equal(((await all.json()) as RunReview).rows[0].state, 'run');
+  assert.equal((await check({ nodeIds: ['03'] })).status, 400);
+  zeroDispatch();
+});
+
+test('a legacy reference is checked and dispatched from its owner even with a same-path local file', async t => {
+  const { studio, original, read, referencePath, imageCalls, zeroDispatch } = await fourShots(t);
+  const { project: source } = await studio.store.createProject({ name: 'Library' });
+  const nodes = structuredClone(original.nodes);
+  const asset = nodes[2].data.inputAssets![0];
+  asset.sourceProjectId = source.id;
+  const ownerPath = await studio.store.resolveAssetAbsolutePath(source.id, asset.relativePath);
+  await writeFile(ownerPath, makeValidPng(90, 50, 4));
+  await studio.store.updateCanvas(original.projectId, original.id, { nodes });
+  const expectedRevision = (await read()).revision;
+  const post = (route: string, body: object) => studio.app.request(
+    `/api/projects/${original.projectId}/canvases/${original.id}/${route}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, expectedRevision }),
+    });
+  const check = async () => await (await post('run-review', { nodeIds: ['03'] })).json() as RunReview;
+  const plan = await check();
+  await writeFile(referencePath, makeValidPng(32, 64, 4));
+  assert.equal((await check()).signature, plan.signature);
+  await writeFile(ownerPath, makeValidPng(64, 32, 4));
+  const updated = await check();
+  assert.notEqual(updated.signature, plan.signature);
+  const run = (signature: string) => post('nodes/03/run?wait=1', { confirmation: { signature, selections: { '03': 0 } } });
+  assert.equal((await run(plan.signature)).status, 400);
+  zeroDispatch();
+  const result = await run(updated.signature);
+  assert.equal(result.status, 200, await result.text());
+  assert.deepEqual(imageCalls[0].referenceImages, [ownerPath]);
+});

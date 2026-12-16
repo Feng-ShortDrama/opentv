@@ -756,12 +756,12 @@ export class WorkflowExecutor {
     let missingRef = false;
     const seenPaths = new Set<string>();
 
-    const pushAssetPath = async (relativePath?: string, label?: string) => {
+    const pushAssetPath = async (relativePath?: string, label?: string, owner = project.id) => {
       if (!relativePath) return;
       const displayLabel = label?.trim() || path.basename(relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          project.id,
+          owner,
           relativePath,
         );
         if (!existsSync(abs)) {
@@ -826,7 +826,7 @@ export class WorkflowExecutor {
           }
           for (const out of refNode?.data.outputAssets ?? []) {
             if (out.kind === 'image') {
-              await pushAssetPath(out.relativePath, out.name);
+              await pushAssetPath(out.relativePath, out.name, out.sourceProjectId);
             }
           }
         }
@@ -1017,7 +1017,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
+          entry.ref.sourceProjectId || projectId,
           entry.ref.relativePath,
         );
         if (!existsSync(abs)) {
@@ -1073,7 +1073,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
+          entry.ref.sourceProjectId || projectId,
           entry.ref.relativePath,
         );
         if (!existsSync(abs)) {
@@ -1156,7 +1156,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
+          entry.ref.sourceProjectId || projectId,
           entry.ref.relativePath,
         );
         if (!existsSync(abs)) {

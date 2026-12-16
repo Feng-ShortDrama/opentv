@@ -1076,13 +1076,14 @@ export function collectConsumedNodeMediaRefs(
   const planned = options.plannedUpstreamNodeIds;
   const imageEntries: Array<{
     key: string;
+    sourceProjectId?: string;
     label: string;
     role?: AssetRole;
     targetHandle?: string;
     planned?: boolean;
   }> = [];
-  const videoEntries: Array<{ key: string; label: string; planned?: boolean }> = [];
-  const audioEntries: Array<{ key: string; label: string; planned?: boolean }> = [];
+  const videoEntries: Array<{ key: string; sourceProjectId?: string; label: string; planned?: boolean }> = [];
+  const audioEntries: Array<{ key: string; sourceProjectId?: string; label: string; planned?: boolean }> = [];
   const seenVideoKeys = new Set<string>();
   const seenAudioKeys = new Set<string>();
 
@@ -1106,7 +1107,7 @@ export function collectConsumedNodeMediaRefs(
           if (ref.kind !== 'image' || !assetEntryKey(ref)) continue;
           imageEntries.push({
             key: assetEntryKey(ref),
-            label: refLabel(ref),
+            sourceProjectId: ref.sourceProjectId, label: refLabel(ref),
             role: ref.role,
             targetHandle,
           });
@@ -1130,7 +1131,7 @@ export function collectConsumedNodeMediaRefs(
           const key = `${up.id}:${ref.id}:${ref.relativePath}`;
           if (!seenVideoKeys.has(key)) {
             seenVideoKeys.add(key);
-            videoEntries.push({ key: assetEntryKey(ref), label: refLabel(ref) });
+            videoEntries.push({ key: assetEntryKey(ref), sourceProjectId: ref.sourceProjectId, label: refLabel(ref) });
           }
         }
       }
@@ -1152,7 +1153,7 @@ export function collectConsumedNodeMediaRefs(
           const key = `${up.id}:${ref.id}:${ref.relativePath}`;
           if (!seenAudioKeys.has(key)) {
             seenAudioKeys.add(key);
-            audioEntries.push({ key: assetEntryKey(ref), label: refLabel(ref) });
+            audioEntries.push({ key: assetEntryKey(ref), sourceProjectId: ref.sourceProjectId, label: refLabel(ref) });
           }
         }
       }
@@ -1163,15 +1164,15 @@ export function collectConsumedNodeMediaRefs(
     const key = assetEntryKey(ownRef);
     if (!key) continue;
     if (ownRef.kind === 'image') {
-      imageEntries.push({ key, label: refLabel(ownRef), role: ownRef.role });
+      imageEntries.push({ key, sourceProjectId: ownRef.sourceProjectId, label: refLabel(ownRef), role: ownRef.role });
     } else if (ownRef.kind === 'video') {
-      videoEntries.push({ key, label: refLabel(ownRef) });
+      videoEntries.push({ key, sourceProjectId: ownRef.sourceProjectId, label: refLabel(ownRef) });
     } else if (ownRef.kind === 'audio') {
-      audioEntries.push({ key, label: refLabel(ownRef) });
+      audioEntries.push({ key, sourceProjectId: ownRef.sourceProjectId, label: refLabel(ownRef) });
     }
   }
 
-  const consistencyImageEntries: Array<{ key: string; label: string }> = [];
+  const consistencyImageEntries: Array<{ key: string; sourceProjectId?: string; label: string }> = [];
   const lock = canvas?.consistencyLock;
   if (lock?.locked && (effectiveNode.type === 'image' || effectiveNode.type === 'video')) {
     const entitiesById = new Map((options.entities ?? []).map((e) => [e.id, e]));
@@ -1191,7 +1192,7 @@ export function collectConsumedNodeMediaRefs(
           if (out.kind === 'image' && assetEntryKey(out)) {
             consistencyImageEntries.push({
               key: assetEntryKey(out),
-              label: refLabel(out),
+              sourceProjectId: out.sourceProjectId, label: refLabel(out),
             });
           }
         }
@@ -1201,22 +1202,22 @@ export function collectConsumedNodeMediaRefs(
 
   const consumed: ConsumedMediaRef[] = [];
   const seen = new Set<string>();
-  const push = (kind: MediaInputKind, relativePath: string | undefined, label: string) => {
+  const push = (kind: MediaInputKind, relativePath: string | undefined, label: string, sourceProjectId?: string) => {
     if (!relativePath || !isLocalRelativeMediaPath(relativePath)) return;
-    const dedupeKey = mediaHealthKey(kind, relativePath);
+    const dedupeKey = JSON.stringify([sourceProjectId, kind, relativePath]);
     if (seen.has(dedupeKey)) return;
     seen.add(dedupeKey);
-    consumed.push({ kind, relativePath: relativePath.trim(), label });
+    consumed.push({ kind, relativePath: relativePath.trim(), label, ...(sourceProjectId ? { sourceProjectId } : {}) });
   };
 
   if (effectiveNode.type === 'image') {
     const imageMode = normalizeImageMode(effectiveNode.data.mode, effectiveNode.data.model);
     for (const img of imageEntries) {
-      if (!img.planned) push('image', img.key, img.label);
+      if (!img.planned) push('image', img.key, img.label, img.sourceProjectId);
     }
     if (imageMode !== 'upscale') {
       for (const img of consistencyImageEntries) {
-        push('image', img.key, img.label);
+        push('image', img.key, img.label, img.sourceProjectId);
       }
     }
     return consumed;
@@ -1234,13 +1235,13 @@ export function collectConsumedNodeMediaRefs(
     if (usesVideoInput) {
       const firstVideo = videoEntries[0];
       if (firstVideo && !firstVideo.planned) {
-        push('video', firstVideo.key, firstVideo.label);
+        push('video', firstVideo.key, firstVideo.label, firstVideo.sourceProjectId);
       }
     }
     if (videoMode === 'lipsync') {
       const firstAudio = audioEntries[0];
       if (firstAudio && !firstAudio.planned) {
-        push('audio', firstAudio.key, firstAudio.label);
+        push('audio', firstAudio.key, firstAudio.label, firstAudio.sourceProjectId);
       }
       return consumed;
     }
@@ -1248,16 +1249,16 @@ export function collectConsumedNodeMediaRefs(
       return consumed;
     }
     if ((videoMode === 'image-to-video' || videoMode === 'first-last-frame') && firstFrame && !firstFrame.planned) {
-      push('image', firstFrame.key, firstFrame.label);
+      push('image', firstFrame.key, firstFrame.label, firstFrame.sourceProjectId);
     }
     if (videoMode === 'first-last-frame' && lastFrame && !lastFrame.planned) {
-      push('image', lastFrame.key, lastFrame.label);
+      push('image', lastFrame.key, lastFrame.label, lastFrame.sourceProjectId);
     }
     for (const img of consistencyImageEntries) {
-      push('image', img.key, img.label);
+      push('image', img.key, img.label, img.sourceProjectId);
     }
     for (const img of imageEntries) {
-      if (!img.planned) push('image', img.key, img.label);
+      if (!img.planned) push('image', img.key, img.label, img.sourceProjectId);
     }
     return consumed;
   }
@@ -1265,15 +1266,15 @@ export function collectConsumedNodeMediaRefs(
   // editor node
   if (videoEntries.length > 0) {
     for (const vid of videoEntries) {
-      if (!vid.planned) push('video', vid.key, vid.label);
+      if (!vid.planned) push('video', vid.key, vid.label, vid.sourceProjectId);
     }
   } else {
     for (const img of imageEntries) {
-      if (!img.planned) push('image', img.key, img.label);
+      if (!img.planned) push('image', img.key, img.label, img.sourceProjectId);
     }
   }
   for (const aud of audioEntries) {
-    if (!aud.planned) push('audio', aud.key, aud.label);
+    if (!aud.planned) push('audio', aud.key, aud.label, aud.sourceProjectId);
   }
   return consumed;
 }
