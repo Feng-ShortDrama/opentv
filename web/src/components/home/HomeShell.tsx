@@ -1,26 +1,24 @@
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useState } from 'react';
-import {
-  Award,
-  BookOpen,
-  Cloud,
-  Coins,
-  FolderKanban,
-  Gem,
-  HelpCircle,
-  Images,
-  Keyboard,
-  Languages,
-  LogIn,
-  LogOut,
-  MessageSquare,
-  Palette,
-  Plug,
-  Puzzle,
-  Settings,
-  Sparkles,
-  SquarePen,
-} from 'lucide-react';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
+import RiAwardLine from 'open-design-ui/icons/award-line';
+import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
+import RiChat3Line from 'open-design-ui/icons/chat-3-line';
+import RiCloudLine from 'open-design-ui/icons/cloud-line';
+import RiCoinsLine from 'open-design-ui/icons/coins-line';
+import RiEditBoxLine from 'open-design-ui/icons/edit-box-line';
+import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
+import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
+import RiPaletteLine from 'open-design-ui/icons/palette-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiPuzzleLine from 'open-design-ui/icons/puzzle-line';
+import RiQuestionLine from 'open-design-ui/icons/question-line';
+import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiTranslate2 from 'open-design-ui/icons/translate-2';
+import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
@@ -104,18 +102,18 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     syncHomeRoute(matchedTab ?? 'home');
   }, [matchedTab, syncHomeRoute]);
 
-  const mainNav: Array<{ id: HomeTab; label: string; icon: typeof SquarePen }> = [
-    { id: 'home', label: t.app.home, icon: SquarePen },
-    { id: 'projects', label: t.app.projects, icon: FolderKanban },
-    { id: 'assets', label: t.app.assets, icon: Images },
-    { id: 'mcp', label: t.app.mcp, icon: Plug },
-    { id: 'plugins', label: t.app.plugins, icon: Puzzle },
+  const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
+    { id: 'home', label: t.app.home, icon: RiEditBoxLine },
+    { id: 'projects', label: t.app.projects, icon: RiKanbanView },
+    { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
+    { id: 'mcp', label: t.app.mcp, icon: RiPlugLine },
+    { id: 'plugins', label: t.app.plugins, icon: RiPuzzleLine },
   ];
 
-  const communityNav: Array<{ id: HomeTab; label: string; icon: typeof BookOpen }> = [
-    { id: 'academy', label: t.app.academy, icon: BookOpen },
-    { id: 'featured', label: t.app.featured, icon: Sparkles },
-    { id: 'challenge', label: t.app.challenge, icon: Award },
+  const communityNav: Array<{ id: HomeTab; label: string; icon: typeof RiBookOpenLine }> = [
+    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
+    { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
+    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
   ];
 
   const isZh = locale === 'zh-CN';
@@ -151,7 +149,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   })
                 }
               >
-                <Icon size={15} strokeWidth={1.7} />
+                <Icon size={15} />
                 <span>{item.label}</span>
               </NavLink>
             );
@@ -175,7 +173,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   })
                 }
               >
-                <Icon size={15} strokeWidth={1.7} />
+                <Icon size={15} />
                 <span>{item.label}</span>
               </NavLink>
             );
@@ -196,7 +194,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               })
             }
           >
-            <Coins size={15} strokeWidth={1.7} />
+            <RiCoinsLine size={15} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
           <Button
@@ -212,7 +210,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             }}
           >
             <span className="otv-nav-item--member-left">
-              <Gem size={15} strokeWidth={1.7} />
+              <RiVipDiamondLine size={15} />
               <span>{t.app.memberCenter}</span>
             </span>
             {!accountPlan && standalone && (
@@ -226,7 +224,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               variant="primary"
               size="md"
               style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
-              icon={<LogIn size={13} aria-hidden="true" />}
+              icon={<RiLoginBoxLine size={13} aria-hidden="true" />}
               disabled={!accountAction}
               title={accountAction ? undefined : t.app.hostSignInUnavailable}
               data-testid="sidebar-quick-signin-btn"
@@ -279,7 +277,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <>
                   <div className="otv-user-pref-row">
                     <span className="otv-user-pref-title">
-                      <Cloud size={14} aria-hidden="true" />
+                      <RiCloudLine size={14} aria-hidden="true" />
                       {scope.isTeam
                         ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
                         : 'OpenDesign Cloud'}
@@ -290,7 +288,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               )}
               <div className="otv-user-pref-row">
                 <span className="otv-user-pref-title">
-                  <Palette size={14} aria-hidden="true" />
+                  <RiPaletteLine size={14} aria-hidden="true" />
                   <span>{isZh ? '外观' : 'Theme'}</span>
                 </span>
                 <DarkMode
@@ -311,7 +309,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
               <div className="otv-user-pref-row">
                 <span className="otv-user-pref-title">
-                  <Languages size={14} aria-hidden="true" />
+                  <RiTranslate2 size={14} aria-hidden="true" />
                   <span>{t.app.language}</span>
                 </span>
                 <div className="otv-locale-segment" role="group" aria-label={t.app.language}>
@@ -356,7 +354,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     openModal('pricing', undefined, 'sidebar_pricing');
                   }}
                 >
-                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
+                  <RiVipDiamondLine size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
                   <span>{t.app.memberCenter}</span>
                 </Button>
               )}
@@ -371,7 +369,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   openModal('settings', 'models');
                 }}
               >
-                <Settings size={14} aria-hidden="true" />
+                <RiSettings3Line size={14} aria-hidden="true" />
                 <span>{t.app.settings}</span>
               </Button>
               <Button
@@ -385,7 +383,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   openModal('shortcuts');
                 }}
               >
-                <Keyboard size={14} aria-hidden="true" />
+                <RiKeyboardBoxLine size={14} aria-hidden="true" />
                 <span>{t.app.shortcuts}</span>
               </Button>
               <Button
@@ -399,7 +397,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   openModal('settings', 'feedback');
                 }}
               >
-                <MessageSquare size={14} aria-hidden="true" />
+                <RiChat3Line size={14} aria-hidden="true" />
                 <span>{t.app.feedback}</span>
               </Button>
               <Divider hairline="subtle" />
@@ -413,7 +411,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     void logoutOpenDesign();
                   }}
                 >
-                  <LogOut size={14} aria-hidden="true" />
+                  <RiLogoutBoxRLine size={14} aria-hidden="true" />
                   <span>{t.app.signOut}</span>
                 </Button>
               ) : (
@@ -426,7 +424,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     void loginOpenDesign({ hookId: 'sidebar_signin' });
                   }}
                 >
-                  <LogIn size={14} aria-hidden="true" />
+                  <RiLoginBoxLine size={14} aria-hidden="true" />
                   <span>{t.app.signIn}</span>
                 </Button>
               ))}
@@ -485,7 +483,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         className="otv-home-help-fab"
         title={t.app.help}
         aria-label={t.app.help}
-        icon={<HelpCircle size={16} strokeWidth={1.7} aria-hidden="true" />}
+        icon={<RiQuestionLine size={16} aria-hidden="true" />}
         onClick={() => {
           trackUiClick('sidebar', 'open_help');
           openModal('help');

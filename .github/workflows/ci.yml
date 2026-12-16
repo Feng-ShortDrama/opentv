@@ -99,7 +99,7 @@ jobs:
               esac
 
               case "$file" in
-                web/*|odui-lint.config.mjs|package.json|package-lock.json|.github/workflows/ci.yml)
+                web/*|packages/opentv/src/*|tests/fixtures/*|odui-lint.config.mjs|scripts/check-icon-imports.ts|.oxlintrc.json|package.json|package-lock.json|.github/workflows/ci.yml)
                   run_ui_lint=true
                   ;;
               esac
@@ -215,6 +215,9 @@ jobs:
       # ---- Core chain (fail-fast) ----
       - run: npm run typecheck
         if: steps.scope.outputs.run_core != 'false'
+      - name: Run icon import lint
+        if: steps.scope.outputs.run_ui_lint != 'false'
+        run: npm run lint:icons
       - name: Run OpenDesign UI lint (diff)
         if: steps.scope.outputs.run_ui_lint != 'false'
         env:

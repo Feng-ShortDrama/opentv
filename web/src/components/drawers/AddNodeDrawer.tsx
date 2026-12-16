@@ -1,15 +1,13 @@
 import React from 'react';
-import {
-  Box,
-  Clapperboard,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Music,
-  Plus,
-  Scissors,
-  Sparkles,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import type { NodeType } from '@shared/types';
@@ -37,7 +35,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '故事大纲、角色设定或提示词模板',
     descEn: 'Story premise, character bio or prompt',
     badgeClass: 'otv-node-badge-text',
-    icon: <FileText size={16} aria-hidden="true" />,
+    icon: <RiFileTextLine size={16} aria-hidden="true" />,
   },
   {
     type: 'script',
@@ -47,7 +45,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descEn: 'Structured shotlist with camera & dialogue',
     isNew: true,
     badgeClass: 'otv-node-badge-script',
-    icon: <Clapperboard size={16} aria-hidden="true" />,
+    icon: <RiClapperboardLine size={16} aria-hidden="true" />,
   },
   {
     type: 'image',
@@ -56,7 +54,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '文生图 / 图生图 / 关键帧与漫剧分格',
     descEn: 'Text-to-image, edit & keyframes',
     badgeClass: 'otv-node-badge-image',
-    icon: <ImageIcon size={16} aria-hidden="true" />,
+    icon: <RiImageLine size={16} aria-hidden="true" />,
   },
   {
     type: 'video',
@@ -65,7 +63,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '首帧/首尾帧/参考图生视频 (H3 / HappyWan)',
     descEn: 'I2V, first/last frame, ref2v ($0.015/s)',
     badgeClass: 'otv-node-badge-video',
-    icon: <Film size={16} aria-hidden="true" />,
+    icon: <RiFilmLine size={16} aria-hidden="true" />,
   },
   {
     type: 'stage3d',
@@ -75,7 +73,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descEn: '3D set blocking, actor posing & multi-cam shots',
     isNew: true,
     badgeClass: 'otv-node-badge-stage3d',
-    icon: <Box size={16} aria-hidden="true" />,
+    icon: <RiBox3Line size={16} aria-hidden="true" />,
   },
   {
     type: 'editor',
@@ -85,7 +83,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descEn: 'Multi-track timeline NLE, subtitles & export',
     isNew: true,
     badgeClass: 'otv-node-badge-editor',
-    icon: <Scissors size={16} aria-hidden="true" />,
+    icon: <RiScissorsCutLine size={16} aria-hidden="true" />,
   },
   {
     type: 'audio',
@@ -94,7 +92,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '角色配音 TTS、音效 SFX 与背景音乐 BGM',
     descEn: 'Voiceover TTS, SFX & BGM generation',
     badgeClass: 'otv-node-badge-audio',
-    icon: <Music size={16} aria-hidden="true" />,
+    icon: <RiMusic2Line size={16} aria-hidden="true" />,
   },
   {
     type: 'director',
@@ -103,7 +101,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: 'LLM 一键拆解分镜并自动搭建节点流',
     descEn: 'Break script into shots & auto-wire DAG',
     badgeClass: 'otv-node-badge-director',
-    icon: <Sparkles size={16} aria-hidden="true" />,
+    icon: <RiSparkling2Line size={16} aria-hidden="true" />,
   },
 ];
 
@@ -171,7 +169,7 @@ export const AddNodeDrawer: React.FC = () => {
                 </span>
               </div>
             </div>
-            <Plus size={14} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
+            <RiAddLine size={14} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
           </Button>
         ))}
       </div>

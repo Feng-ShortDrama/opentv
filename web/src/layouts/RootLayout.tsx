@@ -3,7 +3,8 @@ import { use, useCallback, useEffect, useState } from 'react';
 import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
 import { useElementViewed } from '../tracking/useElementViewed';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
-import { AlertTriangle, LogIn } from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
@@ -348,7 +349,7 @@ export function RootLayout() {
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-              <AlertTriangle size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
+              <RiAlertLine size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
               <span>
                 {locale === 'zh-CN'
                   ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
@@ -362,7 +363,7 @@ export function RootLayout() {
                 size="sm"
                 disabled={!canLogin}
                 title={canLogin ? undefined : t.app.hostSignInUnavailable}
-                icon={<LogIn size={12} aria-hidden="true" />}
+                icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
                 onClick={() =>
                   void loginOpenDesign({
                     hookId: 'session_expired_401',

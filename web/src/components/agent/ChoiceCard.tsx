@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CheckCircle2, ChevronLeft, ChevronRight, Layers, Sparkles } from 'lucide-react';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import type {
   AgentChoiceCard,
   AgentChoiceCardResponse,
@@ -152,7 +157,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
         role="status"
       >
         <span className="otv-choice-resolved-icon" aria-hidden="true">
-          <CheckCircle2 size={15} />
+          <RiCheckboxCircleLine size={15} />
         </span>
         <div className="otv-choice-resolved-body">
           <span className="otv-choice-resolved-status">
@@ -181,7 +186,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
         data-choice-card-id={card.id}
       >
         <span className="otv-choice-resolved-icon" aria-hidden="true">
-          <Sparkles size={14} />
+          <RiSparkling2Line size={14} />
         </span>
         <div className="otv-choice-resolved-body">
           <span className="otv-choice-resolved-status">{card.title}</span>
@@ -309,7 +314,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
       <div className="otv-choice-head">
         <div className="otv-choice-head-row">
           <div className="otv-choice-title">
-            <Sparkles size={14} className="otv-choice-title-icon" aria-hidden="true" />
+            <RiSparkling2Line size={14} className="otv-choice-title-icon" aria-hidden="true" />
             <span>{card.title}</span>
           </div>
           {totalGroups > 1 && (
@@ -320,7 +325,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
               onClick={() => setShowAllGroups((v) => !v)}
               title={showAllGroups ? (isZh ? '切换为分步确认' : 'Switch to step-by-step') : isZh ? '展开全部选项' : 'Show all steps'}
             >
-              <Layers size={12} />
+              <RiStackLine size={12} />
               <span>
                 {showAllGroups
                   ? isZh
@@ -354,7 +359,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
                 onClick={() => goToStep(idx)}
               >
                 <span className="otv-choice-step-num" aria-hidden="true">
-                  {isReviewed ? <Check size={10} /> : idx + 1}
+                  {isReviewed ? <RiCheckLine size={10} /> : idx + 1}
                 </span>
                 <span className="otv-choice-step-name">{grp.label}</span>
               </Button>
@@ -437,7 +442,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
                           data-mode={group.selectionMode}
                           aria-hidden="true"
                         >
-                          {isSelected ? <Check size={10} /> : null}
+                          {isSelected ? <RiCheckLine size={10} /> : null}
                         </span>
                       </span>
                       {option.description && (
@@ -462,7 +467,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
               disabled={isLocked}
               onClick={() => goToStep(clampedStep - 1)}
             >
-              <ChevronLeft size={13} />
+              <RiArrowLeftSLine size={13} />
               <span>{isZh ? '上一步' : 'Back'}</span>
             </Button>
           ) : isDirty ? (
@@ -505,7 +510,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
                   ? `下一步 (${clampedStep + 2}/${totalGroups})`
                   : `Next (${clampedStep + 2}/${totalGroups})`}
               </span>
-              <ChevronRight size={14} />
+              <RiArrowRightSLine size={14} />
             </Button>
           ) : (
             <Button

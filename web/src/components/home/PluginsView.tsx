@@ -1,17 +1,15 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
-import {
-  Box,
-  Check,
-  Clapperboard,
-  FileArchive,
-  FileText,
-  FolderOpen,
-  FolderSync,
-  Globe,
-  Sparkles,
-  Wand2,
-} from 'lucide-react';
+import RiFolderTransferLine from 'open-design-ui/icons/folder-transfer-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiGlobeLine from 'open-design-ui/icons/globe-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
@@ -23,7 +21,7 @@ import pluginsViewCss from './plugins-view.css?inline';
 
 interface BuiltInSkillItem {
   id: string;
-  icon: typeof Sparkles;
+  icon: typeof RiSparkling2Line;
   titleZh: string;
   titleEn: string;
   descZh: string;
@@ -35,7 +33,7 @@ interface BuiltInSkillItem {
 const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
   {
     id: 'opentv-director',
-    icon: Wand2,
+    icon: RiMagicLine,
     titleZh: '无限画布导演',
     titleEn: 'Canvas Director',
     descZh: '把自然语言创意拆解并编排为完整画布工作流（脚本 → 关键帧 → 视频 → 配音 → 合成）。',
@@ -45,7 +43,7 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
   },
   {
     id: 'opentv-short-drama',
-    icon: Clapperboard,
+    icon: RiClapperboardLine,
     titleZh: '9:16 竖屏短剧',
     titleEn: '9:16 Vertical Short Drama',
     descZh: '3 秒黄金钩子开场、角色一致性、低成本视频生成与竖屏字幕安全区排版。',
@@ -55,7 +53,7 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
   },
   {
     id: 'opentv-comic-drama',
-    icon: Sparkles,
+    icon: RiSparkling2Line,
     titleZh: '国风 / 二次元漫剧',
     titleEn: 'Motion Comic Playbook',
     descZh: '小说或脚本拆解、角色定妆表、条漫分镜帧与动态视频旁白成片。',
@@ -65,7 +63,7 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
   },
   {
     id: 'opentv-3d-sculta',
-    icon: Box,
+    icon: RiBox3Line,
     titleZh: '3D 场景预演（Sculta）',
     titleEn: '3D Scene Blocking (Sculta)',
     descZh: '参数化搭建 3D 场景与道具，输出多视角参考图对齐后续生图与生视频构图。',
@@ -78,13 +76,13 @@ const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
 const UPCOMING_IMPORTERS = [
   {
     id: 'feishu-doc-importer',
-    icon: FileText,
+    icon: RiFileTextLine,
     titleZh: '飞书文档剧本导入',
     titleEn: 'Feishu / Lark Doc Importer',
   },
   {
     id: 'web-markdown-importer',
-    icon: Globe,
+    icon: RiGlobeLine,
     titleZh: '网页 & Markdown 剧本导入',
     titleEn: 'Web & Markdown Importer',
   },
@@ -205,7 +203,7 @@ export function PluginsView() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    icon={copiedId === skill.id ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
+                    icon={copiedId === skill.id ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
                     onClick={() => void copyPrompt(skill.id, promptText)}
                   >
                     <span>
@@ -231,7 +229,7 @@ export function PluginsView() {
 
         <div className="otv-card otv-plugins-ext-card">
           <div className="otv-plugins-ext-main">
-            <FolderSync size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
+            <RiFolderTransferLine size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
             <div className="otv-plugins-ext-body">
               <div className="otv-plugins-ext-title-row">
                 <strong className="otv-plugins-ext-title">
@@ -254,7 +252,7 @@ export function PluginsView() {
               type="button"
               variant="primary"
               size="lg"
-              icon={<FolderOpen size={14} aria-hidden="true" />}
+              icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
               onClick={() => {
                 trackUiClick('project_import', 'link_folder', { page: 'plugins' });
                 openModal('link-folder');
@@ -268,7 +266,7 @@ export function PluginsView() {
               variant="secondary"
               size="lg"
               loading={importingZip}
-              icon={importingZip ? undefined : <FileArchive size={14} aria-hidden="true" />}
+              icon={importingZip ? undefined : <RiFileZipLine size={14} aria-hidden="true" />}
               onClick={() => {
                 trackUiClick('project_import', 'import_zip', { page: 'plugins' });
                 zipInputRef.current?.click();

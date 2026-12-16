@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, X } from 'lucide-react';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {
@@ -410,7 +411,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             size="sm"
             disabled={resuming}
             aria-label={t.app.close}
-            icon={<X size={16} aria-hidden="true" />}
+            icon={<RiCloseLine size={16} aria-hidden="true" />}
             onClick={dismissWithTracking}
           />
         </div>
@@ -516,7 +517,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                         className="otv-setup-oauth-link"
                       >
                         <span>{isZh ? '手动打开' : 'Open link'}</span>
-                        <ArrowUpRight size={12} aria-hidden="true" />
+                        <RiArrowRightUpLine size={12} aria-hidden="true" />
                       </a>
                     </div>
                   )}

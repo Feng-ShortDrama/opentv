@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import { RotateCcw } from 'lucide-react';
+import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import { Button } from 'open-design-ui/button';
 import type {
   Stage3DActor,
@@ -1550,7 +1550,7 @@ export const Director3DViewport = React.forwardRef<
                 variant="plain"
                 size="xs"
                 className="otv-d3d-axis-btn"
-                icon={<RotateCcw size={11} aria-hidden="true" />}
+                icon={<RiResetLeftLine size={11} aria-hidden="true" />}
                 onClick={() => snapDirectorAxis('reset')}
                 title={isZh ? '重置导演视角' : 'Reset Director View'}
               >

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { api, JobCancelledError } from '../api/client';
@@ -53,7 +53,7 @@ export function ProjectDownload({ projectId, projectLabel, disabled }: {
       aria-label={`${t.home.exportProject} ${projectLabel}`}
       disabled={disabled || busy}
       onClick={() => void download()}
-      icon={progress ? <span>{progress}</span> : <Download size={13} aria-hidden="true" />}
+      icon={progress ? <span>{progress}</span> : <RiDownload2Line size={13} aria-hidden="true" />}
     />
   ) : (
     <Button
@@ -63,7 +63,7 @@ export function ProjectDownload({ projectId, projectLabel, disabled }: {
       size="sm"
       disabled={disabled || busy}
       onClick={() => void download()}
-      icon={<Download size={14} aria-hidden="true" />}
+      icon={<RiDownload2Line size={14} aria-hidden="true" />}
     >
       <span>{progress ?? label}</span>
     </Button>

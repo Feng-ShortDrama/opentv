@@ -1,22 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import {
-  Box,
-  Clapperboard,
-  Copy,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Layers,
-  LayoutList,
-  Loader2,
-  Music,
-  Play,
-  Rows3,
-  Scissors,
-  Search,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import RiListView from 'open-design-ui/icons/list-view';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiListUnordered from 'open-design-ui/icons/list-unordered';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -50,21 +48,21 @@ const NODE_TYPE_LABELS_EN: Record<NodeType, string> = {
 export function getNodeTypeIcon(nodeType: NodeType) {
   switch (nodeType) {
     case 'text':
-      return <FileText size={13} aria-hidden="true" />;
+      return <RiFileTextLine size={13} aria-hidden="true" />;
     case 'script':
-      return <Clapperboard size={13} aria-hidden="true" />;
+      return <RiClapperboardLine size={13} aria-hidden="true" />;
     case 'image':
-      return <ImageIcon size={13} aria-hidden="true" />;
+      return <RiImageLine size={13} aria-hidden="true" />;
     case 'video':
-      return <Film size={13} aria-hidden="true" />;
+      return <RiFilmLine size={13} aria-hidden="true" />;
     case 'director':
-      return <Sparkles size={13} aria-hidden="true" />;
+      return <RiSparkling2Line size={13} aria-hidden="true" />;
     case 'editor':
-      return <Scissors size={13} aria-hidden="true" />;
+      return <RiScissorsCutLine size={13} aria-hidden="true" />;
     case 'audio':
-      return <Music size={13} aria-hidden="true" />;
+      return <RiMusic2Line size={13} aria-hidden="true" />;
     case 'stage3d':
-      return <Box size={13} aria-hidden="true" />;
+      return <RiBox3Line size={13} aria-hidden="true" />;
   }
 }
 
@@ -107,7 +105,7 @@ export const NodeListDrawer: React.FC = () => {
 
   const statusIndicator = (status: CanvasNode['data']['status']) => {
     if (status === 'running' || status === 'queued') {
-      return <Loader2 size={11} className="otv-spin otv-cyan" aria-label={isZh ? '运行中' : 'Running'} />;
+      return <RiLoader4Line size={11} className="otv-spin otv-cyan" aria-label={isZh ? '运行中' : 'Running'} />;
     }
     if (status === 'completed') {
       return <span className="otv-status-dot otv-status-dot--completed" aria-hidden="true" />;
@@ -136,7 +134,7 @@ export const NodeListDrawer: React.FC = () => {
         aria-label={isZh ? '切换搜索栏' : 'Toggle search'}
         title={isZh ? '搜索节点' : 'Search nodes'}
         aria-pressed={searchOpen}
-        icon={<Search size={14} aria-hidden="true" />}
+        icon={<RiSearchLine size={14} aria-hidden="true" />}
         onClick={() => setSearchOpen((v) => !v)}
       />
       <IconButton
@@ -146,7 +144,7 @@ export const NodeListDrawer: React.FC = () => {
         aria-label={compact ? (isZh ? '详细模式' : 'Detailed view') : isZh ? '紧凑模式' : 'Compact view'}
         title={compact ? (isZh ? '切换详细模式' : 'Switch to detail view') : isZh ? '切换紧凑模式' : 'Switch to compact view'}
         aria-pressed={compact}
-        icon={compact ? <LayoutList size={14} aria-hidden="true" /> : <Rows3 size={14} aria-hidden="true" />}
+        icon={compact ? <RiListUnordered size={14} aria-hidden="true" /> : <RiListView size={14} aria-hidden="true" />}
         onClick={() => setCompact((v) => !v)}
       />
     </>
@@ -161,7 +159,7 @@ export const NodeListDrawer: React.FC = () => {
     >
       {searchOpen && (
         <div className="otv-search-wrap">
-          <Search size={14} className="otv-subtle" aria-hidden="true" />
+          <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
           <input
             type="text"
             value={query}
@@ -178,7 +176,7 @@ export const NodeListDrawer: React.FC = () => {
           className={cn('otv-chip', typeFilter === 'all' && 'active')}
           onClick={() => setTypeFilter('all')}
         >
-          <Layers size={12} aria-hidden="true" />
+          <RiStackLine size={12} aria-hidden="true" />
           <span>{isZh ? '全部' : 'All'}</span>
         </Button>
         {(Object.keys(typeLabels) as NodeType[]).map((t) => (
@@ -257,7 +255,7 @@ export const NodeListDrawer: React.FC = () => {
                     size="xs"
                     aria-label={isZh ? '运行节点' : 'Run node'}
                     title={isZh ? '运行节点' : 'Run node'}
-                    icon={<Play size={12} aria-hidden="true" />}
+                    icon={<RiPlayLine size={12} aria-hidden="true" />}
                     onClick={() => void runNode(node.id)}
                   />
                   <IconButton
@@ -266,7 +264,7 @@ export const NodeListDrawer: React.FC = () => {
                     size="xs"
                     aria-label={isZh ? '复制节点' : 'Duplicate node'}
                     title={isZh ? '复制节点' : 'Duplicate node'}
-                    icon={<Copy size={12} aria-hidden="true" />}
+                    icon={<RiFileCopyLine size={12} aria-hidden="true" />}
                     onClick={() => duplicateNode(node.id)}
                   />
                   <IconButton
@@ -275,7 +273,7 @@ export const NodeListDrawer: React.FC = () => {
                     size="xs"
                     aria-label={isZh ? '删除节点' : 'Delete node'}
                     title={isZh ? '删除节点' : 'Delete node'}
-                    icon={<Trash2 size={12} aria-hidden="true" />}
+                    icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                     onClick={() => deleteNode(node.id)}
                   />
                 </div>

@@ -1,5 +1,10 @@
 import { use, useState } from 'react';
-import { ChevronDown, Clapperboard, FilePenLine, Image, SlidersHorizontal, X } from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFileEditLine from 'open-design-ui/icons/file-edit-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
 import { Button } from 'open-design-ui/button';
 import { PortalContainer } from '../../productRoot';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
@@ -20,9 +25,9 @@ export function TemplateQuickEdit() {
   if (dismissed || !nodes?.length) return null;
 
   const groups = [
-    { type: 'script', label: zh ? '修改故事' : 'Story', Icon: FilePenLine },
-    { type: 'image', label: zh ? '角色与画面' : 'Visuals', Icon: Image },
-    { type: 'video', label: zh ? '调整运镜' : 'Motion', Icon: Clapperboard },
+    { type: 'script', label: zh ? '修改故事' : 'Story', Icon: RiFileEditLine },
+    { type: 'image', label: zh ? '角色与画面' : 'Visuals', Icon: RiImageLine },
+    { type: 'video', label: zh ? '调整运镜' : 'Motion', Icon: RiClapperboardLine },
   ].map(group => ({ ...group, targets: nodes.filter(n => n.type === group.type) }))
     .filter(group => group.targets.length);
   if (!groups.length) return null;
@@ -40,7 +45,7 @@ export function TemplateQuickEdit() {
     <div className="otv-quick-edit" role="group" aria-label={zh ? '赛博长安快速修改' : "Quick edit Cyber Chang'an"}
       data-testid="template-quick-edit">
       <span className="otv-quick-edit-title">
-        <SlidersHorizontal size={14} aria-hidden="true" />
+        <RiEqualizerLine size={14} aria-hidden="true" />
         {zh ? '快速修改' : 'Quick edit'}
       </span>
       {groups.map(({ type, label, targets, Icon }) => {
@@ -50,7 +55,7 @@ export function TemplateQuickEdit() {
             data-testid={`quick-edit-${type}`} icon={<Icon size={14} aria-hidden="true" />}
             onClick={targets.length === 1 ? () => edit(targets[0]) : undefined}>
             {label}
-            {targets.length > 1 && <ChevronDown size={12} aria-hidden="true" />}
+            {targets.length > 1 && <RiArrowDownSLine size={12} aria-hidden="true" />}
           </Button>
         );
         if (targets.length === 1) return <span key={type}>{trigger}</span>;
@@ -70,7 +75,7 @@ export function TemplateQuickEdit() {
           </Dropdown>
         );
       })}
-      <IconButton type="button" variant="ghost" size="xs" icon={<X size={14} aria-hidden="true" />}
+      <IconButton type="button" variant="ghost" size="xs" icon={<RiCloseLine size={14} aria-hidden="true" />}
         aria-label={zh ? '关闭快速修改' : 'Dismiss quick edit'} data-testid="dismiss-quick-edit"
         onClick={() => {
           trackUiClick('template_quick_edit', 'dismiss', {

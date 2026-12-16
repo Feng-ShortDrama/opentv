@@ -9,38 +9,36 @@ import {
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { animateSpinner } from '@/utils/animateSpinner';
-import {
-  ArrowUpRight,
-  AtSign,
-  AudioLines,
-  Box,
-  Check,
-  ChevronDown,
-  Clapperboard,
-  Code2,
-  Link2,
-  Loader2,
-  Lock,
-  LogIn,
-  Mic,
-  MoreHorizontal,
-  Music,
-  Palette,
-  Plus,
-  RotateCcw,
-  Scissors,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Sun,
-  Upload,
-  UserPlus,
-  Volume2,
-  VolumeX,
-  Wand2,
-  X,
-  Zap,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiAtLine from 'open-design-ui/icons/at-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiLink from 'open-design-ui/icons/link';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiLockLine from 'open-design-ui/icons/lock-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPaletteLine from 'open-design-ui/icons/palette-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiSunLine from 'open-design-ui/icons/sun-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import RiUserAddLine from 'open-design-ui/icons/user-add-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -671,7 +669,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               onClick={() => glbInputRef.current?.click()}
               title={isZh ? '导入本地 .glb / .gltf 3D 模型文件' : 'Upload local .glb / .gltf model'}
             >
-              {uploadingGlb ? <Loader2 size={12} className="otv-spin" aria-hidden="true" /> : <Upload size={12} aria-hidden="true" />}
+              {uploadingGlb ? <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" /> : <RiUpload2Line size={12} aria-hidden="true" />}
               <span>{isZh ? '上传 GLB' : 'Upload GLB'}</span>
             </Button>
 
@@ -684,7 +682,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               onClick={handleCycleLighting}
               title={isZh ? '切换 3D 视口布光风格' : 'Cycle 3D viewport lighting'}
             >
-              <Sun size={12} aria-hidden="true" />
+              <RiSunLine size={12} aria-hidden="true" />
               <span>{isZh ? STAGE3D_LIGHTING_LABELS[lighting].zh : STAGE3D_LIGHTING_LABELS[lighting].en}</span>
             </Button>
 
@@ -697,7 +695,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               onClick={handleAddReferenceFigure}
               title={isZh ? '按需添加 1.7m 比例人偶（用于空间尺度或过肩构图参考）' : 'Optionally add a 1.7m scale figure'}
             >
-              <UserPlus size={12} aria-hidden="true" />
+              <RiUserAddLine size={12} aria-hidden="true" />
               <span>
                 {actorCount > 0
                   ? isZh
@@ -725,7 +723,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               }}
               title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
             >
-              <Code2 size={12} aria-hidden="true" />
+              <RiCodeSSlashLine size={12} aria-hidden="true" />
               <span>{isZh ? '源码' : 'Code'}</span>
             </Button>
           </div>
@@ -738,9 +736,9 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               disabled={dispatching || !promptText.trim() || !activeProjectId}
               icon={
                 dispatching ? (
-                  <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                  <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <Box size={12} aria-hidden="true" />
+                  <RiBox3Line size={12} aria-hidden="true" />
                 )
               }
               onClick={() => void handleAskAgentBuild3D()}
@@ -1835,7 +1833,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           <div className="otv-dock-workbench-header">
             <div className="otv-dock-workbench-badges">
               <span className="otv-badge otv-badge-cyan">
-                <Box size={11} aria-hidden="true" />
+                <RiBox3Line size={11} aria-hidden="true" />
                 <span>{isZh ? '3D 虚拟片场' : '3D Stage'}</span>
               </span>
               <span className="otv-badge">
@@ -1862,9 +1860,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 title={isZh ? '按 3D 片场场景优化提示词' : 'Optimize prompt for 3D stage'}
               >
                 {optimizing ? (
-                  <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
+                  <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <Wand2 size={12} aria-hidden="true" />
+                  <RiMagicLine size={12} aria-hidden="true" />
                 )}
                 <span>{isZh ? '优化提示词' : 'Optimize'}</span>
               </Button>
@@ -1873,7 +1871,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="primary"
                 size="xs"
                 data-testid="dock-open-director-3d-btn"
-                icon={<Box size={13} aria-hidden="true" />}
+                icon={<RiBox3Line size={13} aria-hidden="true" />}
                 onClick={() => openDirector3D(node.id)}
               >
                 <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director'}</span>
@@ -1951,7 +1949,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           <div className="otv-dock-workbench-header">
             <div className="otv-dock-workbench-badges">
               <span className="otv-badge otv-badge-accent">
-                <Clapperboard size={11} aria-hidden="true" />
+                <RiClapperboardLine size={11} aria-hidden="true" />
                 <span>{ar} · {res}</span>
               </span>
               <span className="otv-badge">
@@ -1969,7 +1967,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 size="xs"
                 data-testid="dock-run-btn"
                 loading={isRunning}
-                icon={isRunning ? undefined : <Zap size={12} aria-hidden="true" />}
+                icon={isRunning ? undefined : <RiFlashlightLine size={12} aria-hidden="true" />}
                 onClick={handleRun}
               >
                 <span>{isZh ? '直接合成' : 'Quick Stitch'}</span>
@@ -1979,7 +1977,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="primary"
                 size="xs"
                 data-testid="dock-open-video-editor-btn"
-                icon={<Scissors size={13} aria-hidden="true" />}
+                icon={<RiScissorsCutLine size={13} aria-hidden="true" />}
                 onClick={() => openVideoEditor(node.id)}
               >
                 <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
@@ -2034,7 +2032,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 >
                   {preset && <MaterialVisualPreview preset={preset} category={category} size="dock" />}
                   <span className="otv-dock-visual-card-value">{value}</span>
-                  <ChevronDown size={11} className="otv-subtle" aria-hidden="true" />
+                  <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
                 </Button>
               );
             })}
@@ -2055,7 +2053,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 <TabsIndicator />
                 <TabsTrigger value="text-to-speech" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
-                    <Mic size={12} aria-hidden="true" />
+                    <RiMicLine size={12} aria-hidden="true" />
                     <span>{isZh ? '配音旁白' : 'Voiceover'}</span>
                     <Badge size="sm" variant="info" className="otv-dock-audio-tag">
                       TTS
@@ -2064,7 +2062,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 </TabsTrigger>
                 <TabsTrigger value="text-to-music" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
-                    <Music size={12} aria-hidden="true" />
+                    <RiMusic2Line size={12} aria-hidden="true" />
                     <span>{isZh ? '音乐配乐' : 'Music'}</span>
                     <Badge size="sm" variant="warning" className="otv-dock-audio-tag">
                       BGM
@@ -2073,7 +2071,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 </TabsTrigger>
                 <TabsTrigger value="text-to-sfx" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
-                    <AudioLines size={12} aria-hidden="true" />
+                    <RiRhythmLine size={12} aria-hidden="true" />
                     <span>{isZh ? '音效' : 'SFX'}</span>
                     <Badge size="sm" variant="neutral" className="otv-dock-audio-tag">
                       SFX
@@ -2120,7 +2118,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       updateNode(node.id, { inputAssets: next });
                     }}
                   >
-                    <X size={9} aria-hidden="true" />
+                    <RiCloseLine size={9} aria-hidden="true" />
                   </Button>
                 )}
               </div>
@@ -2140,7 +2138,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   setOpenPop((prev) => (prev?.kind === 'add-ref' ? null : { kind: 'add-ref' }))
                 }
               >
-                <Plus size={13} aria-hidden="true" />
+                <RiAddLine size={13} aria-hidden="true" />
                 {upstreamThumbs.length === 0 && (
                   <span>{isZh ? '参考素材' : 'Ref'}</span>
                 )}
@@ -2166,7 +2164,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     }}
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                      <Upload size={13} aria-hidden="true" />
+                      <RiUpload2Line size={13} aria-hidden="true" />
                       <span>{isZh ? '上传本地图片 / 音视频' : 'Upload local file'}</span>
                     </span>
                   </Button>
@@ -2189,7 +2187,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           onClick={() => insertReference(mentionToken, { connectNodeId: n.id })}
                         >
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
-                            <Link2 size={12} className="otv-subtle" aria-hidden="true" />
+                            <RiLink size={12} className="otv-subtle" aria-hidden="true" />
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayLabel}</span>
                           </span>
                           <span className="otv-badge">{n.type}</span>
@@ -2223,9 +2221,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               }
             >
               {optimizing ? (
-                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Wand2 size={12} aria-hidden="true" />
+                <RiMagicLine size={12} aria-hidden="true" />
               )}
               <span>{optimizing ? (isZh ? '优化中…' : 'Refining…') : isZh ? '优化提示词' : 'Optimize'}</span>
             </Button>
@@ -2240,7 +2238,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 title={isZh ? '恢复优化前的提示词' : 'Restore previous prompt'}
                 aria-label={isZh ? '撤销提示词优化' : 'Revert prompt optimization'}
               >
-                <RotateCcw size={12} aria-hidden="true" />
+                <RiResetLeftLine size={12} aria-hidden="true" />
               </Button>
             )}
 
@@ -2260,7 +2258,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }));
                   }}
                 >
-                  <Palette size={12} aria-hidden="true" />
+                  <RiPaletteLine size={12} aria-hidden="true" />
                   <span>{isZh ? '风格预设' : 'Presets'}</span>
                   {activePresetCount > 0 && <span className="otv-dock-count-dot">{activePresetCount}</span>}
                 </Button>
@@ -2313,7 +2311,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 aria-label={isZh ? '插入 @ 引用' : 'Insert @ reference'}
                 data-testid="dock-at-ref-btn"
               >
-                <AtSign size={12} aria-hidden="true" />
+                <RiAtLine size={12} aria-hidden="true" />
               </Button>
               {openPop?.kind === 'at-ref' && (
                 <DockPopoverPortal
@@ -2344,7 +2342,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       variant="ghost"
                       size="xs"
                       aria-label={isZh ? '关闭引用浮层' : 'Close reference menu'}
-                      icon={<X size={12} aria-hidden="true" />}
+                      icon={<RiCloseLine size={12} aria-hidden="true" />}
                       onClick={() => {
                         atTriggerActiveRef.current = false;
                         setOpenPop(null);
@@ -2494,7 +2492,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 }
                 aria-label={isZh ? '负向词与随机种子' : 'Negative prompt & seed'}
               >
-                <MoreHorizontal size={13} aria-hidden="true" />
+                <RiMoreLine size={13} aria-hidden="true" />
               </Button>
               {openPop?.kind === 'more' && (
                 <DockPopoverPortal
@@ -2641,7 +2639,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   type="button"
                   variant="primary"
                   size="xs"
-                  icon={<LogIn size={11} aria-hidden="true" />}
+                  icon={<RiLoginBoxLine size={11} aria-hidden="true" />}
                   onClick={() => void loginOpenDesign({ hookId: 'model_manager_signin' })}
                 >
                   {isZh ? '登录 OpenDesign' : 'Sign in'}
@@ -2746,9 +2744,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   setOpenPop((prev) => (prev?.kind === 'models' ? null : { kind: 'models' }));
                 }}
               >
-                <Sparkles size={12} aria-hidden="true" />
+                <RiSparkling2Line size={12} aria-hidden="true" />
                 <span className="otv-dock-inline-label">{shortModelLabel}</span>
-                <ChevronDown size={11} className="otv-subtle" aria-hidden="true" />
+                <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
 
               {openPop?.kind === 'models' && (
@@ -2784,7 +2782,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   </div>
 
                   <div className="otv-search-wrap" style={{ marginBottom: 'var(--od-space-8)' }}>
-                    <Search size={13} className="otv-subtle" />
+                    <RiSearchLine size={13} className="otv-subtle" />
                     <input
                       type="text"
                       value={modelSearch}
@@ -2816,7 +2814,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         type="button"
                         variant="primary"
                         size="sm"
-                        icon={<LogIn size={11} aria-hidden="true" />}
+                        icon={<RiLoginBoxLine size={11} aria-hidden="true" />}
                         onClick={() => {
                           setOpenPop(null);
                           void loginOpenDesign({ hookId: 'model_manager_signin' });
@@ -2853,7 +2851,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             gap: 'var(--od-space-4)',
                           }}
                         >
-                          <Lock size={11} aria-hidden="true" />
+                          <RiLockLine size={11} aria-hidden="true" />
                           <span>
                             {isZh
                               ? '托管图/视/音模型需 Go Plus 起解锁'
@@ -2870,7 +2868,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           recommendedPlan="plus"
                           variant="primary"
                           size="sm"
-                          icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                          icon={<RiArrowRightUpLine size={11} aria-hidden="true" />}
                         >
                           <span>{isZh ? '升级 Plus' : 'Upgrade'}</span>
                         </AttributedOutboundLink>
@@ -3032,7 +3030,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 }
               >
                 <span>{currentModeLabel}</span>
-                <ChevronDown size={11} className="otv-subtle" aria-hidden="true" />
+                <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
               {openPop?.kind === 'modes' && (
                 <DockPopoverPortal
@@ -3054,7 +3052,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         onClick={() => handleSelectMode(m.id)}
                       >
                         <span>{m.label}</span>
-                        {selectedMode === m.id && <Check size={13} aria-hidden="true" />}
+                        {selectedMode === m.id && <RiCheckLine size={13} aria-hidden="true" />}
                       </Button>
                     ))
                   ) : (
@@ -3081,7 +3079,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 }
                 data-testid="dock-params-btn"
               >
-                <SlidersHorizontal size={12} aria-hidden="true" />
+                <RiEqualizerLine size={12} aria-hidden="true" />
                 <span>
                   {upscaler
                     ? node.data.resolution?.toUpperCase() ?? (scaleOptions ? `${node.data.outscale ?? 2}×` : '1080P')
@@ -3257,9 +3255,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             onClick={() => updateNode(node.id, { generateAudio: !node.data.generateAudio })}
                           >
                             {node.data.generateAudio ? (
-                              <Volume2 size={12} aria-hidden="true" />
+                              <RiVolumeUpLine size={12} aria-hidden="true" />
                             ) : (
-                              <VolumeX size={12} aria-hidden="true" />
+                              <RiVolumeMuteLine size={12} aria-hidden="true" />
                             )}
                             <span>{node.data.generateAudio ? (isZh ? '开启' : 'On') : isZh ? '关闭' : 'Off'}</span>
                           </Button>
@@ -3367,8 +3365,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 isRunning
                   ? undefined
                   : isRunBlocked
-                    ? <Lock size={12} aria-hidden="true" />
-                    : <Zap size={13} aria-hidden="true" />
+                    ? <RiLockLine size={12} aria-hidden="true" />
+                    : <RiFlashlightLine size={13} aria-hidden="true" />
               }
               onClick={handleRun}
             >
