@@ -6,6 +6,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { appendTextPath } from './text-url.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import {
   atlasUpscalerForNode,
@@ -2419,7 +2420,7 @@ export class ProviderService {
     checkProviderSupport(provider, 'text');
     if (req.authorizeText && provider.kind !== 'opendesign-account') {
       const baseUrl = provider.kind === 'atlascloud'
-        ? (provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '') + '/v1'
+        ? appendTextPath(new URL(provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1').href
         : provider.baseUrl;
       if (!baseUrl) throw new MissingProviderCredentialsError('Missing text endpoint.');
       await req.authorizeText({ providerId: provider.id, baseUrl, apiKey: provider.apiKey?.trim() ?? '' });

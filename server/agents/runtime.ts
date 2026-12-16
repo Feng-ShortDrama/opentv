@@ -1606,10 +1606,15 @@ export class AgentRuntime {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
-    if (session.textOnly && ((patch.agentId && patch.agentId !== NATIVE_AGENT_ID) ||
-        (patch.modelId && patch.modelId !== session.modelId))) throw new SessionProviderMismatchError();
-    if (session.textTarget && patch.modelId && (!patch.agentId || patch.agentId === NATIVE_AGENT_ID)) {
-      const provider = textProviderId(patch.modelId);
+    const modelId = typeof patch.modelId === 'string' ? patch.modelId.trim() : '';
+    const agentId = typeof patch.agentId === 'string' ? patch.agentId.trim() : '';
+    const nextAgent = agentId ? resolveAgentIdAlias(agentId) : session.agentId;
+    const nextModel = modelId || session.modelId;
+    if (session.textOnly && (nextAgent !== NATIVE_AGENT_ID || nextModel !== session.modelId)) {
+      throw new SessionProviderMismatchError();
+    }
+    if (session.textTarget && nextAgent === NATIVE_AGENT_ID && (modelId || agentId)) {
+      const provider = textProviderId(nextModel);
       if (provider && provider !== session.textTarget.providerId) throw new SessionProviderMismatchError();
     }
     if (patch.localDraft !== undefined) {
@@ -1633,22 +1638,17 @@ export class AgentRuntime {
     if (typeof patch.reasoning === 'string') {
       session.reasoning = patch.reasoning || undefined;
     }
-    if (typeof patch.modelId === 'string' && patch.modelId.trim()) {
-      session.modelId = patch.modelId.trim();
-    }
-    if (typeof patch.agentId === 'string' && patch.agentId.trim()) {
-      const nextAgent = resolveAgentIdAlias(patch.agentId.trim());
-      if (nextAgent !== session.agentId) {
-        historyWithOrigin(session);
-        if (session.messages.length > 0) {
-          const digest = summarizeConversationDigest(session.messages);
-          session.engineSwitchHistory = digest
-            ? `此前由 ${session.agentId} 执行的对话摘要：\n${digest}`
-            : session.engineSwitchHistory;
-          session.threadId = undefined;
-        }
-        session.agentId = nextAgent;
+    session.modelId = nextModel;
+    if (nextAgent !== session.agentId) {
+      historyWithOrigin(session);
+      if (session.messages.length > 0) {
+        const digest = summarizeConversationDigest(session.messages);
+        session.engineSwitchHistory = digest
+          ? `此前由 ${session.agentId} 执行的对话摘要：\n${digest}`
+          : session.engineSwitchHistory;
+        session.threadId = undefined;
       }
+      session.agentId = nextAgent;
     }
 
     session.updatedAt = new Date().toISOString();

@@ -1,6 +1,8 @@
-import { createHmac, randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import lockfile from 'proper-lockfile';
+import { appendTextPath } from '../providers/text-url.ts';
 import type { AgentTextTarget } from '../../shared/types.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
 import { linkRoot } from '../providers/link.ts';
@@ -8,23 +10,43 @@ import type { ProviderService } from '../providers/store.ts';
 
 // A local secret makes the public identifiers opaque even for guessable URLs and
 // short credentials. Nothing in the project contains an endpoint path or key.
-async function localSecret(configPath: string) {
-  const file = configPath + '.text-target-key';
+async function readSecret(file: string) {
   try {
-    const secret = await readFile(file);
-    if (secret.length !== 32) throw new Error('Invalid local text identity');
-    return secret;
+    return await readFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    await mkdir(dirname(file), { recursive: true });
+    return undefined;
+  }
+}
+
+async function localSecret(configPath: string) {
+  const file = configPath + '.text-target-key';
+  const existing = await readSecret(file);
+  if (existing?.length === 32) return existing;
+
+  await mkdir(dirname(file), { recursive: true });
+  // Only the slow path takes a lock. Recheck before repairing a truncated
+  // legacy file so concurrent readers never remove a replacement key.
+  const release = await lockfile.lock(file, {
+    realpath: false, retries: { retries: 50, minTimeout: 10, maxTimeout: 250, randomize: true },
+  });
+  try {
+    const current = await readSecret(file);
+    if (current?.length === 32) return current;
+    if (current && current.length > 32) throw new Error('Invalid local text identity');
     const secret = randomBytes(32);
+    const temp = file + '.' + randomUUID();
     try {
-      await writeFile(file, secret, { flag: 'wx', mode: 0o600 });
+      await writeFile(temp, secret, { flag: 'wx', mode: 0o600 });
+      if (current) await rm(file);
+      // An exclusive link publishes all 32 bytes at once without replacing a winner.
+      await link(temp, file);
       return secret;
-    } catch (failure) {
-      if ((failure as NodeJS.ErrnoException).code !== 'EEXIST') throw failure;
-      return localSecret(configPath);
+    } finally {
+      await rm(temp, { force: true });
     }
+  } finally {
+    await release();
   }
 }
 
@@ -37,9 +59,7 @@ export interface TextRoute {
 
 export async function describeTextTarget(configPath: string, route: TextRoute): Promise<AgentTextTarget> {
   const url = new URL(route.baseUrl);
-  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid text service');
-  url.hash = '';
-  url.pathname = url.pathname.replace(/\/+$/, '');
+  appendTextPath(url, 'chat/completions');
   const secret = await localSecret(configPath);
   const digest = (...values: unknown[]) => createHmac('sha256', secret).update(JSON.stringify(values)).digest('hex');
   const endpoint = digest('endpoint', url.href);
@@ -47,7 +67,8 @@ export async function describeTextTarget(configPath: string, route: TextRoute): 
   const parts = url.hostname.split('.');
   const host = parts.length > 2 ? '….' + parts.slice(-2).join('.') : url.hostname;
   return {
-    id: digest('target', route.providerId, endpoint, account),
+    // A legacy base URL can equal another service's final chat URL.
+    id: digest('chat-target-v2', route.providerId, endpoint, account),
     providerId: route.providerId,
     host,
     endpointId: endpoint.slice(0, 12),
@@ -69,7 +90,7 @@ export async function currentTextTarget(providers: ProviderService, providerId: 
   if (provider.kind !== 'openai-compatible' && provider.kind !== 'atlascloud') return null;
   const apiKey = await providers.getAgentProviderApiKey(provider);
   const baseUrl = provider.kind === 'atlascloud'
-    ? (provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '') + '/v1'
+    ? appendTextPath(new URL(provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1').href
     : provider.baseUrl;
   return apiKey === undefined || !baseUrl ? null : describeTextTarget(providers.configPath, { providerId, baseUrl, apiKey });
 }

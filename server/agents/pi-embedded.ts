@@ -6,6 +6,7 @@ import {
   type ResourceLoader, type ToolDefinition, type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
 import { applyOpenCodeSession } from '../providers/compatible.ts';
+import { appendTextPath } from '../providers/text-url.ts';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
 import { buildOpenDesignWorkspaceHeaders } from '../providers/opendesign.ts';
@@ -235,6 +236,9 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.href !== appendTextPath(new URL(baseUrl), 'chat/completions').href) {
+        throw new AgentTurnError('model_unavailable', 'The text endpoint changed.');
+      }
       applyOpenCodeSession(url, headers, deps.conversationKey);
       // This hook runs again for every tool continuation, with the exact route and credential used by Pi.
       await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });

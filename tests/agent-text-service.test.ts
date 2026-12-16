@@ -1,12 +1,96 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AgentRuntime } from '../server/agents/runtime.ts';
 import { currentTextTarget, describeTextTarget } from '../server/agents/text-target.ts';
 import { ProjectStore } from '../server/projects/store.ts';
+import { generateAtlasText } from '../server/providers/atlascloud.ts';
+import { generateCompatibleText } from '../server/providers/compatible.ts';
 import { ProviderService } from '../server/providers/store.ts';
+
+test('text requests use the same normalized chat address as the recipient preview', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-address-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const config = path.join(dir, 'config.json');
+  const route = { providerId: 'custom', baseUrl: 'https://gateway.example/v1?api-version=1', apiKey: 'test' };
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    requests.push(input instanceof Request ? input.url : String(input));
+    return Response.json({ choices: [{ message: { content: 'ok' } }] });
+  });
+  const request = { model: 'test', apiKey: route.apiKey, messages: [] };
+  const target = await describeTextTarget(config, route);
+  for (const baseUrl of [route.baseUrl, 'https://gateway.example/v1/?api-version=1']) {
+    assert.deepEqual(await describeTextTarget(config, { ...route, baseUrl }), target);
+    await generateCompatibleText({ ...request, baseUrl });
+  }
+  await generateAtlasText({ ...request, baseUrl: 'https://gateway.example///?api-version=1' });
+  assert.deepEqual(requests, Array(3).fill('https://gateway.example/v1/chat/completions?api-version=1'));
+  for (const baseUrl of ['https://gateway.example/v1?api-version=2', 'https://gateway.example/v2?api-version=1']) {
+    assert.notEqual((await describeTextTarget(config, { ...route, baseUrl })).id, target.id);
+  }
+  for (const baseUrl of ['https://gateway.example/v1#x', 'https://gateway.example/v1#']) {
+    await assert.rejects(describeTextTarget(config, { ...route, baseUrl }), /Invalid text service/);
+    await assert.rejects(generateCompatibleText({ ...request, baseUrl }), /Invalid text service/);
+    await assert.rejects(generateAtlasText({ ...request, baseUrl }), /Invalid text service/);
+  }
+  assert.equal(requests.length, 3);
+});
+
+test('concurrent target lookups publish one complete key and recover a truncated legacy key', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-key-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const config = path.join(dir, 'config.json');
+  const file = config + '.text-target-key';
+  const route = { providerId: 'custom', baseUrl: 'http://localhost/v1', apiKey: 'test' };
+  let previous: string | undefined;
+  for (const length of [undefined, 0, 7]) {
+    if (length !== undefined) await writeFile(file, Buffer.alloc(length));
+    const targets = await Promise.all(Array.from({ length: 20 }, () => describeTextTarget(config, route)));
+    assert.equal(new Set(targets.map(t => t.id)).size, 1);
+    assert.notEqual(targets[0].id, previous);
+    assert.deepEqual(await describeTextTarget(config, route), targets[0]);
+    assert.equal((await stat(file)).size, 32);
+    assert.deepEqual(await readdir(dir), [path.basename(file)]);
+    previous = targets[0].id;
+  }
+});
+
+test('native aliases and padded model IDs are checked before a PATCH changes the session', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-selection-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const config = path.join(dir, 'config.json');
+  await writeFile(config, JSON.stringify({
+    providers: [{ id: 'custom', kind: 'openai-compatible', enabled: true, baseUrl: 'http://localhost/v1', apiKey: 'test' }],
+  }));
+  const providers = new ProviderService(config);
+  const store = new ProjectStore(path.join(dir, 'projects'));
+  const { project } = await store.createProject({ name: 'Session' });
+  const runtime = new AgentRuntime({ projectStore: store, providers });
+  const session = await runtime.createSession(project.id, { modelId: 'byok:custom:first' });
+  assert.ok(session.textTarget);
+  const before = await runtime.getSession(project.id, session.id);
+  const update = (agentId: string | undefined, modelId: string) =>
+    runtime.updateSession(project.id, session.id, { agentId, modelId, title: 'updated' });
+  for (const agentId of [undefined, 'native', ' builtin ', ' OpenTV ', 'opentv-native']) {
+    await assert.rejects(update(agentId, ' byok:other:second '), /Select the new model/);
+    await assert.rejects(update(agentId, 'byok:other:second'), /Select the new model/);
+  }
+  assert.deepEqual(await runtime.getSession(project.id, session.id), before);
+  const updated = await update(' native ', ' byok:custom:second ');
+  assert.equal(updated?.agentId, 'opentv-native');
+  assert.equal(updated?.modelId, 'byok:custom:second');
+  assert.deepEqual(updated?.textTarget, session.textTarget);
+  const fresh = await runtime.createSession(project.id, {
+    modelId: session.modelId, textOnlyTarget: session.textTarget.id,
+  });
+  const same = await runtime.updateSession(project.id, fresh.id, { agentId: 'native', modelId: ' ' + session.modelId + ' ' });
+  assert.deepEqual(same?.textTarget, session.textTarget);
+  await assert.rejects(runtime.updateSession(project.id, fresh.id, { agentId: 'native', modelId: 'byok:custom:second' }),
+    /Select the new model/);
+});
 
 test('a new recipient cannot inherit a native conversation, even at the same model and provider ID', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-service-'));
@@ -27,7 +111,8 @@ test('a new recipient cannot inherit a native conversation, even at the same mod
   }));
   const calls: { path: string; body: { messages: { role: string; content: string }[]; tools?: unknown } }[] = [];
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const route = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    const route = url.pathname + url.search;
     if (init?.method !== 'POST') return Response.json({ data: route.startsWith('/media') ? [] : [{ id: model }] });
     const body = JSON.parse(String(init.body));
     calls.push({ path: route, body });
@@ -48,6 +133,9 @@ test('a new recipient cannot inherit a native conversation, even at the same mod
   assert.equal(calls[0].path, '/private-A/chat/completions');
   const draft = { content: 'old draft', mentions: [{ id: 'node-id', label: 'node', kind: 'node' as const, value: 'old-node' }] };
   await runtime.updateSession(project.id, old.id, { localDraft: draft });
+  await configure('private-A#different', route.apiKey);
+  await assert.rejects(send(old.id, 'do not send to a fragment URL'), /Select the new model/);
+  assert.equal(calls.length, 1);
   await configure('private-B', route.apiKey);
   const target = await currentTextTarget(providers, route.providerId);
   assert.ok(target);
@@ -82,6 +170,13 @@ test('a new recipient cannot inherit a native conversation, even at the same mod
   assert.deepEqual(calls.slice(1).map(req => req.body.messages.map(m => m.content)), [
     ['first'], ['first', 'ok', 'second', 'one-use'], ['first', 'ok', 'second', 'opentv_get_canvas'],
   ]);
+  await configure('private-B///?tenant=2', route.apiKey);
+  await assert.rejects(send(fresh.id, 'do not send to another tenant'), /Select the new model/);
+  const tenant = await runtime.createSession(project.id, { modelId, canvasId: canvas.id });
+  assert.equal((await send(tenant.id, 'third')).messages.at(-1)?.content, 'ok');
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4].path, '/private-B/chat/completions?tenant=2');
+  assert.doesNotMatch(JSON.stringify(calls[4].body), /old history|old draft|one-use|do not send/);
   const reopened = new AgentRuntime({ projectStore: store, providers });
   assert.deepEqual((await reopened.getSession(project.id, old.id))?.localDraft, draft);
   assert.equal((await reopened.getSession(project.id, fresh.id))?.textOnly, true);
