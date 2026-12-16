@@ -1878,6 +1878,7 @@ esac
       projectsDir,
       configPath,
       templatesPath,
+      skills: { homeDir: path.join(tmpRoot, 'opentv-home'), sourceMode: 'repository' },
       enableWatcher: false,
     });
 
@@ -1895,11 +1896,13 @@ esac
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
       assert.equal(cfg.tools.length, Object.keys(publishedTools).length);
-      assert.equal(cfg.resources.length, 6);
+      assert.ok(cfg.resources.length >= 18, `Expected >= 18 MCP resources (catalog skills + static resources), got ${cfg.resources.length}`);
       assert.ok(
         cfg.resources.some((r) => r.uri === 'opentv://skills/drama-adaptation'),
         'Expected opentv://skills/drama-adaptation MCP resource',
       );
+      assert.ok(cfg.resources.some((r) => r.uri === 'opentv://skills/director'));
+      assert.ok(cfg.resources.some((r) => r.uri === 'opentv://skills/sculta-3d'));
       const clientIds = new Set(cfg.clients.map((c) => c.id));
       for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'claude-desktop', 'vscode', 'dsh', 'opencode', 'workbuddy', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
@@ -1941,7 +1944,8 @@ esac
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
       assert.equal(doc.mcp.toolCount, cfg.tools.length);
-      assert.equal(doc.mcp.resourceCount, 6);
+      assert.equal(doc.mcp.resourceCount, cfg.resources.length);
+      assert.ok(doc.mcp.resourceCount >= 6);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
       assert.ok((doc.modelsSummary?.catalogTotal ?? 0) > 0);
@@ -2180,6 +2184,7 @@ esac
       projectsDir,
       configPath,
       templatesPath,
+      skills: { homeDir: path.join(tmpRoot, 'opentv-home'), sourceMode: 'repository' },
       enableWatcher: false,
     });
 
