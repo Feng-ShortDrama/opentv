@@ -132,7 +132,7 @@ export function validateStdioTransport(
 
 export async function checkStdioMcpTransport(
   config: StdioMcpTransportConfig | { enabled?: boolean; transport?: StdioMcpTransportConfig },
-  options: { timeoutMs?: number; minTools?: number } = {},
+  options: { timeoutMs?: number; minTools?: number; hostedSkillsCatalogEnabled?: boolean } = {},
 ): Promise<McpCheckResult> {
   const startedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? 15_000;
@@ -162,6 +162,8 @@ export async function checkStdioMcpTransport(
   const env: Record<string, string | undefined> = {
     ...inheritedEnv,
     ...(transport.env ?? {}),
+    // Apply the live restriction only to this probe, never persist it in host configuration.
+    ...(options.hostedSkillsCatalogEnabled === false && { OPENTV_SKILLS_SOURCE: 'repository' }),
   };
 
   return await new Promise<McpCheckResult>((resolve) => {

@@ -514,7 +514,7 @@ export function SettingsCenter() {
                 </div>
               )}
 
-              {standalone && (
+              {standalone && (!accountStatus?.signedIn || pricing) && (
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
