@@ -64,9 +64,22 @@ test('test builds exactly the selected platform without Certum, Intel or notariz
   assert.ok(index('Verify candidate files and update metadata') < upload && upload < index('Save Electron cache to R2'));
 });
 
+test('preview jobs pin test mode and the hosted signing runner', () => {
+  const preview = {
+    PREVIEW_ID: 'pr-32', PREVIEW_SHA: 'a'.repeat(40), PREVIEW_ENV: 'test', PROFILE: 'test',
+    TEST_PLATFORM: 'mac-arm64', MAC_ARM64_RUNNER: 'macos-15', NOTARIZE: 'false',
+  };
+  assert.deepEqual(matrix(preview), [{ runner: 'macos-15', host: 'macos-15', arch: 'arm64' }]);
+  assert.deepEqual(matrix({ ...preview, PREVIEW_ID: 'nightly' }), matrix(preview));
+  for (const invalid of [{ PREVIEW_ID: 'pr-0' }, { PREVIEW_ID: '../bad' }, { PREVIEW_ID: '' }, { PREVIEW_SHA: 'main' }, { PREVIEW_ENV: 'prod' },
+    { PROFILE: 'release' }, { MAC_ARM64_RUNNER: 'opentv-macos-arm64' }]) {
+    assert.throws(() => matrix({ ...preview, ...invalid }));
+  }
+});
+
 test('only branch builds outside main supersede each other and pending signers queue', () => {
   const condition = "github.ref_type == 'branch' && github.ref != 'refs/heads/main'";
-  assert.equal(workflow.concurrency.group, 'desktop-candidate-${{ ' + condition + ' && github.ref || github.run_id }}');
+  assert.equal(workflow.concurrency.group, 'desktop-candidate-${{ ' + condition + " && github.ref || inputs.preview_sha && format('{0}-{1}', github.run_id, inputs.test_platform) || github.run_id }}");
   assert.equal(workflow.concurrency['cancel-in-progress'], '${{ ' + condition + ' }}');
   assert.equal(pkg.concurrency.queue, 'max');
 });
