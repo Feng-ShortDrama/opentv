@@ -13,21 +13,26 @@ export function NotFoundPage() {
   return (
     <div
       className="otv-card otv-card-pad"
-      style={{ alignItems: 'center', textAlign: 'center', padding: '44px 24px', gap: 14 }}
+      style={{
+        alignItems: 'center',
+        textAlign: 'center',
+        padding: 'var(--od-space-44) var(--od-space-24)',
+        gap: 'var(--od-space-14)',
+      }}
       data-testid="not-found-page"
     >
       <RiCompass3Line size={32} className="otv-subtle" />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 460 }}>
-        <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', maxWidth: 460 }}>
+        <h1 style={{ margin: 0, fontSize: 'var(--od-text-step-18)', fontWeight: 700 }}>
           {isZh ? '页面不存在 (404)' : 'Page Not Found (404)'}
         </h1>
-        <p className="otv-muted" style={{ margin: 0, fontSize: 13 }}>
+        <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-md)' }}>
           {isZh
             ? `未找到路由「${location.pathname}」，请返回首页或前往项目列表。`
             : `No view matches "${location.pathname}". Return to Home or browse your projects.`}
         </p>
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', flexWrap: 'wrap', justifyContent: 'center' }}>
         <Link
           to="/"
           data-odui-component="button"

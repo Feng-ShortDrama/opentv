@@ -42,6 +42,8 @@ export async function assemble(source: string, output: string, { tag, prerelease
   const mac = new Map<string, Awaited<ReturnType<typeof checkUpdate>>>();
   const assets = new Map<string, string>();
   for (const artifact of readdirSync(source)) {
+    // Candidate runs also upload UI screenshots for layout review.
+    if (artifact.startsWith('ui-smoke-screenshots-')) continue;
     const dir = join(source, artifact);
     const files = new Set(readdirSync(dir));
     for (const name of files) {

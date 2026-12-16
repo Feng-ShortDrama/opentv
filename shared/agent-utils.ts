@@ -10,6 +10,7 @@ import type {
   AgentToolEvent,
 } from './agent-types.ts';
 import type { AgentMessage, LocalAgentInfo } from './types.ts';
+import { mediaLimitMessage } from './media-limit.ts';
 export {
   isSessionSnapshotStale,
   resolveLegacyCanvasId,
@@ -1417,6 +1418,37 @@ export function describeAgentApproval(
   };
 }
 
+function humanizeRawAgentError(raw: string, isZh: boolean): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/\bvideo_concurrency_limit_exceeded\b/i.test(trimmed)) {
+    return mediaLimitMessage('video_concurrency_limit_exceeded', isZh);
+  }
+  if (/\btier_limit_exceeded\b/i.test(trimmed)) {
+    return mediaLimitMessage('tier_limit_exceeded', isZh);
+  }
+  if (/\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed)) {
+    return mediaLimitMessage('insufficient_balance', isZh);
+  }
+  if (/\bCANVAS_REVISION_CONFLICT\b/i.test(trimmed)) {
+    return mediaLimitMessage('CANVAS_REVISION_CONFLICT', isZh);
+  }
+  if (/\brequest_state_unknown\b|\bHTTP\s*409\b/i.test(trimmed)) {
+    return isZh
+      ? '云端任务状态确认中，请稍候或核对后再试，避免重复扣费。'
+      : 'Confirming cloud task status. Wait a moment or check workspace orders before retrying.';
+  }
+  if (/\bHTTP\s*429\b|\brate_limited\b|\btoo many requests\b/i.test(trimmed)) {
+    return mediaLimitMessage('rate_limited', isZh);
+  }
+  if (/\bHTTP\s*5\d\d\b/i.test(trimmed)) {
+    return isZh
+      ? '云端服务暂时繁忙，请稍后重试。'
+      : 'Cloud service is temporarily busy. Please try again shortly.';
+  }
+  return undefined;
+}
+
 export function formatConsumerAgentError(
   rawError: string,
   isZh = true,
@@ -1443,6 +1475,13 @@ export function formatConsumerAgentError(
       summary: isZh
         ? '当前模型提供商尚未配置凭证，请先在设置中登录 OpenDesign 或填写 API Key。'
         : 'No model provider credentials configured. Sign in to OpenDesign or add an API key in Settings.',
+      detail: trimmed,
+    };
+  }
+  const friendlyLimit = humanizeRawAgentError(trimmed, isZh);
+  if (friendlyLimit) {
+    return {
+      summary: friendlyLimit,
       detail: trimmed,
     };
   }
@@ -1569,33 +1608,46 @@ export function formatAgentToolSummary(
   if (!raw) return undefined;
   if (raw === CANVAS_EDIT_DECLINED) return localizeAgentToolLabel(raw, isZh);
 
-  if (!raw.startsWith('{') && !raw.startsWith('[')) {
-    return raw;
-  }
+  const friendlyError = humanizeRawAgentError(raw, isZh);
+  if (friendlyError) return friendlyError;
 
   const normTool = ev.tool ? normalizeOpenTvToolName(ev.tool) : '';
-  const parsed = tryParseApprovalJson(raw) ?? tryParseApprovalJson(ev.outputPreview?.trim() ?? '');
+  let jsonCandidate: string | undefined;
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    jsonCandidate = raw;
+  } else {
+    // Strip embedded raw JSON fragments after a label/prefix (e.g. `Built workflow (6 nodes) {"canvas":...`)
+    const embeddedMatch = /(?:\s|^|:\s*)(\{"[^"]+"\s*:|\[\{)/.exec(raw);
+    if (embeddedMatch) {
+      const jsonIdx = embeddedMatch.index + embeddedMatch[0].lastIndexOf(embeddedMatch[1]);
+      jsonCandidate = raw.slice(jsonIdx).trim();
+    } else {
+      return raw;
+    }
+  }
+
+  const parsed = tryParseApprovalJson(jsonCandidate) ?? tryParseApprovalJson(ev.outputPreview?.trim() ?? '');
   if (parsed) {
     return summarizeParsedToolJson(parsed, normTool, isZh);
   }
 
   // Fallback extraction for truncated JSON strings (only accept complete quoted values)
-  const pathMatch = /"(?:relativePath|path|filePath|file_path)"\s*:\s*"([^"\\]{1,120})"/.exec(raw);
+  const pathMatch = /"(?:relativePath|path|filePath|file_path)"\s*:\s*"([^"\\]{1,120})"/.exec(jsonCandidate);
   if (pathMatch?.[1]) {
     return pathMatch[1].length <= 48 ? pathMatch[1] : shortTargetName(pathMatch[1]);
   }
-  const nameMatch = /"(?:name|title|label)"\s*:\s*"([^"\\]{1,60})"/.exec(raw);
+  const nameMatch = /"(?:name|title|label)"\s*:\s*"([^"\\]{1,60})"/.exec(jsonCandidate);
   if (nameMatch?.[1]) {
     return clipApprovalText(nameMatch[1], 60);
   }
-  const countMatch = /"count"\s*:\s*(\d+)/.exec(raw);
+  const countMatch = /"count"\s*:\s*(\d+)/.exec(jsonCandidate);
   if (countMatch?.[1]) {
     if (normTool === 'opentv_update_plan' || normTool === 'update_plan') {
       return isZh ? `${countMatch[1]} 项计划` : `${countMatch[1]} steps`;
     }
     return isZh ? `${countMatch[1]} 项` : `${countMatch[1]} items`;
   }
-  const nodeIdMatch = /"nodeId"\s*:\s*"([^"\\]{1,60})"/.exec(raw);
+  const nodeIdMatch = /"nodeId"\s*:\s*"([^"\\]{1,60})"/.exec(jsonCandidate);
   if (nodeIdMatch?.[1]) {
     return clipApprovalText(nodeIdMatch[1], 60);
   }

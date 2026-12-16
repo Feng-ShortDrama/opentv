@@ -443,19 +443,19 @@ export function WorkspaceLayout() {
     return (
       <div className="otv-workspace otv-workspace-state" data-testid="workspace-not-found">
         <div className="otv-card otv-card-pad otv-route-error-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
             <RiAlertLine size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
-            <strong style={{ fontSize: 15 }}>
+            <strong style={{ fontSize: 'var(--od-text-step-15)' }}>
               {isZh ? '无法打开该项目' : 'Unable to Open Project'}
             </strong>
           </div>
-          <p className="otv-muted" style={{ margin: 0, fontSize: 12.5 }}>
+          <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-md)' }}>
             {projectError ||
               (isZh
                 ? `项目「${projectId ?? ''}」不存在或已被移除。`
                 : `Project "${projectId ?? ''}" does not exist or could not be loaded.`)}
           </p>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
             <Link
               to="/projects"
               data-odui-component="button"
