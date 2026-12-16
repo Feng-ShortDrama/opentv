@@ -147,6 +147,29 @@ test('OPEND-7137 creating B freezes every write in A, even an explicit target an
   assert.ok(!(await mcp(bind('canvas-only'), 'update_node', { nodeId: 'one', prompt: 'next turn' })).isError);
 });
 
+test('OPEND-7137 standalone stage writes cannot infer a target from the last active canvas', async t => {
+  const { server, store, projectId, canvasId } = await fixture(t);
+  const state = { currentProjectId: projectId, currentCanvasId: canvasId };
+  const stage = (args: object) => callOpenTvMcpTool('opentv_stage_update', args, {
+    projectStore: store, providers: server.providers, executor: server.executor, templateStore: server.templateStore, state,
+  });
+  assert.ok(!(await stage({ label: 'initial' })).isError);
+  const first = await store.getCanvas(projectId, canvasId);
+  const nodeId = first.nodes.find(n => n.type === 'stage3d')!.id;
+  const second = await store.createCanvas(projectId, { name: 'B', nodes: first.nodes });
+  for (const id of [first.id, second.id]) {
+    state.currentCanvasId = id;
+    const refused = await stage({ nodeId, label: 'ambiguous' });
+    assert.equal(refused.isError, true);
+    assert.match(JSON.stringify(refused.content), /Specify canvasId/);
+  }
+  assert.deepEqual(await store.getCanvas(projectId, first.id), first);
+  assert.deepEqual(await store.getCanvas(projectId, second.id), second);
+  assert.ok(!(await stage({ canvasId: second.id, nodeId, label: 'chosen' })).isError);
+  assert.deepEqual(await store.getCanvas(projectId, first.id), first);
+  assert.notEqual((await store.getCanvas(projectId, second.id)).revision, second.revision);
+});
+
 test('OPEND-7137 on B only the bound revision and matching edge are editable, no runs', async t => {
   const { server, session, canvasId, store, projectId, canvas, bind, mcp, send } = await fixture(t);
   const b = await store.createCanvas(projectId, { name: 'B', agentSource: bind('auto').binding, nodes: canvas.nodes,

@@ -3243,8 +3243,9 @@ export async function callOpenTvMcpTool(
     deps.signal?.throwIfAborted();
     const { turn } = deps;
     // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
-    if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && parsed.projectId) {
-      const project = await deps.projectStore.getProject(String(parsed.projectId));
+    const projectId = parsed.projectId || deps.state?.currentProjectId;
+    if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && projectId) {
+      const project = await deps.projectStore.getProject(String(projectId));
       if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
       parsed.canvasId = project.canvases[0].id;
     }
