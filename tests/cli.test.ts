@@ -8,8 +8,9 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import { CLI_EXIT, getBoolFlag, getNumberFlag, getStringFlag, getStringListFlag, parseArgv } from '../cli/args.ts';
+import { CliClient } from '../cli/client.ts';
 import { PROJECT_BINDING_FILENAME, readProjectBinding } from '../cli/context.ts';
-import { runCli } from '../cli/index.ts';
+import { isDirectCliEntry, runCli } from '../cli/index.ts';
 import { buildStudioUrl } from '../cli/open.ts';
 import { checkClientUpdate, compareSemver, getDesktopDownloadUrl, parseUpdateManifestYaml } from '../cli/update-check.ts';
 import { createServer } from '../server/index.ts';
@@ -875,5 +876,126 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.equal(offline.updateAvailable, false);
     assert.equal(offline.latestVersion, null);
     assert.equal(offline.offlineOrSkipped, true);
+  });
+
+  it('executes CLI when invoked via symlinked path, keeps OPENTV_HOME install-shim isolated, and propagates HTTP MCP clientInfo.version', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-cli-qa-reg-'));
+    t.after(async () => {
+      await rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    // 1. Symlinked entry path must NOT exit silently (macOS /var/folders or symlinked CLI dir/file)
+    const repoCliDir = path.resolve(process.cwd(), 'cli');
+    const repoCliEntry = path.join(repoCliDir, 'index.ts');
+    const linkedCliDir = path.join(tmpRoot, 'linked-cli-dir');
+    await symlink(repoCliDir, linkedCliDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const linkedEntryInDir = path.join(linkedCliDir, 'index.ts');
+    assert.equal(isDirectCliEntry(linkedEntryInDir, repoCliEntry), true);
+
+    const { stdout: dirLinkOut } = await execFileAsync(
+      process.execPath,
+      ['--experimental-strip-types', linkedEntryInDir, '--version'],
+      {
+        env: { ...process.env, OPENTV_APP_VERSION: '0.3.4' },
+        timeout: 15_000,
+      },
+    );
+    const dirLinkParsed = JSON.parse(dirLinkOut) as { ok: boolean; version: string };
+    assert.equal(dirLinkParsed.ok, true);
+    assert.equal(dirLinkParsed.version, '0.3.4');
+
+    if (process.platform !== 'win32') {
+      const linkedCliFile = path.join(tmpRoot, 'opentv-entry-link.ts');
+      await symlink(repoCliEntry, linkedCliFile);
+      assert.equal(isDirectCliEntry(linkedCliFile, repoCliEntry), true);
+      const { stdout: fileLinkOut } = await execFileAsync(
+        process.execPath,
+        ['--experimental-strip-types', linkedCliFile, '--version'],
+        {
+          env: { ...process.env, OPENTV_APP_VERSION: '0.3.5' },
+          timeout: 15_000,
+        },
+      );
+      const fileLinkParsed = JSON.parse(fileLinkOut) as { ok: boolean; version: string };
+      assert.equal(fileLinkParsed.ok, true);
+      assert.equal(fileLinkParsed.version, '0.3.5');
+    }
+
+    // 2. OPENTV_HOME=<temp> install-shim must not touch real HOME/.local/bin/opentv or HOME/.opentv
+    const fakeHome = path.join(tmpRoot, 'fake-home');
+    const fakeLocalBin = path.join(fakeHome, '.local', 'bin');
+    const isolatedOpenTvHome = path.join(tmpRoot, 'isolated-opentv-home');
+    await mkdir(fakeLocalBin, { recursive: true });
+
+    const isolatedInstall = await runCli(['install-shim'], {
+      cwd: tmpRoot,
+      env: {
+        ...process.env,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        OPENTV_HOME: isolatedOpenTvHome,
+      },
+      forceLocal: true,
+    });
+    assert.equal(isolatedInstall.exitCode, CLI_EXIT.OK);
+    const isolatedData = isolatedInstall.payload?.data as { shimPath: string; linkedPath?: string };
+    assert.ok(isolatedData.shimPath.startsWith(isolatedOpenTvHome));
+    assert.equal(existsSync(isolatedData.shimPath), true);
+    assert.equal(isolatedData.linkedPath, undefined);
+    assert.equal(existsSync(path.join(fakeLocalBin, 'opentv')), false);
+    assert.equal(existsSync(path.join(fakeHome, '.opentv')), false);
+
+    // 3. HTTP MCP initialize sends OPENTV_APP_VERSION in clientInfo.version
+    let seenClientInfo: { name?: string; version?: string } | null = null;
+    const mcpServer = createHttpServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === '/mcp' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            id: number;
+            method: string;
+            params?: { clientInfo?: { name?: string; version?: string } };
+          };
+          if (body.method === 'initialize') {
+            seenClientInfo = body.params?.clientInfo ?? null;
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'mcp-session-id': 'test-session-1',
+            });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { structuredContent: { ok: true } },
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => mcpServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => mcpServer.close(() => resolve())));
+    const mcpAddr = mcpServer.address();
+    assert.ok(mcpAddr && typeof mcpAddr === 'object');
+
+    const client = await CliClient.connect({
+      serverUrl: `http://127.0.0.1:${mcpAddr.port}`,
+      env: { ...process.env, OPENTV_APP_VERSION: '0.4.2' },
+    });
+    assert.equal(client.mode, 'http');
+    await client.callTool('opentv_doctor', {});
+    assert.deepEqual(seenClientInfo, { name: 'opentv-cli', version: '0.4.2' });
   });
 });

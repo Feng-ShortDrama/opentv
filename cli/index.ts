@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OPENTV_INSTALLER_APP_VERSION } from '../server/mcp/hosts.ts';
@@ -134,9 +135,26 @@ export async function runCli(
   }
 }
 
-const __filename = fileURLToPath(import.meta.url);
-const entryArg = process.argv[1];
-if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
+function canonicalEntryPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  let canonical = resolved;
+  try {
+    canonical = realpathSync(resolved);
+  } catch {
+    canonical = resolved;
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+
+export function isDirectCliEntry(
+  entryArg: string | undefined = process.argv[1],
+  moduleFilename: string = fileURLToPath(import.meta.url),
+): boolean {
+  if (!entryArg) return false;
+  return canonicalEntryPath(entryArg) === canonicalEntryPath(moduleFilename);
+}
+
+if (isDirectCliEntry()) {
   runCli(process.argv.slice(2))
     .then((result) => {
       if (result.stdout) process.stdout.write(result.stdout);

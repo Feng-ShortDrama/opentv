@@ -221,7 +221,7 @@ async function readExistingCliState(cliStatePath: string): Promise<ExistingCliSt
 export async function installManagedCliShim(options: CliShimOptions = {}): Promise<CliShimInstallResult> {
   const env = options.env ?? process.env;
   const home = path.resolve(options.home ?? resolveOpenTvHome(env));
-  const lockHome = env.HOME || env.USERPROFILE || os.homedir();
+  const lockHome = path.basename(home) === '.opentv' ? path.dirname(home) : home;
 
   return await withConfigLock(lockHome, async () => {
     const platform = options.platform ?? process.platform;

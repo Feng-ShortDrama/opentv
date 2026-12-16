@@ -1709,10 +1709,11 @@ export async function dispatchCommand(
       const home = getStringFlag(parsed, 'home');
       const binDir = getStringFlag(parsed, 'bin-dir');
       const projectsDir = getStringFlag(parsed, 'projects-dir');
+      const envOpenTvHome = rt.env.OPENTV_HOME?.trim();
       const userHome = rt.env.HOME || rt.env.USERPROFILE || os.homedir();
       const defaultLinkDir =
         binDir ||
-        (!home && process.platform !== 'win32' && existsSync(path.join(userHome, '.local', 'bin'))
+        (!home && !envOpenTvHome && process.platform !== 'win32' && existsSync(path.join(userHome, '.local', 'bin'))
           ? path.join(userHome, '.local', 'bin')
           : undefined);
       const installed = await installManagedCliShim({

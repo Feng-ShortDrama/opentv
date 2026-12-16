@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AspectRatio, ModelDescriptor, ProjectMetadata, CanvasDocument } from '../shared/types.ts';
 import type { WorkflowScope } from '../shared/workflow-scope.ts';
 import type { RunReview } from '../shared/run-review.ts';
+import { OPENTV_INSTALLER_APP_VERSION } from '../server/mcp/hosts.ts';
 import { readRuntimeState, resolveRuntimeStatePath, type OpenTvRuntimeState } from '../server/mcp/runtime-state.ts';
 import {
   callOpenTvMcpTool,
@@ -141,6 +142,10 @@ export class CliClient {
 
   private async ensureHttpSession(): Promise<string | null> {
     if (this.mcpSessionId || !this.origin) return this.mcpSessionId;
+    const clientVersion =
+      this.options.env?.OPENTV_APP_VERSION?.trim() ||
+      process.env.OPENTV_APP_VERSION?.trim() ||
+      OPENTV_INSTALLER_APP_VERSION;
     const res = await fetch(`${this.origin}/mcp`, {
       method: 'POST',
       headers: {
@@ -154,7 +159,7 @@ export class CliClient {
         params: {
           protocolVersion: '2025-03-26',
           capabilities: {},
-          clientInfo: { name: 'opentv-cli', version: '0.1.0' },
+          clientInfo: { name: 'opentv-cli', version: clientVersion },
         },
       }),
     });
