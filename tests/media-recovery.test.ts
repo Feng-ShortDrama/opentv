@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
-import { downloadVideoContent, submitImageWithRecovery } from '../server/providers/media-recovery.ts';
+import { downloadVideoContent, mediaPollDelay, submitImageWithRecovery } from '../server/providers/media-recovery.ts';
 
 async function local(handler: RequestListener, run: (url: string) => Promise<void>) {
   const server = createServer(handler);
@@ -105,4 +105,15 @@ test('an account change during backoff prevents a second image submission', asyn
     }), /account changed/);
     assert.equal(calls, 1);
   });
+});
+
+test('slow video generation keeps polling the same live order at a lower rate with a hard limit', () => {
+  const minute = 60_000;
+  const timeout = 10 * minute;
+  assert.equal(mediaPollDelay(timeout - 1, timeout), 2500);
+  assert.equal(mediaPollDelay(timeout, timeout), 0);
+  assert.equal(mediaPollDelay(15 * minute, timeout, 15 * minute - 2500), 15_000);
+  assert.equal(mediaPollDelay(15 * minute, timeout, 13 * minute), 0);
+  assert.equal(mediaPollDelay(30 * minute, timeout, 30 * minute - 1000), 0);
+  assert.equal(mediaPollDelay(3 * minute, 3 * minute), 0);
 });

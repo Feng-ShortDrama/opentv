@@ -1,5 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+// Only a recent, explicit running state can extend the wait for a video.
+// Do not spend the extra time on an ambiguous submission or a dead connection.
+export function mediaPollDelay(elapsedMs: number, timeoutMs: number, lastRunningMs?: number) {
+  if (elapsedMs < timeoutMs) return 2500;
+  if (lastRunningMs === undefined || elapsedMs - lastRunningMs >= 90_000 || elapsedMs >= 30 * 60_000) return 0;
+  return 15_000;
+}
+
 // Retry only a temporary refusal before an image task was accepted. The caller
 // keeps the original body, account, uploads and idempotency key for both attempts.
 export async function submitImageWithRecovery(

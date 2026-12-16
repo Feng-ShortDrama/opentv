@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment, endpoints, isOpenDesignWebUrl } from '../../shared/api-environment.ts';
-import { downloadVideoContent, submitImageWithRecovery } from './media-recovery.ts';
+import { downloadVideoContent, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -2487,17 +2487,20 @@ async function pollOpenDesignTask(
   workspaceId?: string,
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
+  extendRunningVideo = false,
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
+  let lastRunningMs: number | undefined;
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
     ...buildOpenDesignWorkspaceHeaders(workspaceId),
   };
   let pollCount = 0;
-  while (Date.now() < deadline) {
+  while (true) {
     signal?.throwIfAborted();
-    await delay(2_500, undefined, { signal });
+    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, lastRunningMs);
+    if (!wait) break;
+    await delay(wait, undefined, { signal });
     pollCount += 1;
     let res: Response;
     try {
@@ -2539,6 +2542,9 @@ async function pollOpenDesignTask(
       const id = new URL(taskUrl).pathname.split('/').pop();
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
       throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}${ref}`);
+    }
+    if (extendRunningVideo) {
+      lastRunningMs = task.status === 'running' || task.status === 'processing' ? Date.now() - startedAt : undefined;
     }
     const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
     onProgress?.(progress, message);
@@ -3088,6 +3094,7 @@ export async function generateOpenDesignVideo(opts: {
       auth.workspaceId,
       async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
       opts.onProgress,
+      true,
     );
   } catch (err) {
     if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
