@@ -22,7 +22,7 @@ concurrency:
 jobs:
   ui-lint:
     name: OpenDesign UI lint (manual)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
       - name: Checkout repository
