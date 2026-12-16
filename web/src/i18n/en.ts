@@ -150,6 +150,7 @@ export const en = {
     importZip: 'Import Bundle (.opentv.zip)',
     exportProject: 'Export project',
     defaultModel: 'Default',
+    unavailableModels: 'Unavailable models',
     recentModels: 'Recently used',
     allModels: 'All models',
     backToModels: 'Back to models',
