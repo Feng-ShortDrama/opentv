@@ -182,27 +182,34 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   return (
     <div className="otv-usage-root" data-testid="usage-view">
       {!embedded && (
-        <div className="otv-page-header">
-          <div>
+        <div className="otv-page-header" data-testid="usage-page-header">
+          <div className="otv-page-header-copy">
             <h1 className="otv-page-title">{t.usage.title}</h1>
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            {pricing && (<Button variant="plain"
+          <div className="otv-page-header-actions" data-testid="usage-header-actions">
+            {pricing && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="otv-btn-gold"
+                data-testid="usage-member-center-btn"
+                icon={<RiVipDiamondLine size={14} aria-hidden="true" />}
+                onClick={() => openModal('pricing')}
+              >
+                <span>{t.app.memberCenter}</span>
+              </Button>
+            )}
+            <Button
               type="button"
-              className="otv-btn otv-btn-gold"
-              onClick={() => openModal('pricing')}
-            >
-              <RiVipDiamondLine size={13} />
-              <span>{t.app.memberCenter}</span>
-            </Button>)}
-            <Button variant="plain"
-              type="button"
-              className="otv-btn"
-              disabled={cloudBusy}
+              variant="secondary"
+              size="sm"
+              loading={cloudBusy}
+              data-testid="usage-refresh-btn"
+              icon={cloudBusy ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
               onClick={() => void handleRefreshAll()}
             >
-              <RiRefreshLine size={13} />
               <span>{t.app.refresh}</span>
             </Button>
           </div>

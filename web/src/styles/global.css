@@ -435,15 +435,16 @@ select option {
   color: var(--otv-danger);
 }
 
-.otv-btn-gold {
+.otv-btn-gold:not(:disabled) {
   background: var(--otv-gold-soft);
   color: var(--otv-gold);
-  border-color: color-mix(in srgb, var(--otv-gold) 20%, transparent);
+  border-color: var(--otv-member-pill-border);
 }
 
 .otv-btn-gold:hover:not(:disabled) {
   background: var(--otv-gold-soft-hover);
   color: var(--otv-gold);
+  border-color: var(--otv-member-border-strong);
 }
 
 .otv-icon-btn:not([data-odui-component]) {
@@ -2398,10 +2399,32 @@ svg.otv-subtle {
 /* Structured Page Headers & Filter Bars */
 .otv-page-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--od-space-12) var(--od-space-16);
   flex-wrap: wrap;
+}
+
+.otv-page-header:has(.otv-page-subtitle) {
+  align-items: flex-start;
+}
+
+.otv-page-header > :first-child {
+  min-width: 0;
+}
+
+.otv-page-header > :first-child:not(.otv-page-title) {
+  flex: 1 1 260px;
+}
+
+.otv-page-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--od-space-8);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  margin-left: auto;
 }
 
 .otv-page-title {
