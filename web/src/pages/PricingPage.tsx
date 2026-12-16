@@ -1,7 +1,7 @@
 import { apiFetch } from '../api/transport';
 import { Button } from 'open-design-ui/button';
 import snapshot from '../components/billing/go-pricing.json';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -9,7 +9,36 @@ import { amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePric
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates } from '../components/billing/rates';
 import { repeatTiers as defaultRepeatTiers } from '../components/billing/bonus';
+import { trackUiClick } from '../tracking/tracert';
+import { pricingAmount, pricingContext } from '../tracking/pricing';
+import { useElementViewed } from '../tracking/useElementViewed';
 import './pricing.css';
+
+const knownModels = new Set(snapshot.map(row => row.slug));
+
+function ModelInfo({ slug, label, preset, children }: {
+  slug: string; label: string; preset?: number; children: ReactNode;
+}) {
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [viewed, setViewed] = useState(false);
+  const visible = hover || focus;
+  useEffect(() => {
+    if (preview || !visible) return setViewed(false);
+    const timer = window.setTimeout(() => setViewed(true), 500);
+    return () => window.clearTimeout(timer);
+  }, [visible]);
+  useElementViewed(viewed && visible, slug, 'pricing', 'model_info', {
+    model_slug: knownModels.has(slug) ? slug : 'other',
+    placement: preset == null ? 'catalog' : 'preset',
+    ...(preset != null ? { amount_usd: preset } : {}),
+  });
+  return <Button variant="plain" className="tv-info" aria-label={label}
+    onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+    onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}>
+    <RiInformationLine size={13} /><span role="tooltip">{children}</span>
+  </Button>;
+}
 
 export default function PricingPage() {
   const { t: baseCopy, locale, busy, checkout, wallet, signedIn, refresh, stale } = useBilling();
@@ -39,6 +68,22 @@ export default function PricingPage() {
   const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
   const pay = preview ? t.pay : t.openRecharge;
   const customBonus = valid ? bonusFor(amount) : undefined;
+  const context = pricingContext(signedIn, stale ? undefined : wallet);
+  const blockedReason = forbidden ? 'no_permission' : stale ? 'unavailable' : null;
+  useElementViewed(!preview && signedIn && !!blockedReason, blockedReason, 'pricing', 'recharge_blocked', {
+    ...context, reason: blockedReason,
+  });
+  const dirty = useRef(false);
+  function commitCustomAmount() {
+    if (preview || !dirty.current) return;
+    dirty.current = false;
+    trackUiClick('pricing', 'custom_amount', {
+      ...context,
+      validation: valid ? 'valid' : aboveLimit ? 'above_limit'
+        : /^\d+$/.test(custom) && amount < minCustomUsd ? 'below_minimum' : 'invalid',
+      ...(valid ? pricingAmount('custom', amount, customBonus) : {}),
+    });
+  }
   const customTotal = amount + (customBonus ?? 0) / 100;
   const [catalog, setCatalog] = useState(snapshot);
   useEffect(() => {
@@ -98,7 +143,10 @@ export default function PricingPage() {
         {wallet && <span className="tv-workspace">{preview ? t.workspace : wallet.workspaceName}</span>}
         {signedIn ? <>
           <strong aria-live="polite">{t.balance} · {wallet ? usd(wallet.balanceCents / 100) : '—'} USD</strong>
-          {!preview && <Button variant="plain" type="button" onClick={() => refresh()} disabled={busy}>
+          {!preview && <Button variant="plain" type="button" onClick={() => {
+            trackUiClick('pricing', 'refresh_balance', context);
+            refresh();
+          }} disabled={busy}>
             <RiRefreshLine size={14} aria-hidden="true" />{t.refresh}
           </Button>}
         </> : <span>{t.signIn}</span>}
@@ -131,22 +179,26 @@ export default function PricingPage() {
             {cards.map(m => <div key={m.slug} data-unit={m.unit}>
               <img src={`/model-icons/${m.icon}.svg`} alt="" />
               <span>{m.name}</span>
-              <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label + ' · ' + m.cost}>
-                <RiInformationLine size={13} />
-                <span role="tooltip">{m.label}<br />{m.cost}{m.unit !== 'request' && ' / ' + (m.unit === 'clip' ? t.clip : t.image)}</span>
-              </Button>
+              <ModelInfo slug={m.slug} preset={n} label={m.name + ' · ' + m.label + ' · ' + m.cost}>
+                {m.label}<br />{m.cost}{m.unit !== 'request' && ' / ' + (m.unit === 'clip' ? t.clip : t.image)}
+              </ModelInfo>
               <b>{m.output(total)}{estimateUnit(locale, m.unit, t.clip, t.image)}</b>
             </div>)}
           </div>
-          <Button variant="plain" className="tv-pay" disabled={disabled || (max != null && n > max)} onClick={() => checkout(n)}>
+          <Button variant="plain" className="tv-pay" disabled={disabled || (max != null && n > max)} onClick={() => checkout(n, 'preset', bonus)}>
             {max != null && n > max ? t.above : pay}</Button>
         </article>;
       })}
     </div>
-    <form className="tv-custom" onSubmit={e => { e.preventDefault(); if (valid && !disabled) void checkout(amount); }}>
+    <form className="tv-custom" onSubmit={e => {
+      e.preventDefault();
+      commitCustomAmount();
+      if (valid && !disabled) void checkout(amount, 'custom', customBonus);
+    }}>
       <label htmlFor="tv-amount">{t.custom}</label> $
       <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!!custom && !valid}
-        onChange={e => setCustom(e.target.value)} aria-describedby="tv-min" />
+        onChange={e => { dirty.current = true; setCustom(e.target.value); }}
+        onBlur={commitCustomAmount} aria-describedby="tv-min" />
       {valid && examples.length > 0 && <output className="tv-examples" htmlFor="tv-amount">
         {examples.map(m => <span key={m.slug} title={m.label + ' · ' + m.cost}>
           <RiCheckLine size={14} aria-hidden="true" />
@@ -164,11 +216,19 @@ export default function PricingPage() {
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>
       {t.sales}
-      <a target="_blank" rel="noopener noreferrer" href={`mailto:${cmsConfig.salesContactEmail}?subject=OpenTV%20team%20purchase`}>{t.contact} ↗</a>
+      <a onClick={() => {
+        if (!preview) trackUiClick('pricing', 'contact_sales', {
+          ...context, large_amount: valid && amount >= largeAmountThresholdUsd,
+        });
+      }} target="_blank" rel="noopener noreferrer" href={`mailto:${cmsConfig.salesContactEmail}?subject=OpenTV%20team%20purchase`}>{t.contact} ↗</a>
     </div>
     <h2>{t.rates}</h2>
     <div className="tv-categories" role="group" aria-label={t.categories}>
-      {groups.map(([key, title]) => <Button variant="plain" key={key} aria-pressed={category === key} onClick={() => select(key)}>
+      {groups.map(([key, title]) => <Button variant="plain" key={key} aria-pressed={category === key} onClick={() => {
+        if (key === category) return;
+        if (!preview) trackUiClick('pricing', 'model_category', { option_value: key });
+        select(key);
+      }}>
         {title} · {media.filter(m => key === 'all' || m.unit === key).length}
       </Button>)}
     </div>
@@ -179,9 +239,7 @@ export default function PricingPage() {
           <td><img src={m.icon} alt="" loading="lazy" referrerPolicy="no-referrer"
             onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
             <span className="tv-model-name">{m.name}</span>
-            <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label}>
-              <RiInformationLine size={13} /><span role="tooltip">{m.label}</span>
-            </Button>
+            <ModelInfo slug={m.slug} label={m.name + ' · ' + m.label}>{m.label}</ModelInfo>
           </td>
           <td>{m.cost}</td>
         </tr>)}</tbody>

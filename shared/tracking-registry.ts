@@ -59,6 +59,10 @@ export const UI_VIEW_REGISTRY = {
   provider_setup: {
     modal: { tier: 'core' },
   },
+  pricing: {
+    model_info: { tier: 'core' },
+    recharge_blocked: { tier: 'core' },
+  },
   pricing_modal: {
     modal: { tier: 'core' },
   },
@@ -348,6 +352,13 @@ export const UI_CLICK_REGISTRY = {
     open_local_h3: { tier: 'core', navTarget: 'settings' },
     continue_after_ready: { tier: 'core', navTarget: 'none' },
     dismiss: { tier: 'core', navTarget: 'none' },
+  },
+  pricing: {
+    top_up: { tier: 'core', navTarget: 'external' },
+    custom_amount: { tier: 'core', navTarget: 'none' },
+    contact_sales: { tier: 'core', navTarget: 'external' },
+    model_category: { tier: 'navigation', navTarget: 'none' },
+    refresh_balance: { tier: 'utility', navTarget: 'none' },
   },
   pricing_modal: {
     open_pricing: { tier: 'core', navTarget: 'external' },

@@ -70,16 +70,17 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ---
 
-## 3. 事件总览（共 20 个事件）
+## 3. 事件总览（共 21 个事件）
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
 | `page_view` | 界面（SDK 自动） | Web / Desktop 前端 | History 路由首次到达及每次软路由切换（`/`, `/projects`, `/assets`, `/mcp-hub`, `/plugins`, `/pricing`, `/usage`, `/academy`, `/featured`, `/challenge`, `/skills`, `/settings/:section`, `/projects/:id/canvas/:cid`, `/projects/:id/storyboard/:cid`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews({ mode: 'history' })`） | DAU / UV、页面到达与路由转化 |
 | `page_engagement` | 界面（SDK 自动） | Web / Desktop 前端 | 前台活跃停留心跳（15s 间隔，分析侧按 `engagement_id` 取最大 `sample_seq`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews.engagement`） | 页面有效停留时长 |
 | `page_performance` | 性能（SDK 自动） | Web / Desktop 前端 | 硬加载 Web Vitals（TTFB/FCP/LCP/CLS/INP）、软路由绘制耗时与长任务 | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`webPerformance`） | 首屏与切页性能监控 |
-| `element_viewed` | 界面曝光 | Web / Desktop 前端 | 12 处核心卡点、弹窗、付费墙、空态引导与 Agent 交互卡片真实曝光时（StrictMode 去重单报） | [`web/src/tracking/useElementViewed.ts`](../web/src/tracking/useElementViewed.ts) 及各卡点组件 | 曝光→点击转化分母、阻断率与关闭流失 |
+| `element_viewed` | 界面曝光 | Web / Desktop 前端 | 核心卡点、弹窗、付费墙、空态引导与 Agent 交互卡片真实曝光时（StrictMode 去重单报） | [`web/src/tracking/useElementViewed.ts`](../web/src/tracking/useElementViewed.ts) 及各卡点组件 | 曝光→点击转化分母、阻断率与关闭流失 |
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
 | `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
+| `external_navigation_result` | 外部跳转诊断 | Web / Desktop 前端 | 尝试打开外部服务后记录客户端处理结果 | [Billing.tsx](../web/src/components/billing/Billing.tsx) | 区分跳转发起、失败与中止 |
 | `desktop_update_check_started` | 业务事实 | Electron 主进程 | 支持的安装包实际开始检查 | [更新流程](../desktop/src/updates.ts) | 检查次数 |
 | `desktop_update_check_finished` | 业务事实 | Electron 主进程 | 检查结束，含已是最新、发现新版和失败 | 同上 | 检查成功率、新版可用率 |
 | `desktop_update_download_finished` | 业务事实 | Electron 主进程 | macOS 或 Windows NSIS 下载并验证完成或失败 | 同上 | 下载成功率、耗时和差分占比 |
@@ -130,6 +131,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广公告横幅曝光 |
 | `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
 | `provider_setup` | `modal` | `core` | `trigger`（`home_launch \| agent_message \| run_node \| run_workflow \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
+| `pricing` | `model_info` / `recharge_blocked` | `core` | `model_slug`、`placement`、档位 `amount_usd` 或 `reason` | 悬停或聚焦连续 500 ms 的模型说明（仅内置目录标识，其他记为 `other`），或无权限、余额不可用提示 |
 | `pricing_modal` | `modal` | `core` | `hook_id`（来源触点）、`entry_id`、`work_id` | 套餐 / 积分定价弹窗打开 |
 | `export_modal` | `modal` / `upgrade_banner` | `core` | `hook_id`、`entry_id`（仅升级横幅）、`work_id` | 导出成片 / ZIP 弹窗或内嵌首次升级横幅曝光 |
 | `template_detail` | `modal` | `core` | `template_id`（官方原值 / 自建 `custom`） | 模板详情预览弹窗打开 |
@@ -190,11 +192,20 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `agent_panel` | `open_session_drawer` / `create_session` / `compact_session` / `export_session_md` / `toggle_dock` / `starter_prompt` / `open_attach_menu` / `open_mention` / `open_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `switch_followup_mode` / `send_message` / `stop_turn` | `core` / `navigation` / `utility` | `option_value`（归一化 Agent / 模式 / 策略 / 停靠态）、`model_id`、`position`、`trigger`（`button \| enter`）、`work_id`、`chat_id` | 右侧导演助手顶栏、空态示例卡、输入工具栏、切模型/策略与发送/中止 |
 | `agent_card` | `confirm_choice` / `approve_tool` / `reject_tool` | `core` | `work_id`、`chat_id`、`turn_id` | 选择卡确认与危险操作审批通过/拒绝 |
 | `agent_error` / `billing_toast` / `session_expired_bar` / `model_picker` | `signin_cta` / `agent_topup` / `agent_upgrade` / `toast_billing_topup` / `toast_billing_upgrade` / `dismiss` / `model_picker_upgrade` | `core` | `hook_id`、`entry_id`、出站参数、`work_id` | 各类报错卡、计费 Toast、会话过期条与模型选择器升级转化 |
+| `pricing` | `top_up` / `custom_amount` / `contact_sales` | `core` | 充值上下文、金额或校验结果、`large_amount` | 发起充值、自定义金额编辑完成、联系销售 |
+| `pricing` | `model_category` / `refresh_balance` | `navigation` / `utility` | `option_value` 或充值上下文 | 切换模型分类或手动刷新余额 |
 | `provider_setup` / `pricing_modal` / `export_modal` | `open_byok` / `open_local_h3` / `continue_after_ready` / `open_pricing` / `open_upgrade` / `open_recharge` / `start_stitch` / `download_bundle` / `export_first_upgrade` / `dismiss_upgrade` / `dismiss` | `core` | `hook_id`、`entry_id`、`trigger`、`work_id` | 三大核心转化弹窗主动作、外链转化与对称关闭 |
 | `mcp_hub` | `copy_config` / `run_self_check` / `install_host` / `uninstall_host` / `sync_all` | `core` | `option_value`（白名单宿主 ID / transport） | MCP Hub 一键安装/卸载、复制配置、自检与全量同步 |
 | `settings_local_h3` / `settings_providers` / `settings_account` / `settings_usage` / `account` | `connect_local_h3` / `start_local_h3` / `save_provider` / `test_provider` / `open_go` / `open_console` / `manage_subscription` / `open_recharge` / `signin_click` / `signout_click` | `core` | `provider_id`、`hook_id`、`entry_id`、`work_id` | 本地 H3、供应商配置、官网/订阅跳转与全站登录/登出 |
 
 独立版 Pricing 入口使用 `element_clicked` 的 `open_pricing`，目标为 `nav_target=pricing`。侧栏链接和账号菜单使用 `sidebar_pricing`，首页横幅使用 `home_banner_pricing`，画布使用 `canvas_header_pricing`。每次点击只上报一次。直接访问页面、轮询余额和返回窗口不补发点击事件。事件不含金额、工作区、登录意图或支付地址。
+
+**Pricing 充值分析**（独立版，排除演示数据）
+
+- 用 `page_view(page=pricing)` 统计到达，按会话关联入口。用 `pricing.top_up` 统计充值意向，每次有效操作生成一个 `entry_id`。未登录时 `next_step=login`，沿用该 ID 关联登录点击与结果。已登录时记录 `amr` 或 `blocked`。禁用态的错误提示按 `recharge_blocked` 曝光统计。
+- 充值上下文包括 `signed_in`、`recharge_kind`（first / repeat / unknown）和 `balance_band`（empty / under_10 / 10_to_99 / 100_plus / unknown）。余额不传精确值。金额按 `amount_kind` 区分 preset / custom，`amount_usd` 是所选本金，`estimated_bonus_cents` 是预估赠金（美分）。自定义金额达到 $1,000 时只记 `amount_band=1000_plus`。
+- `custom_amount` 在用户编辑后失焦或提交时仅记一次。无效输入仅记校验分类（below_minimum / above_limit / invalid），不传输入内容。联系销售的 `large_amount` 按当前配置阈值计算。
+- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR 是否加载、是否进入 Stripe 或付款到账。新增事件不含工作区标识、原始错误、登录凭证或目标链接。
 
 ### 4.5 服务端与 MCP 终态事件私参
 

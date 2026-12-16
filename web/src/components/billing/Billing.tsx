@@ -16,6 +16,8 @@ import { pricingText } from '../../i18n/pricing';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import { useAppStore } from '../../store/useAppStore';
+import { createTrackingEntryId, trackEvent, trackUiClick } from '../../tracking/tracert';
+import { pricingAmount, pricingContext } from '../../tracking/pricing';
 import { repeatPercent } from './bonus';
 
 export const amounts = [...DEFAULT_PRESETS_USD];
@@ -152,21 +154,33 @@ function useWallet() {
     };
   }, [enabled, scope, workspaceId, workspaceConfirmationRequired]);
 
-  async function checkout(amount: number) {
+  async function checkout(amount: number, kind: 'preset' | 'custom', bonusCents?: number) {
     if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < DEFAULT_MIN_CUSTOM_USD) return;
     if (guestPreview) return toast(t.guest);
     if (preview) return toast(t.demo.replace('{amount}', usd(amount)));
-    if (!signedIn) return useAppStore.getState().loginOpenDesign({ hookId: 'pricing_modal_signin' });
-    if (!wallet?.canRecharge || !scope || stale || workspaceConfirmationRequired) return toast(t.unavailable, 'error');
+    const entryId = createTrackingEntryId();
+    const blocked = !wallet?.canRecharge || !scope || stale || workspaceConfirmationRequired;
+    trackUiClick('pricing', 'top_up', {
+      entry_id: entryId,
+      ...pricingContext(signedIn, wallet),
+      ...pricingAmount(kind, amount, bonusCents),
+      next_step: !signedIn ? 'login' : blocked ? 'blocked' : 'amr',
+      nav_target: signedIn && blocked ? 'none' : 'external',
+    });
+    if (!signedIn) return useAppStore.getState().loginOpenDesign({ hookId: 'pricing_modal_signin', entryId });
+    if (blocked) return toast(t.unavailable, 'error');
     lock.current = true;
     setBusy(true);
     const controller = polling.current;
     let tab: Window | null = null;
+    let stage: 'prepare' | 'popup' | 'request' | 'response' | 'scope_changed' | 'open' | 'dispatched' = 'prepare';
+    let requestSent = false;
     try {
       const host = getHost();
       const native = host.available(external);
       if (!native) {
         // Reserve the tab while the click still has transient user activation.
+        stage = 'popup';
         tab = window.open('about:blank', '_blank');
         if (!tab) throw new Error('Top-up tab blocked');
         tab.opener = null;
@@ -175,6 +189,8 @@ function useWallet() {
         meta.content = 'no-referrer';
         tab.document.head.append(meta);
       }
+      stage = 'request';
+      requestSent = true;
       const res = await apiFetch('/billing/recharge', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
         body: JSON.stringify({ workspaceId: wallet.workspaceId, amountUsd: amount }),
@@ -186,10 +202,15 @@ function useWallet() {
         }
         throw Error();
       }
+      stage = 'response';
       const { intentId, loginBaseUrl } = await res.json();
-      if (!controller || controller !== polling.current) return;
+      if (!controller || controller !== polling.current) {
+        stage = 'scope_changed';
+        return;
+      }
       if (typeof intentId !== 'string' || !intentId.trim()) throw Error();
       const url = rechargeIntentUrl(intentId, typeof loginBaseUrl === 'string' ? loginBaseUrl : undefined);
+      stage = 'open';
       if (native) {
         const opened = await host.invoke<{ ok: boolean }>(external, 'openExternal', { url });
         if (!opened.ok || !opened.data.ok) throw Error();
@@ -198,6 +219,7 @@ function useWallet() {
         tab.location.replace(url);
         tab = null;
       }
+      stage = 'dispatched';
       controller.markCheckout();
     } catch {
       if (controller === polling.current) toast(t.unavailable, 'error');
@@ -205,6 +227,12 @@ function useWallet() {
       tab?.close();
       lock.current = false;
       setBusy(false);
+      // Dispatch only. The client cannot observe AMR page load or payment completion.
+      trackEvent('external_navigation_result', {
+        page: 'pricing', target: 'amr_recharge', entry_id: entryId, request_sent: requestSent,
+        result: stage === 'dispatched' ? 'dispatched' : stage === 'scope_changed' ? 'aborted' : 'failed',
+        stage,
+      });
     }
   }
   return { wallet, busy: busy || !enabled, checkout, locale, t, signedIn, stale, refresh: () => polling.current?.refresh() };

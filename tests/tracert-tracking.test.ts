@@ -11,6 +11,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
+import { pricingAmount, pricingContext } from '../web/src/tracking/pricing.ts';
 import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
@@ -614,6 +615,107 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       telemetryEnabled: true,
     });
     assert.ok(Number.isFinite(Date.parse(invalidDateLink.entryAt)));
+  });
+
+  it('keeps Pricing segments bounded and omits wallet identity and raw custom values', () => {
+    const wallet = { firstTopUp: false, balanceCents: 3456, workspaceName: 'private', workspaceId: 'internal' };
+    assert.deepEqual(pricingContext(true, wallet), { signed_in: true, recharge_kind: 'repeat', balance_band: '10_to_99' });
+    assert.deepEqual(pricingContext(false), { signed_in: false, recharge_kind: 'unknown', balance_band: 'unknown' });
+    assert.equal(pricingContext(true, { balanceCents: 0 }).recharge_kind, 'unknown');
+    assert.deepEqual(pricingAmount('custom', 1000, 50000), { amount_kind: 'custom', amount_band: '1000_plus' });
+    assert.deepEqual(pricingAmount('custom', Number.NaN), {});
+    assert.deepEqual(pricingAmount('preset', 20, 1000), { amount_kind: 'preset', amount_usd: 20, estimated_bonus_cents: 1000 });
+    assert.equal(UI_VIEW_REGISTRY.pricing.recharge_blocked.tier, 'core');
+    assert.equal(UI_CLICK_REGISTRY.pricing.contact_sales.navTarget, 'external');
+    assert.equal(UI_CLICK_REGISTRY.pricing.refresh_balance.tier, 'utility');
+  });
+
+  it('correlates Pricing actions with AMR dispatch without reporting payment or private data', async t => {
+    if (!existsSync(CHROME_PATH)) return t.skip('Requires local Chrome');
+    const root = await makeTempDir('opentv-pricing-tracking-');
+    const webDistDir = path.join(root, 'dist');
+    const { build } = await import('vite');
+    await build({
+      configFile: path.join(REPO_ROOT, 'web/vite.config.ts'), logLevel: 'error',
+      define: { 'import.meta.env.VITE_OPENTV_PRICING': JSON.stringify('true') }, build: { outDir: webDistDir },
+    });
+    const collector = await startMockCollector();
+    t.after(() => collector.close());
+    const handle = await createServer({
+      host: '127.0.0.1', port: 0, projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
+      tracking: { spmA: 99, endpoint: collector.url, environment: 'test', flushIntervalMs: 50, batchSize: 1, forceAllowInTests: true },
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--disable-gpu', '--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setRequestInterception(true);
+    let signedIn = true;
+    page.on('request', req => {
+      const target = new URL(req.url());
+      const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+      if (target.origin === new URL(collector.url).origin) return void req.continue();
+      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+      if (target.pathname === '/api/account/status') return void respond({ account: signedIn
+        ? { signedIn, workspaceId: 'private-id', accountScope: 'private-scope' } : { signedIn } });
+      if (target.pathname === '/api/account/login') return void req.respond({ status: 403 });
+      if (target.pathname === '/api/billing/balance') return void respond({
+        workspaceId: 'private-id', workspaceName: 'private-name', balanceCents: 1200,
+        canRecharge: true, firstTopUp: true, firstRechargeMaxUsd: 3000,
+      });
+      if (target.pathname === '/api/billing/recharge') return void respond({ intentId: 'private-intent' });
+      if (target.pathname.startsWith('/api/pricing/')) return void req.respond({ status: 503 });
+      void req.continue();
+    });
+    const events = (element: string) => collector.events.filter(e => e.properties?.area === 'pricing'
+      && e.properties.element === element).map(e => e.properties!);
+    const results = () => collector.events.filter(e => e.event === 'external_navigation_result').map(e => e.properties!);
+    await page.goto(url + '/pricing');
+    await page.waitForSelector('.tv-wallet button');
+    await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+    await page.focus('.tv-packs .tv-info');
+    await waitForCondition(() => events('model_info').length === 1);
+    await page.click('.tv-categories button:nth-child(2)');
+    await page.click('.tv-categories button:nth-child(2)');
+    await page.$eval('#tv-amount', input => (input as HTMLInputElement).select());
+    await page.type('#tv-amount', '123');
+    await page.evaluate(() => { window.open = () => null; });
+    await page.keyboard.press('Enter');
+    await waitForCondition(() => results().length === 1);
+    assert.equal(results()[0].stage, 'popup');
+    assert.equal(results()[0].request_sent, false);
+    assert.equal(results()[0].entry_id, events('top_up')[0].entry_id);
+    assert.equal(events('top_up')[0].amount_kind, 'custom');
+    assert.equal(events('top_up')[0].recharge_kind, 'first');
+    await page.evaluate(() => {
+      window.open = () => ({
+        document: document.implementation.createHTMLDocument(),
+        location: { href: 'about:blank', replace() {} },
+      } as unknown as Window);
+      const button = document.querySelector<HTMLButtonElement>('.tv-packs .tv-pay')!;
+      button.click();
+      button.click();
+    });
+    await waitForCondition(() => results().length === 2);
+    assert.equal(results()[1].result, 'dispatched');
+    assert.equal(results()[1].entry_id, events('top_up')[1].entry_id);
+    assert.equal(events('top_up')[1].amount_kind, 'preset');
+    assert.equal(events('top_up').length, 2);
+    assert.deepEqual(events('custom_amount').map(e => e.amount_usd), [123]);
+    assert.deepEqual(events('model_category').map(e => e.option_value), ['video']);
+    assert.doesNotMatch(JSON.stringify([...results(), ...events('top_up')]), /private-|https?:|payment_success/);
+
+    signedIn = false;
+    await page.reload();
+    await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+    await page.click('.tv-packs .tv-pay');
+    await waitForCondition(() => events('top_up').length === 3 && collector.events.some(e =>
+      e.properties?.element === 'signin_click' && e.properties.entry_id === events('top_up')[2].entry_id));
+    assert.equal(events('top_up')[2].next_step, 'login');
+    assert.equal(results().length, 2);
   });
 
   it('preserves the original pricing click event for each page entry', async () => {
