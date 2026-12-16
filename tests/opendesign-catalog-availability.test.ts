@@ -177,6 +177,7 @@ async function createCatalogFixture(t: TestContext) {
   };
 
   const audio: Array<{ path: string; key: string; payload: unknown }> = [];
+  let videoTaskId = 0;
   const upstream = createServer(async (req, res) => {
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -199,10 +200,10 @@ async function createCatalogFixture(t: TestContext) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       state.videoTasks.push(JSON.parse(raw));
-      return json({ task_id: 'video-1' });
+      return json({ task_id: `video-${++videoTaskId}` });
     }
-    if (req.url === '/api/v1/media/videos/tasks/video-1') return json({ status: 'succeeded' });
-    if (req.url === '/api/v1/media/videos/tasks/video-1/content') return res.end('mock-video');
+    if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}`) return json({ status: 'succeeded' });
+    if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) return res.end('mock-video');
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
