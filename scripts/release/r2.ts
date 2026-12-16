@@ -1,14 +1,18 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { channelObjects, compareVersions } from './channel.ts';
 import { sha256, type Manifest } from './manifest.ts';
 
 const testInstallScriptPath = fileURLToPath(new URL('./install-test-mac.sh', import.meta.url));
 
+type Headers = { contentType: string; cacheControl?: string; contentDisposition?: string };
+
 export interface Store {
   get(key: string, path: string): string | undefined;
-  put(key: string, path: string, etag?: string): void;
+  put(key: string, path: string, etag?: string, headers?: Headers): void;
+  copy(source: string, key: string, headers: Headers): void;
   check(url: string, size: number): Promise<void>;
 }
 
@@ -23,19 +27,23 @@ export function r2Store(bucket: string, endpoint: string): Store {
     if (operation === 'get-object' && /\(NoSuchKey\)/.test(result.stderr)) return;
     throw new Error(`R2 ${operation} failed for ${key} (${result.stderr.match(/\(\w+\)/)?.[0] ?? result.status})`);
   }
+  function metadata(headers: Headers) {
+    const args = ['--content-type', headers.contentType];
+    if (headers.cacheControl) args.push('--cache-control', headers.cacheControl);
+    if (headers.contentDisposition) args.push('--content-disposition', headers.contentDisposition);
+    return args;
+  }
   return {
     get(key, path) {
       const result = aws('get-object', key, path);
       if (result && !result.ETag) throw new Error(`Missing ETag for ${key}`);
       return result?.ETag;
     },
-    put(key, path, etag) {
-      const headers = key.endsWith('/latest.json')
-        ? ['--content-type', 'application/json', '--cache-control', 'no-cache']
-        : key.endsWith('/install.sh')
-          ? ['--content-type', 'text/x-shellscript; charset=utf-8', '--cache-control', 'no-cache']
-          : ['--content-type', 'application/octet-stream', '--content-disposition', 'attachment'];
-      aws('put-object', key, '--body', path, ...headers, ...(etag ? ['--if-match', etag] : ['--if-none-match', '*']));
+    put(key, path, etag, headers = { contentType: 'application/octet-stream', contentDisposition: 'attachment' }) {
+      aws('put-object', key, '--body', path, ...metadata(headers), ...(etag ? ['--if-match', etag] : ['--if-none-match', '*']));
+    },
+    copy(source, key, headers) {
+      aws('copy-object', key, '--copy-source', `${bucket}/${source}`, '--metadata-directive', 'REPLACE', ...metadata(headers));
     },
     async check(url, size) {
       const response = await fetch(url, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(30_000) });
@@ -54,7 +62,7 @@ export function installScriptKey(manifest: Manifest) {
   return `opentv/desktop/${manifest.channel}/install.sh`;
 }
 
-export async function publish(manifest: Manifest, dir: string, store: Store) {
+export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true) {
   const previous = join(dir, 'previous');
   for (const file of manifest.files) {
     const key = new URL(file.url).pathname.slice(1);
@@ -66,19 +74,31 @@ export async function publish(manifest: Manifest, dir: string, store: Store) {
     }
     await store.check(file.url, file.size);
   }
+  if (!latestRelease) return 'Kept newer GitHub release pointers';
   const key = latestKey(manifest);
   const etag = store.get(key, previous);
   if (etag) {
     const current = JSON.parse(readFileSync(previous, 'utf8'));
-    const published = Date.parse(current.publishedAt);
-    if (!Number.isFinite(published)) throw new Error('Invalid existing latest.json');
-    if (published > Date.parse(manifest.publishedAt)) return 'Kept newer latest.json';
+    if (typeof current.version !== 'string' || current.channel !== manifest.channel ||
+        !Number.isFinite(Date.parse(current.publishedAt))) throw new Error('Invalid existing latest.json');
+    if (compareVersions(current.version, manifest.version) > 0) return 'Kept newer latest.json';
   }
+  const { copies, feeds } = channelObjects(manifest, join(dir, 'files'));
+  // Claim the version conditionally before changing any aliases. A partial
+  // failure can be repaired by replaying this tag, never by an older tag.
+  store.put(key, join(dir, 'latest.json'), etag, { contentType: 'application/json', cacheControl: 'no-cache' });
   if (manifest.channel === 'test') {
     const scriptKey = installScriptKey(manifest);
     const scriptEtag = store.get(scriptKey, previous);
-    store.put(scriptKey, testInstallScriptPath, scriptEtag);
+    store.put(scriptKey, testInstallScriptPath, scriptEtag, {
+      contentType: 'text/x-shellscript; charset=utf-8', cacheControl: 'no-cache',
+    });
   }
-  store.put(key, join(dir, 'latest.json'), etag);
-  return `Updated ${key}`;
+  for (const copy of copies) store.copy(copy.source, copy.key, copy.headers);
+  for (const feed of feeds) {
+    const path = join(dir, feed.name);
+    writeFileSync(path, feed.body);
+    store.put(feed.key, path, store.get(feed.key, previous), feed.headers);
+  }
+  return `Updated ${key}, ${copies.length} downloads and ${feeds.length} updater feeds`;
 }
