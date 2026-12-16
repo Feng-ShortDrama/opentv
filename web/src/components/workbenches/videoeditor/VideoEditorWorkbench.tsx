@@ -34,11 +34,11 @@ import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
 import { EditorTimeline, type EditorSelection } from './EditorTimeline';
 import {
-  applySourceDuration,
   buildExportTimeline,
   buildInitialTimelineFromCanvas,
   clampNum,
   computeActualContentEndSec,
+  createDurationReconciler,
   DEFAULT_AUDIO_DURATION_SEC,
   DEFAULT_IMAGE_DURATION_SEC,
   DEFAULT_VIDEO_DURATION_SEC,
@@ -170,6 +170,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     }
     return buildInitialTimelineFromCanvas(effectiveNodeId, canvas, activeProjectId);
   });
+  const [durations] = useState(() => createDurationReconciler(timeline.clips));
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
 
@@ -245,7 +246,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       c => (c.kind === 'video' || c.kind === 'audio') && c.assetPath && c.sourceDurationSec === undefined,
     );
     if (!candidates.length) return;
-    const initial = new Map(candidates.map(clip => [clip.id, clip]));
+    const initial = new Map(candidates.map(clip => [clip.id, sourceKey(clip)]));
     let cancelled = false;
     void (async () => {
       const probedDurations = new Map<string, number>();
@@ -262,11 +263,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       }
       if (cancelled || !probedDurations.size) return;
       const latest = timelineRef.current;
-      const clips = latest.clips.map(clip => {
-        const original = initial.get(clip.id);
-        if (!original || sourceKey(original) !== sourceKey(clip)) return clip;
-        const duration = probedDurations.get(sourceKey(clip));
-        return duration ? applySourceDuration(clip, duration, original) : clip;
+      const clips = durations.reconcile(latest.clips, clip => {
+        const key = sourceKey(clip);
+        return initial.get(clip.id) === key ? probedDurations.get(key) : undefined;
       });
       const next = { ...latest, clips };
       timelineRef.current = next;
@@ -276,7 +275,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId, persistTimelineToNode, sourceKey]);
+  }, [activeProjectId, durations, persistTimelineToNode, sourceKey]);
 
   // Persist initial auto-assembled timeline once if node had no editorTimeline yet
   const didInitialSaveRef = useRef(false);
@@ -299,6 +298,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const handleChangeTimeline = useCallback(
     (next: EditorTimelineState, recordHistory = true) => {
       const prevTimeline = timelineRef.current;
+      durations.recordEdits(prevTimeline.clips, next.clips);
       if (recordHistory) {
         setPastHistory((prev) => [...prev.slice(-39), prevTimeline]);
         setFutureHistory([]);
@@ -307,7 +307,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       setTimeline(next);
       persistTimelineToNode(next, recordHistory);
     },
-    [persistTimelineToNode],
+    [durations, persistTimelineToNode],
   );
 
   const handleCommitSnapshot = useCallback(
@@ -356,18 +356,18 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       const target = latest.clips.find((c) => c.id === clipId);
       if (!target || target.kind !== 'video' || target.sourceDurationSec !== undefined) return;
       const key = sourceKey(target);
-      const nextClips = latest.clips.map(c =>
+      const nextClips = durations.reconcile(latest.clips, c =>
         c.kind === 'video' && c.sourceDurationSec === undefined &&
         (c.id === clipId || (target.assetPath && sourceKey(c) === key))
-          ? applySourceDuration(c, rounded)
-          : c,
+          ? rounded
+          : undefined,
       );
       const nextTimeline = { ...latest, clips: nextClips };
       timelineRef.current = nextTimeline;
       setTimeline(nextTimeline);
       persistTimelineToNode(nextTimeline, false);
     },
-    [persistTimelineToNode, sourceKey],
+    [durations, persistTimelineToNode, sourceKey],
   );
 
   const handleStartTimelineResize = useCallback(

@@ -4,12 +4,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { storedCanvas } from '../server/projects/asset-paths.ts';
 import {
+  buildExportTimeline,
+  computeActualContentEndSec,
   computeClipTargetTime,
   parseAspectNumeric,
   resolveTimelineClipMediaCandidates,
@@ -121,10 +123,11 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     assert.ok(resolvedCross[1].includes('/projects/proj-target/assets/file?path=assets%2Fclip1.mp4'));
   });
 
-  it('probes same-path clips by project and preserves desktop insets, framing and video playback', async (t) => {
+  async function editorFixture(t: TestContext) {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
-      return t.skip('Requires built web/dist and local Chrome binary');
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
     }
 
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'opentv-wb-inset-'));
@@ -145,6 +148,99 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     });
 
     const { project, canvas } = await handle.store.createProject({ name: 'Workbench Inset Test' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    // Control when the probe returns relative to preview metadata and manual edits.
+    const probe = Promise.withResolvers<void>();
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      if (request.url().includes('/media/probe?')) await probe.promise;
+      await request.continue();
+    });
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.evaluateOnNewDocument(() => {
+      (window as unknown as Record<string, unknown>).__OPENTV_DESKTOP__ = {
+        platform: 'darwin',
+        insetLeft: 76,
+      };
+    });
+
+    const open = async () => {
+      await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
+      const buttons = await page.$$('.otv-editor-card-actions button');
+      await buttons[0].click();
+      await page.waitForSelector('[data-testid="video-editor-workbench"]', { visible: true });
+      await page.waitForFunction(() => {
+        const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
+        return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
+      });
+    };
+    return { tmp, handle, project, canvas, page, open, probe };
+  }
+
+  for (const [duration, trim] of [[2, false], [8, false], [8, true]] as const) {
+    it(`keeps an automatic ${duration}s + 5s sequence aligned${trim ? ' after a manual trim to 5s' : ''}`, async t => {
+      const fixture = await editorFixture(t);
+      if (!fixture) return;
+      const { handle, project, canvas, page, open, probe } = fixture;
+      const { project: source } = await handle.store.createProject({ name: 'Other footage' });
+      const relativePath = 'assets/shot.mp4';
+      for (const [owner, seconds] of [[project, duration], [source, 5]] as const) {
+        execFileSync('ffmpeg', [
+          '-v', 'error', '-f', 'lavfi', '-i', `color=s=160x90:d=${seconds}:r=24`,
+          '-c:v', 'libx264', path.join(owner.rootDir, relativePath),
+        ]);
+      }
+      const asset = { kind: 'video', name: 'shot.mp4', relativePath, createdAt: project.createdAt } as const;
+      await handle.store.updateCanvas(project.id, canvas.id, {
+        nodes: [{
+          id: 'shots', type: 'video', position: { x: 80, y: 100 },
+          data: { nodeType: 'video', status: 'completed', label: 'Shots', outputAssets: [
+            { ...asset, id: 'first' }, { ...asset, id: 'second', sourceProjectId: source.id },
+          ] },
+        }, {
+          id: 'edit', type: 'editor', position: { x: 460, y: 100 },
+          data: { nodeType: 'editor', status: 'idle', label: 'Edit' },
+        }],
+        edges: [{ id: 'edge', source: 'shots', target: 'edit' }],
+      });
+      await open();
+      if (trim) {
+        await page.$eval('.otv-ve-stage-layer video', video => video.dispatchEvent(new Event('loadedmetadata')));
+        await page.waitForFunction(() => document.querySelector<HTMLInputElement>('#ve-clip-dur')?.value === '8');
+        await page.$eval('#ve-clip-dur', input => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '5');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      probe.resolve();
+      const deadline = AbortSignal.timeout(8000);
+      for (;;) {
+        const saved = await handle.store.getCanvas(project.id, canvas.id);
+        const timeline = saved.nodes.find(n => n.id === 'edit')!.data.editorTimeline;
+        if (timeline?.clips[1].sourceDurationSec === 5) {
+          const [first, second] = timeline.clips;
+          assert.equal(first.sourceDurationSec, duration);
+          assert.equal(first.durationSec, trim ? 5 : duration);
+          if (!trim) {
+            assert.equal(second.startSec, duration);
+            assert.equal(computeActualContentEndSec(timeline), computeActualContentEndSec(buildExportTimeline(timeline)));
+          }
+          break;
+        }
+        await delay(50, undefined, { signal: deadline });
+      }
+    });
+  }
+
+  it('probes same-path clips by project and preserves desktop insets, framing and video playback', async (t) => {
+    const fixture = await editorFixture(t);
+    if (!fixture) return;
+    const { tmp, handle, project, canvas, page, open, probe } = fixture;
     const assetsDir = path.join(tmp, 'projects', project.id, 'assets');
     await mkdir(assetsDir, { recursive: true });
     const mp4Path = path.join(assetsDir, 'clip1.mp4');
@@ -244,36 +340,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       edges: [{ id: 'e1', source: 'vid-1', target: 'ed-1' }],
     });
 
-    const { url } = await handle.listen(0, '127.0.0.1');
-    const page = await browser.newPage();
-    page.setDefaultTimeout(8000);
-    // Hold the probe until a second loadedmetadata event has arrived for the first clip.
-    const probe = Promise.withResolvers<void>();
-    await page.setRequestInterception(true);
-    page.on('request', async request => {
-      if (request.url().includes('/media/probe?')) await probe.promise;
-      await request.continue();
-    });
-    await page.setViewport({ width: 1280, height: 800 });
-    await page.evaluateOnNewDocument(() => {
-      (window as unknown as Record<string, unknown>).__OPENTV_DESKTOP__ = {
-        platform: 'darwin',
-        insetLeft: 76,
-      };
-    });
-
-    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, {
-      waitUntil: 'domcontentloaded',
-    });
-    await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
-    const buttons = await page.$$('.otv-editor-card-actions button');
-    await buttons[0].click();
-    await page.waitForSelector('[data-testid="video-editor-workbench"]', { visible: true });
-    await page.waitForFunction(() => {
-      const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
-      return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
-    });
-
+    await open();
     const jumpBack = async () => {
       await page.click('button[aria-label="跳到结尾"],button[aria-label="Jump to end"]');
       await page.waitForSelector('.otv-ve-stage-layer video', { hidden: true });

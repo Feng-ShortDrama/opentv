@@ -179,13 +179,66 @@ export function applySourceDuration(
   const untouched = (clip.trimStartSec ?? 0) === 0 &&
     (clip.trimEndSec === undefined || Math.abs(clip.trimEndSec - clip.durationSec * speed) < 0.05) &&
     initial.durationSec === fallback &&
-    (clip.durationSec === initial.durationSec ||
-      (clip.sourceDurationSec !== undefined && clip.trimEndSec === clip.sourceDurationSec));
+    (clip.sourceDurationSec === undefined
+      ? clip.durationSec === initial.durationSec
+      : clip.trimEndSec === clip.sourceDurationSec);
   if (!untouched) return { ...clip, sourceDurationSec };
   return {
     ...clip, sourceDurationSec, trimEndSec: sourceDurationSec,
     durationSec: roundSec(Math.max(MIN_CLIP_DURATION_SEC, sourceDurationSec / speed)),
   };
+}
+
+// Keep this bookkeeping local to the open editor. A duration can change twice
+// (preview metadata, then probe), and edits may return to the exact default.
+export function createDurationReconciler(initial: EditorTimelineClip[]) {
+  const originals = new Map(initial.map(c => [c.id, c]));
+  const trimmed = new Set<string>();
+  const follows = new Map<string, string>();
+  const last = new Map<EditorTrackKind, EditorTimelineClip>();
+  for (const clip of [...initial].sort((a, b) => a.startSec - b.startSec)) {
+    const previous = last.get(clip.track);
+    if (previous?.sourceNodeId && clip.sourceNodeId &&
+        roundSec(previous.startSec + previous.durationSec) === clip.startSec) {
+      follows.set(clip.id, previous.id);
+    }
+    last.set(clip.track, clip);
+  }
+
+  function recordEdits(before: EditorTimelineClip[], after: EditorTimelineClip[]) {
+    if (before === after) return;
+    const beforeById = new Map(before.map(c => [c.id, c]));
+    for (const clip of after) {
+      const old = beforeById.get(clip.id);
+      if (!old) continue;
+      if (old.startSec !== clip.startSec || old.track !== clip.track) follows.delete(clip.id);
+      if (old.durationSec !== clip.durationSec || old.trimStartSec !== clip.trimStartSec ||
+          old.trimEndSec !== clip.trimEndSec || old.speed !== clip.speed) trimmed.add(clip.id);
+    }
+  }
+
+  function reconcile(clips: EditorTimelineClip[], durationFor: (clip: EditorTimelineClip) => number | undefined) {
+    const byId = new Map(clips.map((clip, index) => [clip.id, index]));
+    const updated = clips.map(clip => {
+      const sourceDurationSec = durationFor(clip);
+      if (!sourceDurationSec) return clip;
+      if (trimmed.has(clip.id)) return { ...clip, sourceDurationSec };
+      return applySourceDuration(clip, sourceDurationSec, originals.get(clip.id));
+    });
+    // Walk original links in time order so a correction propagates down a
+    // contiguous run, stopping at gaps, overlaps and manually positioned clips.
+    for (const [id, previousId] of follows) {
+      const i = byId.get(id);
+      const prev = byId.get(previousId);
+      if (i === undefined || prev === undefined || clips[i].track !== clips[prev].track ||
+          clips[i].startSec !== roundSec(clips[prev].startSec + clips[prev].durationSec)) continue;
+      const startSec = roundSec(updated[prev].startSec + updated[prev].durationSec);
+      if (startSec !== clips[i].startSec) updated[i] = { ...updated[i], startSec };
+    }
+    return updated;
+  }
+
+  return { recordEdits, reconcile };
 }
 
 export function buildInitialTimelineFromCanvas(
