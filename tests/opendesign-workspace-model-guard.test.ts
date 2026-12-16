@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { SessionProviderMismatchError } from '../server/agents/runtime.ts';
 import { requestedVideoVersions } from '../server/agents/turn-policy.ts';
 import { mediaLimitMessage } from '../shared/media-limit.ts';
 import { classifyNodeError } from '../web/src/utils/monetization.ts';
@@ -594,9 +595,11 @@ async function chargeFixture(t: TestContext) {
   Object.assign(workspaces[1], { planTier: 'plus', workspaceName: 'Team B', balanceUsd: '9' });
   state.freeModels = PLUS_MEDIA_MODELS;
   const { project, canvas } = await studio.store.createProject({ name: 'Charge confirmation' });
-  const session = await studio.agentRuntime.createSession(project.id, {
+  const openSession = () => studio.agentRuntime.createSession(project.id, {
     canvasId: canvas.id, permissionMode: 'auto', modelId: 'opendesign:deepseek-v4.1-flash',
   });
+  let session = await openSession();
+  const newSession = async () => { session = await openSession(); };
   await studio.store.addNode(project.id, canvas.id, {
     id: 'clip', type: 'video', data: {
       label: 'Clip', model: 'opendesign:happywan', providerId: 'opendesign-account',
@@ -618,12 +621,12 @@ async function chargeFixture(t: TestContext) {
     }
     assert.fail('Expected confirmation, submissions: ' + JSON.stringify(state.videoSubmissions));
   };
-  return { studio, project, canvas, state, workspaces, url, run, approve, pending };
+  return { studio, project, canvas, state, workspaces, url, run, approve, pending, newSession };
 }
 
 for (const change of ['workspace', 'session', 'duration', 'audio'] as const) {
   test('OPEND-7235/7236: re-confirm after changing ' + change, async t => {
-    const { studio, project, canvas, state, run, approve, pending } = await chargeFixture(t);
+    const { studio, project, canvas, state, run, approve, pending, newSession } = await chargeFixture(t);
     let turn = run();
     const first = await pending(turn);
     if (change === 'session') {
@@ -640,8 +643,13 @@ for (const change of ['workspace', 'session', 'duration', 'audio'] as const) {
     } else {
       await studio.providers.setActiveOpenDesignWorkspace('ws_free');
     }
-    if (change === 'session') turn = run();
-    else await approve(first.id, 'approve');
+    if (change === 'session') {
+      const attempts = state.chatAttempts;
+      await assert.rejects(run(), SessionProviderMismatchError);
+      assert.equal(state.chatAttempts, attempts);
+      await newSession();
+      turn = run();
+    } else await approve(first.id, 'approve');
     const second = await pending(turn);
     assert.notEqual(second.id, first.id);
     assert.equal(await approve(first.id, 'approve'), null);
@@ -708,6 +716,10 @@ test('OPEND-7235: a local editor grant survives workspace changes but cannot aut
   await assert.rejects(turn, { code: 'workspace_unavailable' });
   assert.equal(job.mock.callCount(), 1);
   nodeId = 'clip';
+  // Resume the original conversation only on its own workspace. Its local
+  // approval must still be insufficient for a BYOK generation.
+  await assert.rejects(run(), SessionProviderMismatchError);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
   const next = run();
   const byok = await pending(next);
   assert.equal(byok.charge?.localOnly, false);
@@ -735,10 +747,11 @@ test('OPEND-7235: losing workspace validation invalidates approval even with the
 
 for (const availability of ['404', 'empty'] as const) {
   test('OPEND-7235: personal account can approve without a workspace list (' + availability + ')', async t => {
-    const { studio, project, canvas, state, workspaces, run, pending, approve } = await chargeFixture(t);
+    const { studio, project, canvas, state, workspaces, run, pending, approve, newSession } = await chargeFixture(t);
     if (availability === '404') state.workspaceStatus = 404;
     else workspaces.splice(0);
     clearOpenDesignCaches();
+    await newSession();
     const turn = run();
     const card = await pending(turn);
     assert.equal(card.charge?.workspace, undefined);
@@ -751,9 +764,10 @@ for (const availability of ['404', 'empty'] as const) {
 
 for (const pinned of [false, true]) {
   test('OPEND-7235: mixed BYOK video survives ' + (pinned ? 'a workspace switch' : 'a workspace 404'), async t => {
-    const { studio, project, canvas, state, run, pending, approve } = await chargeFixture(t);
+    const { studio, project, canvas, state, run, pending, approve, newSession } = await chargeFixture(t);
     if (!pinned) state.workspaceStatus = 404;
     clearOpenDesignCaches();
+    if (!pinned) await newSession();
     await studio.providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID(), enabled: true });
     await studio.store.updateNode(project.id, canvas.id, 'clip', {
       data: { providerId: pinned ? 'atlascloud' : undefined, model: 'alibaba/happywan/text-to-video' },
@@ -953,7 +967,7 @@ test('OPEND-7249: a settled agent order survives repeated download failures and 
 
 for (const action of ['logout', 'logout then switch', 'switch without logout', 'deny', 'legacy logout'] as const) {
   test('OPEND-7254: invalidate pending card on ' + action, async t => {
-    const { studio, state, url, run, approve, pending } = await chargeFixture(t);
+    const { studio, state, url, run, approve, pending, newSession } = await chargeFixture(t);
     if (action === 'legacy logout') {
       process.env.OPENTV_PI_AGENT = '0';
       state.scriptedToolCall = () => ({ kind: 'tool', toolName: 'run_node', args: { nodeId: 'clip' } });
@@ -975,6 +989,9 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
     assert.equal(state.videoSubmissions.length, 0);
     assert.equal(state.chatAttempts, 1);
     if (action === 'logout then switch') {
+      await assert.rejects(run(), SessionProviderMismatchError);
+      assert.equal(state.chatAttempts, 1);
+      await newSession();
       const next = run();
       const fresh = await pending(next);
       assert.notEqual(fresh.id, card.id);
@@ -986,7 +1003,7 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
 }
 
 test('OPEND-7254: a CLI account switch revokes session grants even in the same workspace', { timeout: 30_000 }, async t => {
-  const { state, run, approve, pending } = await chargeFixture(t);
+  const { state, run, approve, pending, newSession } = await chargeFixture(t);
   const first = run();
   const card = await pending(first);
   await approve(card.id, 'session');
@@ -994,7 +1011,11 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   // A second turn with the original login should still honor the grant.
   await run();
   assert.equal(state.videoSubmissions.length, 2);
+  const attempts = state.chatAttempts;
   await state.switchAccount();
+  await assert.rejects(run(), SessionProviderMismatchError);
+  assert.equal(state.chatAttempts, attempts);
+  await newSession();
   const next = run();
   const fresh = await pending(next);
   assert.notEqual(fresh.id, card.id);

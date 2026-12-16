@@ -326,6 +326,7 @@ function isSameAgentMessage(a: AgentMessage, b: AgentMessage): boolean {
     a.id !== b.id ||
     a.role !== b.role ||
     a.content !== b.content ||
+    a.omitFromContext !== b.omitFromContext ||
     a.status !== b.status ||
     a.streaming !== b.streaming ||
     a.phase !== b.phase ||
@@ -985,6 +986,8 @@ export interface AppState {
   createSession: (
     projectId: string,
     opts?: {
+      textOnlyTarget?: string;
+      returnSessionId?: string;
       canvasId?: string;
       title?: string;
       agentId?: string;
@@ -999,6 +1002,7 @@ export interface AppState {
     projectId: string,
     sessionId: string,
     patch: {
+      localDraft?: AgentSession['localDraft'] | null;
       title?: string;
       pinned?: boolean;
       agentId?: string;

@@ -6,6 +6,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { appendTextPath } from './text-url.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import {
   atlasUpscalerForNode,
@@ -128,6 +129,7 @@ export interface OpenTvConfigFile {
 }
 
 export interface TextGenerationRequest {
+  authorizeText?: (route: import('../agents/text-target.ts').TextRoute) => Promise<void>;
   beforeDispatch?: () => Promise<void>;
   requireExactProvider?: boolean;
   model?: string;
@@ -2475,11 +2477,19 @@ export class ProviderService {
       throw new MissingProviderCredentialsError('The selected provider is unavailable.');
     }
     checkProviderSupport(provider, 'text');
+    if (req.authorizeText && provider.kind !== 'opendesign-account') {
+      const baseUrl = provider.kind === 'atlascloud'
+        ? appendTextPath(new URL(provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1').href
+        : provider.baseUrl;
+      if (!baseUrl) throw new MissingProviderCredentialsError('Missing text endpoint.');
+      await req.authorizeText({ providerId: provider.id, baseUrl, apiKey: provider.apiKey?.trim() ?? '' });
+    }
     await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
       const res = await generateAtlasText({
+        redirect: req.authorizeText ? 'error' : undefined,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model.id,
@@ -2504,6 +2514,7 @@ export class ProviderService {
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
       const res = await generateCompatibleText({
+        redirect: req.authorizeText ? 'error' : undefined,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         conversationKey: req.conversationKey,

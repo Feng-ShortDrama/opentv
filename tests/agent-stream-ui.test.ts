@@ -29,12 +29,18 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     name: 'gpt-4o', displayName: 'gpt-4o', id: 'gpt-4o', providerId,
     providerKind: 'openai-compatible', modality: 'text', categories: [],
   }));
+  const targetFor = (providerId: string) => ({
+    id: 'target-' + providerId, providerId, host: 'offline.test', endpointId: providerId, accountAlias: 'fixture',
+  });
   const session = {
+    textTarget: undefined as ReturnType<typeof targetFor> | undefined,
     id: sessionId, projectId, canvasId: canvas.id, title: 'Session', agentId: 'opentv-native',
     state: 'idle', updatedAt: new Date().toISOString(), mode: 'auto', modelId: models[1].id, messages: [] as AgentMessage[],
   };
   const otherSession = { ...session, id: 'other', title: 'Other session', messages: [] };
-  const secondSession = { ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o' };
+  const secondSession = {
+    ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o', textTarget: targetFor('Mini-A'),
+  };
   const stagePosts: { session: string; canvasId: string; modelId: string; selectedNodeIds: string[]; expectedRevision: string }[] = [];
   let stageMode = false;
   let holdSelection: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -78,6 +84,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
             res.writeHead(status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(value));
           };
+          const target = url.match(/^\/api\/providers\/([^/]+)\/text-target$/);
+          if (target) return json({ target: targetFor(target[1]) });
           switch (url) {
             case '/api/settings': return json({ telemetryEnabled: false });
             case '/api/account/status': return json({ signedIn: true });
@@ -136,11 +144,12 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
               const messageId = 'reply-' + ++accepts;
               const createdAt = new Date().toISOString();
               session.modelId = body.modelId;
-              session.messages.push(
-                { id: 'input-' + accepts, role: 'user', content: body.content, createdAt },
-                { id: messageId, role: 'assistant', content: '', createdAt, streaming: true },
-              );
-              Object.assign(session, { state: 'running', error: undefined, turnError: undefined, updatedAt: createdAt });
+              session.messages.push({ id: 'input-' + accepts, role: 'user', content: body.content, createdAt });
+              if (accepts > 1) {
+                session.textTarget = targetFor('opendesign-account');
+                session.messages.push({ id: messageId, role: 'assistant', content: '', createdAt, streaming: true });
+              }
+              Object.assign(session, { state: 'running', error: undefined, errorCode: undefined, turnError: undefined, updatedAt: createdAt });
               const accepted = structuredClone(session);
               if (slowTurn) await slowTurn.promise;
               return json({ session: accepted, queued: false });
@@ -214,6 +223,20 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await page.keyboard.press('Enter');
   await until(() => accepts === 1 && !!stream);
   assert.equal(session.modelId, models[1].id);
+  await page.waitForSelector(stopButton, { visible: true });
+  // The first POST was accepted before binding a service. The failure snapshot
+  // changes only omitFromContext on that same user message.
+  await visible('Create shots');
+  session.messages[0].omitFromContext = true;
+  snapshot({ state: 'failed', error: 'login error', errorCode: 'AUTH_ERROR',
+    turnError: { code: 'not_signed_in', message: 'login error' } });
+  await visible('Sign-in required');
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('Sending paused')), false);
+  assert.ok(await page.$('.otv-agent-composer textarea:enabled'));
+  await click('Retry');
+  await until(() => accepts === 2);
+  assert.equal(session.messages[1].content, 'Create shots');
+  assert.deepEqual(sent, [models[1].id, models[1].id]);
   await page.waitForSelector(stopButton, { visible: true });
   const reply = session.messages.at(-1)!;
   reply.content = 'First fragment';
@@ -318,7 +341,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await visible('This model is unavailable');
 
   // Dispatch Enter in the selection's event loop tick, before React can render
-  // the PATCH response. Both providers publish the same raw model ID.
+  // the PATCH response. Model changes within one service reuse this session.
   const selectAndSend = async (target: string) => {
     await page.type('.otv-agent-composer textarea', 'Rapid switch');
     await page.click('.otv-agent-composer .otv-picker-trigger');
@@ -332,9 +355,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     }, option);
   };
   for (const [target, slow] of [
-    ['byok:Mini-A:gpt-4o', false],
-    ['byok:Mini-B:gpt-4o', false],
-    ['byok:Mini-A:gpt-4o', true],
+    [models[0].id, false],
+    [models[1].id, false],
+    [models[0].id, true],
   ] as const) {
     const before = sent.length;
     patchStarted = false;
@@ -367,7 +390,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   }
   failPatch = true;
   const beforeFailure = sent.length;
-  await selectAndSend('byok:Mini-B:gpt-4o');
+  await selectAndSend(models[1].id);
   await visible('Selection failed');
   assert.equal(sent.length, beforeFailure);
   assert.equal(await page.$eval('.otv-agent-composer textarea', el => (el as HTMLTextAreaElement).value), 'Rapid switch');
@@ -392,9 +415,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   };
   await openStage(canvas.id);
   for (const [target, held, fail] of [
-    ['byok:Mini-B:gpt-4o', true, false],
-    ['byok:Mini-A:gpt-4o', false, false],
-    ['byok:Mini-B:gpt-4o', true, true],
+    [models[1].id, true, false],
+    [models[0].id, false, false],
+    [models[1].id, true, true],
   ] as const) {
     failPatch = fail;
     patchStarted = false;
@@ -439,5 +462,14 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     session: secondSession.id, canvasId: second.id, modelId: secondSession.modelId,
     selectedNodeIds: ['stage-' + second.id], expectedRevision: second.revision,
   });
+  // Identical raw model IDs at different services require a blank chat.
+  await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === '', {}, input);
+  await selectAndSend('byok:Mini-B:gpt-4o');
+  await visible('Switch services in a blank chat');
+  await visible('Endpoint Mini-B');
+  await click('Cancel');
+  await page.waitForSelector(input);
+  assert.equal(stagePosts.length, 3);
+  assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'Rapid switch');
   assert.deepEqual(errors, []);
 });

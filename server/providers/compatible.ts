@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
@@ -288,9 +289,8 @@ export function applyOpenCodeSession(url: URL, headers: Headers, conversationKey
 }
 
 export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
-  const baseUrl = cleanBaseUrl(opts.baseUrl);
   const useStream = Boolean(opts.stream || opts.onDelta);
-  const url = new URL(`${baseUrl}/chat/completions`);
+  const url = appendTextPath(new URL(opts.baseUrl), 'chat/completions');
   const headers = new Headers(compatHeaders(opts.apiKey, {
     'Content-Type': 'application/json',
     ...opts.headers,

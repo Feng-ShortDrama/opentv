@@ -2971,6 +2971,7 @@ export async function generateOpenDesignAudio(opts: {
 
 export async function generateOpenDesignText(
   opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'> & {
+    authorizeText?: (route: import('../agents/text-target.ts').TextRoute) => Promise<void>;
     workspaceId?: string;
     workspaceByUser?: Record<string, string>;
   },
@@ -2980,6 +2981,9 @@ export async function generateOpenDesignText(
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
       : undefined;
   const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts, true);
+  await opts.authorizeText?.({
+    providerId: 'opendesign-account', baseUrl: linkRoot(linkBaseUrl) + '/v1', apiKey: runtimeKey, workspaceId,
+  });
   checkChargeAccount(cachedStatus?.status, workspaceId);
   try {
     const res = await generateCompatibleText({
