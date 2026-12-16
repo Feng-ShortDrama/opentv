@@ -4,6 +4,13 @@ import { API_ENV } from '../../shared/api-environment.ts';
 
 export type SecretBox = (operation: 'seal' | 'open', data: string) => Promise<string>;
 
+export class KeychainUnavailableError extends Error {
+  readonly code = 'KEYCHAIN_UNAVAILABLE';
+  constructor() {
+    super('Cannot access protected credentials. Unlock the system keychain or enable GNOME Keyring or KWallet on Linux, then retry.');
+  }
+}
+
 const pending = new Map<string, (value?: string) => void>();
 function ipcSecret(operation: 'seal' | 'open', data: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -12,7 +19,7 @@ function ipcSecret(operation: 'seal' | 'open', data: string): Promise<string> {
       clearTimeout(timer);
       pending.delete(id);
       if (typeof value === 'string') resolve(value);
-      else reject(new Error('Cannot access protected OpenTV credentials. Unlock the OS keychain and retry.'));
+      else reject(new KeychainUnavailableError());
     };
     const timer = setTimeout(done, 30_000);
     pending.set(id, done);
@@ -35,9 +42,13 @@ if (desktopSecrets) {
 }
 
 export async function sealVerified(box: SecretBox, value: string) {
-  const encrypted = await box('seal', value);
-  if (!encrypted || await box('open', encrypted) !== value) throw new Error('Cannot verify protected credentials.');
-  return encrypted;
+  try {
+    const encrypted = await box('seal', value);
+    if (encrypted && await box('open', encrypted) === value) return encrypted;
+  } catch {
+    // Native errors can contain secret material.
+  }
+  throw new KeychainUnavailableError();
 }
 
 type StoredProvider = ProviderConfig & { encryptedApiKey?: string };
@@ -61,9 +72,19 @@ export async function openProvider(provider: StoredProvider, box?: SecretBox): P
   if (!hasEncryptedKey(provider)) return provider;
   const { encryptedApiKey, ...rest } = provider;
   if (!box) return rest; // CLI can use environment keys but never sees ciphertext as an API key.
-  const decoded = JSON.parse(await box('open', encryptedApiKey!));
+  let decoded;
+  try {
+    decoded = JSON.parse(await box('open', encryptedApiKey!));
+  } catch {
+    throw new KeychainUnavailableError();
+  }
   if (decoded?.scope !== scope(provider) || typeof decoded.apiKey !== 'string') {
     throw new Error('Protected provider credentials do not match this endpoint.');
   }
   return { ...rest, apiKey: decoded.apiKey };
+}
+
+export function lockedProvider({ apiKey, encryptedApiKey, ...rest }: StoredProvider): ProviderConfig {
+  // Never fall back to a keyless endpoint or a different environment credential.
+  return { ...rest, enabled: false, credentialError: 'KEYCHAIN_UNAVAILABLE' };
 }

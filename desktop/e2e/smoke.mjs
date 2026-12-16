@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { closePackagedApp } from './close.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -65,6 +65,7 @@ async function smoke(attempt) {
     // Playwright's Electron launcher needs the Node inspector. The signed binary
     // permits Chromium CDP only. Keep the port ephemeral and loopback-only.
     app = spawn(executablePath, [
+      ...(process.platform === 'win32' ? ['--enable-logging=stderr'] : []),
       '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs',
     ], {
@@ -210,13 +211,8 @@ async function smoke(attempt) {
     throw error;
   } finally {
     try {
+      await closePackagedApp(app, page);
       await browser?.close();
-      if (app?.pid && app.exitCode === null && !app.signalCode) {
-        const exited = once(app, 'exit');
-        const kill = setTimeout(() => app.kill('SIGKILL'), 8000);
-        app.kill();
-        await exited.finally(() => clearTimeout(kill));
-      }
     } finally {
       provider.close();
       await rm(home, { recursive: true, force: true, maxRetries: 5 });

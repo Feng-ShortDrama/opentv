@@ -1,4 +1,4 @@
-import { DesktopAccount } from './desktop-account.ts';
+import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
@@ -860,7 +860,7 @@ async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
 }
 
 const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
-  desktopEnvironment?.candidate?.velaHome ?? path.join(resolveHomeDir(), '.opentv', API_ENV, 'desktop-account'),
+  desktopAccountDir(),
   desktopSecrets,
 ) : undefined;
 
@@ -1562,11 +1562,16 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
   cancelPendingLogin();
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
-    const { profile } = await resolveActiveCredentials();
+    // A locked or corrupt record must not prevent a local sign-out.
+    const { profile } = await resolveActiveCredentials().catch(() => ({ profile: null }));
     await desktopAccount.save(null);
     if (bin && profile?.controlKey) {
       // Preserve Vela's server-side revocation without signing the shared CLI out locally.
-      const handoff = await desktopAccount.handoff();
+      const handoff = await desktopAccount.handoff().catch(() => null);
+      if (!handoff) {
+        clearOpenDesignCaches();
+        return getAccountStatus(true);
+      }
       try {
         const profiles = { [resolveAmrProfile().profileName]: profile };
         await writePrivateConfig(path.join(handoff, 'config.json'), JSON.stringify({ profiles }));

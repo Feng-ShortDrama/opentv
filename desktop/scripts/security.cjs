@@ -7,6 +7,10 @@ const { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options: option } = re
 const { parsePlistFile, savePlistFile } = require('app-builder-lib/out/util/plist.js');
 const { readAsarHeader } = require('app-builder-lib/out/asar/asar.js');
 
+const transport = { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true };
+const unusedPermissions = ['BluetoothAlways', 'BluetoothPeripheral', 'Microphone', 'Camera']
+  .map(name => 'NS' + name + 'UsageDescription');
+
 const policy = {
   [option.EnableNodeOptionsEnvironmentVariable]: false,
   [option.EnableNodeCliInspectArguments]: false,
@@ -21,6 +25,8 @@ async function checkIntegrity(binary, mac) {
   const digest = createHash('sha256').update(header).digest('hex');
   if (mac) {
     const plist = await parsePlistFile(join(binary, 'Contents/Info.plist'));
+    assert.deepEqual(plist.NSAppTransportSecurity, transport);
+    for (const key of unusedPermissions) assert.ok(!(key in plist), key);
     assert.deepEqual(plist.ElectronAsarIntegrity?.['Resources/app.asar'], { algorithm: 'SHA256', hash: digest });
   } else {
     const { NtExecutable, NtExecutableResource } = require('resedit');
@@ -48,10 +54,8 @@ async function harden(binary, platform) {
   if (platform === 'darwin') {
     const file = join(binary, 'Contents/Info.plist');
     const plist = await parsePlistFile(file);
-    plist.NSAppTransportSecurity = { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true };
-    for (const key of ['BluetoothAlways', 'BluetoothPeripheral', 'Microphone', 'Camera']) {
-      delete plist['NS' + key + 'UsageDescription'];
-    }
+    plist.NSAppTransportSecurity = transport;
+    for (const key of unusedPermissions) delete plist[key];
     await savePlistFile(file, plist);
   }
   await flipFuses(binary, { version: FuseVersion.V1, ...policy });

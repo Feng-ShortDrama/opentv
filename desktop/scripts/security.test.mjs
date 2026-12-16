@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { savePlistFile } from 'app-builder-lib/out/util/plist.js';
 import { rendererPolicy } from '../../server/renderer-policy.ts';
 import { secureWindow } from '../src/window-security.ts';
 import { attachSecretBridge } from '../src/secret-bridge.ts';
+import { closePackagedApp } from '../e2e/close.mjs';
 import security from './security.cjs';
 
 test('pre-sign fuses keep RunAsNode, leave newer options untouched and detect drift', async t => {
@@ -43,9 +45,12 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   const { header } = await readAsarHeader(archive);
   const hash = createHash('sha256').update(header).digest('hex');
   await writeFile(join(macRes, 'app.asar'), await readFile(archive));
-  await savePlistFile(join(mac, 'Contents', 'Info.plist'), {
+  const plist = join(mac, 'Contents', 'Info.plist');
+  const metadata = {
+    NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true },
     ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
-  });
+  };
+  await savePlistFile(plist, metadata);
   const binary = join(dir, 'OpenTV.exe');
   const exe = NtExecutable.createEmpty(false, false);
   const resource = NtExecutableResource.from(exe);
@@ -56,6 +61,10 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   resource.outputResource(exe);
   await writeFile(binary, Buffer.from(exe.generate()));
   await security.checkIntegrity(mac, true);
+  await savePlistFile(plist, { ...metadata, NSCameraUsageDescription: 'unused' });
+  await assert.rejects(security.checkIntegrity(mac, true), /NSCameraUsageDescription/);
+  await savePlistFile(plist, { ...metadata, NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } });
+  await assert.rejects(security.checkIntegrity(mac, true));
   await security.checkIntegrity(binary, false);
   await writeFile(join(input, 'main.js'), 'modified-content');
   await createPackage(input, archive);
@@ -71,6 +80,27 @@ test('only the bootstrap script receives a hash, with narrowly scoped connection
   assert.doesNotMatch(rendererPolicy(html, 'http://unsafe.invalid'), /unsafe.invalid/);
   assert.match(policy, /base-uri 'none'/);
   assert.match(policy, /object-src 'none'/);
+});
+
+test('both environments allow pricing icons and keep production link isolation', () => {
+  for (const environment of ['prod', 'test']) {
+    execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { rendererPolicy } from '${new URL('../../server/renderer-policy.ts', import.meta.url)}';
+      import { allowPopupTarget } from '${new URL('../src/window-security.ts', import.meta.url)}';
+      const policy = rendererPolicy('').split('; ');
+      const directive = name => policy.find(value => value.startsWith(name)).split(' ');
+      for (const origin of ['https://go.open-design.ai', 'https://r.open-design.ai']) {
+        assert.ok(directive('img-src').includes(origin));
+        if (process.env.OPENTV_API_ENV === 'test') {
+          assert.ok(!directive('connect-src').includes(origin));
+          assert.ok(!directive('media-src').includes(origin));
+        }
+      }
+      assert.equal(allowPopupTarget('https://auth.open-design.ai/start', 'http://localhost'),
+        process.env.OPENTV_API_ENV === 'prod');
+    `], { env: { ...process.env, OPENTV_API_ENV: environment } });
+  }
 });
 
 test('default and candidate sessions reject devices, foreign requests, redirects and embedded windows', () => {
@@ -108,10 +138,13 @@ test('default and candidate sessions reject devices, foreign requests, redirects
       assert.equal(denied, event === 'will-attach-webview' || url !== origin);
     }
   }
-  for (const url of ['https://github.com/', 'https://github.com.invalid/', 'https://other@github.com/', 'file:///home', 'invalid']) {
+  const allowed = ['https://www.youtube.com/watch?v=example', 'http://www.bilibili.com/', 'https://platform.openai.com/',
+    'https://amr-feature.powerformer.net/login', 'https://docs.example.org/a#b', origin + '/api/export'];
+  for (const url of [...allowed, origin + '/home', 'https://other@github.com/', 'https://bad\n.test', 'javascript:void(0)',
+    'file:///home', 'invalid']) {
     assert.deepEqual(webContents.popup({ url }), { action: 'deny' });
   }
-  assert.deepEqual(opened, ['https://github.com/']);
+  assert.deepEqual(opened, allowed);
 });
 
 test('a locked keychain never echoes input or native exceptions to the child', async () => {
@@ -124,4 +157,23 @@ test('a locked keychain never echoes input or native exceptions to the child', a
   const result = new Promise(resolve => child.once('reply', resolve));
   child.emit('message', { type: 'opentv:secret', id: '1', operation: 'seal', data: 'fixture' });
   assert.deepEqual(await result, { type: 'opentv:secret-result', id: '1', result: undefined });
+});
+
+test('packaged smoke waits for native shutdown and only forces an unresponsive window after timeout', async () => {
+  for (const stuck of [false, true]) {
+    const calls = [];
+    const app = Object.assign(new EventEmitter(), {
+      pid: 1, exitCode: null, kill(signal) { calls.push(signal); app.emit('exit'); },
+    });
+    const page = {
+      isClosed: () => false,
+      async evaluate(fn) {
+        assert.match(String(fn), /windowClose/);
+        calls.push('close');
+        if (!stuck) setImmediate(() => app.emit('exit'));
+      },
+    };
+    await closePackagedApp(app, page, stuck ? 10 : 1000);
+    assert.deepEqual(calls, stuck ? ['close', 'SIGKILL'] : ['close']);
+  }
 });

@@ -18,7 +18,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { managedConfigPath, readConfigBytes, writePrivateConfig } from './private-config.ts';
-import { desktopSecrets, hasEncryptedKey, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
+import { desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
 import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
@@ -568,7 +568,7 @@ function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEn
 }
 
 function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
-  if (provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
+  if (provider.credentialError || provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
     (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
   return { ...provider, apiKey: fallback.apiKey };
 }
@@ -837,7 +837,8 @@ export class ProviderService {
       if (!next) return current;
       const box = this.secrets;
       if (box && unreadable) throw new Error('Cannot safely overwrite unreadable desktop settings.');
-      const persisted = box && Array.isArray(next.providers)
+      // Settings-only updates preserve both pending legacy records and ciphertext verbatim.
+      const persisted = box && next.providers !== current.providers && Array.isArray(next.providers)
         ? { ...next, providers: await Promise.all(next.providers.map(provider => sealProvider(provider, box))) }
         : next;
       await writePrivateConfig(this.configPath, JSON.stringify(persisted, null, 2), managedConfigPath(this.configPath));
@@ -851,20 +852,30 @@ export class ProviderService {
     return run;
   }
 
-  private async loadInternalProviders(): Promise<ProviderConfig[]> {
+  private async loadInternalProviders(allowPartial = false): Promise<ProviderConfig[]> {
     loadLocalEnvOnce();
     let cfg = await this.readConfigFile();
     if (this.secrets && Array.isArray(cfg.providers) && cfg.providers.some(p => p?.apiKey)) {
       // Re-read inside the normal write queue so migration cannot restore a deleted key.
-      cfg = await this.writeConfigFile(current =>
-        Array.isArray(current.providers) && current.providers.some(p => p?.apiKey) ? current : null);
+      try {
+        cfg = await this.writeConfigFile(current =>
+          Array.isArray(current.providers) && current.providers.some(p => p?.apiKey)
+            ? { ...current, providers: [...current.providers] } : null);
+      } catch (error) {
+        if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
+        cfg.providers = cfg.providers?.map(p => p?.apiKey ? lockedProvider(p) : p);
+      }
     }
     const defaults = buildDefaultProviders();
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
     if (!stored.length) return defaults;
 
     const byId = new Map<string, ProviderConfig>();
-    for (const provider of await Promise.all(stored.map(p => openProvider(p, this.secrets)))) {
+    const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets).catch(error => {
+      if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
+      return lockedProvider(p);
+    })));
+    for (const provider of opened) {
       if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
     }
     for (const def of defaults) {
@@ -875,7 +886,7 @@ export class ProviderService {
   }
 
   async listProviders(): Promise<ProviderConfig[]> {
-    const providers = await this.loadInternalProviders();
+    const providers = await this.loadInternalProviders(true);
     return providers.map(sanitizeProviderForClient);
   }
 
@@ -1181,8 +1192,12 @@ export class ProviderService {
 
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
     const scope = await this.getOpenDesignScopeOptions();
-    const status = await getOpenDesignAccountStatus(refresh, scope);
-    const providers = await this.loadInternalProviders();
+    const status = await getOpenDesignAccountStatus(refresh, scope).catch((error): AccountStatus => {
+      if (!(error instanceof KeychainUnavailableError)) throw error;
+      return { mode: 'byok', signedIn: false, connectorInstalled: false, checkedAt: new Date().toISOString(),
+        credentialError: error.code, error: error.message };
+    });
+    const providers = await this.loadInternalProviders(true);
     const hasByokKey = providers.some(isByokProviderReady);
     const mode: AccountStatus['mode'] = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
     if (!refresh && hasWorkflowAccount()) return { ...status, mode };
@@ -1243,7 +1258,7 @@ export class ProviderService {
     clearOpenDesignCaches();
     const nextScope: GetAccountStatusOptions = await this.getOpenDesignScopeOptions();
     const updated = await getOpenDesignAccountStatus(true, nextScope);
-    const providers = await this.loadInternalProviders();
+    const providers = await this.loadInternalProviders(true);
     const hasByokKey = providers.some(isByokProviderReady);
     return {
       ...updated,
@@ -1255,7 +1270,7 @@ export class ProviderService {
     this.clearModelCatalogCache();
     const scope = await this.getOpenDesignScopeOptions();
     const status = await startOpenDesignLogin({ ...options, accountScope: scope });
-    const providers = await this.loadInternalProviders();
+    const providers = await this.loadInternalProviders(true);
     const hasByokKey = providers.some(isByokProviderReady);
     return {
       ...status,
@@ -1470,10 +1485,14 @@ export class ProviderService {
 
     const epoch = this.modelCatalogEpoch;
     const promise = (async () => {
-      const providers = await this.loadInternalProviders();
-      const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
-      const result = await this.collectModelsWithWarnings(enabledProviders, opts);
-      if (this.modelCatalogEpoch === epoch) {
+      const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
+      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts);
+      for (const provider of providers) {
+        if (provider.credentialError) result.warnings.push({
+          providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
+        });
+      }
+      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
         this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
       }
       return result;
@@ -1548,8 +1567,12 @@ export class ProviderService {
         };
         if (p.kind === 'opendesign-account') {
           const scope = await this.getOpenDesignScopeOptions();
-          const status = await getOpenDesignAccountStatus(false, scope);
-          if (!status.signedIn) return [];
+          const status = await getOpenDesignAccountStatus(false, scope).catch(error => {
+            if (!(error instanceof KeychainUnavailableError)) throw error;
+            warnings.push({ providerId: p.id, code: error.code, message: error.message });
+            return null;
+          });
+          if (!status?.signedIn) return [];
           const result = await listOpenDesignModelsWithWarnings(opts.refresh, opts.modality, scope, opts.signal);
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);

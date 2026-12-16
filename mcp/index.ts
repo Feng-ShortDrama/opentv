@@ -8,6 +8,7 @@ import {
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
 import { getProviderService, loadLocalEnvOnce } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
+import { desktopBridge, desktopRequired, requiresDesktop } from './desktop-bridge.ts';
 import { startTurnBridge, studioTurnEndpoint } from './turn-bridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -19,6 +20,9 @@ async function main(): Promise<void> {
 
   loadLocalEnvOnce(REPO_ROOT);
   const configPath = getProviderService().configPath;
+  const desktop = await desktopBridge(configPath);
+  if (desktop) return startTurnBridge(desktop.url, desktop);
+
   const tracker = new OpenTvTracker({
     configFilePath: configPath,
     configDir: path.dirname(configPath),
@@ -26,7 +30,9 @@ async function main(): Promise<void> {
     getUserId: getCachedAccountUserId,
   });
   const deps = createDefaultMcpDeps({ transport: 'stdio', tracker });
-  const server = createOpenTvMcpServer(deps);
+  const server = createOpenTvMcpServer(deps, async () => {
+    if (await requiresDesktop(configPath).catch(() => true)) throw new Error(desktopRequired);
+  });
   const transport = new StdioServerTransport();
 
   const shutdown = async () => {

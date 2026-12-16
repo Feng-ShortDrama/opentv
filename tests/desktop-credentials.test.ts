@@ -1,3 +1,4 @@
+import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -68,10 +69,16 @@ test('failed migration and failed private ACL do not overwrite the previous reco
   await writeFile(file, old);
   const locked = async () => { throw new Error('Locked'); };
   const service = new ProviderService(file, locked);
-  await assert.rejects(service.listProviders(), /Locked/);
-  await assert.rejects(service.upsertProvider({ ...provider, apiKey: 'new-fixture' }), /Locked/);
+  const entry = (await service.listProviders()).find(p => p.id === provider.id)!;
+  assert.equal(entry.credentialError, 'KEYCHAIN_UNAVAILABLE');
+  assert.equal(entry.enabled, false);
+  assert.equal(entry.hasApiKey, false);
+  assert.ok(!JSON.stringify(entry).includes('legacy-fixture'));
+  await assert.rejects(service.upsertProvider({ ...provider, apiKey: 'new-fixture' }), { code: 'KEYCHAIN_UNAVAILABLE' });
   await assert.rejects(atomicWrite(file, 'new', undefined, 'required', locked), /Locked/);
   assert.equal(await readFile(file, 'utf8'), old);
+  await service.updateUserSettings({ locale: 'en-US' });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).providers, JSON.parse(old).providers);
   assert.deepEqual(await readdir(dir), ['config.json']);
 });
 
@@ -84,7 +91,23 @@ test('private directories and files are restricted and reject symlink destinatio
     return { stdout: 'S-1-5-123' };
   }, true);
   assert.deepEqual(args[1], [dir, '/inheritance:r', '/grant:r', '*S-1-5-123:(OI)(CI)F']);
-  if (process.platform === 'win32') return;
+  if (process.platform === 'win32') {
+    // Check effective SID-based rules without depending on icacls localization.
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      foreach ($item in @($env:PRIVATE_DIR, $env:PRIVATE_FILE)) {
+        $acl = Get-Acl -LiteralPath $item
+        $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { throw 'Unexpected inherited or additional grants' }
+        $rule = $rules[0]
+        if ($rule.IdentityReference.Value -ne $sid -or $rule.AccessControlType -ne 'Allow' -or
+            $rule.FileSystemRights -ne 'FullControl') { throw 'Missing private full control' }
+        if ($item -eq $env:PRIVATE_DIR -and [int]$rule.InheritanceFlags -ne 3) { throw 'Missing OI/CI' }
+      }
+    `], { env: { ...process.env, PRIVATE_DIR: dir, PRIVATE_FILE: file } });
+    return;
+  }
   assert.equal((await stat(dir)).mode & 0o777, 0o700);
   assert.equal((await stat(file)).mode & 0o777, 0o600);
   const link = path.join(dir, 'link');
@@ -123,7 +146,6 @@ test('standalone writes remain usable without Electron', async t => {
 
 test('desktop login, account refresh and logout use the private child channel and never touch shared Vela state',
   { skip: process.platform === 'win32', timeout: 30000 }, async t => {
-    const { fork } = await import('node:child_process');
     const { attachSecretBridge } = await import('../desktop/src/secret-bridge.ts');
     const { dir } = await fixture(t);
     const vela = path.join(dir, 'mock-vela');
@@ -184,4 +206,113 @@ esac
     assert.equal((await once(child, 'exit'))[0], 0);
     assert.equal(await readFile(path.join(shared, 'config.json'), 'utf8'), '{}');
     assert.equal(await readFile(path.join(dir, 'logout-called'), 'utf8'), '');
+  });
+
+test('managed stdio uses desktop keys and login after migration, isolates profiles and reports an offline desktop',
+  { timeout: 90_000 }, async t => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+    const { buildManagedLauncherSource } = await import('../server/mcp/hosts.ts');
+    const { attachSecretBridge } = await import('../desktop/src/secret-bridge.ts');
+    const { dir } = await fixture(t);
+    const home = path.join(dir, '.opentv');
+    const projectsDir = path.join(dir, 'projects');
+    const file = path.join(home, 'config.json');
+    await preparePrivateDirectory(home);
+    const launcher = path.join(home, 'run-mcp.mjs');
+    await writeFile(launcher, buildManagedLauncherSource({ repoRoot: process.cwd(), projectsDir, desktopAppVersion: '0.1.2' }));
+    await writeFile(file, JSON.stringify({ providers: [{ ...provider, apiKey: 'fixture-byok' }] }));
+    const env = {
+      HOME: dir, USERPROFILE: dir, OPENTV_HOME: home, OPENTV_PROJECTS_DIR: projectsDir,
+      OPENTV_CONFIG_PATH: file, OPENTV_API_ENV: 'prod', AMR_HOME: path.join(dir, '.amr'),
+      OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_AUTO_CONNECT_MCP: '0',
+    };
+    const connect = async (overrides = {}) => {
+      const client = new Client({ name: 'desktop-bridge-test', version: '1' });
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [launcher], env: { ...env, ...overrides } }));
+      t.after(() => client.close());
+      return client;
+    };
+    const before = await connect();
+    const sidecar = fork(new URL('./fixtures/desktop-sidecar.ts', import.meta.url), [], {
+      execArgv: ['--experimental-strip-types'],
+      env: { ...env, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+        TEMP: dir, TMP: dir, TMPDIR: dir, OPENTV_SAFE_STORAGE: '1', OPENTV_DESKTOP_APP: '1' },
+    });
+    t.after(() => { if (sidecar.exitCode === null) sidecar.kill(); });
+    let locked = false;
+    attachSecretBridge(sidecar, {
+      isAsyncEncryptionAvailable: async () => !locked,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
+      encryptStringAsync: async data => Buffer.from(data),
+      decryptStringAsync: async data => ({ result: data.toString() }),
+    });
+    const [{ url }] = await once(sidecar, 'message');
+    const api = (route: string, method = 'GET', body?: object) => fetch(url + '/api/' + route, {
+      method, headers: { Origin: url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal((await api('providers')).status, 200);
+    const encrypted = JSON.parse(await readFile(file, 'utf8')).providers;
+    assert.ok(encrypted[0].encryptedApiKey && !encrypted[0].apiKey);
+    const status = { name: 'opentv_account_status' };
+    const offline = async (client: InstanceType<typeof Client>) => {
+      const reply = await client.callTool(status);
+      assert.equal(reply.isError, true);
+      assert.match(JSON.stringify(reply.content), /Open OpenDesign TV.*reconnect/);
+    };
+    await offline(before);
+    const client = await connect();
+    assert.deepEqual((await client.callTool(status)).structuredContent, { signedIn: false, pending: false, mode: 'byok' });
+    const login = new Promise<void>(resolve => sidecar.on('message', message => {
+      if (message === 'signed-in') resolve();
+    }));
+    sidecar.send('login');
+    await login;
+    const result = await client.callTool(status);
+    assert.deepEqual(result.structuredContent, { signedIn: true, pending: false, mode: 'hybrid' });
+    assert.doesNotMatch(JSON.stringify(result), /fixture-|encrypted/);
+    await offline(await connect({ OPENTV_API_ENV: 'test' }));
+    await offline(await connect({ OPENTV_PROJECTS_DIR: path.join(dir, 'other') }));
+
+    locked = true;
+    assert.match(JSON.stringify((await client.callTool(status)).content), /GNOME Keyring/);
+    const providers = await (await api('providers')).json();
+    assert.equal(providers.providers.find((p: { id: string }) => p.id === provider.id).credentialError, 'KEYCHAIN_UNAVAILABLE');
+    assert.doesNotMatch(JSON.stringify(providers), /fixture-byok|encryptedApiKey/);
+    const account = (await (await api('account/status')).json()).account;
+    assert.equal(account.credentialError, 'KEYCHAIN_UNAVAILABLE');
+    assert.equal(account.signedIn, false);
+    assert.match(account.error, /GNOME Keyring/);
+    const models = await (await api('models?providerId=private-stub')).json();
+    const cloud = await (await api('models?providerId=opendesign-account')).json();
+    assert.equal(cloud.warnings[0].code, 'KEYCHAIN_UNAVAILABLE');
+    assert.deepEqual(models.models, []);
+    assert.equal(models.warnings[0].code, 'KEYCHAIN_UNAVAILABLE');
+    const save = await api('providers', 'POST', { ...provider, apiKey: 'new-fixture' });
+    assert.equal(save.status, 503);
+    assert.equal((await save.json()).code, 'KEYCHAIN_UNAVAILABLE');
+    assert.equal((await api('settings', 'PATCH', { locale: 'en-US' })).status, 200);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).providers, encrypted);
+    assert.equal((await api('account/logout', 'POST', {})).status, 200);
+    const accountFile = path.join(home, 'prod', 'desktop-account', 'config.json');
+    assert.deepEqual(JSON.parse(await readFile(accountFile, 'utf8')), { signedOut: true });
+    await rm(accountFile);
+    await preparePrivateDirectory(env.AMR_HOME);
+    const shared = path.join(env.AMR_HOME, 'config.json');
+    const legacy = JSON.stringify({ profiles: { prod: { controlKey: 'shared-fixture' } } });
+    await writeFile(shared, legacy);
+    assert.equal((await (await api('account/status')).json()).account.credentialError, 'KEYCHAIN_UNAVAILABLE');
+    assert.equal(await readFile(shared, 'utf8'), legacy);
+    assert.equal((await api('account/logout', 'POST', {})).status, 200);
+    locked = false;
+    assert.deepEqual((await client.callTool(status)).structuredContent, { signedIn: false, pending: false, mode: 'byok' });
+    await writeFile(accountFile, '{broken');
+    assert.equal((await api('account/logout', 'POST', {})).status, 200);
+    const exited = once(sidecar, 'exit');
+    sidecar.send('close');
+    assert.equal((await exited)[0], 0);
+    await assert.rejects(client.callTool(status), /Open OpenDesign TV.*reconnect/);
+    await offline(await connect());
+    const independent = await connect({ OPENTV_CONFIG_PATH: path.join(dir, 'standalone.json'), AMR_HOME: path.join(dir, 'independent') });
+    assert.deepEqual((await independent.callTool(status)).structuredContent, { signedIn: false, pending: false, mode: 'none' });
   });

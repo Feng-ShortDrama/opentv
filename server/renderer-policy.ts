@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { endpoints } from '../shared/api-environment.ts';
+import { API_ENDPOINTS, endpoints } from '../shared/api-environment.ts';
 
 // Hash only the build's theme bootstrap, before inserting runtime data or rewriting URLs.
 export function rendererPolicy(template: string, collector?: string | null): string {
   const boot = /<script data-otv-theme-boot>([\s\S]*?)<\/script>/.exec(template)?.[1];
   const hash = boot && createHash('sha256').update(boot.replace(/\r\n?/g, '\n')).digest('base64');
   const assets = [endpoints.prism, endpoints.releases, 'https://images.unsplash.com'].filter(Boolean).join(' ');
+  // Pricing falls back to bundled production icons even in offline candidate builds.
+  const icons = new Set([endpoints.go, API_ENDPOINTS.prod.go, API_ENDPOINTS.prod.prism]);
   const connections = new Set([assets, 'https://api.github.com']);
   if (collector && URL.canParse(collector)) {
     const url = new URL(collector);
@@ -18,7 +20,7 @@ export function rendererPolicy(template: string, collector?: string | null): str
     "script-src 'self'" + (hash ? " 'sha256-" + hash + "'" : ''),
     "style-src 'self' 'unsafe-inline'", // React layout and theme styles
     "font-src 'self' data:",
-    "img-src 'self' blob: data: " + assets,
+    "img-src 'self' blob: data: " + assets + " " + [...icons].join(" "),
     "media-src 'self' blob: data: " + assets,
     "connect-src 'self' blob: data: " + [...connections].join(' '),
     "worker-src 'self' blob:",

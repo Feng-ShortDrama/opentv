@@ -1,8 +1,14 @@
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { API_ENV } from '../../shared/api-environment.ts';
-import { sealVerified, type SecretBox } from './desktop-secrets.ts';
+import os from 'node:os';
+import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import { KeychainUnavailableError, sealVerified, type SecretBox } from './desktop-secrets.ts';
 import { preparePrivateDirectory, readConfigBytes, writePrivateConfig } from './private-config.ts';
+
+export function desktopAccountDir() {
+  const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME)?.trim() || os.homedir();
+  return desktopEnvironment?.candidate?.velaHome ?? path.join(home, '.opentv', API_ENV, 'desktop-account');
+}
 
 // The pinned Vela CLI has a file-only login handoff. Keep its working directory
 // separate from the durable record and never point it at a shared account.
@@ -49,14 +55,19 @@ export class DesktopAccount<T> {
     return this.serialize(async () => {
       const bytes = await readConfigBytes(this.file);
       if (bytes) {
-        const record = JSON.parse(bytes.toString('utf8'));
-        if (record?.signedOut === true) return null;
-        if (typeof record?.encryptedProfile === 'string') {
-          const decoded = JSON.parse(await this.box('open', record.encryptedProfile));
-          if (decoded?.scope !== this.scope || !decoded.profile) throw new Error('Invalid desktop account.');
-          return decoded.profile;
+        try {
+          const record = JSON.parse(bytes.toString('utf8'));
+          if (record?.signedOut === true) return null;
+          if (typeof record?.encryptedProfile === 'string') {
+            const decoded = JSON.parse(await this.box('open', record.encryptedProfile));
+            if (decoded?.scope !== this.scope || !decoded.profile) throw new KeychainUnavailableError();
+            return decoded.profile;
+          }
+          if (!record?.profiles) throw new KeychainUnavailableError();
+        } catch {
+          // Never expose malformed profile bytes or a native credential error.
+          throw new KeychainUnavailableError();
         }
-        if (!record?.profiles) throw new Error('Unreadable desktop account.');
       }
       const profile = await legacy(Boolean(bytes));
       if (profile) await this.persist(profile);

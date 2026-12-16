@@ -1,3 +1,4 @@
+import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
 import { rendererPolicy } from './renderer-policy.ts';
 import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
@@ -84,6 +85,7 @@ import {
   clearRuntimeStateIfOwned,
   DEFAULT_OPENTV_PORT,
   resolveRuntimeStatePath,
+  desktopProfileId,
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
 import {
@@ -398,6 +400,8 @@ export async function createServer(
   };
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
+  const desktop = desktopSecrets && process.env.OPENTV_DESKTOP_APP === '1'
+    ? { profile: desktopProfileId(providers.configPath), instance: randomUUID() } : undefined;
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   let startupMcpReady: Promise<void> = Promise.resolve();
   const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
@@ -482,6 +486,9 @@ export async function createServer(
         stack: err instanceof Error ? err.stack : undefined,
       });
     };
+    if (err instanceof KeychainUnavailableError) {
+      return c.json({ error: err.message, code: err.code }, 503);
+    }
     if (err instanceof VideoRecoveryAccessError) {
       recordServerError(err.status, 'video_recovery_access');
       return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
@@ -529,6 +536,7 @@ export async function createServer(
   // ==================== HEALTH & SSE ====================
 
   api.get('/health', async (c) => {
+    if (desktop) c.header('X-OpenTV-Instance', desktop.instance);
     const media = await getMediaToolStatus();
     return c.json({
       ok: true,
@@ -3823,6 +3831,7 @@ export async function createServer(
           projectsDir: store.projectsRoot,
           version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
+          desktop,
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
         },
         runtimeStatePath,

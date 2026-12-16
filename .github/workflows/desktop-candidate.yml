@@ -365,6 +365,7 @@ jobs:
         run: |
           ./scripts/windows-signing/Verify-Installer.ps1
           node desktop/scripts/security.cjs "$env:RUNNER_TEMP/OpenTV-install/OpenTV.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Signed Electron security checks failed.' }
       - name: Smoke test the installed Windows UI
         id: windows_ui
         if: runner.os == 'Windows'

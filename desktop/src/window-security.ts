@@ -1,5 +1,4 @@
 import type { BrowserWindow, Session } from 'electron';
-import { endpoints } from '../../shared/api-environment.ts';
 import { isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 
 export function isUiUrl(raw: string, origin: string) {
@@ -12,23 +11,12 @@ export function isUiUrl(raw: string, origin: string) {
   }
 }
 
-const externalOrigins = new Set([
-  endpoints.go, endpoints.web, endpoints.prism, endpoints.releases,
-  'https://github.com', 'https://opendesign.tv', 'https://unsplash.com',
-  'https://www.happywan.com', 'https://sand.ai',
-  // Official guide links rendered by LocalAgentsSection.
-  'https://aider.chat', 'https://ampcode.com', 'https://antigravity.google', 'https://atomcode.atomgit.com',
-  'https://cli.devin.ai', 'https://code.claude.com', 'https://cursor.com', 'https://hermes-agent.nousresearch.com',
-  'https://kilo.ai', 'https://kiro.dev', 'https://mimo.ai', 'https://openclaude.gitlawb.com', 'https://opencode.ai',
-  'https://qoder.com', 'https://www.codebuddy.cn', 'https://www.ibm.com', 'https://www.volcengine.com', 'https://x.ai',
-]);
-
 export function allowPopupTarget(raw: string, origin: string) {
   if (!isAllowedWebExternalUrl(raw)) return false;
   const url = new URL(raw);
   if (url.username || url.password) return false;
   if (isUiUrl(raw, origin)) return url.pathname.startsWith('/api/');
-  return url.protocol === 'mailto:' || (url.protocol === 'https:' && externalOrigins.has(url.origin));
+  return true; // Only the system browser handles validated external web links.
 }
 
 export function secureWindow(win: BrowserWindow, origin: string, defaultSession: Session,
