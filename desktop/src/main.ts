@@ -172,8 +172,13 @@ async function drainPendingBundleImports(): Promise<void> {
 const updateTracking = app.isPackaged && !candidate
   ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
   : undefined;
+let switchCandidate: (() => void) | undefined;
 const shutdown = createShutdown(
-  () => sidecar.stop(),
+  async () => {
+    await sidecar.stop();
+    // No connector may still be writing to the outgoing candidate session.
+    switchCandidate?.();
+  },
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
@@ -309,8 +314,10 @@ function registerIpc(): void {
       });
       if (response !== 1 || win !== mainWindow || shutdown.active) return;
       await afterCanvasSave('quit', () => {
-        candidate.saveSelection(next);
-        app.relaunch();
+        switchCandidate = () => {
+          candidate.saveSelection(next);
+          app.relaunch();
+        };
         win.hide();
         void shutdown.quit();
       });

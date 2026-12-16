@@ -97,7 +97,10 @@ test('private directories and files are restricted and reject symlink destinatio
       $ErrorActionPreference = 'Stop'
       $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
       foreach ($item in @($env:PRIVATE_DIR, $env:PRIVATE_FILE)) {
-        $acl = Get-Acl -LiteralPath $item
+        # Use Windows PowerShell's .NET Framework APIs directly. A pwsh parent
+        # can supply an incompatible Microsoft.PowerShell.Security module.
+        if ($item -eq $env:PRIVATE_DIR) { $acl = [System.IO.Directory]::GetAccessControl($item) }
+        else { $acl = [System.IO.File]::GetAccessControl($item) }
         $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
         if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { throw 'Unexpected inherited or additional grants' }
         $rule = $rules[0]
@@ -156,6 +159,11 @@ test('desktop login, account refresh and logout use the private child channel an
 case "$1" in
   --version) echo mock ;;
   login)
+    if test -f "$HOME/logout-called"; then
+      echo 'unfinished' > "$AMR_HOME/config.json"
+      echo 'Open this URL to continue: https://open-design.ai/authorize'
+      exec sleep 60
+    fi
     echo '{"profiles":{"prod":{"controlKey":"control-fixture","runtimeKey":"runtime-fixture"}}}' > "$AMR_HOME/config.json" ;;
   logout)
     grep -q 'control-fixture' "$AMR_HOME/config.json" && touch "$HOME/logout-called" ;;
@@ -167,7 +175,7 @@ esac
       import assert from 'node:assert/strict';
       import { readFile, readdir } from 'node:fs/promises';
       import { join } from 'node:path';
-      import { startLogin, getAccountStatus, logoutOpenDesign } from '${new URL('../server/providers/opendesign.ts', import.meta.url).href}';
+      import { startLogin, getAccountStatus, logoutOpenDesign, cancelPendingLogin } from '${new URL('../server/providers/opendesign.ts', import.meta.url).href}';
       let verified = false;
       globalThis.fetch = async (url, init) => {
         assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer control-fixture');
@@ -188,6 +196,9 @@ esac
       assert.ok(JSON.parse(raw).encryptedProfile);
       assert.doesNotMatch(raw, /control-fixture|runtime-fixture/);
       assert.equal((await logoutOpenDesign()).signedIn, false);
+      assert.ok((await startLogin()).loginPending);
+      assert.ok((await readdir(home)).some(name => name.startsWith('handoff-')));
+      await cancelPendingLogin();
       assert.deepEqual(await readdir(home), ['config.json']);
       process.disconnect();
     `);

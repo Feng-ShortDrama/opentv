@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
 
   const shutdown = async () => {
-    cancelPendingLogin();
+    await cancelPendingLogin();
     try {
       await server.close();
     } catch {

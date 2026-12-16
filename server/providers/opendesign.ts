@@ -148,6 +148,7 @@ export interface StartLoginOptions {
 }
 
 interface PendingLoginState {
+  cleanup?: Promise<void>;
   authUrl?: string;
   error?: string;
   stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url' | 'credentials_not_persisted') => void;
@@ -1352,10 +1353,12 @@ function terminateLoginTree(child: ChildProcess): void {
 
 let loginGeneration = 0;
 
-export function cancelPendingLogin(): void {
+export function cancelPendingLogin(): Promise<void> {
   // A request still checking whoami must not spawn a new child after shutdown.
   loginGeneration++;
-  pendingLogin?.stop('cancelled');
+  const login = pendingLogin;
+  login?.stop('cancelled');
+  return login?.cleanup ?? Promise.resolve();
 }
 
 export function isLoginPending(): boolean {
@@ -1449,7 +1452,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
   let output = '';
   const initialUrl = Promise.withResolvers<void>();
+  const cleanup = handoff ? Promise.withResolvers<void>() : undefined;
   const state: PendingLoginState = {
+    cleanup: cleanup?.promise,
     stop(reason) {
       if (pendingLogin !== state) return;
       state.error = reason;
@@ -1504,6 +1509,8 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       } catch {
         if (pendingLogin === state) state.stop('credentials_not_persisted');
         return;
+      } finally {
+        cleanup?.resolve();
       }
     }
     if (pendingLogin !== state) return;
@@ -1559,7 +1566,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 }
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
-  cancelPendingLogin();
+  await cancelPendingLogin();
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
     // A locked or corrupt record must not prevent a local sign-out.

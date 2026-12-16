@@ -3868,7 +3868,7 @@ export async function createServer(
     eventsShutdown.abort();
     await waitForStartupMcpReady();
     await agentRuntime.close();
-    cancelPendingLogin();
+    await cancelPendingLogin();
     watcher.closeAll();
     await jobs.close();
     if (shouldWriteRuntimeState) {
