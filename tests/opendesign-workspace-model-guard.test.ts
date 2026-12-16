@@ -2436,6 +2436,9 @@ test('OPEND-7403: accepted video survives a local timeout, restart, workspace sw
   assert.equal(job.status, 'waiting');
   assert.equal(job.error, undefined);
   assert.equal(job.videoTask?.taskId, accepted.taskId);
+  const deps = createDefaultMcpDeps({ projectsRoot: studio.store.projectsRoot, configPath: studio.providers.configPath });
+  const listed = await callOpenTvMcpTool('opentv_list_jobs', { projectId: id, status: 'waiting' }, { ...deps, executor: studio.executor });
+  assert.equal(listed.structuredContent!.totalCount, 1);
   assert.match(job.message!, /timed out.*vid-task-1.*charges.*等待超时/);
   assert.equal(studio.executor.cancelJob(jobId), false);
   const store = new ProjectStore(studio.store.projectsRoot);
@@ -2493,6 +2496,8 @@ test('OPEND-7403: terminal failure on recheck requires explicit confirmation for
     guarded: true, nodeIds: ['video'], idempotencyKey: 'guarded-workflow',
   });
   await assert.rejects(guarded(), /timed out.*vid-task-1/);
+  // Workflow preflight must not require valid inputs to check a paid order.
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { prompt: '' } });
   state.terminalStatus = 'failed';
   await assert.rejects(guarded(), /vid-task-1 failed/);
   const order = (await read()).videoOrders![0];
@@ -2501,6 +2506,7 @@ test('OPEND-7403: terminal failure on recheck requires explicit confirmation for
   assert.equal((await read()).totalCostUsd, 0);
   assert.equal((await takes()).length, 0);
   state.terminalStatus = undefined;
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { prompt: 'waves' } });
   await assert.rejects(guarded(), /Confirm a new order/);
   assert.match(await (await run()).text(), /Confirm a new order/);
   assert.equal(state.videoSubmissions.length, 1);
@@ -2519,7 +2525,13 @@ test('OPEND-7403: batch retries recover the interrupted item without buying the 
   const orders = (await read()).videoOrders!;
   assert.deepEqual(orders.map(o => o.status), ['saved', 'pending']);
   assert.equal((await takes()).length, 1);
+  await studio.store.updateNode(id, activeCanvasId, 'video', {
+    data: { prompt: '', model: 'opendesign:missing-from-catalog' },
+  });
   await guarded('retry');
+  assert.equal((await takes())[1].prompt, 'waves');
+  assert.equal((await takes())[1].modelId, 'opendesign:happywan');
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { prompt: 'waves', model: 'opendesign:happywan' } });
   await assert.rejects(guarded('original'), /already completed/);
   await assert.rejects(guarded('retry'), /already completed/);
   assert.deepEqual((await takes()).map(take => take.id), orders.map(o => o.take.id));

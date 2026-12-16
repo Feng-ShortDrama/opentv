@@ -343,6 +343,9 @@ test('OPEND-7232: video recovery stays local and project responses omit private 
     nodeId: 'clip', status: 'pending' as const, accountHash: 'private-account', completionDigest: 'private-operation',
     take: { id: 'original-take', createdAt: project.createdAt, prompt: 'order prompt' },
   };
+  await store.addNode(project.id, canvas.id, {
+    id: order.nodeId, type: 'video', data: { label: 'Clip', status: 'waiting', lastJobId: order.id },
+  });
   await store.addProjectCost(project.id, 0, order);
   for (const route of ['/api/projects', '/api/projects/' + project.id]) {
     const response = await app.request(route);
@@ -364,6 +367,9 @@ test('OPEND-7232: video recovery stays local and project responses omit private 
   for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
     const imported = await importProjectZip(store, archive);
     assert.ok(!('videoOrders' in imported.project));
+    const clip = imported.canvas!.nodes.find(node => node.id === order.nodeId)!;
+    assert.equal(clip.data.status, 'idle');
+    assert.equal(clip.data.lastJobId, undefined);
     assert.ok(!('videoOrders' in await store.getProject(imported.project.id)));
   }
   assert.deepEqual((await store.getProject(project.id)).videoOrders, [order]);

@@ -699,7 +699,7 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
       delete data.lastJobId;
       delete data.errorMessage;
       delete data.uploadState;
-      if (data.status === 'running' || data.status === 'queued' || data.status === 'error') {
+      if (data.status === 'running' || data.status === 'queued' || data.status === 'waiting' || data.status === 'error') {
         const hasOutput =
           (data.outputAssets?.length ?? 0) > 0 ||
           Boolean(typeof data.outputText === 'string' && data.outputText.trim()) ||

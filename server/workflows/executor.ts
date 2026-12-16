@@ -1884,7 +1884,10 @@ export class WorkflowExecutor {
       targetNode,
       options.overrides as Record<string, unknown> | undefined,
     ), options);
-    const { upstream, combinedPrompt: plannedPrompt, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
+    // Recovery uses the submitted take. A draft may have lost its prompt,
+    // references or model since the gateway accepted the order.
+    const accepted = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
+    const inputs = accepted ? undefined : await this.prepareAndValidateNodeInputs(
       project,
       canvas,
       effectiveNode,
@@ -1892,20 +1895,16 @@ export class WorkflowExecutor {
       options.signal,
       options.canAccessProject,
     );
-    const reader: TakeReviewer | undefined = !guarded && project.adaptationMeta && project.tags?.includes('adaptation') &&
+    const reader: TakeReviewer | undefined = !accepted && !guarded && project.adaptationMeta && project.tags?.includes('adaptation') &&
       !options.overrides?.model && !options.overrides?.mode && this.providers.reviewVideo
       ? input => this.providers.reviewVideo!({ ...input, checkAccount: options.checkAccount }) : undefined;
     const state = reader && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
       ? priorState(canvas, nodeId) : undefined;
+    const plannedPrompt = inputs?.combinedPrompt ?? accepted?.take.prompt ?? '';
     const combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
-    const validationContext = this.buildModelValidationContext(
-      effectiveNode,
-      upstream,
-      project,
-      videoMode,
-      firstFramePath,
-      lastFramePath,
-    );
+    const validationContext = inputs ? this.buildModelValidationContext(
+      effectiveNode, inputs.upstream, project, inputs.videoMode, inputs.firstFramePath, inputs.lastFramePath,
+    ) : {};
     const preStartMs = Date.now();
     const attemptKey = `${project.id}:${canvas.id}:${targetNode.id}`;
     let committedAttemptNo: number | undefined;
@@ -1944,7 +1943,7 @@ export class WorkflowExecutor {
     };
     if (requiredProviderId) validationContext.requireProvider = true;
     try {
-      await this.providers.validateMediaBindings?.(
+      if (inputs) await this.providers.validateMediaBindings?.(
         [effectiveNode],
         options.signal,
         new Map([[effectiveNode.id, validationContext]]),
@@ -1969,16 +1968,22 @@ export class WorkflowExecutor {
     const previous = videos?.get(nodeId);
     const fingerprint = (node: CanvasNode) => createHash('sha256').update(JSON.stringify([
       node.data, Object.entries(options.overrides ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-      requiredProviderId, project.aspectRatio, combinedPrompt, firstFramePath, lastFramePath,
-      upstream.referenceImagePaths, upstream.videoClipPaths[0]?.path, upstream.audioTracks[0]?.path,
+      requiredProviderId, project.aspectRatio, combinedPrompt, inputs?.firstFramePath, inputs?.lastFramePath,
+      inputs?.upstream.referenceImagePaths, inputs?.upstream.videoClipPaths[0]?.path, inputs?.upstream.audioTracks[0]?.path,
     ])).digest('hex');
-    if (previous && previous.count >= (options.videoVersionLimit ?? 1)
-      && previous.fingerprint === fingerprint(targetNode)) {
+    const recoveredFingerprint = (node: CanvasNode) => {
+      const { takeHistory, activeTakeIndex, ...draft } = node.data;
+      return createHash('sha256').update(JSON.stringify([
+        takeHistory?.[activeTakeIndex ?? -1], draft, options.overrides, requiredProviderId,
+      ])).digest('hex');
+    };
+    if (!accepted && previous && previous.count >= (options.videoVersionLimit ?? 1)
+      && previous.fingerprint === (previous.job.videoTask?.status === 'saved' ? recoveredFingerprint(targetNode) : fingerprint(targetNode))) {
       options.signal?.throwIfAborted();
       return { node: targetNode, canvas, job: previous.job };
     }
 
-    const reviewInputs = effectiveNode.type === 'image' || effectiveNode.type === 'video'
+    const reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
       ? await captureRunInputs(this.store, project, canvas, effectiveNode).catch(() => undefined)
       : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
@@ -2054,6 +2059,9 @@ export class WorkflowExecutor {
       if (targetNode.type === 'video') {
         const latest = await this.store.getProject(project.id);
         const order = outstandingVideoOrder(latest, canvas.id, nodeId);
+        if (accepted && order?.id !== accepted.id) {
+          throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
+        }
         if (order) {
           if (guarded) await receipt.check(recoveringJobId(order));
           await checkCurrent();
@@ -2072,7 +2080,7 @@ export class WorkflowExecutor {
             videoTask: { taskId, workspaceId, status: 'saved', actualCostUsd: order.actualCostUsd },
             totalCostUsd: order.take.costUsd, finishedAt: new Date().toISOString(),
           });
-          videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(node), job });
+          videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: recoveredFingerprint(node), job });
           return { node, canvas, job };
         }
         const last = latest.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId);
@@ -2084,6 +2092,8 @@ export class WorkflowExecutor {
           throw new NodeValidationError('Confirm a new order on the video node. Another charge may apply. / 请在视频节点确认重新下单，可能重复扣费。');
         }
       }
+      if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
+      const { upstream, videoMode, firstFramePath, lastFramePath } = inputs;
       if (guarded) {
         await receipt.check();
         await receipt.claim(jobId);
@@ -3401,9 +3411,10 @@ export class WorkflowExecutor {
 
     // A stale selection can invalidate every take. Refresh once for this run's
     // scope, including downstream video, before charging for any upstream asset.
+    const recovering = (node: CanvasNode) => node.type === 'video' && outstandingVideoOrder(project, initialCanvas.id, node.id);
     if (isAdaptation && totalNodes && this.providers.preflightAdaptationMedia) {
-      const selected = levels.flat().map(node => bindExecutionProvider(node, options).node);
-      await this.providers.preflightAdaptationMedia(selected, options.signal);
+      const selected = levels.flat().filter(node => !recovering(node)).map(node => bindExecutionProvider(node, options).node);
+      if (selected.length) await this.providers.preflightAdaptationMedia(selected, options.signal);
       await revision.check(() => this.store.getCanvas(project.id, initialCanvas.id));
     }
 
@@ -3415,6 +3426,7 @@ export class WorkflowExecutor {
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
         for (const original of batch) {
+          if (recovering(original)) continue;
           const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
           const { node, requiredProviderId } = bindExecutionProvider(requested, options);
           try {
@@ -3450,7 +3462,7 @@ export class WorkflowExecutor {
         for (const node of batch) planned.add(node.id);
       }
       try {
-        await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
+        if (validatedNodes.length) await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
       } catch (error) {
         if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
           this.tracker?.trackWorkflowRunFinished({
@@ -3521,6 +3533,7 @@ export class WorkflowExecutor {
     }
 
     const unavailable = new Set<string>();
+    const recoveredVideos = new Set<string>();
     const failures: string[] = [];
     const incoming = new Map<string, string[]>();
     for (const edge of scheduled.edges) {
@@ -3553,7 +3566,7 @@ export class WorkflowExecutor {
         for (const node of level) {
           signal.throwIfAborted();
           // Propagate a failed dependency through the graph, even if a prior take exists.
-          if (incoming.get(node.id)?.some(id => unavailable.has(id))) {
+          if (!recovering(node) && incoming.get(node.id)?.some(id => unavailable.has(id))) {
             unavailable.add(node.id);
             await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {
               errorMessage: '上游节点未完成，已跳过。请先重试失败的上游节点。',
@@ -3564,10 +3577,10 @@ export class WorkflowExecutor {
         }
         const reviews = new Map<string, FrameReview>();
         if (isAdaptation && !direct && project.adaptationMeta && this.providers.reviewFrames &&
-            ready.some(n => n.type === 'video') && !guarded) {
+            ready.some(n => n.type === 'video' && !recovering(n)) && !guarded) {
           const current = await this.store.getCanvas(project.id, initialCanvas.id);
           await revision.check(async () => current);
-          const videoIds = new Set(ready.filter(n => n.type === 'video').map(n => n.id));
+          const videoIds = new Set(ready.filter(n => n.type === 'video' && !recovering(n)).map(n => n.id));
           await options.checkAccount?.();
           const findings = await reviewKeyframes(
             current, videoIds, rel => this.store.resolveAssetAbsolutePath(project.id, rel),
@@ -3641,6 +3654,7 @@ export class WorkflowExecutor {
             executedNodes += 1;
             if (res.status === 'fulfilled') {
               succeededNodes += 1;
+              if (res.value.job.videoTask?.status === 'saved') recoveredVideos.add(res.value.node.id);
               totalCostUsd += res.value.node.data.lastCostUsd ?? 0;
             } else {
               const reasonIsAbort =
@@ -3724,7 +3738,9 @@ export class WorkflowExecutor {
         };
         const nodes = await repairOnce({
           project, canvas: finalCanvas, store: this.store, providers: this.providers,
-          selected: targetIds ?? known, key: workflowIdempotencyKey, signal, check, asRef: toAssetRef,
+          // Checking a paid order cannot authorize an automatic paid retake.
+          selected: new Set([...(targetIds ?? known)].filter(id => !recoveredVideos.has(id))),
+          key: workflowIdempotencyKey, signal, check, asRef: toAssetRef,
           tracker: this.tracker,
           tracking: options.tracking,
           report: message => { job = this.upsertJob({ ...job, progress: 98, message }); },
