@@ -33,6 +33,7 @@ import type {
   NodeType,
   ProjectMetadata,
   ProviderConfig,
+  ProviderTestInput,
   UserSettingsConfig,
   WorkflowTemplate,
 } from '../shared/types.ts';
@@ -2062,7 +2063,14 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const result = await providers.testProvider(c.req.param('id'));
+    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
+      (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
+      (body.catalogOnly !== undefined && typeof body.catalogOnly !== 'boolean')) {
+      return c.json({ error: 'Invalid provider test input.' }, 400);
+    }
+    const result = await providers.testProvider(c.req.param('id'), body);
     return c.json(result);
   });
 

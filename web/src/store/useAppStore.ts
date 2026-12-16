@@ -955,7 +955,7 @@ export interface AppState {
   refreshProviders: () => Promise<void>;
   saveProvider: (provider: ProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
-  testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
+  testProvider: typeof api.testProvider;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
@@ -3932,9 +3932,9 @@ function createAppStore(
     await get().refreshModels();
   },
 
-  testProvider: async (providerId) => {
+  testProvider: async (providerId, input) => {
     trackUiClick('settings_providers', 'test_provider', { provider_id: providerId });
-    return api.testProvider(providerId);
+    return api.testProvider(providerId, input);
   },
 
   refreshModels: async (opts) => {

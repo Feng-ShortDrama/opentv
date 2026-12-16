@@ -140,6 +140,7 @@ export async function listCompatibleModels(opts: {
   apiKey?: string;
   customModels?: ModelDescriptor[];
   forceRefresh?: boolean;
+  preview?: boolean;
   signal?: AbortSignal;
   onCatalogFailure?: () => void;
 }): Promise<ModelDescriptor[]> {
@@ -147,7 +148,7 @@ export async function listCompatibleModels(opts: {
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
   const cacheKey = `${opts.providerId}:${baseUrl}:${opts.apiKey ? opts.apiKey.slice(-6) : ''}:${customSig}`;
   const now = Date.now();
-  const useCache = !opts.forceRefresh && !opts.signal;
+  const useCache = !opts.preview && !opts.forceRefresh && !opts.signal;
   const cached = compatibleModelsCache.get(cacheKey);
   if (useCache && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
     return cached.models;
@@ -205,17 +206,17 @@ export async function listCompatibleModels(opts: {
         });
       }
       const list = [...results.values()];
-      compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
+      if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
       return list;
     } catch {
       opts.onCatalogFailure?.();
       return [...results.values()];
     }
   })().finally(() => {
-    compatibleModelsInFlight.delete(cacheKey);
+    if (!opts.preview) compatibleModelsInFlight.delete(cacheKey);
   });
 
-  compatibleModelsInFlight.set(cacheKey, run);
+  if (!opts.preview) compatibleModelsInFlight.set(cacheKey, run);
   return run;
 }
 

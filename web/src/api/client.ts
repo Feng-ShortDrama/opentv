@@ -29,6 +29,8 @@ import type {
   ModelModality,
   ProjectMetadata,
   ProviderConfig,
+  ProviderTestInput,
+  ProviderTestResult,
   ScultaBuildResult,
   ScultaPreset,
   ScultaStatus,
@@ -686,10 +688,10 @@ export const api = {
     await request(`/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
   },
 
-  async testProvider(providerId: string): Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }> {
+  async testProvider(providerId: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     return request(`/providers/${encodeURIComponent(providerId)}/test`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(input),
     });
   },
 

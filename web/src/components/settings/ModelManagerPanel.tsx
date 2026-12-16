@@ -77,10 +77,17 @@ export function ModelManagerPanel() {
     pushToast(locale === 'zh-CN' ? `已保存 ${p.name}` : `Saved ${p.name}`, 'success');
   };
 
-  const handleTest = async (id: string) => {
+  const handleTest = async (provider: ProviderConfig) => {
+    const { id } = provider;
+    const draft = getDraft(provider);
     setTestingId(id);
     try {
-      const res = await testProvider(id);
+      const res = await testProvider(id, {
+        expectedKind: provider.kind,
+        expectedBaseUrl: provider.baseUrl,
+        apiKey: draft.apiKey.trim() || undefined,
+        baseUrl: draft.baseUrl.trim() || undefined,
+      });
       setTestResults((prev) => ({
         ...prev,
         [id]: {
@@ -314,7 +321,7 @@ export function ModelManagerPanel() {
                     size="lg"
                     loading={testingId === p.id}
                     icon={<Zap size={13} aria-hidden="true" />}
-                    onClick={() => void handleTest(p.id)}
+                    onClick={() => void handleTest(p)}
                   >
                     <span>{testingId === p.id ? t.settings.testing : t.settings.testConnection}</span>
                   </Button>

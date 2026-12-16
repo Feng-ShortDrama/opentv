@@ -551,6 +551,20 @@ export interface ProviderConfig {
   updatedAt?: string;
 }
 
+export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'> {
+  expectedKind?: ProviderKind;
+  expectedBaseUrl?: string;
+  catalogOnly?: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+  modelCount?: number;
+  latencyMs?: number;
+  models?: ModelDescriptor[];
+}
+
 export interface ModelParamSpec {
   key: string;
   label: string;

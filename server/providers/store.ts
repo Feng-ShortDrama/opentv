@@ -42,6 +42,8 @@ import type {
   NodeType,
   ProviderConfig,
   ProviderKind,
+  ProviderTestInput,
+  ProviderTestResult,
   UserSettingsConfig,
 } from '../../shared/types.ts';
 import {
@@ -455,12 +457,7 @@ function buildMissingWorkspaceModelError(
   );
 }
 
-export interface ProviderTestResult {
-  ok: boolean;
-  message: string;
-  modelCount?: number;
-  latencyMs?: number;
-}
+export type { ProviderTestResult } from '../../shared/types.ts';
 
 let envLoaded = false;
 
@@ -1111,11 +1108,15 @@ export class ProviderService {
     return logoutOpenDesign();
   }
 
-  async testProvider(id: string): Promise<ProviderTestResult> {
+  async testProvider(id: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     const providers = await this.loadInternalProviders();
     const provider = providers.find((p) => p.id === id);
     if (!provider) {
       return { ok: false, message: `Provider "${id}" not found.` };
+    }
+    if (input.expectedKind !== undefined &&
+      (input.expectedKind !== provider.kind || input.expectedBaseUrl !== provider.baseUrl)) {
+      return { ok: false, message: 'Provider settings changed. Reload before testing. 供应商配置已变更，请刷新后重试。' };
     }
     if (provider.kind === 'opendesign-account') {
       const started = Date.now();
@@ -1143,39 +1144,46 @@ export class ProviderService {
         latencyMs: Date.now() - started,
       };
     }
-    if (provider.kind === 'atlascloud') {
-      return testAtlasCloudConnection({ baseUrl: provider.baseUrl, apiKey: provider.apiKey });
-    }
-    if (provider.kind === 'openai-compatible') {
-      if (!provider.baseUrl) return { ok: false, message: 'Base URL is required.' };
-      return testCompatibleConnection({ baseUrl: provider.baseUrl, apiKey: provider.apiKey });
-    }
-    if (provider.kind === 'fal') {
-      const started = Date.now();
-      if (!provider.apiKey?.trim()) return { ok: false, message: 'fal API key is required.' };
-      const models = await listFalModels({ apiKey: provider.apiKey, forceRefresh: true });
-      return {
-        ok: models.length > 0,
-        message: models.length > 0 ? `Connected to fal.ai (${models.length} models).` : 'fal.ai catalog check returned 0 models.',
-        modelCount: models.length,
-        latencyMs: Date.now() - started,
-      };
-    }
-    if (provider.kind === 'wavespeed') {
-      const started = Date.now();
-      if (!provider.apiKey?.trim()) return { ok: false, message: 'WaveSpeed API key is required.' };
-      const models = await listWaveSpeedModels({ apiKey: provider.apiKey, baseUrl: provider.baseUrl, forceRefresh: true });
-      return {
-        ok: models.length > 0,
-        message: models.length > 0 ? `Connected to WaveSpeedAI (${models.length} models).` : 'WaveSpeedAI returned 0 models or rejected API key.',
-        modelCount: models.length,
-        latencyMs: Date.now() - started,
-      };
-    }
     if (provider.kind === 'local-video') {
       return testLocalVideoConnection(provider);
     }
-    return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
+    const started = Date.now();
+    const baseUrl = input.baseUrl?.trim() ?? provider.baseUrl;
+    if (provider.kind !== 'fal' && baseUrl !== provider.baseUrl && provider.apiKey && !input.apiKey?.trim()) {
+      return { ok: false, message: 'Enter an API Key for the new Base URL.' };
+    }
+    const apiKey = (input.apiKey ?? provider.apiKey)?.trim();
+    if (providerNeedsApiKey({ ...provider, baseUrl, apiKey })) {
+      return { ok: false, message: `${provider.name} API key is required.` };
+    }
+    if (apiKey && /[\r\n]/.test(apiKey)) return { ok: false, message: 'Invalid API key.' };
+    let models: ModelDescriptor[];
+    if (provider.kind === 'atlascloud') {
+      if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
+      models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true }).catch(() => []);
+    } else if (provider.kind === 'openai-compatible') {
+      if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
+      if (!input.catalogOnly) return testCompatibleConnection({ baseUrl, apiKey });
+      let failed = false;
+      models = await listCompatibleModels({
+        providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
+        onCatalogFailure: () => { failed = true; },
+      });
+      if (failed) return { ok: false, message: 'Failed to fetch the model catalog.' };
+    } else if (provider.kind === 'fal') {
+      models = await listFalModels({ apiKey, preview: true });
+    } else if (provider.kind === 'wavespeed') {
+      models = await listWaveSpeedModels({ apiKey, baseUrl, preview: true });
+    } else {
+      return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
+    }
+    return {
+      ok: models.length > 0,
+      message: models.length > 0 ? `Connected (${models.length} models).` : 'Catalog request failed or returned 0 models.',
+      models: models.map(model => ({ ...model, providerId: id })),
+      modelCount: models.length,
+      latencyMs: Date.now() - started,
+    };
   }
 
   async estimateMediaCostUsd(body: unknown, scope?: string) {
