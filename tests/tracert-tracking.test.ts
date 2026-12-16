@@ -2972,17 +2972,24 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
 
       // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
       collector.reset();
-      // Simulate losing credentials after workflow preflight. The per-node checks still
-      // run so the image fails during execution alongside a successful text node.
+      // With stopOnError, a failure before the text node starts cancels it. Fail
+      // the image request only after the parallel text node has actually completed.
       t.mock.method(handle.providers, 'listProviders', async () => [
         { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
-      ], { times: 1 });
+      ]);
+      const imageRequest = t.mock.method(handle.providers, 'generateImage', async () => {
+        await waitForCondition(() => handle.executor.listJobs(project.id).some(
+          job => job.nodeId === okNodeId && job.status === 'completed',
+        ));
+        throw new Error('Image provider rejected the request');
+      });
       const mixedWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ all: true }),
       });
       assert.ok(mixedWfRes.status >= 400);
+      assert.equal(imageRequest.mock.callCount(), 1);
       await handle.tracker.flush(3000);
       await waitForCondition(
         () =>
@@ -2994,6 +3001,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       assert.equal(mixedSummary?.properties?.executed_nodes, 2, 'Workflow summary must tally every settled node before throwing');
       assert.equal(mixedSummary?.properties?.succeeded_nodes, 1);
       assert.equal(mixedSummary?.properties?.failed_nodes, 1);
+      assert.equal(mixedSummary?.properties?.cancelled_nodes, 0);
       assert.equal(mixedSummary?.properties?.outcome, 'failure');
 
       // 8. Stdio MCP deps seed surface='external_mcp' for business terminal events (not 'server')
