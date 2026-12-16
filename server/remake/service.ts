@@ -593,7 +593,13 @@ export class RemakeService {
     return path.join(dir, 'remake.json');
   }
 
-  private async read(id: string): Promise<RecordV2> {
+  private read(id: string): Promise<RecordV2> {
+    // A poll must not read the old snapshot and then find the run removed
+    // after its final save. Keep the snapshot and interruption check together.
+    return this.serial('write-' + id, () => this.readSnapshot(id));
+  }
+
+  private async readSnapshot(id: string): Promise<RecordV2> {
     const file = await this.recordFile(id);
     if (await realpath(file).catch(() => '') !== file) throw noItem();
     const r: RecordV2 = JSON.parse(await readFile(file, 'utf8'));
