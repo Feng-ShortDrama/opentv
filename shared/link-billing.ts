@@ -15,3 +15,10 @@ export function safeRechargeUrl(value: unknown, fallback = 'https://go.open-desi
   }
   return fallback;
 }
+
+// Authentication intents must not carry marketing parameters or a desktop credential.
+export function rechargeIntentUrl(intentId: string): string {
+  const url = new URL('https://open-design.ai/cloud/login');
+  url.searchParams.set('intentId', intentId);
+  return url.href;
+}

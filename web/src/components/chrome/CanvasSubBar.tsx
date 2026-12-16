@@ -39,10 +39,12 @@ import {
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
-import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
+import { buildWorkspacePath, homeTabToPath, parseWorkspacePath } from '../../router/paths';
 import { flushCanvasSaves } from '../../store/canvasSaves';
 import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { pricingText } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
+import { pricingEnabled } from '../billing/Billing';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
@@ -123,6 +125,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
   const standalone = useAppStore(s => s.standalone);
+  const pricingLabel = standalone && pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership;
   const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
   const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
@@ -771,19 +774,20 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="sm"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() =>
+          onClick={() => {
+            if (standalone && pricingEnabled) return void navigate(homeTabToPath('pricing'));
             openModal(
               standalone ? 'settings' : 'pricing',
               standalone ? 'account' : undefined,
               'canvas_header_pricing',
-            )
-          }
+            );
+          }}
           disabled={!pricing}
-          title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
-          aria-label={t.workspace.openMembership}
+          title={pricing ? pricingLabel : t.app.hostBillingUnavailable}
+          aria-label={pricingLabel}
           data-testid="open-pricing-btn"
         >
-          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
+          <span className="otv-hide-label-md">{pricingLabel}</span>
         </Button>
 
         <Popover

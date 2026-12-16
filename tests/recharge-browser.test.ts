@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import { existsSync } from 'node:fs';
+import { build } from 'vite';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createServer } from '../server/index.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+
+// Build the opt-in feature separately so the default product bundle stays unchanged.
+test('Pricing sends one AMR intent through the real sidecar and refreshes the wallet on return', async t => {
+  const executablePath = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(file => existsSync(file));
+  if (!executablePath) return t.skip('Requires local Chrome');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  const webDistDir = path.join(home, 'dist');
+  await build({
+    configFile: path.resolve('web/vite.config.ts'), logLevel: 'error',
+    define: { 'import.meta.env.VITE_OPENTV_PRICING': JSON.stringify('true') },
+    build: { outDir: webDistDir },
+  });
+  fixture.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+  });
+  const profile = { controlKey: 'mock-key', user: { id: 'owner', name: 'Test User' } };
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
+  const workspace = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceName: 'Studio A', lifecycleState: 'active', permissions: { canManageBilling: true },
+    workspaceMemberId: 'owner', role: 'owner', workspaceType: 'personal', isDefault: true };
+  const targets: string[] = [];
+  let balanceUsd = '0';
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input: string | Request, init?: RequestInit) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.hostname === '127.0.0.1') return nativeFetch(req);
+    if (url.hostname !== 'amr-api.open-design.ai') return new Response(null, { status: 404 });
+    if (url.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
+    if (url.pathname.endsWith('/current')) return Response.json(workspace);
+    if (url.pathname.endsWith('/billing/snapshot')) return Response.json({
+      ...workspace, wallet: { balanceUsd: '90' }, apiWallet: { enabled: true, balanceUsd }, plan: { tier: 'free' }, permissions: { canRecharge: true },
+    });
+    if (url.pathname.endsWith('/auth/intents')) {
+      targets.push((await req.json()).target);
+      return Response.json({ intentId: 'test-intent' });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const handle = await createServer({
+    port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
+    else void req.abort();
+  });
+  await page.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await page.goto(url + '/pricing?lang=en');
+  await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  await page.evaluate(() => {
+    const button = document.querySelector<HTMLButtonElement>('.tv-packs .tv-pay')!;
+    button.click();
+    button.click();
+  });
+  await page.waitForFunction(() => document.documentElement.dataset.opened);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.opened),
+    'https://open-design.ai/cloud/login?intentId=test-intent');
+  assert.deepEqual(targets, ['/api-keys?workspaceId=A&billing=recharge&rechargeAmount=20']);
+  balanceUsd = '30';
+  const otherTab = await browser.newPage();
+  await otherTab.bringToFront();
+  await page.bringToFront();
+  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$30'));
+  workspace.activeWorkspaceId = 'B';
+  await page.click('.tv-wallet button');
+  await page.waitForSelector('.tv-packs .tv-pay:disabled');
+  assert.equal(targets.length, 1);
+});

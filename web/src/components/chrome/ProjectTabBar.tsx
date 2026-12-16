@@ -16,9 +16,10 @@ import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
+import { buildWorkspacePath, homeTabToPath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { pricingEnabled, WalletBalance } from '../billing/Billing';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { useProjectActions } from './ProjectActions';
 
@@ -90,6 +91,7 @@ export function ProjectTabBar() {
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
+  const showWallet = useAppStore(s => s.standalone && pricingEnabled);
 
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();
@@ -107,7 +109,7 @@ export function ProjectTabBar() {
   };
 
   // Keep space for window controls when the desktop title bar has no announcement.
-  const sidebarOnly = homeTab && !isHome && (!windowInsets || showAnnouncement)
+  const sidebarOnly = !showWallet && homeTab && !isHome && (!windowInsets || showAnnouncement)
     && !projects.some(project => openProjectIds.includes(project.id));
 
   const tabBar = (
@@ -218,6 +220,7 @@ export function ProjectTabBar() {
         />
         )}
         {isHome && <GitHubStarLink />}
+        {showWallet && <WalletBalance />}
 
         {parsedWorkspace && (
           <Button
@@ -248,7 +251,10 @@ export function ProjectTabBar() {
               size="xs"
               disabled={!pricing}
               title={pricing ? undefined : t.app.hostBillingUnavailable}
-              onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}
+              onClick={() => {
+                if (showWallet) void navigate(homeTabToPath('pricing'));
+                else openModal('pricing', undefined, 'home_banner_pricing');
+              }}
             >
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />

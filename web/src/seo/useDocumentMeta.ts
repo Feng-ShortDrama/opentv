@@ -1,3 +1,4 @@
+import { pricingText } from '../i18n/pricing';
 import { PortalContainer } from '../productRoot';
 import { use, useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
@@ -29,20 +30,13 @@ export function useDocumentMeta(): void {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const projects = useAppStore((s) => s.projects);
 
-  // Sync optional `?lang=en|zh` query param once on mount for SEO alternate links.
+  const preference = useAppStore((s) => s.languagePreference);
   useEffect(() => {
-    if (productRoot) return;
-    try {
-      const langParam = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
-      if (langParam === 'en' || langParam === 'en-us') {
-        setLocale('en-US');
-      } else if (langParam === 'zh' || langParam === 'zh-cn') {
-        setLocale('zh-CN');
-      }
-    } catch {
-      // Ignore query parsing failures
-    }
-  }, [productRoot, setLocale]);
+    if (productRoot || preference !== 'system') return;
+    const sync = () => setLocale('system');
+    window.addEventListener('languagechange', sync);
+    return () => window.removeEventListener('languagechange', sync);
+  }, [productRoot, preference, setLocale]);
 
   useEffect(() => {
     if (productRoot) return;
@@ -96,7 +90,8 @@ export function useDocumentMeta(): void {
         featured: 'All templates · OpenTV',
         challenge: 'Creator Arena & Challenges · OpenTV',
       };
-      title = isZh ? tabTitlesZh[homeTab] ?? tabTitlesZh.home : tabTitlesEn[homeTab] ?? tabTitlesEn.home;
+      const titles = isZh ? tabTitlesZh : tabTitlesEn;
+      title = homeTab === 'pricing' ? `${pricingText(locale).pricing} · OpenTV` : titles[homeTab] ?? titles.home;
       description = isZh
         ? 'OpenTV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
         : 'OpenTV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
@@ -113,7 +108,7 @@ export function useDocumentMeta(): void {
     const ogImageUrl = `${origin}/${isZh ? 'og-image.png' : 'og-image-en.png'}`;
 
     document.title = title;
-    document.documentElement.setAttribute('lang', isZh ? 'zh-CN' : 'en');
+    document.documentElement.setAttribute('lang', locale === 'en-US' ? 'en' : locale);
 
     const syncThemeColor = () => {
       const resolvedTheme = resolveThemeMode(theme);
@@ -139,7 +134,7 @@ export function useDocumentMeta(): void {
     upsertMeta('name', 'keywords', keywords);
     upsertMeta('property', 'og:title', title);
     upsertMeta('property', 'og:description', description);
-    upsertMeta('property', 'og:locale', isZh ? 'zh_CN' : 'en_US');
+    upsertMeta('property', 'og:locale', locale.replace('-', '_'));
     upsertMeta('property', 'og:image', ogImageUrl);
     upsertMeta('property', 'og:image:secure_url', ogImageUrl);
     upsertMeta(

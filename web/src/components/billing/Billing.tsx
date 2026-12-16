@@ -1,0 +1,177 @@
+/// <reference types="vite/client" />
+import { rechargeIntentUrl } from '@shared/link-billing';
+import { apiFetch } from '../../api/transport';
+import { external, getHost } from '../../host';
+import { isHostChromeMode } from '../../utils/hostChrome';
+import { createBalancePolling } from './balancePolling';
+import { pricingText } from '../../i18n/pricing';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Info } from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
+import { repeatPercent } from './bonus';
+import './billing.css';
+
+export const amounts = [20, 40, 100, 200, 400];
+export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing';
+export const pricingEnabled = preview || import.meta.env.VITE_OPENTV_PRICING === 'true';
+export const usd = (value: number) => '$' + value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+type Wallet = {
+  workspaceId: string;
+  workspaceName: string;
+  balanceCents: number;
+  firstTopUp?: boolean;
+  canRecharge?: boolean;
+  repeatCampaign?: { startsAt: string; endsBefore: string };
+  firstRechargeMaxUsd?: number;
+  bonusCents?: Record<number, number>;
+};
+const scenario = preview ? new URLSearchParams(window.location.search).get('account') : null;
+const guestPreview = scenario === 'guest';
+const sample: Wallet = {
+  workspaceId: 'preview', workspaceName: 'Personal workspace', balanceCents: 2000,
+  firstTopUp: scenario !== 'repeat' && scenario !== 'inactive', bonusCents: {},
+  repeatCampaign: scenario === 'repeat' ? { startsAt: '2000-01-01T00:00:00Z', endsBefore: '2100-01-01T00:00:00Z' } : undefined,
+};
+
+export function useOffers(wallet?: Wallet) {
+  const [now, setNow] = useState(Date.now);
+  const campaign = wallet?.repeatCampaign;
+  useEffect(() => {
+    if (!campaign) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [campaign]);
+  const repeat = !!wallet && !wallet.firstTopUp && !!campaign &&
+    Date.parse(campaign.startsAt) <= now && now < Date.parse(campaign.endsBefore);
+  function bonusFor(amount: number) {
+    if (!wallet) return undefined;
+    if (wallet.firstTopUp && wallet.firstRechargeMaxUsd != null && amount > wallet.firstRechargeMaxUsd) return undefined;
+    if (campaign && !repeat && !wallet.firstTopUp) return 0;
+    const quoted = wallet.bonusCents?.[amount];
+    if (quoted != null) return quoted;
+    if (repeat) return amount * repeatPercent(amount);
+    if (wallet.firstTopUp && (preview || wallet.firstRechargeMaxUsd != null)) return amount * 50;
+    return wallet.firstTopUp ? undefined : 0;
+  }
+  return { repeat, bonusFor };
+}
+
+function useWallet() {
+  const account = useAppStore(s => s.accountStatus);
+  const standalone = useAppStore(s => s.standalone);
+  const toast = useAppStore(s => s.pushToast);
+  const locale = useAppStore(s => s.locale);
+  const t = pricingText(locale);
+  const enabled = pricingEnabled && standalone && !isHostChromeMode();
+  const signedIn = preview ? !guestPreview : !!account?.signedIn;
+  const scope = signedIn ? account?.accountScope : undefined;
+  const workspaceId = account?.workspaceId;
+  const [result, setResult] = useState<{ scope: string; wallet?: Wallet; stale: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const polling = useRef<ReturnType<typeof createBalancePolling> | null>(null);
+  const cached = scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId ? result.wallet : undefined;
+  const wallet = preview ? (guestPreview ? undefined : sample) : cached;
+  const stale = !preview && signedIn && (!scope || !workspaceId || (result?.scope === scope && result?.stale === true));
+  useEffect(() => {
+    setResult(undefined);
+    if (!enabled || preview || !scope || !workspaceId) return;
+    const controller = createBalancePolling({
+      window, document,
+      async refresh(signal) {
+        try {
+          const res = await apiFetch('/billing/balance', {
+            signal, headers: { 'X-OpenTV-Account-Scope': scope }, cache: 'no-store',
+          });
+          if (signal.aborted) return;
+          if ([401, 403, 409].includes(res.status)) {
+            setResult({ scope, stale: true });
+            return;
+          }
+          if (!res.ok) throw Error();
+          const data: Wallet = await res.json();
+          if (signal.aborted) return;
+          if (data.workspaceId !== workspaceId || !Number.isSafeInteger(data.balanceCents)) {
+            setResult({ scope, stale: true });
+            return;
+          }
+          setResult({ scope, wallet: data, stale: false });
+          return data.balanceCents;
+        } catch {
+          if (!signal.aborted) setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined, stale: true }));
+        }
+      },
+    });
+    polling.current = controller;
+    return () => {
+      controller.dispose();
+      polling.current = null;
+    };
+  }, [enabled, scope, workspaceId]);
+
+  async function checkout(amount: number) {
+    if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < 10) return;
+    if (guestPreview) return toast(t.guest);
+    if (preview) return toast(t.demo.replace('{amount}', usd(amount)));
+    if (!signedIn) return useAppStore.getState().loginOpenDesign();
+    if (!wallet?.canRecharge || !scope || stale) return toast(t.unavailable, 'error');
+    lock.current = true;
+    setBusy(true);
+    const controller = polling.current;
+    try {
+      const res = await apiFetch('/billing/recharge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
+        body: JSON.stringify({ workspaceId: wallet.workspaceId, amountUsd: amount }),
+      });
+      if (!res.ok) {
+        if (controller === polling.current) {
+          setResult({ scope, stale: true });
+          controller?.refresh();
+        }
+        throw Error();
+      }
+      const { intentId } = await res.json();
+      if (!controller || controller !== polling.current) return;
+      if (typeof intentId !== 'string' || !intentId.trim()) throw Error();
+      const url = rechargeIntentUrl(intentId);
+      const host = getHost();
+      if (host.available(external)) {
+        const opened = await host.invoke<{ ok: boolean }>(external, 'openExternal', { url });
+        if (!opened.ok || !opened.data.ok) throw Error();
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+      controller.markCheckout();
+    } catch {
+      if (controller === polling.current) toast(t.unavailable, 'error');
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  return { wallet, busy: busy || !enabled, checkout, locale, t, signedIn, stale, refresh: () => polling.current?.refresh() };
+}
+
+const Billing = createContext<ReturnType<typeof useWallet> | null>(null);
+export function BillingProvider({ children }: { children: ReactNode }) {
+  return <Billing.Provider value={useWallet()}>{children}</Billing.Provider>;
+}
+export function useBilling() {
+  const billing = useContext(Billing);
+  if (!billing) throw Error('Missing BillingProvider');
+  return billing;
+}
+
+export function WalletBalance() {
+  const { wallet, t, signedIn } = useBilling();
+  const hint = t.balanceHint;
+  return <div className="tv-balance">
+    <strong tabIndex={0}>
+      <span>{t.balance} · </span>
+      {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}
+      <Info size={14} />
+      <small role="tooltip">{signedIn ? hint : (t.signIn)}</small>
+    </strong>
+  </div>;
+}

@@ -1,4 +1,4 @@
-export const videoOrders = {
+const translations = {
   'zh-CN': {
     original: '原工作区',
     pending: '平台已接单，仍可能扣费',
@@ -32,3 +32,5 @@ export const videoOrders = {
     recoveryError: 'Recovery failed',
   },
 };
+
+export const videoOrders = { ...translations, 'ja-JP': translations['en-US'], 'ko-KR': translations['en-US'] };

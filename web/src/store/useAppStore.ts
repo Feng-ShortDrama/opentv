@@ -88,7 +88,7 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
-import type { Locale } from '../i18n';
+import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { videoOrders } from '../i18n/video-orders';
 import { pricingUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -448,14 +448,15 @@ function readStoredTheme(preferences: Preferences): ThemeMode {
   return 'dark';
 }
 
-function readStoredLocale(preferences: Preferences): Locale {
+function readLanguagePreference(preferences: Preferences): LanguagePreference {
   try {
-    const v = preferences.get(STORAGE_LOCALE);
-    if (v === 'en-US' || v === 'zh-CN') return v;
+    const param = new URLSearchParams(window.location.search).get('lang');
+    const stored = preferences.get(STORAGE_LOCALE);
+    if (param === 'system') return 'system';
+    return matchLanguage(param) ?? (stored === 'system' ? 'system' : matchLanguage(stored) ?? 'zh-CN');
   } catch {
-    // ignore
+    return 'zh-CN';
   }
-  return 'zh-CN';
 }
 
 function readStoredPresets(preferences: Preferences): MaterialPreset[] {
@@ -714,6 +715,7 @@ export interface AppState {
   preferences: Preferences;
   theme: ThemeMode;
   locale: Locale;
+  languagePreference: LanguagePreference;
   bootstrapped: boolean;
   projectsLoaded: boolean;
   health: HealthResponse | null;
@@ -796,7 +798,7 @@ export interface AppState {
   bootstrap: () => Promise<void>;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
-  setLocale: (locale: Locale) => void;
+  setLocale: (locale: LanguagePreference) => void;
   setDefaultAspectRatio: (ratio: AspectRatio) => void;
   setDefaultResolution: (res: '720p' | '1080p') => void;
   dismissAnnouncement: () => void;
@@ -1117,7 +1119,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
 }
 
 function productLocale(locale: string): Locale {
-  return /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en-US';
+  return matchLanguage(locale) ?? 'en-US';
 }
 
 // OpenTV has a single active router. Give each mount fresh actions so late API
@@ -1152,7 +1154,10 @@ export function initializeStore(preferences: Preferences, host?: StoreHost) {
   applyThemeToDom(store.getState().theme, host?.root);
   return {
     canvasSaves: saves,
-    setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
+    setLocale(locale: string) {
+      const language = productLocale(locale);
+      store.setState({ locale: language, languagePreference: language });
+    },
     setTheme(theme: 'dark' | 'light') {
       store.setState({ theme });
       applyThemeToDom(theme, host?.root);
@@ -1562,6 +1567,7 @@ function createAppStore(
     for (const timer of toastTimers) window.clearTimeout(timer);
   }, { once: true });
 
+  const initialLanguage = host ? productLocale(host.locale) : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
   confirmCanvasLeave,
@@ -1569,7 +1575,8 @@ function createAppStore(
   preferences,
   uiEvents: host ? new EventTarget() : window,
   theme: readStoredTheme(preferences),
-  locale: host ? productLocale(host.locale) : readStoredLocale(preferences),
+  locale: initialLanguage === 'system' ? systemLocale() : initialLanguage,
+  languagePreference: initialLanguage,
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -1765,18 +1772,19 @@ function createAppStore(
     get().setTheme(resolved === 'dark' ? 'light' : 'dark');
   },
 
-  setLocale: (locale) => {
+  setLocale: (languagePreference) => {
+    const locale = languagePreference === 'system' ? systemLocale() : languagePreference;
     if (host) {
       host.setLocale(locale);
       return;
     }
     try {
-      preferences.set(STORAGE_LOCALE, locale);
+      preferences.set(STORAGE_LOCALE, languagePreference);
     } catch {
       // ignore
     }
     document.documentElement.lang = locale;
-    set({ locale });
+    set({ locale, languagePreference });
     syncTrackingLocale(locale);
   },
 

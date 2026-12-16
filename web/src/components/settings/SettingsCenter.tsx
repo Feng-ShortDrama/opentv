@@ -51,6 +51,7 @@ import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
 import { McpClientAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
+import { LanguageSelect } from '../common/LanguageSelect';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
@@ -162,7 +163,6 @@ export function SettingsCenter() {
   const closeSettings = useAppStore((s) => s.closeSettings);
 
   const setTheme = useAppStore((s) => s.setTheme);
-  const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginPolling = useAppStore((s) => s.loginPolling);
@@ -1087,18 +1087,7 @@ export function SettingsCenter() {
                     {isZh ? '工作区与设置界面的显示语言' : 'Display language for the workspace.'}
                   </div>
                 </div>
-                <SelectDropdown
-                  size="sm"
-                  placement="bottom-end"
-                  style={{ minWidth: 170 }}
-                  value={locale}
-                  ariaLabel={isZh ? '界面语言' : 'Language'}
-                  onValueChange={(val) => setLocale(val as 'zh-CN' | 'en-US')}
-                  options={[
-                    { value: 'zh-CN', label: '简体中文' },
-                    { value: 'en-US', label: 'English' },
-                  ]}
-                />
+                <LanguageSelect />
               </div>
 
               <div className="otv-sc-row">

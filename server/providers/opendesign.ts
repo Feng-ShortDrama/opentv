@@ -451,21 +451,36 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-async function fetchOpenDesignJson(
+type AccountRequestOptions = { signal?: AbortSignal; intent?: { target: string } };
+
+function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
+  const account = input.kind === 'account' ? input : undefined;
+  return fetch(account?.url ?? 'https://go.open-design.ai/models/', {
+    method: account?.intent ? 'POST' : 'GET',
+    body: account?.intent ? JSON.stringify(account.intent) : undefined,
+    headers: account ? {
+      Authorization: `Bearer ${account.token}`,
+      Accept: 'application/json',
+      ...(account.intent ? { 'Content-Type': 'application/json' } : {}),
+    } : undefined,
+    signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
+    redirect: account ? 'error' : 'follow',
+  });
+}
+
+export async function fetchPublicGoCatalog() {
+  const response = await requestOpenDesign({ kind: 'catalog' });
+  if (!response.ok) throw new Error('Go catalog unavailable');
+  return response.text();
+}
+
+export async function fetchOpenDesignJson(
   url: string,
   token: string,
-  extraHeaders: Record<string, string> = {},
+  options: AccountRequestOptions = {},
 ): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        ...extraHeaders,
-      },
-      signal: AbortSignal.timeout(ACCOUNT_REMOTE_TIMEOUT_MS),
-    });
+    const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
     if (!res.ok) {
       return { ok: false, status: res.status };
     }
@@ -815,6 +830,24 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+// Preserve the workspace selected by ProviderService. An unscoped status refresh
+// here could switch to the default workspace before checking the caller's scope.
+export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string }> {
+  const { profile } = await resolveActiveCredentials();
+  const token = nonEmptyString(profile?.controlKey);
+  const current = cachedStatus;
+  if (!token || profile?.pendingLogin || pendingLogin || !current?.status.signedIn || !current.token) {
+    throw Object.assign(new Error('Sign in to OpenDesign to recharge.'), { status: 401 });
+  }
+  const apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const userId = nonEmptyString(profile?.user?.id);
+  if (!nonEmptyString(expectedScope) || expectedScope !== current.status.accountScope ||
+      token !== current.token || apiUrl !== current.apiUrl || (userId && userId !== current.status.userId)) {
+    throw Object.assign(new Error('OpenDesign account changed. Refresh and try again.'), { status: 409 });
+  }
+  return { apiUrl, token };
 }
 
 export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string): Promise<{

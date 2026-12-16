@@ -20,6 +20,7 @@ import {
   Settings,
   Sparkles,
   SquarePen,
+  Tag,
 } from 'lucide-react';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
@@ -31,7 +32,9 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { pricingText } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
+import { pricingEnabled, useBilling } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -92,6 +95,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const pricing = useAppStore(showPricing);
   const plan = useAppStore(planLabel);
   const standalone = useAppStore(s => s.standalone);
+
+  const { wallet } = useBilling();
+  const pricingLabel = standalone && pricingEnabled ? pricingText(locale).pricing : t.app.memberCenter;
 
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -177,25 +183,36 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-nav-item otv-nav-item--member"
-            disabled={!pricing}
-            title={pricing ? undefined : t.app.hostBillingUnavailable}
-            data-testid="sidebar-pricing-btn"
-            onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
-          >
-            <span className="otv-nav-item--member-left">
-              <Gem size={15} strokeWidth={1.7} />
-              <span>{t.app.memberCenter}</span>
-            </span>
-            <span className="otv-member-micro-pill">
-              {standalone ? accountStatus?.signedIn
-                ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
-                : '1/10' : plan}
-            </span>
-          </Button>
+          {standalone && pricingEnabled ? (
+            <NavLink
+              to={homeTabToPath('pricing')}
+              className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
+              data-testid="nav-pricing"
+            >
+              <Tag size={15} strokeWidth={1.7} />
+              <span>{pricingLabel}</span>
+            </NavLink>
+          ) : (
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-nav-item otv-nav-item--member"
+              disabled={!pricing}
+              title={pricing ? undefined : t.app.hostBillingUnavailable}
+              data-testid="sidebar-pricing-btn"
+              onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
+            >
+              <span className="otv-nav-item--member-left">
+                <Gem size={15} strokeWidth={1.7} />
+                <span>{t.app.memberCenter}</span>
+              </span>
+              <span className="otv-member-micro-pill">
+                {standalone ? accountStatus?.signedIn
+                  ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
+                  : '1/10' : plan}
+              </span>
+            </Button>
+          )}
 
           {!accountStatus?.signedIn && (
             <Button
@@ -236,7 +253,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 }
               />
               <SidebarUsage
-                balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined}
+                balance={standalone && pricingEnabled ? (wallet ? wallet.balanceCents / 100 : undefined) : accountStatus?.billing?.balanceUsd}
                 workspaceLabel={accountStatus?.signedIn && scope.isTeam ? scope.shortBadge : undefined}
               />
             </div>
@@ -317,11 +334,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   data-testid="sidebar-membership-btn"
                   onClick={() => {
                     setShowUserMenu(false);
-                    openModal('pricing');
+                    if (standalone && pricingEnabled) void navigate(homeTabToPath('pricing'));
+                    else openModal('pricing');
                   }}
                 >
                   <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
-                  <span>{t.app.memberCenter}</span>
+                  <span>{pricingLabel}</span>
                 </Button>
               )}
               <Button
