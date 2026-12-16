@@ -5149,7 +5149,7 @@ function createAppStore(
     if (event.type === 'node:updated' && event.projectId && event.canvasId && event.nodeId) {
       const updatedNode = event.payload?.node as CanvasNode | undefined;
       if (updatedNode) {
-        if (updatedNode.data.errorCode === 'auth_expired' && state.accountStatus?.signedIn) {
+        if (updatedNode.data?.errorCode === 'auth_expired' && state.accountStatus?.signedIn) {
           set({ sessionExpired: true });
         }
         const key = canvasKey(event.projectId, event.canvasId);

@@ -346,16 +346,16 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {isError && (() => {
-        const mediaLimitErr =
-          data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade
-            ? undefined
-            : mediaLimitMessage(data.errorCode, isZh);
-        const displayError =
-          mediaLimitErr ??
-          formatUserError(errorMessage, isZh ? 'zh-CN' : 'en-US', {
-            errorCode: data.errorCode,
-            context: 'node',
-          });
+        const isOtherWorkspaceTierFailure =
+          data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade && Boolean(errorMessage);
+        const mediaLimitErr = isOtherWorkspaceTierFailure ? undefined : mediaLimitMessage(data.errorCode, isZh);
+        const displayError = isOtherWorkspaceTierFailure
+          ? errorMessage
+          : mediaLimitErr ??
+            formatUserError(errorMessage, isZh ? 'zh-CN' : 'en-US', {
+              errorCode: data.errorCode,
+              context: 'node',
+            });
         return (
         <div role="alert" className="otv-node-error-strip nodrag" title={displayError}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
