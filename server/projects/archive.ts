@@ -21,6 +21,7 @@ import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './sess
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   ProjectStore,
+  isCanonicalProjectId,
   readJsonFile,
   sanitizeFilename,
   writeJsonAtomic,
@@ -248,8 +249,9 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
   };
   for (const node of canvas.nodes) {
     const data = node.data;
-    for (const ref of data.inputAssets ?? []) addIfSafe(ref.relativePath);
-    for (const ref of data.outputAssets ?? []) addIfSafe(ref.relativePath);
+    for (const ref of [...(data.inputAssets ?? []), ...(data.outputAssets ?? [])]) {
+      if (!ref.sourceProjectId) addIfSafe(ref.relativePath);
+    }
     if (data.stage3d) {
       addIfSafe(data.stage3d.glbRelativePath);
       addIfSafe(data.stage3d.backdropImagePath);
@@ -308,6 +310,7 @@ async function projectArchive(
   store: ProjectStore,
   projectId: string,
   optsOrMode: ProjectExportOptions | ArchiveMode = {},
+  canAccessProject?: (id: string) => boolean,
 ) {
   const opts: ProjectExportOptions = typeof optsOrMode === 'string'
     ? { includeSessions: optsOrMode === 'backup-with-sessions' }
@@ -332,9 +335,14 @@ async function projectArchive(
   rootFolder.file('project.json', serialize(project));
 
   const inlinedAssets = new Map<string, { absPath: string; targetRelPath: string; ref: AssetRef }>();
-  const inlineExternalRef = async (ref: AssetRef): Promise<AssetRef> => {
+  // An earlier import may already own the same shared path. Give this snapshot its own namespace.
+  const snapshotId = randomUUID();
+  const inlineExternalRef = async (ref: AssetRef, location: Omit<MissingArchiveAsset, 'relativePath'>): Promise<AssetRef> => {
     if (!ref.sourceProjectId || ref.sourceProjectId === project.id || !ref.relativePath || !isSafeRelativeAssetPath(ref.relativePath)) {
       return ref;
+    }
+    if (!isCanonicalProjectId(ref.sourceProjectId) || (canAccessProject && !canAccessProject(ref.sourceProjectId))) {
+      throw new MissingArchiveAssetsError([{ ...location, relativePath: ref.relativePath }]);
     }
     const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, ref.relativePath).catch(() => null);
     if (!sourceAbs) return ref;
@@ -342,7 +350,7 @@ async function projectArchive(
     if (!info?.isFile()) return ref;
 
     const stripped = ref.relativePath.replace(/^assets\//, '');
-    const targetRelPath = `assets/shared/${sanitizeFilename(ref.sourceProjectId) || 'external'}/${stripped}`;
+    const targetRelPath = `assets/shared/${ref.sourceProjectId}/${snapshotId}/${stripped}`;
     if (!isSafeArchiveRelativePath(targetRelPath)) return ref;
 
     const key = `${ref.sourceProjectId}:${ref.relativePath}`;
@@ -376,16 +384,19 @@ async function projectArchive(
     const updatedNodes = [];
     for (const node of normalized.nodes) {
       const data = { ...node.data };
+      const inline = (ref: AssetRef) => inlineExternalRef(ref, {
+        canvasId: normalized.id, canvasName: normalized.name, nodeId: node.id, nodeLabel: data.label,
+      });
       if (data.inputAssets) {
-        data.inputAssets = await Promise.all(data.inputAssets.map(inlineExternalRef));
+        data.inputAssets = await Promise.all(data.inputAssets.map(inline));
       }
       if (data.outputAssets) {
-        data.outputAssets = await Promise.all(data.outputAssets.map(inlineExternalRef));
+        data.outputAssets = await Promise.all(data.outputAssets.map(inline));
       }
       if (data.editorTimeline?.clips) {
         const clips = await Promise.all(data.editorTimeline.clips.map(async (clip) => {
           if (!clip.sourceProjectId || !clip.assetPath) return clip;
-          const ref = await inlineExternalRef({
+          const ref = await inline({
             id: clip.id, kind: clip.kind, name: path.basename(clip.assetPath),
             sourceProjectId: clip.sourceProjectId, relativePath: clip.assetPath, createdAt: normalized.createdAt,
           });
@@ -402,7 +413,7 @@ async function projectArchive(
         data.takeHistory = await Promise.all(
           data.takeHistory.map(async (take) =>
             take.outputAssets
-              ? { ...take, outputAssets: await Promise.all(take.outputAssets.map(inlineExternalRef)) }
+              ? { ...take, outputAssets: await Promise.all(take.outputAssets.map(inline)) }
               : take,
           ),
         );
@@ -456,14 +467,14 @@ async function projectArchive(
     rootFolder.file('assets-index.json', serialize(assetIndexDocument(mergedIndex)));
   }
 
+  // The directory walk skips child symlinks but still needs a trusted root.
+  await store.resolveAssetAbsolutePath(projectId, 'assets');
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize, {
     includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
   });
 
-  const writtenAssets = new Set<string>();
   for (const { absPath, targetRelPath } of inlinedAssets.values()) {
-    if (writtenAssets.has(targetRelPath) || rootFolder.file(targetRelPath)) continue;
-    writtenAssets.add(targetRelPath);
+    if (rootFolder.file(targetRelPath)) throw new Error('Conflicting shared asset path in archive');
     rootFolder.file(
       targetRelPath,
       Readable.from((async function* () {
@@ -511,8 +522,9 @@ export async function exportProjectZip(
   store: ProjectStore,
   projectId: string,
   optsOrMode?: ProjectExportOptions | ArchiveMode,
+  canAccessProject?: (id: string) => boolean,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, optsOrMode);
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject);
   return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
 }
 
@@ -521,8 +533,9 @@ export async function streamProjectZip(
   projectId: string,
   progress: (percent: number) => void,
   optsOrMode?: ProjectExportOptions | ArchiveMode,
+  canAccessProject?: (id: string) => boolean,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, optsOrMode);
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject);
   let last = 0;
   const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
     const step = Math.min(95, Math.floor(percent / 5) * 5);
@@ -607,17 +620,47 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
     : undefined;
   const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
   const canvases = new Map<string, CanvasDocument>();
+  const localPaths = new Set<string>();
+  for (const [name, data] of fileMap) {
+    if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
+      const canvas = storedCanvas(parseProjectFile('canvas', data.toString('utf8')));
+      collectCanvasReferencedPaths(canvas, localPaths);
+      canvases.set(name, canvas);
+    }
+  }
+  // An unbundled clip owner belongs to the exporting machine. Never reconnect it to
+  // a same-named project or local file on import. Keep a missing path for recovery.
+  const missingPaths = new Map<string, string>();
+  const missingPath = (owner: string, relativePath: string) => {
+    const key = JSON.stringify([owner, relativePath]);
+    let missing = missingPaths.get(key);
+    if (!missing) {
+      missing = `assets/missing/${randomUUID()}/${path.basename(relativePath)}`;
+      missingPaths.set(key, missing);
+    }
+    return missing;
+  };
   const clearPackagedSourceIds = (doc: CanvasDocument): CanvasDocument => ({
     ...doc,
     nodes: doc.nodes.map((node) => {
       const clearRef = <T extends AssetRef | EditorTimelineClip>(ref: T): T => {
         const relativePath = 'assetPath' in ref ? ref.assetPath : ref.relativePath;
-        if (ref.sourceProjectId && relativePath && fileMap.has(relativePath)) {
-          const copy = { ...ref };
-          delete copy.sourceProjectId;
-          return copy;
+        if ('assetPath' in ref && relativePath && !isSafeRelativeAssetPath(relativePath)) {
+          throw new Error('Unsafe timeline asset path in archive');
         }
-        return ref;
+        const owner = ref.sourceProjectId;
+        if (!owner || !relativePath) return ref;
+        if (!('assetPath' in ref) && !fileMap.has(relativePath)) return ref;
+        const copy = { ...ref };
+        delete copy.sourceProjectId;
+        // Older bundles can retain the owner on an already inlined shared path.
+        const packaged = relativePath.startsWith(`assets/shared/${owner}/`) &&
+          fileMap.has(relativePath) && !localPaths.has(relativePath);
+        if (!packaged) {
+          if ('assetPath' in copy) copy.assetPath = missingPath(owner, relativePath);
+          else if (!isExternalAssetUrl(copy.url)) copy.relativePath = missingPath(owner, relativePath);
+        }
+        return copy;
       };
       const data = { ...node.data };
       if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
@@ -635,11 +678,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
       return { ...node, data };
     }),
   });
-  for (const [name, data] of fileMap) {
-    if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
-      canvases.set(name, clearPackagedSourceIds(storedCanvas(parseProjectFile('canvas', data.toString('utf8')))));
-    }
-  }
+  for (const [name, doc] of canvases) canvases.set(name, clearPackagedSourceIds(doc));
   return { fileMap, parsedMeta, parsedIndex, canvases };
 }
 

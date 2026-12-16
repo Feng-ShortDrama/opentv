@@ -256,6 +256,11 @@ export function sanitizeId(raw: string): string {
   return cleaned;
 }
 
+// Check untrusted IDs before authorization. resolveProjectRoot normalizes aliases with sanitizeId.
+export function isCanonicalProjectId(id: unknown): id is string {
+  return typeof id === 'string' && !!id.trim() && sanitizeId(id) === id;
+}
+
 export function sanitizeFilename(raw: string): string {
   const base = path.basename(raw.trim()).replace(/[\x00-\x1f/\\:]/g, '-');
   return base || `asset-${Date.now()}`;
@@ -1968,6 +1973,10 @@ export class ProjectStore {
 
     if (existsSync(assetsRoot)) {
       const realAssetsRoot = await realpath(assetsRoot);
+      const realProjectRoot = await realpath(project.rootDir);
+      if (!realAssetsRoot.startsWith(realProjectRoot + path.sep)) {
+        throw new Error('Unsafe assets directory outside project root');
+      }
       if (existsSync(resolved)) {
         const lInfo = await lstat(resolved);
         if (lInfo.isSymbolicLink()) {

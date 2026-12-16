@@ -98,6 +98,7 @@ import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   inferAssetKindFromFilename,
+  isCanonicalProjectId,
   mimeTypeFromFilename,
   ProjectStore,
   clientProject,
@@ -527,7 +528,8 @@ export async function createServer(
     });
   });
 
-  const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
+  const allowed = (c: Context, id: string) =>
+    isCanonicalProjectId(id) && (options.canAccessProject?.(c.req.raw, id) ?? true);
   api.use('/projects/:id/*', async (c, next) => {
     if (!allowed(c, c.req.param('id'))) return c.notFound();
     await next();
@@ -951,16 +953,17 @@ export async function createServer(
     } else if (rawIncludeSessions === '1' || rawIncludeSessions === 'true') {
       exportOpts.includeSessions = true;
     }
+    const canAccessProject = (id: string) => allowed(c, id);
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts);
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
-          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts);
+          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts, canAccessProject);
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
@@ -1753,10 +1756,11 @@ export async function createServer(
           return Response.json({ error }, { status: 400 });
         }
 
-        const resolveClipPath = (clip: EditorTimelineClip) =>
-          !clip.sourceProjectId && path.isAbsolute(clip.assetPath)
-            ? clip.assetPath
-            : store.resolveAssetAbsolutePath(clip.sourceProjectId || projectId, clip.assetPath);
+        const resolveClipPath = (clip: EditorTimelineClip) => {
+          const owner = clip.sourceProjectId || projectId;
+          if (!allowed(c, owner)) throw new Error('Asset not found');
+          return store.resolveAssetAbsolutePath(owner, clip.assetPath);
+        };
 
         for (const cl of videoTimelineClips) {
           const abs = await resolveClipPath(cl);
@@ -3544,6 +3548,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
+      canAccessProject: id => allowed(c, id),
       eventsShutdown: eventsShutdown.signal,
       store,
       executor,

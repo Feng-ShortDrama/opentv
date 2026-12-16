@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
 import { createServer } from '../server/index.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import type { CanvasNode, ImportedBlockedNode, ProjectMetadata } from '../shared/types.ts';
 
-async function serverFixture(t: TestContext) {
+async function serverFixture(t: TestContext, canAccessProject?: (req: Request, id: string) => boolean) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-share-bundle-'));
   const server = await createServer({
     projectsDir: path.join(root, 'projects'),
     configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'),
     enableWatcher: false,
+    canAccessProject,
     tracking: { spmA: null },
   });
   t.after(async () => {
@@ -435,7 +437,8 @@ test('cross-project timeline clips survive full and lightweight ZIP round trips 
     const doc = JSON.parse(await entry.async('string')) as { nodes: CanvasNode[] };
     const clip = doc.nodes[0].data.editorTimeline!.clips[0];
     assert.equal(clip.sourceProjectId, undefined);
-    assert.equal(clip.assetPath, `assets/shared/${source.id}/shot.mp4`);
+    assert.ok(clip.assetPath.startsWith(`assets/shared/${source.id}/`));
+    assert.ok(clip.assetPath.endsWith('/shot.mp4'));
     assert.equal(clip.trimStartSec, 1);
 
     // Older bundles may still carry the owner ID even when the file is packaged.
@@ -477,6 +480,112 @@ test('ZIP export skips unresolved timeline references without following links ou
   const zip = await JSZip.loadAsync(buffer);
   assert.equal(zip.file(/outside\.mp4$/).length, 0);
   const imported = await importProjectZip(store, buffer);
-  assert.equal(imported.missingAssets, undefined);
-  assert.equal(imported.canvas.nodes[0].data.editorTimeline!.clips[0].sourceProjectId, source.id);
+  const clip = imported.canvas.nodes[0].data.editorTimeline!.clips[0];
+  assert.equal(clip.sourceProjectId, undefined);
+  assert.deepEqual(imported.missingAssets?.map(m => m.relativePath), [clip.assetPath]);
+});
+
+function clipNode(paths: [string, string?][]): CanvasNode {
+  return {
+    id: 'edit', type: 'editor', position: { x: 0, y: 0 },
+    data: { label: 'Edit', nodeType: 'editor', status: 'completed', editorTimeline: {
+      aspectRatio: '16:9', fps: 24, resolution: '720p', subtitles: [],
+      clips: paths.map(([assetPath, sourceProjectId], i) => ({
+        id: String(i), label: 'Clip', track: 'video', kind: 'video', assetPath,
+        sourceProjectId, startSec: i, durationSec: 1,
+      })),
+    } },
+  };
+}
+
+test('hosted ZIP exports enforce request access before reading linked media in both job modes', async t => {
+  const { server: { app, store } } = await serverFixture(t, (req, id) =>
+    id !== 'private' || req.headers.get('x-workspace') === 'owner');
+  const { project: source } = await store.createProject({ id: 'private', name: 'Private' });
+  const rel = 'assets/shot.mp4';
+  await writeFile(path.join(source.rootDir, rel), 'private footage');
+  const { project, canvas } = await store.createProject({ name: 'Edit', initialNodes: [clipNode([[rel, source.id]])] });
+  const url = '/api/projects/' + project.id + '/export';
+  const resolve = t.mock.method(store, 'resolveAssetAbsolutePath');
+  const denied = await app.request(url + '?wait=1');
+  assert.equal(denied.status, 409);
+  assert.equal((await denied.json()).code, 'missing_archive_assets');
+  const submitted = await app.request(url + '?mode=lightweight', { method: 'POST' });
+  const { jobId } = await submitted.json();
+  const deadline = AbortSignal.timeout(5000);
+  for (;;) {
+    const snapshot = await (await app.request('/api/jobs/' + jobId + '?projectId=' + project.id)).json();
+    if (!['queued', 'running'].includes(snapshot.job.status)) {
+      assert.equal(snapshot.job.status, 'error');
+      assert.equal(snapshot.result.code, 'missing_archive_assets');
+      break;
+    }
+    await delay(10, undefined, { signal: deadline });
+  }
+  const rpc = await app.request('/mcp', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'opentv_export_project', arguments: { projectId: project.id } },
+    }),
+  });
+  const { result } = await rpc.json();
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /missing referenced files/i);
+  await store.updateCanvas(project.id, canvas.id, { nodes: [clipNode([[rel, 'private ']])] });
+  assert.equal((await app.request(url + '?wait=1')).status, 409);
+  assert.equal(resolve.mock.callCount(), 0);
+  await store.updateCanvas(project.id, canvas.id, { nodes: [clipNode([[rel, source.id]])] });
+  assert.equal((await app.request(url + '?wait=1', { headers: { 'x-workspace': 'owner' } })).status, 200);
+});
+
+for (const mode of ['full', 'lightweight'] as const) {
+  test(mode + ' bundles keep previous and current copies distinct and flag ambiguous offline clips', async t => {
+    const { server: { store } } = await serverFixture(t);
+    const { project: source } = await store.createProject({ name: 'Footage' });
+    const original = 'assets/same.mp4';
+    const previous = `assets/shared/${source.id}/same.mp4`;
+    const offlineShared = 'assets/shared/offline/other.mp4';
+    const { project } = await store.createProject({
+      name: 'Edit', initialNodes: [clipNode([
+        [previous], [original, source.id], [original], [original, 'offline'],
+        [offlineShared], [offlineShared, 'offline'],
+      ])],
+    });
+    await mkdir(path.dirname(path.join(project.rootDir, offlineShared)), { recursive: true });
+    await writeFile(path.join(project.rootDir, offlineShared), 'local shared copy');
+    await mkdir(path.dirname(path.join(project.rootDir, previous)), { recursive: true });
+    await writeFile(path.join(project.rootDir, previous), 'old');
+    await writeFile(path.join(project.rootDir, original), 'local');
+    await writeFile(path.join(source.rootDir, original), 'new');
+    const { buffer } = await exportProjectZip(store, project.id, { mode });
+    // A coincidentally matching project on the importing machine cannot supply a missing clip.
+    const { project: other } = await store.createProject({ name: 'Other', id: 'offline' });
+    await writeFile(path.join(other.rootDir, original), 'unrelated');
+    const imported = await importProjectZip(store, buffer);
+    const clips = imported.canvas.nodes[0].data.editorTimeline!.clips;
+    const read = (i: number) => readFile(path.join(imported.project.rootDir, clips[i].assetPath), 'utf8');
+    assert.deepEqual(await Promise.all([read(0), read(1), read(2)]), ['old', 'new', 'local']);
+    const index = await store.readAssetIndex(imported.project.rootDir);
+    assert.equal(index[clips[1].assetPath].relativePath, clips[1].assetPath);
+    assert.equal(clips[3].sourceProjectId, undefined);
+    await assert.rejects(read(3), { code: 'ENOENT' });
+    assert.equal(await read(4), 'local shared copy');
+    await assert.rejects(read(5), { code: 'ENOENT' });
+    assert.deepEqual(imported.missingAssets?.map(m => m.relativePath), [clips[3].assetPath, clips[5].assetPath]);
+    assert.equal(imported.canvas.nodes[0].data.status, 'idle');
+  });
+}
+
+test('an assets root outside the project is never used for probes or ZIP media', async t => {
+  const { root, server: { store, app } } = await serverFixture(t);
+  const { project } = await store.createProject({ name: 'Linked' });
+  const assets = path.join(project.rootDir, 'assets');
+  const outside = path.join(root, 'outside');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'clip.mp4'), 'outside');
+  await rm(assets, { recursive: true });
+  await symlink(outside, assets, 'junction');
+  assert.equal((await app.request(`/api/projects/${project.id}/media/probe?path=assets/clip.mp4`)).status, 403);
+  await assert.rejects(exportProjectZip(store, project.id), /Unsafe assets directory/);
 });

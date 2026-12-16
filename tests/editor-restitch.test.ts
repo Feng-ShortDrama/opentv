@@ -175,6 +175,7 @@ test('timeline export resolves video and audio in their source projects and reje
     configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'),
     enableWatcher: false,
+    canAccessProject: (req, id) => req.headers.get('x-hidden-project') !== id,
   });
   t.after(async () => {
     await handle.close();
@@ -191,11 +192,17 @@ test('timeline export resolves video and audio in their source projects and reje
   await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x90:d=1', '-c:v', 'libx264', videoPath]);
   await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', audioPath]);
 
-  const stitch = (clips: typeof video[]) => app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+  const stitch = (clips: typeof video[], hidden = '') => app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-hidden-project': hidden },
     body: JSON.stringify({ timeline: { aspectRatio: '16:9', resolution: '720p', fps: 24, clips, subtitles: [] } }),
   });
+  for (const hidden of [footage.id, music.id]) {
+    assert.equal((await stitch([video, audio], hidden)).status, 404);
+  }
+  // Non-canonical IDs must not pass an access check then normalize to a denied project.
+  assert.equal((await stitch([{ ...video, sourceProjectId: footage.id + ' ' }], footage.id)).status, 404);
+  assert.ok((await stitch([{ ...video, sourceProjectId: '', assetPath: videoPath }])).status >= 400);
   const response = await stitch([video, audio]);
   assert.equal(response.status, 200);
   const { asset } = await response.json() as { asset: AssetRef };

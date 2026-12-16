@@ -145,6 +145,7 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  canAccessProject?: (id: string) => boolean;
   /** Host-owned scope for calls originating in an embedded agent turn. */
   conversationKey?: string;
   /** The embedded agent may only inspect this project and export through the host. */
@@ -1204,10 +1205,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const startedAt = Date.now();
+      const scope = deps.projectScope?.id ?? deps.turn?.binding.projectId;
+      const canAccessProject = (id: string) =>
+        (!scope || id === scope) && (deps.canAccessProject?.(id) ?? true);
+      if (!canAccessProject(String(args.projectId))) throw new Error('Project not found');
       const project = await deps.projectStore.getProject(String(args.projectId));
       const caller = deps.turn ? 'agent' : 'external_mcp';
       try {
-        const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id);
+        const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id, {}, canAccessProject);
         if (deps.projectScope) {
           const relativePath = await deps.projectScope.writeArchive(filename, buffer);
           deps.tracker?.trackExportFinished({

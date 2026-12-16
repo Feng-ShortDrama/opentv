@@ -799,6 +799,7 @@ export async function handleMcpHttp(
   serverDeps: {
     eventsShutdown?: AbortSignal;
     store: ProjectStore;
+    canAccessProject?: McpDeps['canAccessProject'];
     executor: WorkflowExecutor;
     providers: ProviderService;
     templateStore?: TemplateStore;
@@ -981,6 +982,7 @@ export async function handleMcpHttp(
 
   const mcpDeps: McpDeps = {
     projectStore: serverDeps.store,
+    canAccessProject: serverDeps.canAccessProject,
     executor: serverDeps.executor,
     providers: serverDeps.providers,
     templateStore: serverDeps.templateStore,
