@@ -304,6 +304,19 @@ async function addWorkflowRecords(
   }
 }
 
+function missingPathAllocator() {
+  const missingPaths = new Map<string, string>();
+  return (owner: string, relativePath: string) => {
+    const key = JSON.stringify([owner, relativePath]);
+    let missing = missingPaths.get(key);
+    if (!missing) {
+      missing = `assets/missing/${randomUUID()}/${path.basename(relativePath)}`;
+      missingPaths.set(key, missing);
+    }
+    return missing;
+  };
+}
+
 export type ArchiveMode = 'share' | 'backup-with-sessions';
 
 async function projectArchive(
@@ -337,6 +350,7 @@ async function projectArchive(
   const inlinedAssets = new Map<string, { absPath: string; targetRelPath: string; ref: AssetRef }>();
   // An earlier import may already own the same shared path. Give this snapshot its own namespace.
   const snapshotId = randomUUID();
+  const missingPath = missingPathAllocator();
   const inlineExternalRef = async (ref: AssetRef, location: Omit<MissingArchiveAsset, 'relativePath'>): Promise<AssetRef> => {
     if (!ref.sourceProjectId || ref.sourceProjectId === project.id || !ref.relativePath || !isSafeRelativeAssetPath(ref.relativePath)) {
       return ref;
@@ -400,7 +414,11 @@ async function projectArchive(
             id: clip.id, kind: clip.kind, name: path.basename(clip.assetPath),
             sourceProjectId: clip.sourceProjectId, relativePath: clip.assetPath, createdAt: normalized.createdAt,
           });
-          if (ref.sourceProjectId) return clip;
+          if (ref.sourceProjectId) {
+            // A full ZIP may also include an unreferenced file at the old shared path.
+            // Keep the unresolved link out of the legacy packaged-file lookup on import.
+            return { ...clip, assetPath: missingPath(ref.sourceProjectId, ref.relativePath) };
+          }
           const local = { ...clip, assetPath: ref.relativePath };
           delete local.sourceProjectId;
           return local;
@@ -630,16 +648,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
   }
   // An unbundled clip owner belongs to the exporting machine. Never reconnect it to
   // a same-named project or local file on import. Keep a missing path for recovery.
-  const missingPaths = new Map<string, string>();
-  const missingPath = (owner: string, relativePath: string) => {
-    const key = JSON.stringify([owner, relativePath]);
-    let missing = missingPaths.get(key);
-    if (!missing) {
-      missing = `assets/missing/${randomUUID()}/${path.basename(relativePath)}`;
-      missingPaths.set(key, missing);
-    }
-    return missing;
-  };
+  const missingPath = missingPathAllocator();
   const clearPackagedSourceIds = (doc: CanvasDocument): CanvasDocument => ({
     ...doc,
     nodes: doc.nodes.map((node) => {

@@ -589,3 +589,21 @@ test('an assets root outside the project is never used for probes or ZIP media',
   assert.equal((await app.request(`/api/projects/${project.id}/media/probe?path=assets/clip.mp4`)).status, 403);
   await assert.rejects(exportProjectZip(store, project.id), /Unsafe assets directory/);
 });
+
+test('a full ZIP cannot turn an unreferenced old shared file into an offline clip', async t => {
+  const { server: { store } } = await serverFixture(t);
+  const stale = 'assets/shared/offline/same.mp4';
+  const { project } = await store.createProject({
+    name: 'Edit', initialNodes: [clipNode([[stale, 'offline']])],
+  });
+  await mkdir(path.dirname(path.join(project.rootDir, stale)), { recursive: true });
+  await writeFile(path.join(project.rootDir, stale), 'unrelated');
+  const { buffer } = await exportProjectZip(store, project.id, { mode: 'full' });
+  const imported = await importProjectZip(store, buffer);
+  const clip = imported.canvas.nodes[0].data.editorTimeline!.clips[0];
+  assert.equal(await readFile(path.join(imported.project.rootDir, stale), 'utf8'), 'unrelated');
+  assert.notEqual(clip.assetPath, stale);
+  assert.equal(clip.sourceProjectId, undefined);
+  await assert.rejects(readFile(path.join(imported.project.rootDir, clip.assetPath)), { code: 'ENOENT' });
+  assert.deepEqual(imported.missingAssets?.map(m => m.relativePath), [clip.assetPath]);
+});
