@@ -1469,7 +1469,7 @@ export async function createServer(
     });
   });
 
-  app.get('/api/projects/:id/media/probe', async (c) => {
+  api.get('/projects/:id/media/probe', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path')?.trim() || '';
     if (!relPath) {
@@ -1620,6 +1620,7 @@ export async function createServer(
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
       return executor.runNode(projectId, canvasId, nodeId, {
+        canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
@@ -1694,6 +1695,7 @@ export async function createServer(
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
       return executor.runWorkflow(projectId, canvasId, {
+        canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
@@ -1811,7 +1813,9 @@ export async function createServer(
           if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
           return Response.json({ error }, { status: 400 });
         }
-        const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId, signal);
+        const resolved = await executor.resolveEditorStitchInputs(
+          project, canvas, body.nodeId, signal, id => canReadProject(c, id),
+        );
         editorSettings = editorRenderSettings(resolved.editorNode.data, project.aspectRatio);
         absClips.push(...resolved.clips);
         const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;

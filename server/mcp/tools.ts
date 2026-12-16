@@ -170,6 +170,13 @@ export interface McpDeps {
   locale?: string;
 }
 
+function projectAccessFor(deps: McpDeps, projectId: string) {
+  const scope = deps.projectScope?.id ?? deps.turn?.binding.projectId;
+  const allowed = (id: string) => (!scope || id === scope) && (deps.canAccessProject?.(id) ?? true);
+  if (!allowed(projectId)) throw new Error('Project not found');
+  return allowed;
+}
+
 export function createDefaultMcpDeps(options: {
   projectsRoot?: string;
   configPath?: string;
@@ -1205,10 +1212,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const startedAt = Date.now();
-      const scope = deps.projectScope?.id ?? deps.turn?.binding.projectId;
-      const canAccessProject = (id: string) =>
-        (!scope || id === scope) && (deps.canAccessProject?.(id) ?? true);
-      if (!canAccessProject(String(args.projectId))) throw new Error('Project not found');
+      const canAccessProject = projectAccessFor(deps, String(args.projectId));
       const project = await deps.projectStore.getProject(String(args.projectId));
       const caller = deps.turn ? 'agent' : 'external_mcp';
       try {
@@ -2207,6 +2211,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
+          canAccessProject: projectAccessFor(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
@@ -2262,6 +2267,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
+          canAccessProject: projectAccessFor(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
