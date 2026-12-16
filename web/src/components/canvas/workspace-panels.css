@@ -1555,7 +1555,7 @@
   position: absolute;
   left: var(--od-space-14);
   bottom: var(--od-space-12);
-  max-width: calc(100% - var(--od-space-28));
+  max-width: calc(100% - var(--od-space-28) - var(--agent-launcher-space, 0px));
   z-index: 24;
   overflow: visible;
   padding: 0;
@@ -1635,7 +1635,7 @@
   .otv-canvas-bottom-bar {
     left: var(--od-space-10);
     bottom: var(--od-space-12);
-    max-width: calc(100% - var(--od-space-20));
+    max-width: calc(100% - var(--od-space-20) - var(--agent-launcher-space, 0px));
   }
   .otv-canvas-bottom-bar-track {
     gap: var(--od-space-2);
@@ -1874,14 +1874,6 @@
   z-index: 80;
   container-type: inline-size;
   container-name: agent-panel;
-}
-
-.otv-agent-reopen-pill {
-  position: fixed;
-  right: var(--od-space-18);
-  bottom: var(--od-space-18);
-  z-index: 30;
-  box-shadow: var(--otv-shadow-md);
 }
 
 .otv-agent-header {

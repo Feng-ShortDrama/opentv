@@ -44,6 +44,7 @@ import {
   MAX_TIMELINE_PX_PER_SEC,
   MIN_CLIP_DURATION_SEC,
   MIN_TIMELINE_PX_PER_SEC,
+  type MediaTarget,
   pxPerSecToZoomSlider,
   rippleCompactVideoTrack,
   roundSec,
@@ -69,7 +70,8 @@ export interface EditorTimelineProps {
   onCommitSnapshot: (snapshot: EditorTimelineState, latestTimeline?: EditorTimelineState) => void;
   onUndo: () => void;
   onRedo: () => void;
-  onRequestAddMedia: (track: 'video' | 'audio' | 'subtitle') => void;
+  onRequestAddMedia: (track: MediaTarget) => void;
+  onAddSubtitle: () => void;
 }
 
 const WAVEFORM_HEIGHTS = [8, 16, 11, 20, 14, 18, 9, 15, 19, 12, 17, 10, 16, 13, 21, 12, 18, 9, 15, 11];
@@ -106,6 +108,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   onUndo,
   onRedo,
   onRequestAddMedia,
+  onAddSubtitle,
 }) => {
   const [pxPerSec, setPxPerSec] = useState(DEFAULT_TIMELINE_PX_PER_SEC);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -422,26 +425,6 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   const handleRippleCompact = () => {
     const compacted = rippleCompactVideoTrack(timeline.clips);
     onChangeTimeline({ ...timeline, clips: compacted }, true);
-  };
-
-  const handleAddSubtitleAtPlayhead = () => {
-    const startSec = roundSec(playheadSec);
-    const endSec = roundSec(startSec + 2.5);
-    const created: EditorSubtitleItem = {
-      id: `sub-${Date.now().toString(36)}`,
-      startSec,
-      endSec,
-      text: isZh ? '请输入字幕内容' : 'New subtitle cue',
-    };
-    onChangeTimeline(
-      {
-        ...timeline,
-        burnSubtitles: true,
-        subtitles: [...timeline.subtitles, created],
-      },
-      true,
-    );
-    onSelect({ kind: 'subtitle', id: created.id });
   };
 
   // Ruler scrubbing
@@ -788,7 +771,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             title={isZh ? '在播放头位置分割选中片段 (S)' : 'Split selected at playhead (S)'}
             onClick={handleSplitSelected}
           >
-            <span>{isZh ? '分割' : 'Split'}</span>
+            <span className="otv-ve-tool-label">{isZh ? '分割' : 'Split'}</span>
           </Button>
           <Button
             type="button"
@@ -799,7 +782,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             title={isZh ? '复制选中项' : 'Duplicate selected'}
             onClick={handleDuplicateSelected}
           >
-            <span>{isZh ? '复制' : 'Duplicate'}</span>
+            <span className="otv-ve-tool-label">{isZh ? '复制' : 'Duplicate'}</span>
           </Button>
           <Button
             type="button"
@@ -810,7 +793,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             title={isZh ? '删除选中项 (Delete)' : 'Delete selected (Delete)'}
             onClick={handleDeleteSelected}
           >
-            <span>{isZh ? '删除' : 'Delete'}</span>
+            <span className="otv-ve-tool-label">{isZh ? '删除' : 'Delete'}</span>
           </Button>
           <span className="otv-ve-tl-divider" aria-hidden="true" />
           <Button
@@ -822,7 +805,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             title={isZh ? '紧凑对齐视频轨，消除片段间空隙' : 'Ripple close gaps on video track'}
             onClick={handleRippleCompact}
           >
-            <span>{isZh ? '对齐去空隙' : 'Close Gaps'}</span>
+            <span className="otv-ve-tool-label">{isZh ? '对齐去空隙' : 'Close Gaps'}</span>
           </Button>
           <Button
             type="button"
@@ -830,9 +813,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             size="xs"
             icon={<RiClosedCaptioningLine size={13} aria-hidden="true" />}
             title={isZh ? '在播放头位置添加字幕' : 'Add subtitle at playhead'}
-            onClick={handleAddSubtitleAtPlayhead}
+            onClick={onAddSubtitle}
           >
-            <span>{isZh ? '+ 字幕' : '+ Subtitle'}</span>
+            <span className="otv-ve-tool-label">{isZh ? '+ 字幕' : '+ Subtitle'}</span>
           </Button>
           <span className="otv-ve-tl-divider" aria-hidden="true" />
           <IconButton
@@ -867,7 +850,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             title={isZh ? '磁吸对齐开关' : 'Toggle magnetic snapping'}
             onClick={() => setSnapEnabled((v) => !v)}
           >
-            <span>{isZh ? '吸附' : 'Snap'}</span>
+            <span className="otv-ve-tool-label">{isZh ? '吸附' : 'Snap'}</span>
           </Button>
           <span className="otv-ve-tl-divider" aria-hidden="true" />
           <div className="otv-ve-zoom-box">
@@ -911,7 +894,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               title={isZh ? '适配全部时间线 (Cmd/Ctrl+0)' : 'Fit entire timeline (Cmd/Ctrl+0)'}
               onClick={handleFitAll}
             >
-              <span>{isZh ? '全览' : 'Fit'}</span>
+              <span className="otv-ve-tool-label">{isZh ? '全览' : 'Fit'}</span>
             </Button>
           </div>
         </div>
@@ -1124,8 +1107,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   type="button"
                   variant={subtitleTrackHidden ? 'secondary' : 'ghost'}
                   size="xs"
-                  aria-label={isZh ? '切换字幕轨烧录' : 'Toggle subtitle burn-in'}
-                  title={isZh ? '切换字幕显隐' : 'Toggle subtitle visibility'}
+                  aria-label={isZh ? '显示并导出字幕' : 'Show and export subtitles'}
+                  aria-pressed={!subtitleTrackHidden}
+                  title={isZh ? '显示并导出字幕' : 'Show and export subtitles'}
                   icon={
                     subtitleTrackHidden ? (
                       <RiEyeOffLine size={12} aria-hidden="true" />
@@ -1144,7 +1128,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   aria-label={isZh ? '添加字幕' : 'Add subtitle'}
                   title={isZh ? '在播放头处添加字幕' : 'Add subtitle at playhead'}
                   icon={<RiAddLine size={12} aria-hidden="true" />}
-                  onClick={handleAddSubtitleAtPlayhead}
+                  onClick={onAddSubtitle}
                 />
               </div>
             </div>
@@ -1192,7 +1176,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                       aria-hidden="true"
                     />
                     <div className="otv-ve-clip-body">
-                      <span className="otv-ve-clip-title">{sub.text}</span>
+                      <span className="otv-ve-clip-title">{sub.text.trim() || (isZh ? '空字幕' : 'Empty subtitle')}</span>
                       <span className="otv-ve-clip-meta">{dur.toFixed(1)}s</span>
                     </div>
                     <div
@@ -1236,7 +1220,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   aria-label={isZh ? '添加配音素材' : 'Add voiceover clip'}
                   title={isZh ? '添加配音音频' : 'Add voiceover'}
                   icon={<RiAddLine size={12} aria-hidden="true" />}
-                  onClick={() => onRequestAddMedia('audio')}
+                  onClick={() => onRequestAddMedia('audio-vo')}
                 />
               </div>
             </div>
@@ -1280,7 +1264,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   aria-label={isZh ? '添加配乐或音效' : 'Add BGM or SFX'}
                   title={isZh ? '添加配乐或音效' : 'Add BGM or SFX'}
                   icon={<RiAddLine size={12} aria-hidden="true" />}
-                  onClick={() => onRequestAddMedia('audio')}
+                  onClick={() => onRequestAddMedia('audio-bgm')}
                 />
               </div>
             </div>

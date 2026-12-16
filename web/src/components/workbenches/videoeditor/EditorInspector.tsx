@@ -197,6 +197,8 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
               {isZh ? '字幕内容' : 'Subtitle Text'}
             </label>
             <textarea
+              key={selectedSubtitle.id}
+              autoFocus={!selectedSubtitle.text}
               id="ve-sub-text"
               className="otv-ve-textarea"
               rows={3}

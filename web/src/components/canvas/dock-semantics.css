@@ -115,7 +115,7 @@
 
 .otv-empty-try-row.otv-empty-try-row {
   position: relative;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   width: 100%;
   max-width: 100%;
