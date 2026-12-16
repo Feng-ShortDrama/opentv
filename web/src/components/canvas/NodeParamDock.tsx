@@ -836,7 +836,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const [preOptimizePrompt, setPreOptimizePrompt] = useState<string | null>(null);
 
   const uploadRef = useRef<HTMLInputElement>(null);
-  const [selectedPrompt, setSelectedPrompt] = useState('');
   const promptEditorRef = useRef<PromptMentionEditorHandle>(null);
   const atTriggerActiveRef = useRef(false);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -1719,17 +1718,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const promptValue = isAudioNode ? audioEditorPrompt(node.data) : (node.data.prompt ?? '');
   const promptLength = useMemo(
-    () => isAudioNode
-      ? Array.from(audioGenerationPrompt(node, canvas)).length
-      : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
-    [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
+    () => computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
+    [promptValue, promptMentionRefs, isZh],
   );
-  const selectionLength = isAudioNode
-    ? Array.from(selectedPrompt).length
-    : computeVisiblePromptLength(selectedPrompt, promptMentionRefs, isZh);
+  const maxTextLength = effectiveModel?.capabilities?.maxTextLength;
+  const hasPromptLimit = maxTextLength !== undefined && Number.isSafeInteger(maxTextLength) && maxTextLength > 0;
+  // The audio quote also includes upstream text that isn't in this editor.
+  const billableLength = useMemo(
+    () => isAudioNode ? Array.from(audioGenerationPrompt(node, canvas)).length : promptLength,
+    [isAudioNode, node, canvas, promptLength],
+  );
   const costId = React.useId();
   const costLabel = useDockCostLabel({
-    node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
+    node, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
     blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
@@ -2159,14 +2160,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 className="otv-dock-add-ref-btn"
                 aria-expanded={openPop?.kind === 'add-ref'}
                 data-testid="dock-add-ref-btn"
-                aria-label={isZh ? '添加参考图或连接画布节点' : 'Upload or link canvas reference'}
+                aria-label={isZh ? '添加参考素材，上传文件或连接画布节点' : 'Add reference by uploading a file or linking a canvas node'}
                 onClick={() =>
                   setOpenPop((prev) => (prev?.kind === 'add-ref' ? null : { kind: 'add-ref' }))
                 }
               >
                 <RiAddLine size={13} aria-hidden="true" />
                 {upstreamThumbs.length === 0 && (
-                  <span>{isZh ? '参考素材' : 'Ref'}</span>
+                  <span>{isZh ? '参考素材' : 'Reference'}</span>
                 )}
               </Button>
 
@@ -2386,7 +2387,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       {filteredAttachedThumbs.length > 0 && (
                         <>
                           <div className="otv-mention-section-label">
-                            {isZh ? '当前参考素材' : 'Attached Refs'}
+                            {isZh ? '当前参考素材' : 'Attached References'}
                           </div>
                           {filteredAttachedThumbs.map((item) => (
                             <Button
@@ -2568,7 +2569,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             isZh={isZh}
             ariaLabel={isAudioNode ? (isZh ? '音频脚本与描述' : 'Audio prompt') : isZh ? '节点提示词' : 'Node prompt'}
             onChange={handlePromptChange}
-            onSelectionChange={setSelectedPrompt}
             onAtTrigger={handleAtTrigger}
             onSubmit={handleRun}
             onEditorMouseDown={() => {
@@ -2588,21 +2588,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   : 'Describe frame, motion, or dialogue, type @ to reference nodes or assets (Cmd/Ctrl+Enter to run)…'
             }
           />
-          {(promptLength > 0 || isAudioNode) && (
-            <div className="otv-dock-prompt-meta">
-              {isAudioNode && !isRunBlocked && (
-                <span>{isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}</span>
-              )}
-              <span
-                className="otv-dock-char-count"
-                title={selectionLength
-                  ? (isZh ? '已选 / 总字数' : 'Selected / total characters')
-                  : (isZh ? '总字数' : 'Total characters')}
-              >
-                {selectionLength ? `${selectionLength}/${promptLength}` : promptLength}
-              </span>
-            </div>
-          )}
+          <div className="otv-dock-prompt-meta">
+            {isAudioNode && !isRunBlocked && (
+              <span>{isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}</span>
+            )}
+            <span
+              className="otv-dock-char-count"
+              title={hasPromptLimit
+                ? (isZh ? '已输入字数 / 字数上限' : 'Characters entered / limit')
+                : (isZh ? '已输入字数' : 'Characters entered')}
+            >
+              {hasPromptLimit ? `${promptLength}/${maxTextLength}` : promptLength}
+            </span>
+          </div>
         </div>
 
         {showNegative && (

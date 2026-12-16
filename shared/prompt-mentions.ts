@@ -73,10 +73,10 @@ export function formatFallbackMentionLabel(
 ): string {
   const trimmed = token.trim();
   if (HASH_FILENAME_RE.test(trimmed)) {
-    if (kind === 'image') return isZh ? '参考图' : 'Ref Image';
-    if (kind === 'video') return isZh ? '参考视频' : 'Ref Video';
-    if (kind === 'audio') return isZh ? '参考音频' : 'Ref Audio';
-    return isZh ? '参考素材' : 'Ref Asset';
+    if (kind === 'image') return isZh ? '参考图' : 'Reference Image';
+    if (kind === 'video') return isZh ? '参考视频' : 'Reference Video';
+    if (kind === 'audio') return isZh ? '参考音频' : 'Reference Audio';
+    return isZh ? '参考素材' : 'Reference Asset';
   }
   if (trimmed.length > 18) {
     return `${trimmed.slice(0, 16)}…`;
@@ -168,7 +168,7 @@ export function computeVisiblePromptLength(
   const segments = parsePromptMentions(prompt, refs, isZh);
   let total = 0;
   for (const seg of segments) {
-    total += seg.type === 'text' ? seg.text.length : seg.displayLabel.length;
+    total += Array.from(seg.type === 'text' ? seg.text : seg.displayLabel).length;
   }
   return total;
 }

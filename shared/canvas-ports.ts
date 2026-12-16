@@ -41,7 +41,7 @@ const FALLBACK_HANDLE_LABELS: Record<string, { labelZh: string; labelEn: string 
   prompt: { labelZh: '提示词', labelEn: 'Prompt' },
   first_frame: { labelZh: '首帧', labelEn: 'First Frame' },
   last_frame: { labelZh: '尾帧', labelEn: 'Last Frame' },
-  ref_image: { labelZh: '参考图', labelEn: 'Ref Image' },
+  ref_image: { labelZh: '参考图', labelEn: 'Reference Image' },
   video: { labelZh: '视频轨', labelEn: 'Video' },
   audio: { labelZh: '音轨', labelEn: 'Audio' },
 };

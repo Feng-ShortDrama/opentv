@@ -88,7 +88,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   }> = [
     {
       mode: 'image-to-image',
-      label: isZh ? '图生图参考' : 'Image-to-Image Ref',
+      label: isZh ? '图生图参考' : 'Image-to-Image Reference',
       model: 'google/nano-banana-3/edit',
       icon: getMaterialCategoryIcon('style', 13),
     },

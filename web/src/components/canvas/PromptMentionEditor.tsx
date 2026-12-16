@@ -28,7 +28,6 @@ export interface PromptMentionEditorProps {
   placeholder: string;
   ariaLabel?: string;
   onChange: (nextValue: string) => void;
-  onSelectionChange?: (selection: string) => void;
   onAtTrigger?: (query: string | null) => void;
   onSubmit?: () => void;
   onEditorMouseDown?: () => void;
@@ -297,7 +296,6 @@ export const PromptMentionEditor = forwardRef<PromptMentionEditorHandle, PromptM
       placeholder,
       ariaLabel,
       onChange,
-      onSelectionChange,
       onAtTrigger,
       onSubmit,
       onEditorMouseDown,
@@ -768,18 +766,7 @@ export const PromptMentionEditor = forwardRef<PromptMentionEditorHandle, PromptM
           saveSelectionIfInside();
           syncTriggerState();
         }}
-        onSelect={(event) => {
-          if (!onSelectionChange) return;
-          const selection = window.getSelection();
-          const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-          onSelectionChange(range && !range.collapsed && event.currentTarget.contains(range.commonAncestorContainer)
-            ? serializeChildNodes(range.cloneContents())
-            : '');
-        }}
-        onBlur={() => {
-          saveSelectionIfInside();
-          onSelectionChange?.('');
-        }}
+        onBlur={saveSelectionIfInside}
         onPaste={handlePaste}
         onDrop={handleDrop}
         onCopy={(e) => handleCopyOrCut(e, false)}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { CURATED_MODELS } from '../shared/model-presets.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../shared/material-presets.ts';
 import { createServer } from '../server/index.ts';
 import { computeDockPopoverLayout } from '../web/src/components/canvas/dockPopoverPosition.ts';
@@ -422,15 +423,18 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
         if (type === 'video' || type === 'image') {
+          const count = '.otv-dock-char-count';
+          assert.equal(await page.$eval(count, el => el.textContent), '0');
           await page.focus('.otv-dock-prompt-input');
           await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(20).slice(0, 588));
-          const count = '.otv-dock-char-count';
           await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
           await page.$eval('.otv-dock-prompt-input', editor => {
             const text = editor.firstChild!;
             window.getSelection()!.setBaseAndExtent(text, 0, text, 80);
           });
-          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '80/588', {}, count);
+          await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+          assert.equal(await page.evaluate(() => window.getSelection()?.toString().length), 80);
+          assert.equal(await page.$eval(count, el => el.textContent), '588');
           const layout = await page.evaluate(() => {
             const dock = document.querySelector<HTMLElement>('.otv-param-dock')!;
             const editor = dock.querySelector<HTMLElement>('.otv-dock-prompt-input')!;
@@ -449,7 +453,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
             height: 224, footerHeight: 36, dockScrolls: false, editorScrolls: true, countClear: true, footerVisible: true,
           }, label);
           await page.keyboard.press('ArrowRight');
-          await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
+          assert.equal(await page.$eval(count, el => el.textContent), '588');
         }
         await page.locator(target).click();
         await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
@@ -670,6 +674,13 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
     ]);
 
+    t.mock.method(handle.providers, 'listModelsWithWarnings', async () => ({
+      models: CURATED_MODELS.map(model => model.modality === 'video'
+        ? { ...model, capabilities: { ...model.capabilities, maxTextLength: 2000 } }
+        : model),
+      warnings: [],
+    }));
+
     const { project, canvas } = await handle.store.createProject({ name: 'Dock Popover Regression' });
     await handle.store.updateCanvas(project.id, canvas.id, {
       nodes: [
@@ -878,6 +889,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       // ---- OPEND-7065: Video node popovers + Escape + preset selection ----
       await page.click('[data-id="node-video-1"]');
       await page.waitForSelector('.otv-param-dock');
+      await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '17/2000',
+        { timeout: 5000 });
 
       const allTriggers: Array<[string, string]> = [
         ['dock-add-ref-btn', 'add-ref'],
@@ -1175,6 +1188,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await new Promise((r) => setTimeout(r, 300));
       await page.click('[data-id="node-solo-video"]');
       await page.waitForSelector('.otv-param-dock');
+      await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '0/2000',
+        { timeout: 5000 });
 
       await clickTrigger('dock-add-ref-btn', 'add-ref');
       const addRefEmpty = await page.$eval(

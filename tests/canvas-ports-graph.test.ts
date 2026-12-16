@@ -1204,6 +1204,10 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
 });
 
 describe('shared/prompt-mentions', () => {
+  it('counts Unicode code points and visible mention labels', () => {
+    assert.equal(computeVisiblePromptLength('🎬雨@[0123456789abcdef.png]', [], false), 2 + 'Reference Image'.length);
+  });
+
   it('resolves hash asset filenames into LibTV-style numbered thumbnail chips and computes visible length', () => {
     const imageName = '14c4eb66d754e9ee70c306e56ef3ff8.jpg';
     const refs: PromptMentionRef[] = [

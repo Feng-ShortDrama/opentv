@@ -1473,10 +1473,26 @@ function parseProfileGroup(group: unknown): {
   return { profiles, defaultProfile };
 }
 
+function promptLengthLimit(row: Record<string, unknown>): number | undefined {
+  type TextFields = { prompt?: { maxLength?: number }; text?: { maxLength?: number } };
+  const schema = row.input_schema as {
+    properties?: TextFields & { parameters?: { properties?: TextFields } };
+  } | undefined;
+  const fields = schema?.properties;
+  const params = fields?.parameters?.properties;
+  const usesText = row.kind === 'audio_speech' || row.kind === 'audio' || row.kind === 'audio_sound_effects';
+  const limits = row.limits as { max_prompt_length?: number } | undefined;
+  const candidates = usesText
+    ? [params?.text?.maxLength, fields?.text?.maxLength, limits?.max_prompt_length]
+    : [fields?.prompt?.maxLength, params?.prompt?.maxLength, limits?.max_prompt_length];
+  return candidates.find((value): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+}
+
 function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<string, unknown>): ModelCapabilities {
   const schema = row.input_schema as {
     required?: unknown;
-    properties?: { voice?: { enum?: unknown; default?: unknown }; parameters?: { properties?: { text?: { maxLength?: number } } } };
+    properties?: { voice?: { enum?: unknown; default?: unknown } };
   } | undefined;
   const voice = schema?.properties?.voice;
   const group = caps.voices as { values?: unknown; default?: unknown } | undefined;
@@ -1488,13 +1504,10 @@ function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<stri
   const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
   const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
   const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : undefined;
-  const max = schema?.properties?.parameters?.properties?.text?.maxLength
-    ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
   return {
     ...(voices.length ? { voices } : {}),
     ...(defaultVoice ? { defaultVoice } : {}),
     ...(Array.isArray(schema?.required) && schema.required.includes('voice') ? { voiceRequired: true } : {}),
-    ...(typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? { maxTextLength: max } : {}),
   };
 }
 
@@ -1505,6 +1518,9 @@ function parseOpenDesignCapabilities(
 ): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
   const result: ModelCapabilities = {};
   const defaults: Record<string, string | number | boolean> = {};
+
+  const maxTextLength = promptLengthLimit(row);
+  if (maxTextLength !== undefined) result.maxTextLength = maxTextLength;
 
   if (row.kind === 'audio_speech' || row.kind === 'audio') {
     Object.assign(result, parseSpeechCapabilities(row, caps));
