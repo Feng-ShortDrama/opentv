@@ -209,6 +209,8 @@ export class ProjectWatcher {
     if (
       !normalized ||
       normalized.includes('.tmp-') ||
+      normalized === 'assets/thumbnails' ||
+      normalized.startsWith('assets/thumbnails/') ||
       normalized.endsWith('.DS_Store') ||
       normalized === 'assets-index.json'
     ) {
