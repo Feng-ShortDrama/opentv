@@ -8,7 +8,7 @@ import { AgentRuntime } from '../server/agents/runtime.ts';
 import { OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
-import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { createWorkflowProviderAdapter, MissingProviderCredentialsError, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { getAllowedAspectRatios, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
@@ -18,6 +18,7 @@ const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
 const tasks = `${baseUrl}/contents/generations/tasks`;
 const model = 'doubao-seedance-2-5-flash-261115';
 const image = 'doubao-seedream-5-0-flash-260915';
+const seedAudio = 'doubao-seed-audio-1-5-261128';
 const key = 'mock-ark-credential';
 const request = { providerId, model, prompt: 'roll' };
 const clip = 'https://media.example/clip.mp4?signature=private';
@@ -30,14 +31,20 @@ async function setup(context: TestContext, responses: Response[] = []) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-ark-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
   await service.upsertProvider({ id: providerId, baseUrl: `${baseUrl}/`, apiKey: key });
   const calls: Array<{ url: string; method: string; body: unknown; auth: string | null }> = [];
   context.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     if (url === `${baseUrl}/models`) {
-      const ids = [model, 'doubao-seedance-1-5-pro-251215', image, 'doubao-seed-2-0-pro', 'doubao-tts'];
+      const ids = [model, 'doubao-seedance-1-5-pro-251215', image, 'doubao-seed-2-0-pro', 'doubao-tts', seedAudio];
       return Response.json({ data: ids.map(id => ({ id })) });
     }
-    if (url.endsWith('/api/v1/models')) {
+    if (url === 'https://text.example/models') return Response.json({ data: [{ id: 'deepseek-v4.1-flash' }] });
+    if (url === 'https://voice.example/models') {
+      return Response.json({ data: ['tts-1', 'gpt-4o-mini-tts', 'whisper-1', 'gpt-4o-transcribe', 'qwen-asr',
+        'gpt-audio', 'speech-recognition', seedAudio].map(id => ({ id })) });
+    }
+    if (String(url).endsWith('/api/v1/models')) {
       return Response.json({ data: [{ model: 'google/imagen-4/text-to-image', categories: ['TEXT-TO-IMAGE'] }] });
     }
     if (url === 'https://relay.example/models') return new Response(null, { status: 503 });
@@ -59,6 +66,167 @@ async function graph(context: TestContext) {
   return { service, calls, projectStore, project, canvas, deps, runtime, session };
 }
 
+test('OPEND-7131 bare Ark IDs identify the missing key and recover without changing the node', async context => {
+  const { service, calls, project, deps, runtime, session } = await graph(context);
+  await service.upsertProvider({ id: 'opencode-go', apiKey: key, baseUrl: 'https://text.example' });
+  await service.deleteProvider(providerId);
+  for (const [type, id] of [['video', model], ['image', image]] as const) {
+    await assert.rejects(service.resolveModel(id, type), (error: unknown) =>
+      error instanceof MissingProviderCredentialsError && /Volcengine Ark API key/.test(error.message) && !/AtlasCloud/.test(error.message));
+  }
+  await assert.rejects(service.resolveModel('minimax/h3-developer/text-to-video', 'video'), /AtlasCloud API key/);
+  await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: [
+    { id: 'text', type: 'text', mode: 'llm', prompt: 'rain', providerId: 'opencode-go', model: 'deepseek-v4.1-flash' },
+    { id: 'clip', type: 'video', mode: 'text-to-video', prompt: 'boat', model },
+  ] });
+  await assert.rejects(OPENTV_MCP_TOOL_MAP.get('opentv_run_workflow')!.handler({ projectId: project.id, all: true }, deps), /Volcengine Ark API key/);
+  await service.upsertProvider({ id: 'studio', baseUrl, apiKey: '' });
+  await assert.rejects(service.resolveModel(model, 'video', 'studio'), /Volcengine Ark API key/);
+  await service.upsertProvider({ id: 'studio', apiKey: key });
+  assert.equal((await service.resolveModel(model, 'video')).provider.id, 'studio');
+  await service.upsertProvider({ id: 'opencode-go', baseUrl: 'https://relay.example' });
+  assert.equal((await service.resolveModel(model, 'video')).provider.id, 'studio');
+  assert.equal((await service.resolveModel(image, 'image')).provider.id, 'studio');
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7187 explicitly rejected ASR cannot use the channel default, omitted speech honors custom voices', async context => {
+  const { service, runtime, session, projectStore, project, calls } = await graph(context);
+  await service.upsertProvider({ id: 'voice', baseUrl: 'https://voice.example', defaultAudioModel: 'tts-1' });
+  const [speech] = await service.listModels({ providerId: 'voice' });
+  await service.upsertProvider({ id: 'voice', customModels: [{ ...speech,
+    capabilities: { defaultVoice: 'custom-nova' } }] });
+  const data = { type: 'audio', providerId: 'voice', prompt: 'rain' };
+  const result = await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: [
+    { ...data, id: 'asr', model: 'whisper-1' }, { ...data, id: 'vo', voiceId: 'custom-nova' },
+  ] }) as { blockedNodes: { nodeId: string }[] };
+  const [asr, voice] = (await projectStore.getCanvas(project.id)).nodes;
+  assert.deepEqual([voice.data.model, voice.data.speakerVoice, voice.data.voiceId], ['tts-1', 'custom-nova', 'custom-nova']);
+  assert.deepEqual(result.blockedNodes?.map(node => node.nodeId), ['asr']);
+  assert.equal(asr.data.model, undefined);
+  await assert.rejects(service.generateAudio({ providerId: asr.data.providerId, model: asr.data.model, prompt: 'rain' }), /TTS/);
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7192 native fallback uses this turn’s graph results, including blockers before the last tool', async context => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-native-'));
+  context.mock.property(process, 'env', {
+    HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'), OPENTV_PI_AGENT: '0', OPENTV_TELEMETRY: '0',
+  });
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { service, runtime, project, session, calls, projectStore } = await graph(context);
+  const batch = { nodes: [
+    { id: 'frame', type: 'image', providerId, model: image },
+    { id: 'vo_street', type: 'audio', providerId, label: '街头配音' },
+  ], edges: [{ source: 'frame', target: 'vo_street' }] };
+  const tool = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) });
+  let step = 0;
+  const rounds = 10;
+  const plan = [
+    [tool('batch_build_workflow', batch)],
+    [tool('update_canvas_node', { nodeId: 'frame', title: '雨夜' })],
+    [tool('get_node', { nodeId: 'missing' }), tool('get_node', { nodeId: 'frame' }),
+      tool('connect_nodes', { sourceNodeId: 'frame', targetNodeId: 'vo_street' })],
+    ...Array.from({ length: rounds - 3 }, () => [tool('get_project_snapshot', {})]),
+  ];
+  context.mock.method(service, 'generateText', async () => ({
+    modelId: 'fixture', content: step === rounds - 1 ? '正在检查画布。' : ' ',
+    toolCalls: plan[step++]?.map((spec, index) => ({ id: `call-${step}-${index}`, type: 'function', function: spec })),
+  }));
+  const send = () => runtime.sendMessage(project.id, session.id, { content: '只建图，不执行。' });
+  const saved = await send();
+  const last = saved.messages.at(-1)!;
+  assert.equal(step, rounds);
+  assert.equal(saved.state, 'idle');
+  assert.equal(last.phase, 'final_answer');
+  assert.equal(last.toolCalls?.length, rounds + 2);
+  assert.equal(last.toolCalls?.[2].status, 'error');
+  assert.match(last.content, /工具调用上限.*10/);
+  assert.match(last.content, /创建 2 个节点.*1 条连线/);
+  assert.match(last.content, /更新.*frame/);
+  assert.match(last.content, /vo_street.*volcengine-ark.*TTS/);
+  assert.match(last.content, /get_node.*missing/);
+  assert.match(last.content, /继续/);
+  const next = (await send()).messages.at(-1)!;
+  assert.match(next.content, /未收到.*总结/);
+  assert.doesNotMatch(next.content, /上限|vo_street|已完成/);
+  plan.push(...Array.from({ length: rounds }, () => [tool('get_project_snapshot', {})]));
+  step = rounds;
+  const readOnly = (await send()).messages.at(-1)!;
+  assert.match(readOnly.content, /工具调用上限.*10/);
+  assert.doesNotMatch(readOnly.content, /无法执行|创建|vo_street|已完成/);
+  plan.push([tool('delete_node', { nodeId: 'frame' }), tool('batch_build_workflow', batch)]);
+  const unsubscribe = runtime.subscribeSession(project.id, session.id, current => {
+    const approval = current.approvals?.[0];
+    if (approval) void runtime.approveAction(project.id, session.id, approval.id, 'deny');
+  });
+  assert.ok((await send()).messages.at(-1)?.approvalDeclined);
+  unsubscribe();
+  assert.equal((await projectStore.getCanvas(project.id)).nodes.length, 2);
+  assert.equal(step, rounds * 2 + 1);
+  const controller = new AbortController();
+  const cancelled = await runtime.createSession(project.id);
+  const stop = runtime.subscribeSession(project.id, cancelled.id, current => {
+    if (current.messages.filter(msg => msg.toolEvent?.status === 'completed').length === rounds) controller.abort();
+  });
+  step = rounds;
+  await assert.rejects(runtime.sendMessage(project.id, cancelled.id, { content: '查看画布', signal: controller.signal }), { name: 'AbortError' });
+  stop();
+  const stopped = await runtime.getSession(project.id, cancelled.id);
+  assert.equal(stopped?.state, 'cancelled');
+  assert.ok(!stopped?.messages.some(msg => msg.phase === 'final_answer'));
+  assert.deepEqual(calls.map(call => [call.method, new URL(call.url).pathname]), []);
+});
+
+test('OPEND-7192 tool validation errors never replay raw arguments as assistant history', async () => {
+  const { TurnSummary } = await import('../server/agents/turn-summary.ts');
+  const summary = new TurnSummary();
+  summary.record('opentv_add_node', { error: 'Invalid arguments: {"dialogueText":"private script"}' });
+  const text = await summary.fallback(os.tmpdir());
+  assert.match(text, /add_node.*执行失败/);
+  assert.doesNotMatch(text, /private script|dialogueText|上限/);
+});
+
+test('OPEND-7187 Ark voiceover stays unbound and blocked across graph creation, reload and execution', async context => {
+  const { service, calls, projectStore, project, deps, runtime, session } = await graph(context);
+  await service.upsertProvider({ id: 'atlascloud', apiKey: key });
+  await service.upsertProvider({ id: 'voice', baseUrl: 'https://voice.example', defaultAudioModel: 'tts-1' });
+  const filter = { providerId, modality: 'audio' };
+  assert.match(JSON.stringify(await runtime.executeNativeTool(session, 'list_models', filter)), /TTS/);
+  assert.match(JSON.stringify(await OPENTV_MCP_TOOL_MAP.get('opentv_list_models')!.handler(filter, deps)), /TTS/);
+  const nodes = [{ type: 'image', model: image, providerId }, { type: 'video', model, providerId },
+    { type: 'audio', model: seedAudio, providerId }, { type: 'audio', providerId }];
+  for (const result of [await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes }),
+    await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({ projectId: project.id, nodes }, deps)]) {
+    const { blockedNodes } = result as { blockedNodes: { reason: string }[] };
+    assert.equal(blockedNodes?.length, 2);
+    assert.ok(blockedNodes.every(node => /volcengine-ark.*TTS/.test(node.reason)));
+  }
+  const saved = (await projectStore.getCanvas(project.id)).nodes;
+  assert.deepEqual(saved.map(node => node.data.model || null), [image, model, null, null, image, model, null, null]);
+  assert.ok(saved.every(node => node.data.providerId === providerId));
+  for (const data of [{ model: seedAudio }, { providerId, model: seedAudio }, { providerId }]) {
+    await assert.rejects(service.generateAudio({ ...data, prompt: 'Rain' }), /TTS/);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7187 compatible speech only accepts supported models and voices', async context => {
+  const { service, calls } = await setup(context, [new Response('voice')]);
+  const voice = { id: 'voice', baseUrl: 'https://voice.example' };
+  await service.upsertProvider(voice);
+  const catalog = await service.listModels({ providerId: voice.id });
+  assert.deepEqual(catalog.filter(entry => entry.available !== false).map(entry => entry.id), ['tts-1', 'gpt-4o-mini-tts']);
+  assert.ok(catalog.slice(2).every(entry => !entry.categories.includes('TEXT-TO-SPEECH')));
+  const speech = { prompt: 'Rain', model: 'tts-1', providerId: voice.id };
+  await assert.rejects(service.generateAudio({ ...speech, voice: 'Zephyr' }), /voice/);
+  await assert.rejects(service.generateAudio({ ...speech, voice: 'marin' }), /voice/);
+  await assert.rejects(service.generateAudio({ ...speech, model: 'whisper-1' }), /TTS/);
+  await service.generateAudio({ ...speech, voice: 'nova' });
+  assert.deepEqual(calls.map(call => call.url), ['https://voice.example/audio/speech']);
+  assert.equal((calls[0].body as { voice: string }).voice, 'nova');
+});
+
 test('OPEND-7178 native and MCP graphs store Ark pins separately and report missing speech', async context => {
   const { service, calls, projectStore, project, canvas, deps, runtime, session } = await graph(context);
   await service.upsertProvider({ id: 'atlascloud', apiKey: 'test' });
@@ -73,20 +241,24 @@ test('OPEND-7178 native and MCP graphs store Ark pins separately and report miss
   ]) {
     const { blockedNodes } = result as { blockedNodes: { reason: string }[] };
     assert.equal(blockedNodes?.length, 1);
-    assert.match(blockedNodes[0].reason, /audio-tts.*可用模型/);
+    assert.match(blockedNodes[0].reason, /volcengine-ark.*TTS.*可用模型/);
   }
   const file = path.join(project.rootDir, project.canvases[0].file);
   const saved: typeof canvas = JSON.parse(await readFile(file, 'utf8'));
-  const expected = [image, model, 'audio-tts'].map(id => [providerId, id]);
+  const expected = [image, model, undefined].map(id => [providerId, id]);
   assert.deepEqual(saved.nodes.map(node => [node.data.providerId, node.data.model]), [...expected, ...expected]);
   const nodeId = saved.nodes[2].id;
   await assert.rejects(runtime.executeNativeTool(session, 'update_canvas_node', {
     nodeId, model: 'missing-speech',
   }), /missing-speech.*可用模型/);
-  await OPENTV_MCP_TOOL_MAP.get('opentv_update_node')!.handler({
+  await assert.rejects(OPENTV_MCP_TOOL_MAP.get('opentv_update_node')!.handler({
     projectId: project.id, nodeId, data: { model: `${providerId}/doubao-tts` },
+  }, deps), /TTS/);
+  await service.upsertProvider({ id: 'voice', baseUrl: 'https://voice.example' });
+  await OPENTV_MCP_TOOL_MAP.get('opentv_update_node')!.handler({
+    projectId: project.id, nodeId, data: { model: 'voice/tts-1' },
   }, deps);
-  assert.equal((await projectStore.getCanvas(project.id)).nodes[2].data.model, 'doubao-tts');
+  assert.equal((await projectStore.getCanvas(project.id)).nodes[2].data.model, 'tts-1');
   assert.equal(calls.length, 0);
 });
 
@@ -117,7 +289,7 @@ test('OPEND-7178 full catalog IDs win over matching vendor prefixes and bare upd
   const full = 'google/imagen-4/text-to-image';
   const relay = 'google/gpt-image-1';
   await service.upsertProvider({ id: 'atlascloud', apiKey: 'test' });
-  await service.upsertProvider({ id: 'google', baseUrl, customModels:
+  await service.upsertProvider({ id: 'google', baseUrl, apiKey: key, customModels:
     [relay, 'gpt-image-1', 'imagen-4/text-to-image'].map(id => ({ ...descriptor, id })) });
   await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: [
     { type: 'image', model: full }, { type: 'image', model: relay, providerId: 'google' },
@@ -133,9 +305,10 @@ test('OPEND-7178 full catalog IDs win over matching vendor prefixes and bare upd
 
 test('OPEND-7178 a full relay ID starting with the Ark provider survives creation, reopen and resolution', async context => {
   const { service, calls, projectStore, project, canvas, runtime, session } = await graph(context);
-  const [descriptor] = await service.listModels({ providerId, modality: 'audio' });
+  await service.upsertProvider({ id: 'relay', baseUrl: 'https://voice.example' });
+  const [descriptor] = await service.listModels({ providerId: 'relay', modality: 'audio' });
   const full = `${providerId}/doubao-tts`;
-  await service.upsertProvider({ id: 'relay', baseUrl, customModels: [{ ...descriptor, id: full }] });
+  await service.upsertProvider({ id: 'relay', customModels: [{ ...descriptor, id: full }] });
   await runtime.executeNativeTool(session, 'add_node', { type: 'audio', model: full });
   await projectStore.addNode(project.id, canvas.id, { type: 'audio', data: { model: full } });
   const reopened = await runtime.executeNativeTool(session, 'get_project_snapshot', {}) as { canvas: typeof canvas };
@@ -152,7 +325,7 @@ test('OPEND-7178 a full relay ID starting with the Ark provider survives creatio
   const snapshot = await runtime.executeNativeTool(session, 'get_project_snapshot', {}) as { canvas: typeof canvas };
   assert.equal(snapshot.canvas.nodes[1].data.providerId, undefined);
   await assert.rejects(service.generateAudio({ model: full, prompt: 'Rain' }), /可用模型/);
-  assert.equal((await service.resolveModel(full, 'audio', providerId)).model.id, 'doubao-tts');
+  await assert.rejects(service.resolveModel(full, 'audio', providerId), /TTS/);
   assert.equal(calls.length, 0);
 });
 
@@ -213,7 +386,8 @@ test('OPEND-7178 prefixed Ark requests never fall through to Atlas or accept a w
 test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in text', async context => {
   const { service } = await setup(context);
   const models = await service.listModels({ providerId });
-  assert.deepEqual(models.map(entry => entry.modality), ['video', 'video', 'image', 'text', 'audio']);
+  assert.deepEqual(models.map(entry => entry.modality), ['video', 'video', 'image', 'text', 'audio', 'audio']);
+  assert.ok(models.slice(4).every(entry => entry.available === false && !entry.categories.includes('TEXT-TO-SPEECH')));
   assert.ok(models[0].supportedModes?.includes('image-to-video'));
   assert.ok(models[0].supportedModes?.includes('reference-to-video'));
   assert.ok(!models[1].supportedModes?.includes('reference-to-video'));

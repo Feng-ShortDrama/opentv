@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { AlertCircle, ArrowUpRight, KeyRound, Loader2, LogIn, RefreshCw } from 'lucide-react';
@@ -5,6 +6,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import {
   canConnectPorts,
+  canvasPortMode,
   getNodeInputPorts,
   getNodeOutputPorts,
   type PortSpec,
@@ -15,6 +17,7 @@ import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
+import { useNodeModelAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
 
 interface NodeFrameProps {
@@ -25,6 +28,7 @@ interface NodeFrameProps {
   wide?: boolean;
   mediaFrameless?: boolean;
   widthOverride?: number;
+  layoutSignature?: string;
   eyebrowRight?: string;
   onPreview?: () => void;
   children: React.ReactNode;
@@ -38,6 +42,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   wide,
   mediaFrameless = false,
   widthOverride,
+  layoutSignature,
   eyebrowRight,
   onPreview,
   children,
@@ -66,17 +71,24 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isRunning = data.status === 'running' || data.status === 'queued';
   const isError = data.status === 'error';
   const isStale = data.status === 'completed' && data.stale === true;
+  const nodeSnapshot = useMemo(
+    () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
+    [id, nodeType, data],
+  );
+  const modelAvailability = useNodeModelAvailability(nodeSnapshot);
+  const runDisabledReason = !modelAvailability.ready ? modelAvailability.reason : undefined;
 
+  const portMode = canvasPortMode(nodeSnapshot);
   const inputPorts = useMemo(
-    () => getNodeInputPorts(nodeType, data.mode),
-    [nodeType, data.mode],
+    () => getNodeInputPorts(nodeType, portMode),
+    [nodeType, portMode],
   );
   const outputPorts = useMemo(() => getNodeOutputPorts(nodeType), [nodeType]);
 
   const portSignature = `${inputPorts.map((p) => p.id).join(',')}|${outputPorts.map((p) => p.id).join(',')}`;
   useLayoutEffect(() => {
     updateNodeInternals(id);
-  }, [id, portSignature, updateNodeInternals]);
+  }, [id, portSignature, widthOverride, layoutSignature, updateNodeInternals]);
 
   const getPortCompatClass = (
     port: PortSpec,
@@ -91,7 +103,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         activeConnect.handleId,
         nodeType,
         port.id,
-        data.mode,
+        portMode,
       );
       return check.valid ? 'compatible' : 'incompatible';
     }
@@ -148,7 +160,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       nodeId: id,
       nodeType,
       nodeLabel: data.label,
-      nodeMode: data.mode,
+      nodeMode: portMode,
       direction,
       handleId: port.id,
       clientX: e.clientX,
@@ -175,7 +187,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       <div className="otv-node-eyebrow">
         <div className="otv-node-eyebrow-left">
           <span className="otv-node-eyebrow-icon">
-            {isRunning ? <Loader2 size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+            {isRunning ? <Loader2 ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
           <span className="otv-node-eyebrow-title" title={data.label}>
             {data.label}
@@ -188,15 +200,19 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               type="button"
               variant="plain"
               className="otv-badge otv-badge-stale otv-node-stale-pill nodrag"
+              disabled={Boolean(runDisabledReason)}
               title={
-                data.staleReason
-                  ? `${data.staleReason}（${isZh ? '点击重新生成' : 'Click to refresh'}）`
-                  : isZh
-                    ? '上游已变更，点击刷新此节点'
-                    : 'Upstream changed, click to refresh'
+                runDisabledReason
+                  ? runDisabledReason
+                  : data.staleReason
+                    ? `${data.staleReason}（${isZh ? '点击重新生成' : 'Click to refresh'}）`
+                    : isZh
+                      ? '上游已变更，点击刷新此节点'
+                      : 'Upstream changed, click to refresh'
               }
               onClick={(e) => {
                 e.stopPropagation();
+                if (runDisabledReason) return;
                 void runNode(id);
               }}
             >
@@ -209,7 +225,13 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {!isMultiSelect && (hovered || active) && (
-        <NodeActions id={id} hovered={hovered} busy={isRunning} onPreview={onPreview} />
+        <NodeActions
+          id={id}
+          hovered={hovered}
+          busy={isRunning}
+          runDisabledReason={runDisabledReason}
+          onPreview={onPreview}
+        />
       )}
 
       {inputPorts.map((port, idx) => {
@@ -249,7 +271,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         {isRunning && (
           <div className="otv-node-running-veil">
             <div role="status" className="otv-node-running-pill">
-              <Loader2 size={13} className="otv-spin" />
+              <Loader2 ref={animateSpinner} size={13} className="otv-spin" />
               <span>{data.status === 'queued' ? (isZh ? '排队中…' : 'Queued…') : isZh ? '生成中…' : 'Generating…'}</span>
             </div>
           </div>

@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
@@ -28,11 +29,13 @@ import { Button } from 'open-design-ui/button';
 import {
   computeCompactAutoLayout,
   computeQuickSpawnPosition,
+  findDownstreamNodeIds,
   getDefaultNodeDimensions,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canvasPortMode,
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
@@ -57,7 +60,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
-import { useMissingAccountModel } from './useMissingAccountModel';
+import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -67,7 +70,7 @@ import { DirectorNode } from './nodes/DirectorNode';
 import { EditorNode } from './nodes/EditorNode';
 import { ImageNode } from './nodes/ImageNode';
 import { ScriptNode } from './nodes/ScriptNode';
-import { Stage3DNode } from './nodes/Stage3DNode';
+import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
 import './workspace-panels.css';
@@ -228,6 +231,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
@@ -252,6 +256,28 @@ const CanvasInner: React.FC = () => {
   );
 
   const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
+
+  const workflowDisabledReasonFor = useCallback(
+    (targetIds?: string[]): string | undefined => {
+      const targets = targetIds?.length
+        ? canvasNodes.filter((n) => targetIds.includes(n.id))
+        : canvasNodes;
+      for (const target of targets) {
+        const availability = evaluateNodeAvailability(target);
+        if (!availability.ready) return availability.reason;
+      }
+      return undefined;
+    },
+    [canvasNodes, evaluateNodeAvailability],
+  );
+  const staleRunDisabledReason = useMemo(
+    () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
+    [canvasNodes, workflowDisabledReasonFor],
+  );
+  const selectedRunDisabledReason = useMemo(
+    () => workflowDisabledReasonFor(selectedNodeIds),
+    [selectedNodeIds, workflowDisabledReasonFor],
+  );
 
   const rfNodes: Node<CanvasNodeData>[] = useMemo(
     () =>
@@ -306,11 +332,11 @@ const CanvasInner: React.FC = () => {
               e.sourceHandle,
               tgtNode.type,
               e.targetHandle,
-              tgtNode.data.mode,
+              canvasPortMode(tgtNode),
             )
           : null;
       const srcPorts = srcNode ? getNodeOutputPorts(srcNode.type) : [];
-      const tgtPorts = tgtNode ? getNodeInputPorts(tgtNode.type, tgtNode.data.mode) : [];
+      const tgtPorts = tgtNode ? getNodeInputPorts(tgtNode.type, canvasPortMode(tgtNode)) : [];
       const safeSourceHandle =
         resolved?.resolvedSourceHandle ??
         (e.sourceHandle && srcPorts.some((p) => p.id === e.sourceHandle)
@@ -489,7 +515,7 @@ const CanvasInner: React.FC = () => {
         connection.sourceHandle,
         tgt.type,
         connection.targetHandle,
-        tgt.data.mode,
+        canvasPortMode(tgt),
       ).valid;
     },
     [nodesById],
@@ -509,6 +535,7 @@ const CanvasInner: React.FC = () => {
     [connectNodes],
   );
 
+  const schedule = useScopedTimeout();
   const handleConnectStart = useCallback(
     (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
       setQuickConnect(null);
@@ -520,13 +547,13 @@ const CanvasInner: React.FC = () => {
       const ports =
         params.handleType === 'source'
           ? getNodeOutputPorts(anchor.type)
-          : getNodeInputPorts(anchor.type, anchor.data.mode);
+          : getNodeInputPorts(anchor.type, canvasPortMode(anchor));
       const matched = ports.find((p) => p.id === params.handleId) ?? ports[0];
       if (!matched) return;
       setActiveConnect({
         nodeId: anchor.id,
         nodeType: anchor.type,
-        nodeMode: anchor.data.mode,
+        nodeMode: canvasPortMode(anchor),
         handleId: matched.id,
         handleType: params.handleType,
         channel: matched.channel,
@@ -570,7 +597,7 @@ const CanvasInner: React.FC = () => {
         anchorNodeId: anchor.id,
         anchorType: anchor.type,
         anchorLabel: anchor.data.label,
-        anchorMode: anchor.data.mode,
+        anchorMode: canvasPortMode(anchor),
         direction,
         handleId: connectionState.fromHandle?.id ?? null,
         origin: 'drag-blank',
@@ -696,8 +723,8 @@ const CanvasInner: React.FC = () => {
     if (canvasNodes.length === 0) return;
     const laidOut = computeCompactAutoLayout(canvasNodes, canvasEdges, measuredRef.current);
     setNodes(laidOut, true, true);
-    window.setTimeout(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
-  }, [canvasNodes, canvasEdges, setNodes, reactFlow]);
+    schedule(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
+  }, [canvasNodes, canvasEdges, setNodes, reactFlow, schedule]);
 
   useEffect(() => {
     const onFocusNode = (ev: Event) => {
@@ -817,16 +844,17 @@ const CanvasInner: React.FC = () => {
       setSpacePanning(false);
     };
 
-    window.addEventListener('opentv:focus-node', onFocusNode);
-    window.addEventListener('opentv:add-node-center', onAddCenter);
-    window.addEventListener('opentv:auto-layout', onAutoLayoutEv);
+    const { uiEvents } = useAppStore.getState();
+    uiEvents.addEventListener('opentv:focus-node', onFocusNode);
+    uiEvents.addEventListener('opentv:add-node-center', onAddCenter);
+    uiEvents.addEventListener('opentv:auto-layout', onAutoLayoutEv);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('opentv:focus-node', onFocusNode);
-      window.removeEventListener('opentv:add-node-center', onAddCenter);
-      window.removeEventListener('opentv:auto-layout', onAutoLayoutEv);
+      uiEvents.removeEventListener('opentv:focus-node', onFocusNode);
+      uiEvents.removeEventListener('opentv:add-node-center', onAddCenter);
+      uiEvents.removeEventListener('opentv:auto-layout', onAutoLayoutEv);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
@@ -956,6 +984,7 @@ const CanvasInner: React.FC = () => {
   );
 
   // Auto-fit newly opened or template-instantiated canvases once React Flow finishes measuring nodes
+  const [fitRevision, setFitRevision] = useState(0);
   const lastFittedCanvasRef = useRef<string | null>(null);
   const canvasIdentity = canvas
     ? `${canvas.projectId}:${canvas.id}:${canvasNodes.length > 0 ? 'nonempty' : 'empty'}`
@@ -965,7 +994,8 @@ const CanvasInner: React.FC = () => {
     if (lastFittedCanvasRef.current === canvasIdentity) return;
     const raf = window.requestAnimationFrame(() => {
       lastFittedCanvasRef.current = canvasIdentity;
-      void reactFlow.fitView({ padding: 0.16, maxZoom: 1, duration: 240 });
+      void reactFlow.fitView({ padding: 0.16, maxZoom: 1, duration: 240 })
+        .then(() => setFitRevision((revision) => revision + 1));
     });
     return () => window.cancelAnimationFrame(raf);
   }, [canvasIdentity, canvasNodes.length, nodesInitialized, reactFlow]);
@@ -987,10 +1017,11 @@ const CanvasInner: React.FC = () => {
     return () => ro.disconnect();
   }, []);
 
-  // Position NodeParamDock cleanly below the selected node using its real measured height,
-  // flipping above the node when near the bottom edge so it never obscures node content/errors.
+  // Prefer the existing below/above anchors when the selected card and dock both fit.
   const dockAnchor = useMemo((): {
     style?: React.CSSProperties;
+    panUp?: number;
+    fitBottom?: number;
     placement: 'bottom' | 'top';
     popoverDirection: 'up' | 'down';
   } => {
@@ -1014,8 +1045,9 @@ const CanvasInner: React.FC = () => {
           : singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
             ? 300
             : 292;
+    const fallbackHeight = singleSelectedNode.type === 'stage3d' ? 360 : 240;
     const nodeWidth = measured?.width ?? fallbackWidth;
-    const nodeHeight = measured?.height ?? 240;
+    const nodeHeight = measured?.height ?? fallbackHeight;
 
     const nodeCenterX =
       singleSelectedNode.position.x * viewport.zoom + viewport.x + (nodeWidth / 2) * viewport.zoom;
@@ -1028,7 +1060,7 @@ const CanvasInner: React.FC = () => {
       stageW - dockHalfW - 16,
     );
 
-    const estimatedDockH = 186;
+    const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 186;
     const bottomSafeEdge = stageH - 68;
     const gap = 14;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
@@ -1037,8 +1069,20 @@ const CanvasInner: React.FC = () => {
     const spaceBelow = bottomSafeEdge - (nodeBottomY + gap);
     const spaceAbove = nodeTopY - topClearance - 12;
 
-    if (spaceBelow < estimatedDockH && spaceAbove > spaceBelow && spaceAbove >= 164) {
-      const clampedTop = Math.min(Math.max(nodeTopY - topClearance, estimatedDockH + 12), bottomSafeEdge);
+    const maxTop = Math.max(16, bottomSafeEdge - estimatedDockH);
+    // When neither side fits, keep the card clear and make room for the dock
+    // by panning only as far as the NodeActions toolbar permits (44px minimum).
+    const overlap = nodeBottomY - maxTop;
+    const panUp = overlap > 0 ? Math.min(overlap + 8, Math.max(0, nodeTopY - 44)) : 0;
+
+    // Manual pan/drag never triggers auto-pan. Use the space available now,
+    // including a scrollable top dock when a full dock fits on neither side.
+    const compactHeight = 40;
+    const bottomLimit = stageH - 60;
+    const roomBelow = bottomLimit - Math.ceil(nodeBottomY + 8);
+    const flipAbove = spaceAbove >= estimatedDockH && spaceBelow < estimatedDockH;
+    if (flipAbove || (roomBelow < compactHeight && spaceAbove >= compactHeight)) {
+      const clampedTop = Math.min(nodeTopY - topClearance, bottomSafeEdge);
       const dockTopEdge = clampedTop - estimatedDockH;
       const spaceBelowDock = stageH - clampedTop - 16;
       const spaceAboveDock = dockTopEdge - 12;
@@ -1048,19 +1092,50 @@ const CanvasInner: React.FC = () => {
       const popoverMaxHeight = Math.max(148, Math.min(280, Math.floor(availablePopoverSpace - 14)));
       return {
         placement: 'top',
+        // On resize/selection prefer a full bottom dock to a clipped top dock.
+        panUp: !flipAbove && roomBelow + panUp > spaceAbove ? panUp : 0,
         popoverDirection,
         style: {
           left: `${Math.round(clampedLeft)}px`,
           top: `${Math.round(clampedTop)}px`,
           bottom: 'auto',
           transform: 'translate(-50%, -100%)',
+          '--otv-dock-max-h': `${Math.floor(clampedTop - 8)}px`,
           '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
         } as React.CSSProperties,
       };
     }
 
-    const maxTop = Math.max(16, bottomSafeEdge - estimatedDockH);
-    const clampedTop = Math.min(Math.max(nodeBottomY + gap, 16), maxTop);
+    const preferredTop = overlap > 0
+      ? Math.ceil(nodeBottomY + 8)
+      : Math.min(Math.max(nodeBottomY + gap, 16), maxTop);
+    const maxHeight = bottomLimit - preferredTop;
+    // If even a compact prompt won't fit, use the wider side of the card.
+    // Leave 24px for connection handles and 12px at the canvas edge.
+    if (maxHeight + panUp < 96 || maxHeight < compactHeight) {
+      const right = nodeCenterX <= stageW / 2;
+      const halfCard = nodeWidth * viewport.zoom / 2;
+      const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
+      const width = Math.min(540, Math.floor(sideSpace - 36));
+      if (width >= 156) {
+        return {
+          placement: 'bottom',
+          panUp,
+          popoverDirection: 'down',
+          style: {
+            left: right ? stageW - width - 12 : 12,
+            top: 16,
+            bottom: 'auto',
+            width,
+            transform: 'none',
+            '--otv-dock-max-h': `${stageH - 84}px`,
+          } as React.CSSProperties,
+        };
+      }
+    }
+    // If the card fills the stage during a manual move, keep one scrollable
+    // row reachable until the next selection or resize can refit the card.
+    const clampedTop = Math.min(preferredTop, bottomLimit - compactHeight);
     const spaceAboveDock = clampedTop - 12;
     const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
     const popoverDirection: 'up' | 'down' =
@@ -1069,16 +1144,39 @@ const CanvasInner: React.FC = () => {
     const popoverMaxHeight = Math.max(148, Math.min(280, Math.floor(availablePopoverSpace - 14)));
     return {
       placement: 'bottom',
+      panUp,
+      // Only refit if neither panning nor a side dock leaves even one usable row.
+      fitBottom: maxHeight + panUp < compactHeight ? estimatedDockH + 76 : undefined,
       popoverDirection,
       style: {
         left: `${Math.round(clampedLeft)}px`,
         top: `${Math.round(clampedTop)}px`,
         bottom: 'auto',
         transform: 'translateX(-50%)',
+        '--otv-dock-max-h': `${Math.max(compactHeight, maxHeight)}px`,
         '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
       } as React.CSSProperties,
     };
   }, [singleSelectedNode, viewport, dimsTick, stageSize]);
+
+  // Only adjust on selection, resize (including drawers) and initial fit.
+  // Following every viewport change would fight manual pan, drag and zoom.
+  const makeDockRoom = React.useEffectEvent(() => {
+    if (dockAnchor.fitBottom && singleSelectedNode) {
+      void reactFlow.fitView({
+        nodes: [{ id: singleSelectedNode.id }],
+        maxZoom: viewport.zoom,
+        padding: { top: '44px', bottom: `${dockAnchor.fitBottom}px`, x: '24px' },
+      });
+      return;
+    }
+    const shift = dockAnchor.panUp ?? 0;
+    if (shift > 0) void reactFlow.setViewport({ ...viewport, y: viewport.y - shift });
+  });
+  const selectedHeight = singleSelectedNode && measuredRef.current[singleSelectedNode.id]?.height;
+  React.useLayoutEffect(() => {
+    if (selectedHeight) makeDockRoom();
+  }, [singleSelectedNode?.id, selectedHeight, stageSize, fitRevision]);
 
   const interactionCtx = useMemo(
     () => ({
@@ -1179,6 +1277,7 @@ const CanvasInner: React.FC = () => {
               screenY: e.clientY - rect.top,
               flowX: Math.round(flowPos.x),
               flowY: Math.round(flowPos.y),
+              runStaleDisabledReason: staleRunDisabledReason,
             });
           }}
           onNodeContextMenu={(e, node) => {
@@ -1188,6 +1287,8 @@ const CanvasInner: React.FC = () => {
             const canvasNode = nodesById.get(node.id);
             setSpawnPicker(null);
             setQuickConnect(null);
+            const availability = canvasNode ? evaluateNodeAvailability(canvasNode) : undefined;
+            const downstreamIds = findDownstreamNodeIds(canvasEdges, [node.id]);
             setContextMenu({
               kind: 'node',
               screenX: e.clientX - rect.left,
@@ -1195,6 +1296,8 @@ const CanvasInner: React.FC = () => {
               nodeId: node.id,
               nodeLabel: canvasNode?.data.label ?? node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
+              runDisabledReason: availability && !availability.ready ? availability.reason : undefined,
+              runFromNodeDisabledReason: workflowDisabledReasonFor([node.id, ...downstreamIds]),
             });
           }}
           onEdgeContextMenu={(e, edge) => {
@@ -1310,6 +1413,7 @@ const CanvasInner: React.FC = () => {
           <MultiSelectBar
             selectedCount={selectedNodeIds.length}
             isZh={isZh}
+            runDisabledReason={selectedRunDisabledReason}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
             onRunSelected={() => void runWorkflow({ nodeIds: selectedNodeIds })}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}
@@ -1433,8 +1537,8 @@ const CanvasInner: React.FC = () => {
           </div>
         )}
 
-        {/* Floating Node Parameter Dock (single selection only; Stage3D has its own inline controls) */}
-        {singleSelectedNode && singleSelectedNode.type !== 'stage3d' && (
+        {/* Floating Node Parameter Dock (single selection only, unified across all node types including Stage3D) */}
+        {singleSelectedNode && (
           <NodeParamDock
             key={singleSelectedNode.id}
             node={singleSelectedNode}

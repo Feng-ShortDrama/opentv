@@ -61,6 +61,14 @@ interface TrackingEventDraftLike {
   readonly [key: string]: unknown;
 }
 
+// Only standalone owns the browser SDK. The mounted entry leaves analytics
+// to its host and never imports the client or accumulates a local queue.
+type TrackingLoader = () => Promise<typeof import('./tracert-client')>;
+let loadTracking: TrackingLoader | undefined;
+export function registerTrackingLoader(loader: TrackingLoader): void {
+  loadTracking = loader;
+}
+
 interface RawLandingSnapshot {
   readonly search: string;
   readonly hostname: string;
@@ -380,6 +388,8 @@ function flushBootQueue(client: WebLensClient): void {
 }
 
 async function ensureLensInitialized(): Promise<WebLensClient | null> {
+  const load = loadTracking;
+  if (!load) return null;
   const cfg = await resolveRuntimeConfig();
   if (!cfg || !shouldCollectNow() || !cfg.tracert) {
     bootQueue = [];
@@ -412,15 +422,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      // Load Lens web facade and its synchronous Tracert plugin together inside the lazy
-      // vendor-tracking chunk so Tracert + httpPropagation initialize synchronously with
-      // zero background import race or pendingQueue consent replay.
-      const [{ createWebLens }, { syncTracertPlugin }] = await runOptionalImport(() =>
-        Promise.all([
-          import('@powerformer/lens/web'),
-          import('@powerformer/lens/plugins/tracert/sync'),
-        ]),
-      );
+      const { createWebLens, syncTracertPlugin } = await runOptionalImport(load);
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
@@ -528,6 +530,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
 }
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
+  if (!loadTracking) return;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
@@ -602,7 +605,7 @@ export function trackEvent(
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (consentEnabled === false || isBrowserDntEnabled()) return;
+  if (!loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
   if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked)) return;
 
   const surface = detectClientSurface();
@@ -625,7 +628,8 @@ export function trackEvent(
     return;
   }
 
-  if (bootQueue.length < MAX_BOOT_QUEUE) {
+  // Only cap pending consent. During the approved SDK import replay every event.
+  if (bootQueue.length < MAX_BOOT_QUEUE || (initPromise && shouldCollectNow())) {
     bootQueue.push({
       event,
       properties: cleaned,

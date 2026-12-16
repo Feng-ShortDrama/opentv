@@ -123,3 +123,7 @@ export function watchApiSession(listener: SessionListener): (() => void) | null 
 export function canOpenEvents(): boolean {
   return mounted !== null && !mounted?.paused;
 }
+
+export function productMediaUrl(path: string): string {
+  return isApiMounted() && /^\/(covers|stills)\//.test(path) ? apiUrl(path) : path;
+}

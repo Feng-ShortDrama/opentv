@@ -26,10 +26,11 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
-import { isModelAvailable } from '../../shared/model-capabilities.ts';
+import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -45,7 +46,14 @@ import {
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
-import { loadGraphModels, normalizeCanvasMedia } from '../projects/account-models.ts';
+import {
+  audioTrackForBinding,
+  loadGraphModels,
+  modelUpdateModes,
+  normalizeCanvasMedia,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import {
   getLocalH3LaunchStatus,
@@ -122,6 +130,14 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  /** Host-owned scope for calls originating in an embedded agent turn. */
+  conversationKey?: string;
+  /** The embedded agent may only inspect this project and export through the host. */
+  projectScope?: {
+    id: string;
+    writeArchive(filename: string, buffer: Buffer): Promise<string>;
+  };
+  signal?: AbortSignal;
   projectStore: ProjectStore;
   providers: ProviderService;
   executor: WorkflowExecutor;
@@ -199,7 +215,7 @@ const NODE_TYPE_ENUM = z.enum([
 ]);
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
-const RESOLUTION_ENUM = z.enum(['480p', '720p', '1080p', '2k', '4k']);
+const RESOLUTION_ENUM = z.enum(NODE_RESOLUTIONS);
 
 const EXPECTED_REVISION_SCHEMA = z
   .string()
@@ -245,7 +261,7 @@ function defaultLabelForType(type: NodeType): string {
   }
 }
 
-function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
+export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
   width: number;
   height: number;
 } {
@@ -932,7 +948,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const [projects, media, providerList, account, runtime] = await Promise.all([
-        deps.projectStore.listProjects(),
+        deps.projectScope
+          ? deps.projectStore.getProject(deps.projectScope.id).then(project => [project])
+          : deps.projectStore.listProjects(),
         ffmpegMedia.getMediaToolStatus(),
         deps.providers.listProviders(),
         deps.providers.getAccountStatus(true).catch(() => null),
@@ -1133,6 +1151,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     handler: async (args, deps) => {
       const project = await deps.projectStore.getProject(String(args.projectId));
       const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id);
+      if (deps.projectScope) {
+        const relativePath = await deps.projectScope.writeArchive(filename, buffer);
+        return { projectId: project.id, filename: path.basename(relativePath), relativePath, sizeBytes: buffer.length };
+      }
       const targetPath = args.outputPath
         ? path.resolve(String(args.outputPath))
         : path.join(project.rootDir, filename);
@@ -1306,7 +1328,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
         providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
         mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
-        audioTrackKind: dataPatch.audioTrackKind,
+        audioTrackKind: audioTrackForBinding(dataPatch),
         aspectRatio: dataPatch.aspectRatio,
         resolution: dataPatch.resolution,
         durationSec: dataPatch.durationSec,
@@ -1319,6 +1341,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
         if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
       }
+      if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1392,8 +1415,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       let resolvedBinding:
         | Awaited<ReturnType<ProviderService['resolveNodeModelBinding']>>
         | undefined;
-      if (hasModelUpdate) {
-        const currentCanvas = await deps.projectStore.getCanvas(projectId, args.canvasId);
+      const currentCanvas = hasModelUpdate ? await deps.projectStore.getCanvas(projectId, args.canvasId) : undefined;
+      if (currentCanvas) {
         const target = currentCanvas.nodes.find((n) => n.id === nodeId);
         if (target) {
           const nextModel =
@@ -1416,18 +1439,17 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               ? String(args.mode)
               : typeof rawDataObj?.mode === 'string'
                 ? rawDataObj.mode
-                : target.data.mode;
+                : undefined;
           resolvedBinding = await deps.providers.resolveNodeModelBinding({
             nodeType: target.type,
             previousProviderId: target.data.providerId,
             model: nextModel,
             providerId: nextProviderId,
-            mode: nextMode,
-            audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind ?? target.data.audioTrackKind) as
-              | 'voiceover'
-              | 'bgm'
-              | 'sfx'
-              | undefined,
+            ...modelUpdateModes(target, {
+              model: nextModel,
+              mode: nextMode,
+              audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind) as CanvasNodeData['audioTrackKind'],
+            }),
             aspectRatio: (args.aspectRatio ?? rawDataObj?.aspectRatio ?? target.data.aspectRatio) as
               | AspectRatio
               | undefined,
@@ -1442,10 +1464,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           });
         }
       }
+      const { canvasId, models } = await prepareAudioModelUpdate(
+        deps.providers,
+        async () => currentCanvas ?? deps.projectStore.getCanvas(projectId, args.canvasId),
+        nodeId,
+        { ...rawDataObj, ...args, ...resolvedBinding },
+      );
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
-        args.canvasId,
-        (current) => {
+        canvasId ?? currentCanvas?.id ?? args.canvasId,
+        async (current) => {
           const idx = current.nodes.findIndex((n) => n.id === nodeId);
           if (idx < 0) {
             throw new Error(`Node not found: ${nodeId}`);
@@ -1473,9 +1501,36 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               );
             }
             const chosen = effectiveTakes[requestedTake]!;
+            const hasCallerTakeHistory = Array.isArray(rawData?.takeHistory);
+            const enrichedOutputs = await enrichAssetRefsWithDimensions(
+              {
+                resolveAssetAbsolutePath: (pid, rel) => {
+                  if (deps.projectScope && pid !== deps.projectScope.id) {
+                    throw new Error('Cross-project asset probing is not permitted in scoped mode');
+                  }
+                  if (hasCallerTakeHistory && pid !== projectId) {
+                    throw new Error('Cross-project asset probing is not permitted for caller-supplied takes');
+                  }
+                  return deps.projectStore.resolveAssetAbsolutePath(pid, rel);
+                },
+                probeVideoDimensions: async (absPath) => {
+                  const probe = await ffmpegMedia.probeMedia(absPath);
+                  return probe.width > 0 && probe.height > 0
+                    ? { width: probe.width, height: probe.height }
+                    : undefined;
+                },
+              },
+              projectId,
+              chosen.outputAssets,
+            );
             takePatch.activeTakeIndex = requestedTake;
-            if (chosen.outputAssets) {
-              takePatch.outputAssets = chosen.outputAssets;
+            if (enrichedOutputs.assets) {
+              takePatch.outputAssets = enrichedOutputs.assets;
+            }
+            if (enrichedOutputs.changed) {
+              takePatch.takeHistory = effectiveTakes.map((take, i) =>
+                i === requestedTake ? { ...take, outputAssets: enrichedOutputs.assets } : take,
+              );
             }
             if (chosen.textContent !== undefined) {
               takePatch.outputText = chosen.textContent;
@@ -1485,6 +1540,27 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               if (args.providerId === undefined && rawData?.providerId === undefined) {
                 takePatch.providerId = chosen.providerId;
               }
+            }
+            if (
+              chosen.aspectRatio !== undefined &&
+              args.aspectRatio === undefined &&
+              rawData?.aspectRatio === undefined
+            ) {
+              takePatch.aspectRatio = chosen.aspectRatio;
+            }
+            if (
+              chosen.resolution !== undefined &&
+              args.resolution === undefined &&
+              rawData?.resolution === undefined
+            ) {
+              takePatch.resolution = chosen.resolution;
+            }
+            if (
+              chosen.durationSec !== undefined &&
+              args.durationSec === undefined &&
+              rawData?.durationSec === undefined
+            ) {
+              takePatch.durationSec = chosen.durationSec;
             }
             if (chosen.costUsd !== undefined) {
               takePatch.lastCostUsd = chosen.costUsd;
@@ -1525,6 +1601,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               }
               if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
             }
+          }
+          if (existing.type === 'audio') {
+            if (args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
+            reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
           }
           const nextNode: CanvasNode = {
             ...existing,
@@ -1815,11 +1895,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 : typeof mergedData.mode === 'string'
                   ? mergedData.mode
                   : undefined,
-            audioTrackKind: (rawNode.audioTrackKind ?? mergedData.audioTrackKind) as
-              | 'voiceover'
-              | 'bgm'
-              | 'sfx'
-              | undefined,
+            audioTrackKind: audioTrackForBinding({ ...mergedData, ...rawNode }),
             hasFirstFrame: hasFirst,
             hasLastFrame: hasLast,
             hasReferenceImages: hasRef,
@@ -1903,6 +1979,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
               }
             }
+            if (nodeType === 'audio' && (binding?.model || binding?.providerId)) routing?.bind(nodeType, nodeData, false);
             const node: CanvasNode = {
               id: nodeId,
               type: nodeType,
@@ -2021,6 +2098,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
+          conversationKey: deps.conversationKey,
+          signal: deps.signal,
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
@@ -2067,6 +2146,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
+          conversationKey: deps.conversationKey,
+          signal: deps.signal,
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
@@ -2123,6 +2204,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           (m) => Boolean(m.supportsAudioOutput) === Boolean(args.supportsAudioOutput),
         );
       }
+      if (deps.projectScope) models = models.filter(isModelAvailable);
       models = [...models].sort(
         (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
       );
@@ -2146,6 +2228,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         totalCount,
         availableCount,
         unavailableCount,
+        ...(args.providerId && args.modality === 'audio' && !args.query && !availableCount &&
+          { reason: `Provider "${args.providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` }),
       };
     },
   },
@@ -2367,6 +2451,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       await mkdir(path.dirname(outputPath), { recursive: true });
 
       const stitchResult = await ffmpegMedia.stitchClips({
+        signal: deps.signal,
         clips: resolvedClips,
         audioTracks: resolvedAudio,
         outputPath,
@@ -2378,6 +2463,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         keepClipAudio: args.keepClipAudio ?? true,
       });
 
+      deps.signal?.throwIfAborted();
       const asset = await deps.projectStore.registerExistingAsset(
         project.id,
         relativePath,
@@ -2445,6 +2531,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId,
         {
           expectedRevision: args.expectedRevision,
+          signal: deps.signal,
+          conversationKey: deps.conversationKey,
           text: sourceText || undefined,
           canvasId: args.canvasId,
           createCharacterNodes: args.createCharacterNodes,
@@ -2630,6 +2718,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         throw new Error('Either "code" or "presetId" is required.');
       }
       const result = await buildScultaAsset(deps.projectStore, projectId, {
+        signal: deps.signal,
         name: args.name || preset?.id || 'sculta-model',
         code,
         unit: args.unit ?? preset?.unit ?? 'm',
@@ -2665,6 +2754,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         throw new Error('projectId is required (or open/create a project first).');
       }
       const result = await renderScultaGlbView(deps.projectStore, projectId, {
+        signal: deps.signal,
         glbRelativePath: args.glbRelativePath,
         views: args.views ?? 'iso',
         outputName: args.outputName,
@@ -2841,6 +2931,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         const preset = SCULTA_PRESETS.find((p) => p.id === args.presetId);
         if (preset) {
           const built = await buildScultaAsset(deps.projectStore, projectId, {
+            signal: deps.signal,
             name: preset.id,
             code: preset.code,
             unit: preset.unit ?? 'm',
@@ -2930,6 +3021,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       };
 
       if (!targetNode) {
+        deps.signal?.throwIfAborted();
         const added = await deps.projectStore.addNode(projectId, canvas.id, {
           type: 'stage3d',
           position: { x: 140, y: 120 },
@@ -2948,6 +3040,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         return { canvasRevision: added.canvas.revision, node: added.node, stage3d: nextStage, created: true };
       }
 
+      deps.signal?.throwIfAborted();
       const updated = await deps.projectStore.updateNode(projectId, canvas.id, targetNode.id, {
         data: {
           ...(args.label ? { label: args.label } : {}),
@@ -3115,6 +3208,7 @@ export async function callOpenTvMcpTool(
     const parsed = schema.parse(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
+    deps.signal?.throwIfAborted();
     const { turn } = deps;
     const run = () => tool.handler(turn ? {
       ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,

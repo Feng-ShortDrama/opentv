@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
@@ -192,6 +193,7 @@ export function SettingsCenter() {
 
   const [navSearch, setNavSearch] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
+  const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
   const trackingStatus = useSyncExternalStore(
@@ -218,7 +220,7 @@ export function SettingsCenter() {
     void navigator.clipboard?.writeText(text);
     setCopiedId(id);
     pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
-    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
   const modelsByModality = useMemo(() => {
@@ -380,12 +382,13 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {accountAction && (accountStatus?.signedIn ? (
+                  {accountStatus?.signedIn ? (
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
-                      disabled={accountBusy}
+                      disabled={!accountAction || accountBusy}
+                      title={accountAction ? undefined : t.app.hostSignOutUnavailable}
                       icon={<LogOut size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
                     >
@@ -396,6 +399,8 @@ export function SettingsCenter() {
                       type="button"
                       variant="primary"
                       size="sm"
+                      disabled={!accountAction}
+                      title={accountAction ? undefined : t.app.hostSignInUnavailable}
                       loading={accountBusy}
                       data-testid="opendesign-login"
                       icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
@@ -403,7 +408,7 @@ export function SettingsCenter() {
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
                     </Button>
-                  ))}
+                  )}
                 </div>
               </div>
 

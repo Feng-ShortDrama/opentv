@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -72,7 +73,8 @@ function SidebarUsage({
 }
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
-  const hostChrome = hostChromeProp ?? isHostChromeMode();
+  const portalContainer = use(PortalContainer);
+  const hostChrome = hostChromeProp ?? (!portalContainer && isHostChromeMode());
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
@@ -175,11 +177,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          {pricing && (
           <Button
             type="button"
             variant="plain"
             className="otv-nav-item otv-nav-item--member"
+            disabled={!pricing}
+            title={pricing ? undefined : t.app.hostBillingUnavailable}
             data-testid="sidebar-pricing-btn"
             onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
           >
@@ -193,7 +196,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 : '1/10' : plan}
             </span>
           </Button>
-          )}
 
           {!accountStatus?.signedIn && (
             <Button
@@ -237,6 +239,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </div>
 
             <PopoverContent
+              container={portalContainer}
               placement="top-start"
               arrow={false}
               sideOffset={6}

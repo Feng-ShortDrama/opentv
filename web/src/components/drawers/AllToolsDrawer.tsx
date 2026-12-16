@@ -35,8 +35,9 @@ export const AllToolsDrawer: React.FC = () => {
       data: {
         label: isZh ? '高清放大 (Image Upscaler)' : 'HD Upscale',
         model: 'atlascloud/image-upscaler',
+        providerId: 'atlascloud',
         mode: 'upscale',
-        resolution: '2k',
+        outscale: 2,
         prompt: 'upscale, ultra sharp details, restore crisp facial features and lighting',
       },
     });
@@ -80,10 +81,8 @@ export const AllToolsDrawer: React.FC = () => {
       position: { x: 140, y: 380 },
       data: {
         label: isZh ? '角色对白配音' : 'Dialogue TTS',
-        model: 'google/gemini-2.5-flash-tts',
         mode: 'text-to-speech',
         audioTrackKind: 'voiceover',
-        voiceId: 'Zephyr',
         prompt: isZh ? '三年前的雨夜，真相就在这张记忆芯片里。' : 'The truth was hidden inside this chip.',
       },
     });
@@ -104,8 +103,7 @@ export const AllToolsDrawer: React.FC = () => {
   const spawnVideoExtend = () => {
     addNode('video', {
       data: {
-        label: isZh ? 'HappyWan 视频续写' : 'Video Extend',
-        model: 'alibaba/happywan/video-extend',
+        label: isZh ? '视频续写' : 'Video Extend',
         mode: 'video-extend',
         durationSec: 5,
         prompt: isZh ? '镜头继续平滑前推，延续人物动作与雨夜氛围' : 'Continue camera and character motion seamlessly',
@@ -174,10 +172,8 @@ export const AllToolsDrawer: React.FC = () => {
       position: { x: 760, y: 360 },
       data: {
         label: isZh ? '旁白配音 1' : 'Narration TTS 1',
-        model: 'google/gemini-2.5-flash-tts',
         mode: 'text-to-speech',
         audioTrackKind: 'voiceover',
-        voiceId: 'Zephyr',
         prompt: isComic
           ? '朱雀大街的霓虹从未熄灭，而这一次，机械剑客回来了。'
           : '三年前那场雨夜，消失的不是一个人，而是整座城市的记忆。',
@@ -270,7 +266,7 @@ export const AllToolsDrawer: React.FC = () => {
     {
       id: 'extend',
       title: isZh ? '视频续写' : 'Video Extend',
-      desc: isZh ? '延续镜头动作与景别扩展时长 (HappyWan)' : 'Extend shot seamlessly ($0.045/s)',
+      desc: isZh ? '延续原片的镜头动作与景别' : 'Continue the motion and framing of the source clip',
       icon: <Plus size={16} />,
       onClick: spawnVideoExtend,
     },

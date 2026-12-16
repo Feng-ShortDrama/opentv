@@ -5,20 +5,25 @@ import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
+import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
+import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import {
   computeEstimatedCostUsd,
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
+  audioGenerationPrompt,
   connectedImageAssets,
   formatWorkflowValidationIssue,
+  lipsyncInputConflict,
+  NodeValidationError,
   normalizeAudioMode,
   normalizeImageMode,
   resolveCanvasVideoMode,
   resolveFirstLastFrameEntries,
+  upstreamTextParts,
   validateResolvedNodeInputs,
-  type NodeValidationReasonCode,
 } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
@@ -27,6 +32,7 @@ import type {
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
+  CanvasNodeData,
   MaterialPreset,
   NodeStatus,
   NodeTake,
@@ -40,6 +46,12 @@ import {
   buildSrtFromShots,
   ffmpegMedia,
 } from '../media/ffmpeg.ts';
+import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
+import {
+  type AudioModelSource,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 
 export interface GeneratedMediaOutput {
@@ -49,9 +61,28 @@ export interface GeneratedMediaOutput {
   url?: string;
 }
 
-export interface ProviderGatewayLike {
+export interface NodeModelValidationContext {
+  requireProvider?: boolean;
+  imagePaths?: string[];
+  missingImageInput?: boolean;
+  aspectRatio?: AspectRatio;
+  mode?: string;
+  audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+  hasFirstFrame?: boolean;
+  hasLastFrame?: boolean;
+  hasReferenceImages?: boolean;
+  hasVideoInput?: boolean;
+  hasAudioInput?: boolean;
+}
+
+export interface ProviderGatewayLike extends AudioModelSource {
   /** Adapters with asynchronous discovery check again immediately before submission. */
   checksDispatch?: boolean;
+  validateMediaBindings?(
+    nodes: CanvasNode[],
+    signal?: AbortSignal,
+    contexts?: ReadonlyMap<string, NodeModelValidationContext>,
+  ): Promise<void>;
   resolveNodeModelBinding?(input: {
     nodeType: CanvasNode['type'];
     model?: string;
@@ -98,6 +129,7 @@ export interface ProviderGatewayLike {
     negativePrompt?: string;
     aspectRatio?: AspectRatio;
     resolution?: string;
+    outscale?: number;
     imagePaths?: string[];
     seed?: number;
     mode?: string;
@@ -127,6 +159,7 @@ export interface ProviderGatewayLike {
     videoPath?: string;
     audioPath?: string;
     mode?: string;
+    nodeMode?: string;
     seed?: number;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -170,7 +203,7 @@ export interface RunNodeOptions extends ExecutionOptions {
     prompt?: string;
     dialogueText?: string;
     aspectRatio?: AspectRatio;
-    resolution?: '480p' | '720p' | '1080p' | '2k' | '4k';
+    resolution?: CanvasNode['data']['resolution'];
     durationSec?: number;
     generateAudio?: boolean;
     mode?: string;
@@ -183,12 +216,29 @@ export interface RunNodeOptions extends ExecutionOptions {
 export interface RunWorkflowOptions extends ExecutionOptions {
   onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
+  signal?: AbortSignal;
   jobId?: string;
   idempotencyKey?: string;
   conversationKey?: string;
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
+}
+
+// Use the same provider for preflight and generation without mutating the stored node.
+function bindExecutionProvider(node: CanvasNode, options: ExecutionOptions) {
+  const type = node.type;
+  const required = type === 'image' || type === 'video' || type === 'audio'
+    ? options.requiredProviderIds?.[type] ?? options.requiredProviderId
+    : undefined;
+  const requiredProviderId = required === 'opendesign' ? 'opendesign-account' : required;
+  if (requiredProviderId !== undefined && !requiredProviderId.trim()) {
+    throw new NodeValidationError('An explicit provider ID cannot be empty.');
+  }
+  return {
+    node: requiredProviderId ? { ...node, data: { ...node.data, providerId: requiredProviderId } } : node,
+    requiredProviderId,
+  };
 }
 
 function dimensionsForAspect(
@@ -316,16 +366,7 @@ function parseShotsFromLlm(raw: string): {
   };
 }
 
-export class NodeValidationError extends Error {
-  readonly statusCode = 400;
-  readonly code?: NodeValidationReasonCode;
-
-  constructor(message: string, code?: NodeValidationReasonCode) {
-    super(message);
-    this.name = 'NodeValidationError';
-    this.code = code;
-  }
-}
+export { NodeValidationError };
 
 export interface JobRetention {
   ttlMs?: number;
@@ -692,7 +733,7 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
-  ): Promise<{ promptSnippets: string[]; refImagePaths: string[] }> {
+  ): Promise<{ promptSnippets: string[]; refImagePaths: string[]; missingRef?: boolean }> {
     const lock = canvas.consistencyLock;
     if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
       return { promptSnippets: [], refImagePaths: [] };
@@ -700,6 +741,7 @@ export class WorkflowExecutor {
 
     const promptSnippets: string[] = [];
     const refImagePaths: string[] = [];
+    let missingRef = false;
     const seenPaths = new Set<string>();
 
     const pushAssetPath = async (relativePath?: string) => {
@@ -709,12 +751,13 @@ export class WorkflowExecutor {
           project.id,
           relativePath,
         );
+        if (!existsSync(abs)) missingRef = true;
         if (!seenPaths.has(abs)) {
           seenPaths.add(abs);
           refImagePaths.push(abs);
         }
       } catch {
-        // Ignore missing/invalid ref path
+        missingRef = true;
       }
     };
 
@@ -766,7 +809,7 @@ export class WorkflowExecutor {
       }
     }
 
-    return { promptSnippets, refImagePaths };
+    return { promptSnippets, refImagePaths, missingRef };
   }
 
   private async collectUpstreamInputs(
@@ -778,6 +821,7 @@ export class WorkflowExecutor {
     promptParts: string[];
     shots: ScriptShot[];
     directImagePaths: string[];
+    missingImageInput: boolean;
     directFirstFramePath?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
@@ -796,6 +840,7 @@ export class WorkflowExecutor {
       .map((edge) => ({ edge, source: byId.get(edge.source) }))
       .filter((entry): entry is { edge: CanvasEdge; source: CanvasNode } => Boolean(entry.source))
       .sort((a, b) => {
+        if (node.type === 'image') return canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source);
         const dy = a.source.position.y - b.source.position.y;
         if (Math.abs(dy) > 20) return dy;
         const dx = a.source.position.x - b.source.position.x;
@@ -803,9 +848,10 @@ export class WorkflowExecutor {
         return a.edge.id.localeCompare(b.edge.id);
       });
 
-    const promptParts: string[] = [];
+    const promptParts = upstreamTextParts(incomingEntries, plannedUpstreamNodeIds);
     const shots: ScriptShot[] = [];
     const imageEntries: Array<{ ref: AssetRef; targetHandle?: string }> = [];
+    let missingImageInput = false;
     const videoAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const audioAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const seenTextNodeIds = new Set<string>();
@@ -827,12 +873,6 @@ export class WorkflowExecutor {
       if (up.type === 'text' || up.type === 'script' || up.type === 'director') {
         if (!seenTextNodeIds.has(up.id)) {
           seenTextNodeIds.add(up.id);
-          const txt = (up.data.outputText || up.data.prompt || '').trim();
-          if (txt) {
-            promptParts.push(txt);
-          } else if (willRunUpstream) {
-            promptParts.push(`__planned_text__:${up.id}`);
-          }
           if (up.data.scriptShots?.length) {
             shots.push(...up.data.scriptShots);
           }
@@ -840,6 +880,9 @@ export class WorkflowExecutor {
       }
       const imageAssets = connectedImageAssets(up, node.type, targetHandle);
       if (imageAssets) {
+        if (!willRunUpstream && node.type === 'image') {
+          if ((up.type === 'image' && !up.data.outputAssets?.length) || !imageAssets.some(ref => ref.kind === 'image')) missingImageInput = true;
+        }
         if (willRunUpstream) {
           plannedImageEntries.push({
             path: `__planned_image__:${up.id}`,
@@ -1040,28 +1083,75 @@ export class WorkflowExecutor {
       node,
       plannedUpstreamNodeIds,
     );
-    const mergedRefPaths = [...consistency.refImagePaths];
-    for (const img of handleRefImages) {
-      if (!mergedRefPaths.includes(img.path)) {
-        mergedRefPaths.push(img.path);
-      }
-    }
-    for (const img of allDirectImages) {
-      if (!mergedRefPaths.includes(img.path)) {
-        mergedRefPaths.push(img.path);
-      }
-    }
+    const directImagePaths = allDirectImages.map(img => img.path);
+    const mergedRefPaths = new Set(node.type === 'image'
+      ? [...directImagePaths, ...consistency.refImagePaths]
+      : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
 
     return {
       promptParts: [...promptParts, ...consistency.promptSnippets],
+      missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
+        (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
       shots,
-      directImagePaths: allDirectImages.map((img) => img.path),
+      directImagePaths,
       directFirstFramePath: firstFrame?.path,
       directLastFramePath: lastFrame?.path,
-      referenceImagePaths: mergedRefPaths,
+      referenceImagePaths: [...mergedRefPaths],
       videoClipPaths,
       audioTracks,
     };
+  }
+
+  private buildModelValidationContext(
+    node: CanvasNode,
+    upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
+    project: ProjectMetadata,
+    videoMode?: string,
+    firstFramePath?: string,
+    lastFramePath?: string,
+  ): NodeModelValidationContext {
+    if (node.type === 'image') {
+      const imageMode = normalizeImageMode(node.data.mode, node.data.model);
+      const imagePaths =
+        imageMode === 'upscale' ? upstream.directImagePaths : upstream.referenceImagePaths;
+      return {
+        mode: node.data.mode || imageMode,
+        hasReferenceImages: imagePaths.length > 0,
+        imagePaths,
+        missingImageInput: upstream.missingImageInput,
+        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
+      };
+    }
+    if (node.type === 'video') {
+      const isTextToVideo = videoMode === 'text-to-video';
+      const isLipsync = videoMode === 'lipsync';
+      const isUpscale = videoMode === 'upscale';
+      const isExtend = videoMode === 'video-extend';
+      const usesVideoInput =
+        isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+      return {
+        mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
+        hasFirstFrame: Boolean(firstFramePath),
+        hasLastFrame: Boolean(lastFramePath),
+        hasReferenceImages:
+          !(isTextToVideo || isLipsync || isUpscale || isExtend) &&
+          upstream.referenceImagePaths.length > 0,
+        hasVideoInput: usesVideoInput && upstream.videoClipPaths.length > 0,
+        hasAudioInput: isLipsync && upstream.audioTracks.length > 0,
+      };
+    }
+    if (node.type === 'audio') {
+      const audioMode = normalizeAudioMode(
+        node.data.mode,
+        node.data.audioTrackKind,
+        node.data.model,
+      );
+      return {
+        mode: node.data.mode || audioMode,
+        audioTrackKind: node.data.audioTrackKind,
+      };
+    }
+    return { mode: node.data.mode };
   }
 
   private async prepareAndValidateNodeInputs(
@@ -1070,6 +1160,8 @@ export class WorkflowExecutor {
     effectiveNode: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
   ) {
+    const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
+    if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const upstream = await this.collectUpstreamInputs(
       project,
       canvas,
@@ -1143,14 +1235,28 @@ export class WorkflowExecutor {
 
     // Validate required inputs by nodeType + mode BEFORE creating any job,
     // transitioning node status to running, resolving models, or calling providers.
-    const effectiveNode = applyNodeOverrides(
+    const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(applyNodeOverrides(
       targetNode,
       options.overrides as Record<string, unknown> | undefined,
-    );
+    ), options);
     const { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
       project,
       canvas,
       effectiveNode,
+    );
+    const validationContext = this.buildModelValidationContext(
+      effectiveNode,
+      upstream,
+      project,
+      videoMode,
+      firstFramePath,
+      lastFramePath,
+    );
+    if (requiredProviderId) validationContext.requireProvider = true;
+    await this.providers.validateMediaBindings?.(
+      [effectiveNode],
+      options.signal,
+      new Map([[effectiveNode.id, validationContext]]),
     );
 
     const jobId = options.jobId ?? `job-${randomUUID()}`;
@@ -1227,16 +1333,11 @@ export class WorkflowExecutor {
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
       const executionIdempotencyKey =
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
+      // Effective generation params resolved for the provider call, persisted on the take.
+      let resolvedTakeAspectRatio: AspectRatio | undefined;
+      let resolvedTakeDurationSec: number | undefined;
 
-      const type = effectiveNode.type;
-      const required = type === 'image' || type === 'video' || type === 'audio'
-        ? options.requiredProviderIds?.[type] ?? options.requiredProviderId
-        : undefined;
-      const requiredProviderId = required === 'opendesign' ? 'opendesign-account' : required;
-      if (requiredProviderId !== undefined && !requiredProviderId.trim()) {
-        throw new NodeValidationError('An explicit provider ID cannot be empty.');
-      }
-      const mediaRoute = { requiredProviderId, providerId: requiredProviderId ?? effectiveNode.data.providerId };
+      const mediaRoute = { requiredProviderId, providerId: effectiveNode.data.providerId };
       await checkCurrent();
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
@@ -1334,7 +1435,8 @@ export class WorkflowExecutor {
         );
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
-        const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        const aspectRatio = validationContext.aspectRatio;
+        resolvedTakeAspectRatio = aspectRatio;
         const imagePrompt =
           imageMode === 'image-to-image'
             ? combinedPrompt ||
@@ -1353,6 +1455,7 @@ export class WorkflowExecutor {
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
           resolution: effectiveNode.data.resolution,
+          outscale: effectiveNode.data.outscale,
           imagePaths,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode || imageMode,
@@ -1404,6 +1507,8 @@ export class WorkflowExecutor {
         usedModel = requestedModel;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        resolvedTakeAspectRatio = aspectRatio;
+        resolvedTakeDurationSec = durationSec;
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -1420,7 +1525,7 @@ export class WorkflowExecutor {
           prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
-          resolution: effectiveNode.data.resolution ?? '720p',
+          resolution: effectiveNode.data.resolution ?? (atlasUpscalerId('video', effectiveNode.data) ? undefined : '720p'),
           durationSec,
           generateAudio: effectiveNode.data.generateAudio ?? false,
           firstFramePath,
@@ -1431,7 +1536,8 @@ export class WorkflowExecutor {
               : upstream.referenceImagePaths,
           videoPath: usesVideoInput ? upstreamVideoPath : undefined,
           audioPath: isLipsync ? upstreamAudioPath : undefined,
-          mode: videoMode,
+          mode: validationContext.mode,
+          nodeMode: modeLower,
           seed: effectiveNode.data.seed,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
@@ -1457,6 +1563,7 @@ export class WorkflowExecutor {
             source: 'generated',
             durationSec,
           });
+          let emittedAsset = saved;
           try {
             const abs = await this.store.resolveAssetAbsolutePath(
               project.id,
@@ -1473,6 +1580,7 @@ export class WorkflowExecutor {
                 height: probe.height || undefined,
               },
             );
+            emittedAsset = enriched;
             savedRefs.push(toAssetRef(enriched));
           } catch {
             savedRefs.push(toAssetRef(saved));
@@ -1481,7 +1589,7 @@ export class WorkflowExecutor {
             type: 'assets:updated',
             projectId: project.id,
             canvasId: canvas.id,
-            payload: { asset: saved },
+            payload: { asset: emittedAsset },
           });
         }
         updatePatch.outputAssets = savedRefs;
@@ -1495,12 +1603,10 @@ export class WorkflowExecutor {
         );
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
-        const textOrPrompt =
-          audioMode === 'text-to-speech'
-            ? effectiveNode.data.dialogueText?.trim() || combinedPrompt
-            : combinedPrompt;
+        const textOrPrompt = audioGenerationPrompt(effectiveNode, canvas, combinedPrompt);
         const effectiveVoiceId =
           effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
+        resolvedTakeDurationSec = effectiveNode.data.durationSec;
 
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateAudio({
@@ -1581,8 +1687,10 @@ export class WorkflowExecutor {
             'editor_missing_media',
           );
         }
+        const editorAspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio;
+        resolvedTakeAspectRatio = editorAspectRatio;
         const dims = dimensionsForAspect(
-          effectiveNode.data.aspectRatio ?? project.aspectRatio,
+          editorAspectRatio,
           effectiveNode.data.resolution ?? '1080p',
         );
         const filename = `final-${Date.now()}-${randomUUID()}.mp4`;
@@ -1654,11 +1762,28 @@ export class WorkflowExecutor {
       const durationMs = Date.now() - startMs;
       job = this.upsertJob({ ...job, cancellable: false });
       const latestNode = canvas.nodes.find((n) => n.id === nodeId) ?? currentNode;
+      const isVisualNode =
+        effectiveNode.type === 'image' ||
+        effectiveNode.type === 'video' ||
+        effectiveNode.type === 'editor';
       const take: NodeTake = {
         id: `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
         modelId: usedModel,
         providerId: usedProviderId,
+        ...(effectiveNode.type === 'audio' && updatePatch.outputAssets?.[0]?.role === 'voiceover'
+          ? { voiceId: effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
+          : {}),
+        ...(isVisualNode && resolvedTakeAspectRatio !== undefined
+          ? { aspectRatio: resolvedTakeAspectRatio }
+          : {}),
+        ...(isVisualNode && effectiveNode.data.resolution !== undefined
+          ? { resolution: effectiveNode.data.resolution }
+          : {}),
+        ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
+        resolvedTakeDurationSec !== undefined
+          ? { durationSec: resolvedTakeDurationSec }
+          : {}),
         prompt: combinedPrompt,
         costUsd,
         durationMs,
@@ -1799,35 +1924,81 @@ export class WorkflowExecutor {
     expectedRevision?: string,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument }> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
-    const node = canvas.nodes.find((n) => n.id === nodeId);
-    if (!node) {
-      throw new Error(`Node not found: ${nodeId}`);
+    if (expectedRevision !== undefined && expectedRevision !== canvas.revision) {
+      throw new CanvasRevisionConflictError(expectedRevision, canvas.revision ?? '');
     }
-    const takes = node.data.takeHistory ?? [];
-    if (takeIndex < 0 || takeIndex >= takes.length) {
-      throw new Error(`Invalid take index: ${takeIndex}`);
-    }
-    const chosen = takes[takeIndex];
-    const updated = await this.store.updateNode(projectId, canvas.id, nodeId, {
-      data: {
-        activeTakeIndex: takeIndex,
-        ...(chosen.outputAssets ? { outputAssets: chosen.outputAssets } : {}),
-        ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-        ...(chosen.modelId ? { model: chosen.modelId, providerId: chosen.providerId } : {}),
-        ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
-        ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
+    const { models } = await prepareAudioModelUpdate(
+      this.providers,
+      async () => canvas,
+      nodeId,
+      { activeTakeIndex: takeIndex },
+    );
+    const { canvas: updatedCanvas, meta: updatedNode } = await this.store.mutateCanvas<CanvasNode>(
+      projectId,
+      canvas.id,
+      async (current) => {
+        const existing = current.nodes.find(node => node.id === nodeId);
+        if (!existing) {
+          throw new Error(`Node not found: ${nodeId}`);
+        }
+        const takes = existing.data.takeHistory;
+        const chosen = takes?.[takeIndex];
+        if (!chosen) {
+          throw new Error(`Invalid take index: ${takeIndex}`);
+        }
+        const enrichedOutputs = await enrichAssetRefsWithDimensions(
+          {
+            resolveAssetAbsolutePath: (pid, rel) => this.store.resolveAssetAbsolutePath(pid, rel),
+            probeVideoDimensions: async (absPath) => {
+              const probe = await ffmpegMedia.probeMedia(absPath);
+              return probe.width > 0 && probe.height > 0
+                ? { width: probe.width, height: probe.height }
+                : undefined;
+            },
+          },
+          projectId,
+          chosen.outputAssets,
+        );
+        const nextTakeHistory =
+          enrichedOutputs.changed && takes
+            ? takes.map((take, idx) =>
+                idx === takeIndex ? { ...take, outputAssets: enrichedOutputs.assets } : take,
+              )
+            : undefined;
+        const dataPatch: Partial<CanvasNodeData> = {
+          activeTakeIndex: takeIndex,
+          ...(enrichedOutputs.assets ? { outputAssets: enrichedOutputs.assets } : {}),
+          ...(nextTakeHistory ? { takeHistory: nextTakeHistory } : {}),
+          ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
+          ...(chosen.modelId ? { model: chosen.modelId, providerId: chosen.providerId } : {}),
+          ...(chosen.aspectRatio !== undefined ? { aspectRatio: chosen.aspectRatio } : {}),
+          ...(chosen.resolution !== undefined ? { resolution: chosen.resolution } : {}),
+          ...(chosen.durationSec !== undefined ? { durationSec: chosen.durationSec } : {}),
+          ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
+          ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
+        };
+        if (existing.type === 'audio') {
+          if (chosen.providerId) dataPatch.providerId = chosen.providerId;
+          reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
+        }
+        const nextNode = { ...existing, data: { ...existing.data, ...dataPatch } };
+        return {
+          patch: { nodes: current.nodes.map(node => node.id === nodeId ? nextNode : node) },
+          meta: nextNode,
+        };
       },
-    }, { expectedRevision: expectedRevision ?? canvas.revision });
-    const nodeLabel = updated.node.data.label || updated.node.type;
+      { expectedRevision: expectedRevision ?? canvas.revision },
+    );
+    const nodeLabel = updatedNode.data.label || updatedNode.type;
     const stalePropagated = await this.propagateDownstreamStale(
       projectId,
-      updated.canvas,
+      updatedCanvas,
       nodeId,
       `上游节点「${nodeLabel}」已切换至版本 v${takeIndex + 1}`,
-      new ExecutionRevision(updated.canvas.revision),
+      new ExecutionRevision(updatedCanvas.revision),
     );
     const nextCanvas = stalePropagated.canvas;
-    const nextNode = nextCanvas.nodes.find((n) => n.id === nodeId) ?? updated.node;
+    const nextNode = nextCanvas.nodes.find((n) => n.id === nodeId) ?? updatedNode;
     emitEvent({
       type: 'node:updated',
       projectId,
@@ -2097,17 +2268,24 @@ export class WorkflowExecutor {
 
     if (totalNodes > 0 && stopOnError) {
       const planned = new Set<string>();
+      const validatedNodes: CanvasNode[] = [];
+      const validationContexts = new Map<string, NodeModelValidationContext>();
       const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
-        for (const node of batch) {
+        for (const original of batch) {
+          const { node, requiredProviderId } = bindExecutionProvider(original, options);
           try {
-            await this.prepareAndValidateNodeInputs(
+            const { upstream, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
               project,
               initialCanvas,
               node,
               planned,
             );
+            validatedNodes.push(node);
+            const context = this.buildModelValidationContext(node, upstream, project, videoMode, firstFramePath, lastFramePath);
+            if (requiredProviderId) context.requireProvider = true;
+            validationContexts.set(node.id, context);
           } catch (error) {
             if (error instanceof NodeValidationError) {
               const formatted = formatWorkflowValidationIssue(
@@ -2127,6 +2305,7 @@ export class WorkflowExecutor {
         }
         for (const node of batch) planned.add(node.id);
       }
+      await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
     }
 
     if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
@@ -2134,6 +2313,8 @@ export class WorkflowExecutor {
     const workflowIdempotencyKey = options.idempotencyKey?.trim() || jobId;
     const startedAt = new Date().toISOString();
     const wfController = this.abortControllers.get(jobId) ?? new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, wfController.signal]) : wfController.signal;
+    signal.throwIfAborted();
     this.abortControllers.set(jobId, wfController);
 
     let job = this.upsertJob({
@@ -2174,12 +2355,12 @@ export class WorkflowExecutor {
 
     try {
       for (const level of levels) {
-        if (this.cancelledJobs.has(jobId) || wfController.signal.aborted) {
+        if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
         }
 
         for (let i = 0; i < level.length; i += concurrency) {
-          wfController.signal.throwIfAborted();
+          signal.throwIfAborted();
           const batch = level.slice(i, i + concurrency);
           const results = await Promise.allSettled(
             batch.map((node) =>
@@ -2190,13 +2371,14 @@ export class WorkflowExecutor {
                 requiredProviderIds: options.requiredProviderIds,
                 conversationKey: options.conversationKey,
                 autoCreateWorkflow: false,
+                signal,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
-                signal: wfController.signal,
                 beginStitchCommit,
               }, revision),
             ),
           );
 
+          signal.throwIfAborted();
           for (const res of results) {
             completedCount += 1;
             if (res.status === 'fulfilled') {
@@ -2217,7 +2399,7 @@ export class WorkflowExecutor {
 
       const finalCanvas = await this.store.getCanvas(project.id, initialCanvas.id);
       await revision.check(async () => finalCanvas);
-      wfController.signal.throwIfAborted();
+      signal.throwIfAborted();
       job = this.upsertJob({
         ...job,
         status: 'completed',
@@ -2229,7 +2411,7 @@ export class WorkflowExecutor {
       return { canvas: finalCanvas, job };
     } catch (error) {
       const isCancelled =
-        this.cancelledJobs.has(jobId) || wfController.signal.aborted;
+        this.cancelledJobs.has(jobId) || signal.aborted;
       const msg = isCancelled
         ? '工作流已取消'
         : error instanceof Error

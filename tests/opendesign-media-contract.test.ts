@@ -457,6 +457,55 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.equal(klingPayload.ratio, 'adaptive');
   });
 
+  it('OPEND-7190: gates extend on the task type enum, independently of the video model name', () => {
+    const request = {
+      modelId: 'video-input', prompt: 'train', mode: 'video-extend', aspectRatio: '9:16',
+      videos: [{ asset_id: 'source', role: 'reference' }],
+    };
+    const descriptor = (taskType?: unknown) => normalizeOpenDesignRow({
+      model: request.modelId, kind: 'video', capabilities: { max_input_videos: 1 },
+      input_schema: { properties: taskType ? { omni_reference_task_type: taskType } : {} },
+    })!;
+    for (const model of [undefined, descriptor(), descriptor({ type: 'string' }), descriptor({ enum: ['auto', 'edit'] })]) {
+      const payload = buildOpenDesignVideoPayload(request, model);
+      assert.ok(!model?.supportedModes?.includes('video-extend'));
+      assert.equal('omni_reference_task_type' in payload, false);
+      assert.equal(payload.ratio, '9:16');
+    }
+    const supported = descriptor({ enum: ['extend'] });
+    assert.ok(supported.supportedModes?.includes('video-extend'));
+    const extension = buildOpenDesignVideoPayload(request, supported);
+    assert.equal(extension.omni_reference_task_type, 'extend');
+    assert.equal('ratio' in extension, false);
+    assert.equal('omni_reference_task_type' in buildOpenDesignVideoPayload({ ...request, mode: undefined }, supported), false);
+  });
+
+  it('OPEND-7190: extension follows the source even when the catalog has a fixed default', () => {
+    const request = {
+      modelId: 'happywan', prompt: 'train', mode: 'extend', aspectRatio: '16:9',
+      videos: [{ asset_id: 'source', role: 'reference' }],
+    };
+    for (const values of [['16:9', '9:16', 'adaptive'], ['16:9', '9:16']]) {
+      const model = normalizeOpenDesignRow({
+        model: request.modelId, kind: 'video',
+        capabilities: { max_input_videos: 1, ratios: { values, default: '16:9' } },
+        input_schema: { properties: { omni_reference_task_type: { enum: ['extend'] } } },
+      })!;
+      const ratioSpec = model.paramSpecs?.find(spec => spec.key === 'aspectRatio');
+      assert.match(ratioSpec?.description ?? '', /source video/);
+      const extension = buildOpenDesignVideoPayload(request, model);
+      assert.equal(extension.omni_reference_task_type, 'extend');
+      if (values.includes('adaptive')) assert.equal(extension.ratio, 'adaptive');
+      else assert.equal('ratio' in extension, false);
+      for (const mode of ['video-to-video', 'text-to-video']) {
+        const videos = mode === 'video-to-video' ? request.videos : undefined;
+        const regular = buildOpenDesignVideoPayload({ ...request, mode, videos }, model);
+        assert.equal('omni_reference_task_type' in regular, false);
+        assert.equal(regular.ratio, '16:9');
+      }
+    }
+  });
+
   it('exposes video-to-video mode and forwards videos array for AMR video-input models (e.g. happywan)', () => {
     const happywanDesc = normalizeOpenDesignRow({
       model: 'happywan',

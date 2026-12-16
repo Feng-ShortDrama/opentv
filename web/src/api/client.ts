@@ -413,7 +413,7 @@ export const api = {
       {
         method: 'PUT',
         signal: AbortSignal.timeout(6000),
-        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision, clientSaveId }),
+        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision, clientSaveId, preserveLipsyncConflicts: true }),
       },
     );
     return unwrap<CanvasDocument>(data, 'canvas');
@@ -435,17 +435,17 @@ export const api = {
     projectId: string,
     file: File,
     opts?: { category?: AssetRef['category']; role?: AssetRef['role']; transcodeToMp4?: boolean },
-  ): Promise<AssetItem> {
+  ): Promise<AssetItem & { transcodeFailed?: boolean }> {
     const form = new FormData();
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
     if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
-    const data = await requestJob<unknown>(`/projects/${encodeURIComponent(projectId)}/assets`, {
-      method: 'POST',
-      body: form,
+    const data = await requestJob<{ transcodeFailed?: boolean }>(`/projects/${encodeURIComponent(projectId)}/assets`, {
+      method: 'POST', body: form,
     });
-    return unwrap<AssetItem>(data, 'asset');
+    const asset = unwrap<AssetItem>(data, 'asset');
+    return data.transcodeFailed ? { ...asset, transcodeFailed: true } : asset;
   },
 
   async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
@@ -857,11 +857,18 @@ export const api = {
     return unwrap<AgentSession>(data, 'session');
   },
 
+  async undoAgentDeletion(projectId: string, sessionId: string) {
+    return request<{ session: AgentSession }>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/undo-deletion`,
+      { method: 'POST' },
+    );
+  },
+
   async approveAgentAction(
     projectId: string,
     sessionId: string,
     approvalId: string,
-    decision: 'approve' | 'deny',
+    decision: 'approve' | 'deny' | 'session',
   ): Promise<AgentSession> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/approve`,

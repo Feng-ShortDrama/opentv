@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { registerExamplePreviews, registerProductCovers } from './example-previews.ts';
 import { createLink } from './agent-models/link.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
@@ -794,7 +795,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
-    > & { expectedRevision?: string; clientSaveId?: string };
+    > & { expectedRevision?: string; clientSaveId?: string; preserveLipsyncConflicts?: boolean };
     const headerRevision = c.req
       .header('if-match')
       ?.trim()
@@ -819,7 +820,7 @@ export async function createServer(
         },
         meta: undefined,
       }),
-      expectedRevision ? { expectedRevision } : undefined,
+      { expectedRevision, preserveLipsyncConflicts: body.preserveLipsyncConflicts === true },
     );
     emitEvent({
       type: 'canvas:updated',
@@ -919,6 +920,7 @@ export async function createServer(
     const contentType = c.req.header('content-type') || '';
 
     let buffer: Buffer;
+    let transcodeFailed = false;
     let filename = `upload-${Date.now()}.bin`;
     let kind: AssetKind | undefined;
     let category: AssetCategory | undefined;
@@ -948,21 +950,17 @@ export async function createServer(
       if (typeof nid === 'string' && nid) nodeId = nid;
       const transcodeField = form.get('transcodeToMp4');
       if (transcodeField === '1' || transcodeField === 'true') {
-        const lowerName = filename.toLowerCase();
-        const isVideoUpload =
-          lowerName.endsWith('.webm') ||
-          lowerName.endsWith('.mp4') ||
-          lowerName.endsWith('.mov') ||
-          Boolean(mimeType && mimeType.startsWith('video/'));
-        if (isVideoUpload) {
-          const srcExt = lowerName.endsWith('.mp4') ? '.mp4' : lowerName.endsWith('.mov') ? '.mov' : '.webm';
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, srcExt);
+        const extension = /\.(webm|mp4|mov)$/i.exec(filename)?.[0].toLowerCase();
+        if (extension || mimeType?.startsWith('video/')) {
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension);
           if (mp4Buf) {
             buffer = mp4Buf;
             filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
             if (!filename.toLowerCase().endsWith('.mp4')) filename = `${filename}.mp4`;
             mimeType = 'video/mp4';
             kind = 'video';
+          } else {
+            transcodeFailed = true;
           }
         }
       }
@@ -1024,7 +1022,7 @@ export async function createServer(
         payload: { asset },
       });
 
-      return { asset };
+      return transcodeFailed ? { asset, transcodeFailed } : { asset };
     }, 201);
   });
 
@@ -1780,21 +1778,21 @@ export async function createServer(
   });
 
   api.get('/models', async (c) => {
-    const modality =
-      (c.req.query('modality') as ModelModality | undefined) || undefined;
+    const modality = (c.req.query('modality') as ModelModality | undefined) || undefined;
     const providerId = c.req.query('providerId') || undefined;
     const query = c.req.query('q') || undefined;
     const refresh = c.req.query('refresh') === 'true';
-    const { models, warnings } = await providers.listModelsWithWarnings({
-      modality,
-      providerId,
-      query,
-      refresh,
-    });
-    return c.json({
-      models,
-      ...(warnings.length > 0 ? { warnings } : {}),
-    });
+    const { models, warnings } = await providers.listModelsWithWarnings({ modality, providerId, query, refresh });
+    return c.json({ models, ...(warnings.length > 0 ? { warnings } : {}) });
+  });
+
+  api.post('/models/estimate', async (c) => {
+    try {
+      const costUsd = await providers.estimateMediaCostUsd(await c.req.json(), c.req.header('X-OpenTV-Account-Scope'));
+      return c.json({ costUsd: costUsd ?? null });
+    } catch {
+      return c.json({ costUsd: null, error: 'estimate_unavailable' });
+    }
   });
 
   api.get('/account/status', async (c) => {
@@ -2198,10 +2196,27 @@ export async function createServer(
     return c.json({ session });
   });
 
+  api.post('/projects/:id/agent/sessions/:sid/undo-deletion', async (c) => {
+    const session = await agentRuntime.undoDeletion(c.req.param('id'), c.req.param('sid'));
+    return session ? c.json({ session }) : c.json({ error: 'Nothing to undo' }, 409);
+  });
+
+  api.post('/projects/:id/agent/sessions/:sid/abort', async (c) => {
+    const session = await agentRuntime.stopSession(c.req.param('id'), c.req.param('sid'));
+    return session ? c.json({ ok: true }) : c.json({ error: 'Session not found' }, 404);
+  });
+
+  api.post('/projects/:id/agent/sessions/:sid/confirm', async (c) => {
+    const body = await c.req.json() as { requestId: string; approved: boolean };
+    const session = await agentRuntime.approveAction(c.req.param('id'), c.req.param('sid'),
+      body.requestId, body.approved === true ? 'approve' : 'deny');
+    return session ? c.json({ ok: true }) : c.json({ error: 'Approval not found' }, 404);
+  });
+
   api.post('/projects/:id/agent/sessions/:sid/approve', async (c) => {
     const body = (await c.req.json()) as {
       approvalId: string;
-      decision: 'approve' | 'deny';
+      decision: 'approve' | 'deny' | 'session';
     };
     const session = await agentRuntime.approveAction(
       c.req.param('id'),
@@ -2326,7 +2341,7 @@ export async function createServer(
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
         };
         push('snapshot', { session: initial });
-        unsubscribe = agentRuntime.subscribeSession(sessionId, (nextSession) => {
+        unsubscribe = agentRuntime.subscribeSession(projectId, sessionId, (nextSession) => {
           try {
             push('session', { session: nextSession });
           } catch {
@@ -2360,12 +2375,22 @@ export async function createServer(
     const sessionId = c.req.param('sid');
     const body = readAgentInput(await c.req.json(), projectId);
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
-    await agentRuntime.validateSessionCanvas(projectId, sessionId, body.canvasId);
-    const onTurnFinished = turnReporter(c.req.raw);
-    return jobs.run(c, { kind: 'agent-message', projectId }, async () => {
-      const session = await agentRuntime.sendMessage(projectId, sessionId, { ...body, onTurnFinished });
-      return { session };
+    const input = await agentRuntime.validateMessage(projectId, sessionId, {
+      ...body, onTurnFinished: turnReporter(c.req.raw),
     });
+    const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
+    let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
+    return jobs.run(c, { kind: 'agent-message', projectId }, async ({ signal, jobId }) => {
+      const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
+        ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
+      }));
+      return { session };
+    }, 200, asyncReceipt ? async signal => {
+      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
+      // The job observes this same promise on the next event loop tick.
+      void turn.completion.catch(() => {});
+      return { sessionId: turn.sessionId, messageId: turn.messageId };
+    } : undefined);
   });
 
   api.get('/mcp/config', async (c) => {
@@ -2509,6 +2534,7 @@ export async function createServer(
     return c.json({ ok: true, sync });
   });
 
+  registerProductCovers(api, webDistDir);
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 
@@ -2523,6 +2549,8 @@ export async function createServer(
       tracker,
     });
   });
+
+  registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================
 
@@ -2699,6 +2727,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     eventsShutdown.abort();
+    await agentRuntime.close();
     cancelPendingLogin();
     watcher.closeAll();
     await jobs.close();

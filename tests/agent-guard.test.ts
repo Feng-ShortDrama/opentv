@@ -15,7 +15,7 @@ async function fixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-guard-'));
   loadLocalEnvOnce(home);
   const env = process.env;
-  process.env = { HOME: home, USERPROFILE: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0', PATH: home };
+  process.env = { HOME: home, USERPROFILE: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0', OPENTV_PI_AGENT: '0', PATH: home };
   const server = await createServer({
     projectsDir: home, configPath: path.join(home, 'config.json'), enableWatcher: false, writeRuntimeState: false,
     templatesPath: path.join(home, 'templates.json'),
@@ -109,16 +109,17 @@ test('a missing or unreadable target canvas rejects the draft before it reaches 
   const { store, server, providers, projectId, session, send } = await fixture(t);
   const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
   const deleted = await store.createCanvas(projectId, { name: 'Other window' });
-  const orphan = await server.agentRuntime.createSession(projectId, { canvasId: deleted.id });
+  const orphans = await Promise.all(['opentv-native', 'codex'].map(agentId =>
+    server.agentRuntime.createSession(projectId, { agentId, canvasId: deleted.id })));
   await store.deleteCanvas(projectId, deleted.id);
-  for (const agentId of ['opentv-native', 'codex']) {
-    const res = await send({ agentId, canvasId: deleted.id }, orphan.id);
+  for (const orphan of orphans) {
+    const res = await send({ agentId: orphan.agentId, canvasId: deleted.id }, orphan.id);
     assert.equal(res.status, 409);
     assert.equal((await res.json() as { code: string }).code, 'agent_turn_not_saved');
+    assert.deepEqual((await server.agentRuntime.getSession(projectId, orphan.id))?.messages, []);
   }
-  assert.deepEqual((await server.agentRuntime.getSession(projectId, orphan.id))?.messages, []);
   t.mock.method(store, 'getCanvas', async () => { throw new Error('Cannot read private project file'); });
-  const res = await send({ agentId: 'agy' });
+  const res = await send({ agentId: session.agentId });
   assert.equal(res.status, 409);
   const payload = await res.json() as { code: string; error: string };
   assert.equal(payload.code, 'agent_turn_not_saved');
@@ -137,15 +138,21 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
   });
   t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
   const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
-  let started = Promise.withResolvers<void>();
-  const cli = t.mock.method(runtime, 'runLocalCliTurn', async () => { started.resolve(); });
+  const cli = t.mock.method(runtime, 'runLocalCliTurn', async () => {});
   for (const prefix of ['/api', '/api/opentv']) {
     const base = prefix + root;
     assert.equal((await post(base + session.id + '/messages?wait=1', 'hello')).status, 200);
     const next = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
-    assert.equal((await post(base + next.id + '/turn', 'edit')).status, 200);
-    await started.promise;
-    started = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<string>();
+    const unsubscribe = server.agentRuntime.subscribeSession(projectId, next.id, current => {
+      if (current.state === 'idle' || current.state === 'failed') finished.resolve(current.state);
+    });
+    try {
+      assert.equal((await post(base + next.id + '/turn', 'edit')).status, 200);
+      assert.equal(await finished.promise, 'idle');
+    } finally {
+      unsubscribe();
+    }
     const endpoint = new URL(String(cli.mock.calls.at(-1)?.arguments[4]));
     assert.equal(endpoint.origin + endpoint.pathname, url + '/mcp');
     assert.ok(endpoint.searchParams.get('turn'));
@@ -192,12 +199,12 @@ for (const scenario of ['auto', 'send now', 'outside edit'] as const) {
     const written = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<void>();
-    const unsubscribe = server.agentRuntime.subscribeSession(session.id, s => {
+    const unsubscribe = server.agentRuntime.subscribeSession(projectId, session.id, s => {
       if (s.state === 'failed' || (s.state === 'idle' && !s.queuedMessages?.length)) settled.resolve();
     });
     t.after(() => { start.resolve(); finish.resolve(); unsubscribe(); });
     let calls = 0;
-    t.mock.method(providers, 'generateText', async () => {
+    t.mock.method(providers, 'generateText', async ({ signal }: TextGenerationRequest) => {
       if (++calls === 1) {
         await start.promise;
         return { content: '', toolCalls: ['a', 'b'].map(id => ({
@@ -205,6 +212,7 @@ for (const scenario of ['auto', 'send now', 'outside edit'] as const) {
         })) };
       }
       if (calls === 2) {
+        signal?.addEventListener('abort', () => finish.resolve(), { once: true });
         written.resolve();
         await finish.promise;
       }
@@ -259,7 +267,7 @@ test('an enqueue accepted during turn completion is drained after its session ed
   const checking = Promise.withResolvers<void>();
   const save = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<void>();
-  const unsubscribe = runtime.subscribeSession(session.id, s => {
+  const unsubscribe = runtime.subscribeSession(projectId, session.id, s => {
     if (s.state === 'idle' && s.messages.length === 4) settled.resolve();
   });
   t.after(() => { complete.resolve(); save.resolve(); unsubscribe(); });
@@ -277,7 +285,7 @@ test('an enqueue accepted during turn completion is drained after its session ed
   const enqueuing = runtime.enqueueMessage(projectId, session.id, { content: 'second' });
   await checking.promise;
   const idle = Promise.withResolvers<void>();
-  const first = runtime.subscribeSession(session.id, s => { if (s.state === 'idle') idle.resolve(); });
+  const first = runtime.subscribeSession(projectId, session.id, s => { if (s.state === 'idle') idle.resolve(); });
   complete.resolve();
   await idle.promise;
   first();
@@ -494,7 +502,8 @@ test('steering a selected turn compares node sets and queues changed or cleared 
   await store.addNode(projectId, canvasId, { id: 'three', type: 'text', data: { prompt: 'three' } });
   const runtime = server.agentRuntime;
   const finish = Promise.withResolvers<void>();
-  t.mock.method(providers, 'generateText', async () => {
+  t.mock.method(providers, 'generateText', async ({ signal }: TextGenerationRequest) => {
+    signal?.addEventListener('abort', () => finish.resolve(), { once: true });
     await finish.promise;
     return { content: 'ok' };
   });
@@ -503,7 +512,7 @@ test('steering a selected turn compares node sets and queues changed or cleared 
   });
   const live = (runtime as unknown as { activeRuns: Map<string, {
     liveHandle?: { steer: (text: string) => Promise<void> }; promise: Promise<unknown>;
-  }> }).activeRuns.get(session.id)!;
+  }> }).activeRuns.get(JSON.stringify([projectId, session.id]))!;
   const steers: string[] = [];
   live.liveHandle = { steer: async text => { steers.push(text); } };
   const follow = (selectedNodeIds: string[], explicitSettings?: AgentExplicitSettings) =>
@@ -520,7 +529,7 @@ test('steering a selected turn compares node sets and queues changed or cleared 
   } finally {
     await runtime.stopSession(projectId, session.id);
     finish.resolve();
-    await live.promise;
+    await assert.rejects(live.promise, { name: 'AbortError' });
   }
 });
 

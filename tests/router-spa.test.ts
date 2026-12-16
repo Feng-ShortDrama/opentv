@@ -421,6 +421,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         return page.$$eval(selector, (images) => images.map((img) => img.getAttribute('src')!).sort());
       };
       await page.goto(url);
+      await page.waitForSelector('[data-testid="nav-projects"]');
       await page.click('[data-testid="nav-projects"]');
       await waitForGenerated();
       const projects = await covers('.otv-media-stage img', 3);
@@ -1235,7 +1236,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
         await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
         await page.evaluate((loc) => {
-          localStorage.setItem('opentv.locale', loc);
+          localStorage.setItem('od.opentv.v1.locale', loc);
         }, tc.locale);
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
         await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });

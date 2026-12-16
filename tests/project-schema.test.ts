@@ -1,3 +1,4 @@
+import { stubAgentReply } from './agents/loopback.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -246,8 +247,7 @@ async function legacySessions(t: TestContext) {
   const source = path.join(legacy.project.rootDir, file);
   await writeFile(source, raw);
   const providers = new ProviderService(path.join(root, 'config.json'));
-  t.mock.method(providers, 'listModels', async () => []);
-  t.mock.method(providers, 'generateText', async () => ({ content: 'Cut to the station.', toolCalls: [] }));
+  await stubAgentReply(t, 'Cut to the station.');
   const runtime = new AgentRuntime({ projectStore: store, providers });
   return { store, runtime, archive, source, original, raw, project: legacy.project };
 }

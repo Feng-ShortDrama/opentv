@@ -117,6 +117,10 @@ export interface NodeTake {
   createdAt: string;
   modelId?: string;
   providerId?: string;
+  voiceId?: string;
+  aspectRatio?: AspectRatio;
+  resolution?: string;
+  durationSec?: number;
   prompt: string;
   costUsd?: number;
   durationMs?: number;
@@ -214,6 +218,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   mode?: string;
   aspectRatio?: AspectRatio;
   resolution?: string;
+  outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -404,9 +409,16 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  strictImageSize?: boolean;
+  voices?: string[];
+  defaultVoice?: string;
+  voiceRequired?: boolean;
+  maxTextLength?: number;
   maxInputImages?: number;
+  supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;
+  outscales?: number[];
   resolutions?: string[];
   defaultResolution?: string;
   aspectRatios?: string[];
@@ -428,7 +440,8 @@ export interface ModelDescriptor {
   description?: string;
   costTier: CostTier;
   priceUsd?: number;
-  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars';
+  priceUsdByResolution?: Record<string, number>;
+  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars' | 'character';
   priceLabel?: string;
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
@@ -570,6 +583,12 @@ export interface AgentExplicitSettings {
   requiredProviderId?: string;
 }
 
+export interface AgentTurnError {
+  code?: string;
+  message?: string;
+  details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
@@ -583,6 +602,7 @@ export interface AgentMessage {
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
+  approvalDeclined?: boolean;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -618,6 +638,8 @@ export interface AgentQueuedMessage {
 }
 
 export interface AgentSession {
+  turnError?: AgentTurnError;
+  canUndoDeletion?: boolean;
   id: string;
   projectId: string;
   canvasId?: string;
@@ -716,6 +738,8 @@ export type AppEventType =
   | 'assets:updated'
   | 'node:updated'
   | 'job:progress'
+  | 'agent:thinking'
+  | 'agent:confirm'
   | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'

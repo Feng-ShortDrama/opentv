@@ -70,7 +70,7 @@ import {
   readRuntimeState,
   writeRuntimeState,
 } from '../server/mcp/runtime-state.ts';
-import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { probeMedia, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
@@ -1372,7 +1372,7 @@ esac
         '-y',
         '-f', 'lavfi',
         '-i', 'color=c=#203050:s=1280x720:d=1.2:r=24',
-        '-c:v', 'libx264',
+        ...await videoEncoderArgs(ffmpeg, 1280, 720, 24),
         '-pix_fmt', 'yuv420p',
         clipPath,
       ]);
@@ -2014,8 +2014,7 @@ esac
         'lavfi',
         '-i',
         'sine=frequency=440:duration=1.2',
-        '-c:v',
-        'libx264',
+        ...await videoEncoderArgs(ffmpeg, 320, 180, 24),
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -3169,6 +3168,7 @@ if (args.at(-1).includes('FAIL')) {
           display_name: 'BytePlus Seed Speech',
           enabled: true,
           capabilities: {},
+          input_schema: { required: ['voice'], properties: { voice: { enum: ['bp1', 'bp2'] } } },
         },
       ] as Array<Record<string, unknown>>,
       linkModels: [
@@ -3193,7 +3193,7 @@ if (args.at(-1).includes('FAIL')) {
           ? (JSON.parse(rawBody) as Record<string, unknown>)
           : {};
 
-      if (urlPath === '/api/v1/media/models?include_audio=true') {
+      if (urlPath === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ models: mockState.mediaModels }));
         return;
@@ -3660,6 +3660,9 @@ if (args.at(-1).includes('FAIL')) {
     assert.equal(audRun.node.data.status, 'completed');
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');
+    assert.deepEqual(submittedCalls.filter(call => call.path === '/api/v1/media/audio/speech').map(call => call.body), [
+      { model: 'byteplus-tts-2', voice: 'bp1', parameters: { text: '你好，欢迎来到 OpenTV。' } },
+    ]);
 
     // Entity extraction with createCharacterNodes also binds OpenDesign image model
     const extracted = await extractProjectEntities(

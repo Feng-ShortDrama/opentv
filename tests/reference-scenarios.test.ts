@@ -18,6 +18,7 @@ import {
   alignSequentialAudioTracks,
   probeMedia,
   resolveMediaBinaries,
+  videoEncoderArgs,
   stitchClips,
 } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
@@ -147,7 +148,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     const wav1 = path.join(tmp, 'a1.wav');
     await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#112233:s=256x256:d=0.1', '-frames:v', '1', png1]);
     await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#332211:s=256x256:d=0.1', '-frames:v', '1', png2]);
-    await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#223344:s=256x256:d=1.0:r=24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', vid1]);
+    await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#223344:s=256x256:d=1.0:r=24', ...await videoEncoderArgs(ffmpeg, 256, 256, 24), '-pix_fmt', 'yuv420p', vid1]);
     await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.0', wav1]);
 
     const refAsset1 = await store.saveAssetBuffer(project.id, {

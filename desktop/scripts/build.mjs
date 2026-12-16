@@ -1,6 +1,7 @@
 import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -21,11 +22,12 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
   });
 }
 
-// Both entry points live one directory below app-server. Bundle dependencies
+// Bundle the server, MCP and offline packaging probe with shared chunks
 // outside the asar so Electron's Node runtime needs no install at first run.
-await build({
+const { metafile } = await build({
   ...common,
-  entryPoints: ['../server/index.ts', '../mcp/index.ts'],
+  metafile: true,
+  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../server/agents/pi-smoke.ts'],
   outbase: '..',
   outdir: '.stage',
   outExtension: { '.js': '.mjs' },
@@ -33,10 +35,36 @@ await build({
   splitting: true,
   // The UMD factory hides relative require calls from esbuild.
   alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
+  // Use pi's embedded module loader and jiti/static, which bundles Babel
+  // instead of requiring ../dist/babel.cjs relative to a generated chunk.
+  define: { PI_BUNDLED_NODE: 'true' },
+  // Photon reads its WASM relative to its CommonJS __dirname.
+  external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',
   // CommonJS dependencies can still require Node built-ins.
-  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; globalThis.require ??= createSidecarRequire(import.meta.url);" },
 });
+
+// Pi walks up from config.js's import.meta.url to find its version. Follow
+// the emitted code even if esbuild moves it out of the shared chunks.
+const config = Object.keys(metafile.inputs).find(input =>
+  input.endsWith('/@earendil-works/pi-coding-agent/dist/config.js'));
+const configDirs = new Set();
+for (const [file, output] of Object.entries(metafile.outputs)) {
+  if (config && output.inputs[config]?.bytesInOutput > 0) configDirs.add(dirname(file));
+}
+if (!configDirs.size) throw new Error('Cannot locate bundled pi-coding-agent/dist/config.js');
+for (const dir of configDirs) {
+  await copyFile(join(dirname(config), '../package.json'), join(dir, 'package.json'));
+}
+
+// Desktop does not support pi codemode, Bedrock or pi OAuth. QuickJS WASM
+// is only needed by codemode. Headless sessions also skip pi-tui native addons.
+const photon = 'node_modules/@silvia-odwyer/photon-node';
+await mkdir(join('.stage', photon), { recursive: true });
+for (const file of ['package.json', 'photon_rs.js', 'photon_rs_bg.wasm', 'LICENSE.md']) {
+  await copyFile(join('..', photon, file), join('.stage', photon, file));
+}
 
 // Resolve the locked platform dependency, not the npm shim (which needs
 // node on PATH). The account commands do not require the OpenCode payload.

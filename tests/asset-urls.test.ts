@@ -1,3 +1,4 @@
+import { stubAgentReply } from './agents/loopback.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -205,40 +206,53 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
-  // Tool output previews are truncated JSON persisted in the session and sent over SSE.
-  const native = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
-  t.mock.method(handle.providers, 'listModels', async () => []);
-  const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
-  const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
-  generate.mock.mockImplementationOnce(async () => ({
-    ...model, content: '',
-    toolCalls: [{
-      id: 'import', type: 'function' as const,
-      function: { name: 'import_asset', arguments: JSON.stringify({ assetRelativePath: asset.relativePath }) },
-    }],
-  }));
-  const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
-  const tool = turn.messages.at(-1)?.toolCalls?.[0];
-  assert.equal(tool?.status, 'completed');
-  const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
-  assert.ok(preview && preview.includes(asset.relativePath));
-  assert.doesNotMatch(preview, /\/api\//);
-  assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
-  const callsBeforeAttachment = generate.mock.callCount();
+  await t.test('legacy tool previews omit the deployment prefix', async t => {
+    const previous = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+    t.after(() => {
+      if (previous === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previous;
+    });
+    // Tool output previews are truncated JSON persisted in the session and sent over SSE.
+    const native = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
+    t.mock.method(handle.providers, 'listModels', async () => []);
+    const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
+    const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
+    generate.mock.mockImplementationOnce(async () => ({
+      ...model, content: '',
+      toolCalls: [{
+        id: 'import', type: 'function' as const,
+        function: { name: 'import_asset', arguments: JSON.stringify({ assetRelativePath: asset.relativePath }) },
+      }],
+    }));
+    const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
+    const tool = turn.messages.at(-1)?.toolCalls?.[0];
+    assert.equal(tool?.status, 'completed');
+    const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
+    assert.ok(preview && preview.includes(asset.relativePath));
+    assert.doesNotMatch(preview, /\/api\//);
+    assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
+    const callsBeforeAttachment = generate.mock.callCount();
+    const legacy = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
+    await agentRuntime.sendMessage(project.id, legacy.id, { content: 'Attachment', attachments: [asset] });
+    assert.equal(generate.mock.callCount(), callsBeforeAttachment + 1);
+  });
+  await stubAgentReply(t, 'Offline reply');
   const session = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
-  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
+  const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });
-  assert.equal(generate.mock.callCount(), callsBeforeAttachment + 1);
+  assert.equal(response.status, 200);
   const savedSession = JSON.parse(await readFile(runtimeFile, 'utf8'));
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
   savedSession.messages[0].attachments = attachments;
   savedSession.billing = { code: 'insufficient_balance', rechargeUrl: 'https://billing.open-design.ai/plans?ref=private' };
+  savedSession.turnError = { code: 'insufficient_balance', details: savedSession.billing };
   savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
   await writeFile(runtimeFile, raw);
@@ -252,6 +266,7 @@ test('session attachments, camera captures and templates store paths through leg
   const archived = await zip.file('example/' + file)!.async('string');
   assert.doesNotMatch(archived, /\/api\//);
   assert.equal(JSON.parse(archived).billing, undefined);
+  assert.equal(JSON.parse(archived).turnError, undefined);
   const message = JSON.parse(archived).messages[0];
   assert.equal(message.toolCalls[0].arguments.filePath, '[local]');
   assert.equal(message.attachments[0].relativePath, asset.relativePath);

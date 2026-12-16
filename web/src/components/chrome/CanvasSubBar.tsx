@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -37,7 +38,6 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
-import { flushCanvasSaves } from '../../store/canvasSaves';
 import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -74,6 +74,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const saveStatus = useCanvasSaveStatus();
+  const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
   const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
@@ -663,7 +664,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </PopoverContent>
         </Popover>
 
-        {pricing && (
         <Button
           type="button"
           variant="secondary"
@@ -671,13 +671,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
-          title={t.workspace.openMembership}
+          disabled={!pricing}
+          title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
           aria-label={t.workspace.openMembership}
           data-testid="open-pricing-btn"
         >
           <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
         </Button>
-        )}
 
         <Button
           type="button"
@@ -991,6 +991,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             }
           />
           <DropdownContent
+            container={use(PortalContainer)}
             placement="bottom-end"
             positionerClassName="otv-od-positioner"
             style={{ width: 240 }}

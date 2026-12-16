@@ -130,6 +130,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
+            packages/opentv/package-lock.json
       # ---- Gates on the pristine checkout (before any PR code runs) ----
       # continue-on-error keeps the core chain running; the final
       # "Fail on gate errors" step turns any gate failure into a red job.
@@ -253,6 +254,14 @@ jobs:
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
+
+      - name: Build and check the OpenDesign product
+        if: steps.scope.outputs.run_core != 'false'
+        run: |
+          npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
+          npm --prefix packages/opentv run build
+          npm --prefix packages/opentv test
+          npm --prefix packages/opentv run check
 
       # ---- Advisory (never fails the job) ----
       - name: Harness unavailable

@@ -52,6 +52,7 @@ export function openApiEvents(projectId?: string | null): ApiEvents {
 }
 
 export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: string | null): () => void {
+  if (typeof EventSource === 'undefined') return () => {};
   let source: ReturnType<typeof openApiEvents> | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
@@ -63,7 +64,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
 
     const current = source;
     const handleRaw = (raw: string) => {
-      if (current !== source) return;
+      if (closed || current !== source) return;
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
@@ -85,6 +86,8 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       'node:updated',
       'job:progress',
       'agent:delta',
+      'agent:thinking',
+      'agent:confirm',
       'agent:tool',
       'agent:done',
       'agent:error',
@@ -100,7 +103,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
     }
 
     source.addEventListener('error', () => {
-      if (current !== source) return;
+      if (closed || current !== source) return;
       source?.close();
       source = null;
       if (!closed && reconnectTimer === null) {

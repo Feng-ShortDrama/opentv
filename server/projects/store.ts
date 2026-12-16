@@ -1,21 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createWriteStream, existsSync } from 'node:fs';
 import {
+  type FileHandle,
   copyFile,
   lstat,
   mkdir,
   readdir,
   readFile,
   realpath,
-  rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
+import { canvasPortMode } from '../../shared/canvas-ports.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
+import { lipsyncConflictIssue, NodeValidationError } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -34,6 +38,10 @@ import type {
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
+import {
+  probeImageBufferDimensions,
+  probeImageFileDimensions,
+} from '../media/image-dimensions.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -43,6 +51,29 @@ import {
 } from './schema.ts';
 
 export { buildAssetUrl };
+
+function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: CanvasEdge[] = []) {
+  const nodes = new Map(next.nodes.map(node => [node.id, node]));
+  const existing = new Map(previousEdges.map(edge => [edge.id, edge]));
+  const inputs = new Map<string, { source: string; added: boolean }>();
+  for (const edge of next.edges) {
+    const target = nodes.get(edge.target);
+    const source = nodes.get(edge.source);
+    if (target?.type !== 'video' || !source) continue;
+    const channel = source.type === 'editor' ? 'video' : source.type;
+    if (channel !== 'video' && channel !== 'audio') continue;
+    if (canvasPortMode(target) !== 'lipsync') continue;
+    const original = existing.get(edge.id);
+    const added = original?.source !== edge.source || original.target !== edge.target;
+    const key = `${target.id}:${channel}`;
+    const prior = inputs.get(key);
+    if (prior && prior.source !== edge.source && (added || prior.added)) {
+      const issue = lipsyncConflictIssue(target);
+      throw new NodeValidationError(issue.message, issue.code);
+    }
+    inputs.set(key, { source: edge.source, added: added || Boolean(prior?.added) });
+  }
+}
 
 const ASSET_SUBDIRS = [
   'characters',
@@ -130,7 +161,7 @@ export async function writeJsonAtomic(filePath: string, data: unknown): Promise<
   const tmpPath = `${filePath}.tmp-${randomUUID()}`;
   try {
     await writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    await rename(tmpPath, filePath);
+    await renameWithRetry(tmpPath, filePath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }
@@ -259,6 +290,7 @@ export class CanvasRevisionConflictError extends Error {
 
 export interface CanvasWriteOptions {
   expectedRevision?: string;
+  preserveLipsyncConflicts?: boolean;
 }
 
 // Hash the same relative references on read, save and optimistic revision checks.
@@ -362,6 +394,26 @@ export class ProjectStore {
   private async writeLinkedRecords(records: LinkedProjectRecord[]): Promise<void> {
     await this.ensureRoot();
     await writeJsonAtomic(this.linkedRegistryPath, records);
+  }
+
+  async reserveImportRoot(archiveId: string): Promise<{ id: string; rootDir: string }> {
+    await this.ensureRoot();
+    // A disconnected external folder still owns its registered ID.
+    const linkedIds = new Set((await this.readLinkedRecords()).map(record => record.id));
+    let id = archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
+    for (;;) {
+      if (id && !linkedIds.has(id)) {
+        const rootDir = path.join(this.projectsRoot, id);
+        try {
+          // Claim the directory exclusively, including for concurrent imports of the same ZIP.
+          await mkdir(rootDir);
+          return { id, rootDir };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      id = `proj-${randomUUID().slice(0, 8)}`;
+    }
   }
 
   async resolveProjectRoot(projectId: string): Promise<string> {
@@ -723,6 +775,7 @@ export class ProjectStore {
       edges?: CanvasEdge[];
       viewport?: CanvasViewport;
       activate?: boolean;
+      preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
@@ -753,6 +806,7 @@ export class ProjectStore {
         updatedAt: now,
       });
 
+      if (!input.preserveLipsyncConflicts) validateNewLipsyncConnections(doc);
       const nextCanvases: CanvasRef[] = [
         ...project.canvases,
         {
@@ -824,6 +878,7 @@ export class ProjectStore {
       projectId: project.id,
       updatedAt: now,
     });
+    if (patch.edges && !options?.preserveLipsyncConflicts) validateNewLipsyncConnections(updated, existing.edges);
 
     const nextCanvases = project.canvases.map((item) =>
       item.id === canvasId
@@ -921,6 +976,7 @@ export class ProjectStore {
       edges: structuredClone(source.edges),
       viewport: source.viewport ? { ...source.viewport } : undefined,
       activate: true,
+      preserveLipsyncConflicts: true,
     });
   }
 
@@ -1270,6 +1326,18 @@ export class ProjectStore {
     this.notifyWrite(project.id);
     await writeFile(absPath, opts.buffer);
 
+    const hasExplicitDims =
+      typeof opts.width === 'number' &&
+      Number.isFinite(opts.width) &&
+      opts.width > 0 &&
+      typeof opts.height === 'number' &&
+      Number.isFinite(opts.height) &&
+      opts.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? probeImageBufferDimensions(opts.buffer)
+        : undefined;
+
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1293,8 +1361,8 @@ export class ProjectStore {
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
-      width: opts.width,
-      height: opts.height,
+      width: hasExplicitDims ? opts.width : probedDims?.width,
+      height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: opts.buffer.length,
       canvasId: opts.canvasId,
@@ -1347,9 +1415,10 @@ export class ProjectStore {
     projectId: string,
     sourceAbsPath: string,
     opts: Omit<SaveAssetBufferOptions, 'buffer'>,
+    opened?: { handle: FileHandle; signal: AbortSignal },
   ): Promise<AssetItem> {
     const project = await this.getProject(projectId);
-    const info = await stat(sourceAbsPath);
+    const info = opened ? await opened.handle.stat() : await stat(sourceAbsPath);
     if (!info.isFile()) {
       throw new Error(`Source path is not a regular file: ${sourceAbsPath}`);
     }
@@ -1365,7 +1434,34 @@ export class ProjectStore {
     await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
     this.notifyWrite(project.id);
-    await copyFile(sourceAbsPath, absPath);
+    if (opened) {
+      const destination = path.dirname(absPath);
+      const root = await realpath(project.rootDir);
+      if (path.relative(root, await realpath(destination)) !== path.join('assets', subdir)) {
+        throw new Error('Invalid asset destination');
+      }
+      const output = createWriteStream(absPath, { flags: 'wx' });
+      try {
+        await pipeline(opened.handle.createReadStream({ autoClose: false }), output, { signal: opened.signal });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await rm(absPath, { force: true });
+        throw error;
+      }
+    } else {
+      await copyFile(sourceAbsPath, absPath);
+    }
+
+    const hasExplicitDims =
+      typeof opts.width === 'number' &&
+      Number.isFinite(opts.width) &&
+      opts.width > 0 &&
+      typeof opts.height === 'number' &&
+      Number.isFinite(opts.height) &&
+      opts.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? await probeImageFileDimensions(absPath)
+        : undefined;
 
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
@@ -1390,8 +1486,8 @@ export class ProjectStore {
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
-      width: opts.width,
-      height: opts.height,
+      width: hasExplicitDims ? opts.width : probedDims?.width,
+      height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: info.size,
       canvasId: opts.canvasId,
@@ -1426,6 +1522,18 @@ export class ProjectStore {
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
     const kind = meta.kind ?? inferAssetKindFromFilename(normalizedRel);
 
+    const hasExplicitDims =
+      typeof meta.width === 'number' &&
+      Number.isFinite(meta.width) &&
+      meta.width > 0 &&
+      typeof meta.height === 'number' &&
+      Number.isFinite(meta.height) &&
+      meta.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? await probeImageFileDimensions(absPath)
+        : undefined;
+
     const item: AssetItem = {
       id: meta.id ?? `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1437,8 +1545,8 @@ export class ProjectStore {
       role: meta.role,
       mimeType: meta.mimeType ?? mimeTypeFromFilename(normalizedRel),
       name: meta.name ?? path.basename(normalizedRel),
-      width: meta.width,
-      height: meta.height,
+      width: hasExplicitDims ? meta.width : probedDims?.width,
+      height: hasExplicitDims ? meta.height : probedDims?.height,
       durationSec: meta.durationSec,
       sizeBytes: info.size,
       canvasId: meta.canvasId,

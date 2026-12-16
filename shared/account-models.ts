@@ -1,7 +1,7 @@
 import { compatibleMediaFallback } from './compatible-provider.ts';
-import { isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
+import { canonicalizeVideoMode, isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
-import { normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
+import { normalizeAudioMode, normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
 import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
 
 export function missingAccountModelMessage(modality: ModelModality | 'specialized', zh: boolean): string {
@@ -26,12 +26,33 @@ export function accountModality(type: NodeType, data: Partial<CanvasNodeData>): 
   return type === 'script' || type === 'director' ? 'text' : type;
 }
 
-export function accountCandidates(models: ModelDescriptor[], modality: ModelModality) {
-  return models.filter(m => m.providerKind === 'opendesign-account' && m.modality === modality && isModelAvailable(m));
+export function accountCandidates(
+  models: ModelDescriptor[],
+  modality: ModelModality,
+  data?: Partial<CanvasNodeData>,
+) {
+  const candidates = models.filter(m =>
+    m.providerKind === 'opendesign-account' && m.modality === modality && isModelAvailable(m));
+  if (modality !== 'audio' || !data) return candidates;
+  const hasRole = data.mode || data.audioTrackKind || data.dialogueText || data.voiceId || data.speakerVoice;
+  if (!hasRole && data.model) return candidates;
+  const mode = normalizeAudioMode(data.mode, data.audioTrackKind, data.model);
+  const matching = candidates.filter(model => model.categories.includes(mode.toUpperCase()) ||
+    model.supportedModes?.includes(mode) ||
+    (mode === 'text-to-sfx' && model.supportedModes?.includes('text-to-sound-effects')));
+  return matching.length || hasRole ? matching : candidates;
 }
 
-export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[]) {
-  return matchOpenDesignModel(model, resolveModelAlias(model), modality, candidates);
+export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[], mode?: string) {
+  const resolved = resolveModelAlias(model);
+  const videoMode = modality === 'video' ? accountVideoMode(mode, resolved) : undefined;
+  const request = videoMode === 'video-extend' || videoMode === 'video-to-video' ? { mode: videoMode } : undefined;
+  return matchOpenDesignModel(model, resolved, modality, candidates, request);
+}
+
+export function accountVideoMode(mode: string | undefined, resolvedModel: string) {
+  const explicit = canonicalizeVideoMode(mode);
+  return !explicit && resolvedModel.endsWith('/video-extend') ? 'video-to-video' : explicit;
 }
 
 function isSpecializedMode(mode: string): boolean {
@@ -56,8 +77,8 @@ export function missingAccountRequirement(
   models: ModelDescriptor[],
   providers: ProviderConfig[],
 ) {
-  const candidates = accountCandidates(models, modality);
-  if (requiresSpecializedModel(data) && !matchAccountPreset(data.model ?? '', modality, candidates)) {
+  const candidates = accountCandidates(models, modality, data);
+  if (requiresSpecializedModel(data) && !matchAccountPreset(data.model ?? '', modality, candidates, data.mode)) {
     return 'specialized';
   }
   if (candidates.length || compatibleMediaFallback(providers, modality, data.model, data.providerId)) return;

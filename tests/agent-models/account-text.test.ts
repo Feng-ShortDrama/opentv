@@ -11,10 +11,11 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Page } from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
 import { apiUrl } from '../../web/src/api/transport.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
+import type { CanvasNode } from '../../shared/types.ts';
 import { createLink } from '../../server/agent-models/link.ts';
 import { LinkError, storedLinkBilling } from '../../server/providers/link.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
@@ -77,7 +78,7 @@ async function fixture(t: TestContext) {
       return json({ choices: [{ message: { content: 'compatible' } }] });
     }
     if (req.url === '/atlas/api/v1/models') return json({ data: [] });
-    if (req.url === '/api/v1/media/models?include_audio=true' && bearer === 'Bearer ' + controlKey) {
+    if (req.url === '/api/v1/media/models?include_audio=true&expand=schema' && bearer === 'Bearer ' + controlKey) {
       return json({ models: state.media });
     }
     if (req.url === '/atlas/v1/chat/completions' && bearer === 'Bearer ' + atlasKey) {
@@ -98,9 +99,12 @@ async function fixture(t: TestContext) {
     if (state.chatGate) await state.chatGate;
     if (state.status !== 200) return json({ error: state.error }, state.status);
     if (body.stream) {
-      if (body.model !== 'one' || !body.tools?.length || body.tool_choice !== 'auto') return json({}, 400);
+      const embedded = body.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'opentv_get_canvas');
+      if (body.model !== 'one' || !body.tools?.length || (!embedded && body.tool_choice !== 'auto')) return json({}, 400);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      const send = (delta: unknown) => res.write('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n');
+      const send = (delta: unknown, finish_reason: string | null = null) => res.write('data: ' + JSON.stringify({
+        id: 'response', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }],
+      }) + '\n\n');
       res.write(': ping\r\n\r\n');
       send({ reasoning: 'hidden reasoning' });
       if (state.streamError) {
@@ -109,6 +113,10 @@ async function fixture(t: TestContext) {
         return res.end('data: ' + JSON.stringify({ error, choices: [{ delta: { content: 'ignored' } }] }));
       }
       const last = body.messages.at(-1);
+      if (embedded) {
+        send({ role: 'assistant', content: 'Hello world' }, 'stop');
+        return res.end('data: [DONE]\n\n');
+      }
       if (last.role !== 'tool') {
         send({ tool_calls: [{ index: 0, id: 'call1', function: { name: 'get_', arguments: '{' } }] });
         send({ tool_calls: [{ index: 0, function: { name: 'canvas', arguments: '}' } }] });
@@ -178,6 +186,7 @@ printf '%s' "$TEST_SUMMARY"
 
 test('native turns stream Link text and execute fragmented tool calls after sign-in', async t => {
   const { state, runtime, providers, project, signIn } = await fixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
   const session = await runtime.createSession(project.id);
   const send = () => runtime.sendMessage(project.id, session.id, { content: 'Show canvas' });
   await assert.rejects(send, /AtlasCloud API key is missing/);
@@ -297,10 +306,15 @@ test('catalog metadata survives validation and caller cancellation stops discove
 
 test('a final stream error interrupts the native turn without exposing diagnostics', async t => {
   const { signIn, runtime, project, state } = await fixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
   await signIn();
   state.streamError = true;
   const events: string[] = [];
-  t.after(eventBus.subscribe(event => events.push(event.type)));
+  const failures: unknown[] = [];
+  t.after(eventBus.subscribe(event => {
+    events.push(event.type);
+    if (event.type === 'agent:error') failures.push(event.payload);
+  }));
   const session = await runtime.createSession(project.id, { agentId: 'builtin' });
   assert.equal(session.agentId, 'opentv-native');
   await assert.rejects(runtime.sendMessage(project.id, session.id, { agentId: 'builtin', content: 'Hello' }),
@@ -312,6 +326,11 @@ test('a final stream error interrupts the native turn without exposing diagnosti
     });
   assert.ok(events.includes('agent:delta'));
   assert.ok(events.includes('agent:error'));
+  assert.equal(failures.length, 1);
+  assert.partialDeepStrictEqual(failures[0], {
+    billing: { code: 'tier_limit_exceeded', rechargeUrl: 'https://go.open-design.ai/' },
+  });
+  assert.doesNotMatch(JSON.stringify(failures), /private upstream|hidden reasoning/);
   assert.ok(!events.includes('agent:done'));
   const saved = await runtime.getSession(project.id, session.id);
   assert.doesNotMatch(JSON.stringify(saved), /private upstream|hidden reasoning/);
@@ -332,7 +351,7 @@ test('failed Link turns publish only safe billing data and clear it on the next 
   }));
   const snapshots: unknown[] = [];
   const reads: Promise<unknown>[] = [];
-  t.after(runtime.subscribeSession(session.id, current => {
+  t.after(runtime.subscribeSession(project.id, session.id, current => {
     snapshots.push(current.billing);
     if (current.state === 'running') reads.push(runtime.getSession(project.id, session.id));
   }));
@@ -356,12 +375,14 @@ test('failed Link turns publish only safe billing data and clear it on the next 
   const result = await restored.sendMessage(project.id, session.id, { content: 'Continue' });
   assert.equal(result.state, 'idle');
   assert.equal(result.billing, undefined);
+  assert.equal(result.messages.at(-1)?.content, 'Hello world');
 });
 
 test('edits during a turn and a late stop preserve the terminal billing error', { timeout: 10_000 }, async t => {
   const { signIn, runtime, project, providers } = await fixture(t);
   await signIn();
   const session = await runtime.createSession(project.id);
+  process.env.OPENTV_PI_AGENT = '0'; // This test blocks the legacy provider adapter.
   const release = Promise.withResolvers<void>();
   let sessionStarted = false;
   t.mock.method(providers, 'listModels', async () => {
@@ -370,7 +391,7 @@ test('edits during a turn and a late stop preserve the terminal billing error', 
   });
   const generate = t.mock.method(providers, 'generateText', async () => { throw new LinkError(402); });
   const failed = Promise.withResolvers<void>();
-  t.after(runtime.subscribeSession(session.id, current => {
+  t.after(runtime.subscribeSession(project.id, session.id, current => {
     if (current.state === 'running') sessionStarted = true;
     if (current.state === 'failed') failed.resolve();
   }));
@@ -751,7 +772,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const page = await accountPickerFixture(t, false);
-  const selected = '[data-testid="home-model"][data-value="studio-text"]';
+  const selected = '[data-testid="home-model"][data-value="byok:studio:studio-text"]';
   await page.waitForSelector(selected);
   const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models?refresh=true')));
   await page.click('[data-testid="sidebar-user-btn"]');
@@ -785,11 +806,11 @@ test('signing out releases the implicit cloud default and sends with the availab
     return !!logout;
   });
   await refreshed;
-  await page.waitForSelector('[data-testid="home-model"]:enabled[data-value="studio-text"]');
+  await page.waitForSelector('[data-testid="home-model"]:enabled[data-value="byok:studio:studio-text"]');
   await page.type('[data-testid="home-composer-input"]', 'Test');
   const turn = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
-  assert.equal(JSON.parse((await turn).postData()!).modelId, 'studio-text');
+  assert.equal(JSON.parse((await turn).postData()!).modelId, 'byok:studio:studio-text');
 });
 
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
@@ -899,6 +920,19 @@ test('keyless signed-out pickers retain native text models and recover from a st
   {}, native);
 });
 
+async function isolateAccountPicker(page: Page, url: string) {
+  const origin = new URL(url).origin;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const target = new URL(request.url());
+    if (target.origin !== origin) return request.abort();
+    if (target.pathname === '/api/agents') {
+      return request.respond({ contentType: 'application/json', body: '{"agents":[]}' });
+    }
+    return request.continue();
+  });
+}
+
 test('model picker keeps search visible and restores the selected model in a long list', async t => {
   const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
@@ -922,9 +956,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   await page.setViewport({ width: 1440, height: 900 });
-  await page.setRequestInterception(true);
-  page.on('request', request => new URL(request.url()).origin === new URL(url).origin
-    ? request.continue() : request.abort());
+  await isolateAccountPicker(page, url);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="home-composer-input"]');
   assert.equal(await page.$('.otv-row1-start button'), null);
@@ -1061,7 +1093,17 @@ test('model picker keeps search visible and restores the selected model in a lon
     const row = document.querySelector(sel + ' .is-active')?.getBoundingClientRect();
     return list && row && row.top >= list.top && row.bottom <= list.bottom + 1;
   }, {}, results);
-  await page.click('[data-model="opendesign:before-0"]');
+  // Scrolling to another model must not trigger a second restore between
+  // hit testing the intended row and dispatching its click.
+  const first = '[data-model="opendesign:before-0"]';
+  assert.equal(await page.$eval(first, async row => {
+    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+    const { x, y, width, height } = row.getBoundingClientRect();
+    // Let the scroll handler render and any queued animation frame run.
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('[data-model]')?.getAttribute('data-model');
+  }), 'opendesign:before-0');
+  await page.click(first);
   await page.waitForSelector(trigger + '[data-value="opendesign:before-0"]');
 });
 
@@ -1221,6 +1263,7 @@ test('native graph tools preserve specialized modes and still bind a matching pr
 
 test('Super Agent returns only available models to the next inference when the catalog is requested', async t => {
   const { runtime, project, providers, state, signIn } = await fixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
   const disabled = Array.from({ length: 36 }, (_, i) => ({
     model: 'disabled-voice-' + i, kind: 'audio_speech', available: false,
   }));
@@ -1258,6 +1301,76 @@ test('Super Agent leaves an omitted audio model open for a music-only account', 
   }) as { model?: string; blockedNodes?: unknown[] };
   assert.equal(result.model, 'opendesign:minimax-music');
   assert.equal(result.blockedNodes, undefined);
+});
+
+test('Super Agent and MCP audio routing honors voiceover, music and SFX intent on single and batch tools', async t => {
+  const { runtime, providers, project, store, state, signIn } = await fixture(t);
+  state.media = [
+    { model: 'minimax-music', kind: 'audio_music' },
+    { model: 'minimax-sfx', kind: 'audio_sound_effects' },
+    { model: 'minimax-tts', kind: 'audio_speech' },
+  ];
+  await signIn();
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:minimax-music' } });
+  const session = await runtime.createSession(project.id);
+  const created = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Voice', audioTrackKind: 'voiceover',
+  }) as { nodeId: string; model?: string };
+  assert.equal(created.model, 'opendesign:minimax-tts');
+  const saved = (await store.getCanvas(project.id)).nodes.find(n => n.id === created.nodeId);
+  assert.equal(saved?.data.model, 'opendesign:minimax-tts');
+  assert.equal(saved?.data.audioTrackKind, 'voiceover');
+
+  const tracks = [
+    { type: 'audio', key: 'voice', audioTrackKind: 'voiceover' },
+    { type: 'audio', key: 'music', audioTrackKind: 'bgm' },
+    { type: 'audio', key: 'sfx', mode: 'text-to-sfx' },
+    { type: 'audio', key: 'dialogue', dialogueText: '请上车。' },
+    { type: 'audio', key: 'implicit', prompt: '到站了。' },
+  ];
+  const expected = ['minimax-tts', 'minimax-music', 'minimax-sfx', 'minimax-tts', 'minimax-tts']
+    .map(model => `opendesign:${model}`);
+  const batch = await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: tracks }) as { createdNodeIds: string[] };
+  const nodes = (await store.getCanvas(project.id)).nodes;
+  const batchNodes = batch.createdNodeIds.map(id => nodes.find(n => n.id === id)!);
+  assert.deepEqual(batchNodes.map(n => n.data.model), expected);
+  assert.equal(batchNodes[0].data.audioTrackKind, 'voiceover');
+  assert.equal(batchNodes[1].data.audioTrackKind, 'bgm');
+
+  const deps = { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) };
+  const mcpAdded = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({
+    projectId: project.id, type: 'audio', label: 'MCP voice', audioTrackKind: 'voiceover',
+  }, deps) as { node: { id: string; data: { model?: string; audioTrackKind?: string } } };
+  assert.equal(mcpAdded.node.data.model, 'opendesign:minimax-tts');
+  assert.equal(mcpAdded.node.data.audioTrackKind, 'voiceover');
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:minimax-tts' } });
+  const mcpBatch = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+    projectId: project.id, nodes: tracks,
+  }, deps) as { addedNodes: { data: { model?: string; audioTrackKind?: string } }[] };
+  assert.deepEqual(mcpBatch.addedNodes.map(n => n.data.model), expected);
+  assert.equal(mcpBatch.addedNodes[0].data.audioTrackKind, 'voiceover');
+
+  state.media = [{ model: 'minimax-music', kind: 'audio_music' }];
+  await signIn();
+  const missing = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Missing voice', audioTrackKind: 'voiceover',
+  }) as { nodeId: string; model?: string; blockedNodes?: { nodeId: string }[] };
+  const missingSaved = (await store.getCanvas(project.id)).nodes.find(n => n.id === missing.nodeId);
+  assert.notEqual(missingSaved?.data.model, 'opendesign:minimax-music');
+  assert.ok(missing.blockedNodes?.some(n => n.nodeId === missing.nodeId));
+  const dialogue = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({
+    projectId: project.id, type: 'audio', label: 'Dialogue', dialogueText: '请上车。', voiceId: 'Puck',
+  }, deps) as { node: CanvasNode; blockedNodes?: { nodeId: string }[] };
+  assert.notEqual(dialogue.node.data.model, 'opendesign:minimax-music');
+  assert.ok(dialogue.blockedNodes?.some(n => n.nodeId === dialogue.node.id));
+  const template = await runtime.executeNativeTool(session, 'instantiate_template', {
+    templateId: 'tpl-digital-human-lipsync',
+  }) as { canvasId: string; blockedNodes?: { nodeId: string }[] };
+  const { nodes: templateNodes } = await store.getCanvas(project.id, template.canvasId);
+  const voice = templateNodes.find(n => n.type === 'audio')!;
+  assert.notEqual(voice.data.model, 'opendesign:minimax-music');
+  assert.ok(template.blockedNodes?.some(n => n.nodeId === voice.id));
+  assert.equal(state.chats + state.atlas, 0);
 });
 
 test('OPEND-7178 account pins reject missing speech and cross-modality aliases', async t => {
@@ -1394,8 +1507,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 960 });
   page.setDefaultTimeout(12_000);
-  await page.setRequestInterception(true);
-  page.on('request', request => new URL(request.url()).origin === new URL(url).origin ? request.continue() : request.abort());
+  page.on('dialog', dialog => { void dialog.accept().catch(() => undefined); });
+  await isolateAccountPicker(page, url);
   const capture = async (name: string) => {
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
@@ -1436,6 +1549,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
   assert.notEqual(videos[0].data.model, videos[1].data.model);
+  const keyframe = ab.canvas.nodes.find((n: { type: string }) => n.type === 'image');
+  assert.ok(keyframe);
   await open(ab.project.id, ab.canvas.id);
   const blocked = '[data-testid="blocked-nodes"] button';
   const banner = '[data-testid="dock-model-unavailable-banner"]';
@@ -1443,14 +1558,35 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.click(blocked);
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
-  const response = await run();
+  // OPEND-7183: confirmed unavailable node disables the dock run CTA and hides misleading pricing.
+  const blockedBtn = await page.$eval('[data-testid="dock-run-btn"]', el => ({
+    disabled: (el as HTMLButtonElement).disabled,
+    text: el.textContent?.trim() ?? '',
+  }));
+  assert.equal(blockedBtn.disabled, true);
+  assert.doesNotMatch(blockedBtn.text, /\$/);
+  // Server-side guard still rejects direct /run calls with no_account_model_for_modality.
+  const response = await page.evaluate(async ({ projectId, canvasId, nodeId }) => {
+    const start = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (start.status !== 202) throw new Error(`Expected 202, got ${start.status}`);
+    const { jobId, job } = await start.json();
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(job.projectId)}`);
+      const snapshot = await res.json();
+      if (['completed', 'error', 'cancelled'].includes(snapshot.job.status)) return snapshot;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('Timed out waiting for node job');
+  }, { projectId: ab.project.id, canvasId: ab.canvas.id, nodeId: keyframe.id });
   assert.equal(response.job.status, 'error');
   const error = response.result;
   assert.equal(error.status, 400);
   assert.equal(error.code, 'no_account_model_for_modality');
   assert.equal(error.modality, 'image');
   assert.equal(error.billing, undefined);
-  await page.waitForFunction(() => document.querySelector('.react-flow__node.selected')?.textContent?.includes('OpenDesign'));
   await capture('7080-keyframe');
   await page.focus(banner + ' button:first-child');
   await page.keyboard.press('Enter');
@@ -1544,7 +1680,7 @@ test('Super Agent and MCP rebind models when mode or audioTrackKind changes', as
   assert.equal(audioUp.providerId, 'opendesign-account');
 
   const legacyAudio = await runtime.executeNativeTool(session, 'add_node', {
-    type: 'audio', label: 'Legacy', prompt: 'fx', model: 'opendesign:byteplus-tts-2',
+    type: 'audio', label: 'Legacy', prompt: 'fx', model: 'opendesign:byteplus-tts-2', voiceId: 'bp1',
   }) as { addedNode: { id: string; model?: string; providerId?: string } };
   assert.equal(legacyAudio.addedNode.model, 'opendesign:byteplus-tts-2');
   const legacyUp = await runtime.executeNativeTool(session, 'update_node', {
@@ -1552,6 +1688,8 @@ test('Super Agent and MCP rebind models when mode or audioTrackKind changes', as
   }) as { updatedNode: { model?: string; providerId?: string } };
   assert.equal(legacyUp.updatedNode.model, undefined);
   assert.equal(legacyUp.updatedNode.providerId, undefined);
+  const cleared = (await store.getCanvas(project.id)).nodes.find(node => node.id === legacyAudio.addedNode.id)!.data;
+  assert.deepEqual([cleared.voiceId, cleared.speakerVoice], [undefined, undefined]);
 
   const deps = {
     projectStore: store,

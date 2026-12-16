@@ -135,6 +135,7 @@ test('media API and saved canvas agree after billing, login and transient failur
     await rm(root, { recursive: true, force: true });
   });
   const { project, canvas } = await server.store.createProject({ name: 'Media errors' });
+  (server.executor as unknown as { providers: { validateMediaBindings?: () => Promise<void> } }).providers.validateMediaBindings = async () => {};
   let status = 402;
   for (const [type, method] of [
     ['image', 'generateImage'], ['video', 'generateVideo'], ['audio', 'generateAudio'],

@@ -64,7 +64,7 @@ export function getNodeTypeIcon(nodeType: NodeType) {
 }
 
 export function focusCanvasNode(nodeId: string) {
-  window.dispatchEvent(new CustomEvent('opentv:focus-node', { detail: { nodeId } }));
+  useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent('opentv:focus-node', { detail: { nodeId } }));
 }
 
 export const NodeListDrawer: React.FC = () => {

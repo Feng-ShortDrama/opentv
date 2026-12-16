@@ -9,6 +9,17 @@ import { ProjectStore } from '../server/projects/store.ts';
 import type { ChatMessage, ChatToolCall } from '../server/providers/atlascloud.ts';
 import { loadLocalEnvOnce, ProviderService, type TextGenerationRequest } from '../server/providers/store.ts';
 
+// Exercise the fallback loop directly. Pi is covered with a loopback provider in pi-embedded.
+process.env.OPENTV_PI_AGENT = '0';
+
+function approveSimulatedActions(runtime: AgentRuntime, projectId: string, sessionId: string) {
+  runtime.subscribeSession(projectId, sessionId, current => {
+    for (const approval of current.approvals ?? []) {
+      void runtime.approveAction(projectId, sessionId, approval.id, 'approve');
+    }
+  });
+}
+
 function call(id: string, name: string, args = '{}'): ChatToolCall {
   return { id, type: 'function', function: { name, arguments: args } };
 }
@@ -22,6 +33,7 @@ test('native requests keep complete tool groups, expose errors and retrieve long
   const runtime = new AgentRuntime({ projectStore, providers });
   const { project } = await projectStore.createProject({ name: 'Review', kind: 'comic-drama', aspectRatio: '16:9' });
   const session = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
+  approveSimulatedActions(runtime, project.id, session.id);
   const batches = [
     [call('a', 'run_workflow', '{"nodeIds":'), call('b', 'run_node', '{"nodeId":"one"}')],
     [call('c', 'get_node', '{"nodeId":"two"}')],
@@ -166,6 +178,7 @@ test('native step limit keeps the user turn and completed work visible without d
   t.mock.method(runtime, 'executeNativeTool', async (_session: unknown, name: string) =>
     name === 'run_node' ? generated : { node: { id: 'shot-b', data: { prompt: 'x'.repeat(3600) } } });
   const content = '保留旁白。请给第二镜加雨，其他不变。';
+  approveSimulatedActions(runtime, project.id, session.id);
   const saved = await runtime.sendMessage(project.id, session.id, { content });
   assert.equal(step, 10);
   assert.equal(afterReduction[0].role, 'system');

@@ -429,6 +429,22 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
     }
 
+    for (const hookId of ['agent_topup', 'agent_upgrade'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const target = hookId === 'agent_topup' ? 'billing_recharge' : 'billing_plan';
+        const link = buildOpenDesignOutboundUrl({
+          target, hookId, telemetryEnabled,
+          billingUrl: 'https://billing.open-design.ai/top-up?billing=1&od_entry_id=old&utm_source=old&hook_id=old',
+        });
+        const dest = new URL(link.url);
+        assert.equal(link.cleanUrl, 'https://billing.open-design.ai/top-up?billing=1');
+        assert.equal(dest.searchParams.get('hook_id'), telemetryEnabled ? hookId : null);
+        assert.equal(dest.searchParams.get('od_entry_id'), telemetryEnabled ? link.entryId : null);
+        assert.equal(dest.searchParams.get('utm_source'), telemetryEnabled ? 'opentv' : null);
+        assert.equal(link.attributed, telemetryEnabled);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',
@@ -891,6 +907,12 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
   it('reports one turn_finished per executed turn with its original attribution, including delayed queue drains', async (t) => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv-track-turns-');
+    const previousBackend = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+    t.after(() => {
+      if (previousBackend === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previousBackend;
+    });
     let account: string | null = 'account-first';
     const handle = await createServer({
       projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
@@ -928,7 +950,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       requests.push(req);
       if (requests.length === 1) await first.promise;
       if (requests.length === 2) throw new Error('timeout PRIVATE_PROVIDER_ERROR');
-      if (requests.length === 5) await manual.promise;
+      if (requests.length === 5) {
+        (req as { signal: AbortSignal }).signal.addEventListener('abort', () => manual.resolve(), { once: true });
+        await manual.promise;
+      }
       return { content: 'ok', modelId: 'mock' };
     });
 
@@ -937,7 +962,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     // Simulate an adapter accepting live input into the same running turn.
     const running = (handle.agentRuntime as unknown as {
       activeRuns: Map<string, { liveHandle?: { steer: (text: string) => Promise<void> } }>;
-    }).activeRuns.get(session.id)!;
+    }).activeRuns.get(JSON.stringify([project.id, session.id]))!;
     running.liveHandle = { steer: async () => {} };
     const steer = await post('/turn', 'steer', { followUpMode: 'steer' });
     assert.equal((await steer.json() as { steered: boolean }).steered, true);
@@ -1434,6 +1459,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         });
 
         const mod = await import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert.ts')).href);
+        mod.registerTrackingLoader(() => import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert-client.ts')).href));
         const clearOnDisable = process.env.OPENTV_TEST_CLEAR_ON_DISABLE === '1';
 
         await mod.initWebTracking({
@@ -1679,6 +1705,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
       });
 
+      // Hold the real SDK chunk until a UI event has fired. Navigation and
+      // the pricing modal must work without waiting for telemetry.
+      let releaseSdk!: () => void;
+      const sdkGate = new Promise<void>((resolve) => { releaseSdk = resolve; });
+      const requests: string[] = [];
+      await page.setRequestInterception(true);
+      page.on('request', async (request) => {
+        const asset = new URL(request.url()).pathname;
+        requests.push(asset);
+        if (asset.includes('vendor-tracking')) await sdkGate;
+        await request.continue();
+      });
       // Always exercise the setup gate independently of the host's local credentials.
       t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
       t.mock.method(handle.providers, 'listProviders', async () => [
@@ -1691,6 +1729,20 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         { waitUntil: 'domcontentloaded', timeout: 20_000 },
       );
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+
+      await waitForCondition(() => requests.some(asset => asset.includes('vendor-tracking')));
+      assert.ok(!requests.some(asset => asset.includes('SettingsCenter')));
+      await page.click('[data-testid="sidebar-pricing-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]');
+      await page.keyboard.press('Escape');
+      const pricingClicks = () => collector.events.filter(event =>
+        event.event === 'element_clicked' &&
+        event.properties?.element === 'open_modal' &&
+        event.properties?.modal_kind === 'pricing',
+      );
+      assert.equal(pricingClicks().length, 0);
+      releaseSdk();
+      await waitForCondition(() => pricingClicks().length > 0, 10_000);
 
       await waitForCondition(
         () =>
@@ -1724,6 +1776,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(storedAfterFirst.sessionUtm?.utm_source, 'xcom');
 
       // 2. Second visit with a new session UTM keeps first_touch immutable and updates session_utm
+      assert.equal(pricingClicks().length, 1, 'Replay a queued click exactly once');
       collector.reset();
       await page.goto(`${url}/?utm_source=reddit&utm_medium=post`, {
         waitUntil: 'domcontentloaded',

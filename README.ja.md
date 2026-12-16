@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.18+"></a>
+  <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.19+"></a>
   <a href="LICENSE"><img src="docs/assets/readme/badges/license.ja.svg" alt="Apache 2.0 ライセンス"></a>
   <a href="https://github.com/nexu-io/open-design"><img src="docs/assets/readme/badges/built-by-opendesign.ja.svg" alt="OpenDesign 制作"></a>
 </p>
@@ -41,7 +41,7 @@ OpenTV は、**オープンソース・ローカルファーストの Higgsfield
 
 ## ⚡ クイックスタート
 
-動作要件：**Node.js `>= 22.18.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
+動作要件：**Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
 
 ### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 

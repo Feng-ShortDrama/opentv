@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { use, useMemo, useRef, useState } from 'react';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import {
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
@@ -19,7 +20,7 @@ import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
+import { useProjectActions } from '../chrome/ProjectActions';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
@@ -38,13 +39,18 @@ export function HomeView() {
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [prompt, setPrompt] = useState('');
+  const drafts = useAppStore(s => s.standalone ? undefined : s.preferences);
+  const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
+  const setPrompt = (value: string) => {
+    updatePrompt(value);
+    drafts?.set('homeDraft', value);
+  };
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
   const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
-  const { textModels, selectedModelId, selectedKey, defaultId: defaultKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId]);
+  const { textModels, selectedModelId, selectedKey, defaultId: defaultKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId], 'session');
   const modelOptions = useMemo(() => {
     const providerNames = new Map(providers.map(p => [p.id, p.name]));
     const agentName = localAgents.find(a => a.id === selectedAgentId)?.label;
@@ -81,18 +87,22 @@ export function HomeView() {
     if (busy || !finalPrompt) return;
     const explicitSettings = agentChoice || modelChoices[selectedAgentId] ? {
       agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
-      modelId: modelChoices[selectedAgentId] === selectedModelId ? selectedModelId : undefined,
+      modelId: modelChoices[selectedAgentId] === selectedKey ? selectedModelId : undefined,
     } : undefined;
+    const { userSettings } = useAppStore.getState();
+    const options = {
+      permissionMode: userSettings.permissionMode ?? 'auto',
+      reasoning: userSettings.defaultAgent?.reasoning,
+    };
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
         modal: {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
-            prompt: finalPrompt,
+            draft: { content: finalPrompt, mode: 'auto', ...options, explicitSettings },
             agentId: selectedAgentId,
-            modelId: selectedModelId || undefined,
-            explicitSettings,
+            onAccepted: () => setPrompt(''),
           },
         },
       });
@@ -110,6 +120,7 @@ export function HomeView() {
         description: finalPrompt,
         initialPrompt: finalPrompt,
         launchAgent: true,
+        ...options,
         agentId: selectedAgentId,
         modelId: selectedModelId,
         explicitSettings,
@@ -173,7 +184,7 @@ export function HomeView() {
                   icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
                 />
               } />
-              <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+              <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
                 <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
                   <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
                 </DropdownItem>
@@ -233,7 +244,7 @@ export function HomeView() {
         </div>
       </section>
 
-      {isHostChromeMode() && (
+      {!use(PortalContainer) && isHostChromeMode() && (
         <div className="otv-home-actions">
           <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
             disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>

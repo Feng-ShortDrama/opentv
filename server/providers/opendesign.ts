@@ -26,15 +26,18 @@ import type {
   OpenDesignWorkspaceSummary,
   OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
-import { findPricingModel } from '../../shared/model-presets.ts';
+import { audioPrice, audioPriceUnit, isLiteModelId } from '../../shared/model-presets.ts';
 import {
+  canonicalizeVideoMode,
   findResolutionMatch,
   getActiveImageProfiles,
   getAllowedDurations,
   getAllowedResolutions,
   isVideoResolution,
   normalizeImageResolution,
+  openDesignModelSupportsRequest,
   pickClosestDuration,
+  resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
 import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
@@ -50,13 +53,14 @@ import { mimeTypeFromPath } from './atlascloud.ts';
 const execFileAsync = promisify(execFile);
 
 export const OPENDESIGN_API_URL = 'https://amr-api.open-design.ai';
-export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true';
+export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
 export const OPENDESIGN_WORKSPACES_PATH = '/api/v1/workspaces';
 export const OPENDESIGN_BILLING_SUMMARY_PATH = '/api/v1/billing/summary';
 export const OPENDESIGN_WORKSPACE_HEADER = 'x-vela-workspace-id';
 
 const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
+const CREDITS_PER_USD = 10_000;
 const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
 
 export interface GetAccountStatusOptions {
@@ -200,7 +204,7 @@ export function extractUpstreamCostUsd(payload: unknown): number | undefined {
     if (usageCost !== undefined && usageCost > 0) return usageCost;
     const creditsUsed = parseFiniteUsd(usage.credits_used) ?? parseFiniteUsd(usage.creditsUsed);
     const creditsPerUsd =
-      parseFiniteUsd(usage.credits_per_usd) ?? parseFiniteUsd(usage.creditsPerUsd) ?? 10_000;
+      parseFiniteUsd(usage.credits_per_usd) ?? parseFiniteUsd(usage.creditsPerUsd) ?? CREDITS_PER_USD;
     if (creditsUsed !== undefined && creditsUsed > 0 && creditsPerUsd > 0) {
       return Number((creditsUsed / creditsPerUsd).toFixed(6));
     }
@@ -799,7 +803,7 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   }
 }
 
-export async function getOpenDesignBearer(options?: GetAccountStatusOptions): Promise<{
+export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string): Promise<{
   token: string;
   apiUrl: string;
   email?: string;
@@ -808,6 +812,7 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions): Pr
 } | null> {
   const status = await getAccountStatus(false, options);
   if (!status.signedIn || !cachedStatus?.token || cachedStatus.status !== status) return null;
+  if (expectedScope && status.accountScope !== expectedScope) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
@@ -1207,15 +1212,54 @@ function parseProfileGroup(group: unknown): {
   return { profiles, defaultProfile };
 }
 
+function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<string, unknown>): ModelCapabilities {
+  const schema = row.input_schema as {
+    required?: unknown;
+    properties?: { voice?: { enum?: unknown; default?: unknown }; parameters?: { properties?: { text?: { maxLength?: number } } } };
+  } | undefined;
+  const voice = schema?.properties?.voice;
+  const group = caps.voices as { values?: unknown; default?: unknown } | undefined;
+  const choices = Array.isArray(voice?.enum) ? voice.enum : Array.isArray(caps.voices) ? caps.voices : group?.values;
+  const preferred = voice?.default ?? caps.default_voice ?? group?.default;
+  const ids = (Array.isArray(choices) ? choices : []).map(item =>
+    typeof item === 'string' ? item : item?.id,
+  );
+  const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
+  const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
+  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : voices[0];
+  const max = schema?.properties?.parameters?.properties?.text?.maxLength
+    ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
+  return {
+    ...(voices.length ? { voices } : {}),
+    ...(defaultVoice ? { defaultVoice } : {}),
+    ...(Array.isArray(schema?.required) && schema.required.includes('voice') ? { voiceRequired: true } : {}),
+    ...(typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? { maxTextLength: max } : {}),
+  };
+}
+
 function parseOpenDesignCapabilities(
   caps: Record<string, unknown>,
   modality: ModelModality,
+  row: Record<string, unknown>,
 ): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
   const result: ModelCapabilities = {};
   const defaults: Record<string, string | number | boolean> = {};
 
-  if (modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
-    result.maxInputImages = caps.max_input_images;
+  if (row.kind === 'audio_speech' || row.kind === 'audio') {
+    Object.assign(result, parseSpeechCapabilities(row, caps));
+    if (result.defaultVoice) defaults.voice = result.defaultVoice;
+  }
+
+  if (modality === 'video') {
+    if (typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
+      result.maxInputImages = caps.max_input_images;
+    }
+    const schema = row.input_schema as { properties?: { omni_reference_task_type?: { enum?: unknown } } } | undefined;
+    const taskTypes = schema?.properties?.omni_reference_task_type?.enum;
+    if (typeof caps.max_input_videos === 'number' && caps.max_input_videos > 0 &&
+      Array.isArray(taskTypes) && taskTypes.includes('extend')) {
+      result.supportsOmniReferenceExtend = true;
+    }
   }
 
   if (caps.durations && typeof caps.durations === 'object') {
@@ -1362,7 +1406,11 @@ function buildOpenDesignParamSpecs(
               'Mapped to AMR "ratio" for text-to-video. When a first_frame/last_frame image is provided, output follows the input image ratio ("adaptive").',
           }
         : modality === 'video'
-          ? { description: 'Mapped to AMR "ratio" parameter.' }
+          ? {
+              description: capabilities.supportsOmniReferenceExtend
+                ? 'Video extension follows the source video aspect ratio. Other modes use the selected ratio.'
+                : 'Mapped to AMR "ratio" parameter.',
+            }
           : {}),
     });
   }
@@ -1406,7 +1454,8 @@ function buildOpenDesignParamSpecs(
     specs.push({
       key: 'voice',
       label: 'Voice ID',
-      type: 'string',
+      type: capabilities?.voices?.length ? 'select' : 'string',
+      ...(capabilities?.voices?.length ? { options: capabilities.voices, defaultValue: capabilities.defaultVoice } : {}),
       description: 'Provider voice identifier for text-to-speech synthesis.',
     });
   } else if (kind === 'audio_music') {
@@ -1423,41 +1472,84 @@ function buildOpenDesignParamSpecs(
   return specs;
 }
 
+type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit' | 'priceUsdByResolution'>;
+
+function audioDescriptionPrice(description: string, expectedUnit?: string): CatalogPrice {
+  if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
+  const match = /\$(\d+(?:\.\d+)?)\s*(?:\/\s*(?:per\s+)?|\bper\s+)((?:(?:1k|1,?000)\s*)?[a-z]+)\b/i.exec(description);
+  if (!match || (expectedUnit !== undefined && audioPriceUnit(match[2]) !== audioPriceUnit(expectedUnit))) return {};
+  return audioPrice(Number(match[1]), match[2]);
+}
+
+function parseAudioPrice(pricing: unknown): CatalogPrice {
+  if (!pricing || typeof pricing !== 'object') return {};
+  const { unit, display, tiers } = pricing as Record<string, unknown>;
+  if (typeof unit !== 'string' || typeof display !== 'string') return {};
+  if (tiers !== undefined && (!Array.isArray(tiers) || tiers.length)) return {};
+  return audioDescriptionPrice(display, unit);
+}
+
 export function parseOpenDesignDescriptionPrice(
   description: string | undefined,
   modality: ModelModality,
-): { priceUsd?: number; priceUnit?: ModelDescriptor['priceUnit'] } {
+): CatalogPrice {
   if (!description) return {};
-  const perSec = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:s|sec|second)\b/i.exec(description);
-  if (perSec) {
-    const val = Number(perSec[1]);
-    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'second' };
+  if (modality === 'audio') return audioDescriptionPrice(description);
+  if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
+  const match = /\$(\d+(?:\.\d+)?)\s*\/\s*(s|sec|second|min|minute|img|image|task)\b/i.exec(description);
+  if (!match) return {};
+  const priceUsd = Number(match[1]);
+  if (!Number.isFinite(priceUsd) || priceUsd <= 0) return {};
+  const unit = match[2].toLowerCase();
+  if (unit.startsWith('min')) return { priceUsd: Number((priceUsd / 60).toFixed(5)), priceUnit: 'second' };
+  if (unit === 'task') return { priceUsd, priceUnit: modality === 'image' ? 'image' : 'request' };
+  return { priceUsd, priceUnit: unit.startsWith('s') ? 'second' : 'image' };
+}
+
+function parseMediaPrice(pricing: unknown, modality: ModelModality, resolutions?: string[]): CatalogPrice {
+  if (!pricing || typeof pricing !== 'object') return {};
+  const { unit, display, tiers = [] } = pricing as Record<string, unknown>;
+  const priceUnit = modality === 'image' ? 'image' : 'second';
+  if (unit !== `per_${priceUnit}` || !Array.isArray(tiers)) return {};
+  if (Object.keys(pricing).some(key => !['unit', 'display', 'tiers'].includes(key))) return {};
+  if (!tiers.length) {
+    if (typeof display !== 'string' || !/^\s*\$\d+(?:\.\d+)?\s*\/\s*(?:image|img|s|sec|second)\s*$/i.test(display)) return {};
+    const parsed = parseOpenDesignDescriptionPrice(display, modality);
+    return parsed.priceUnit === priceUnit ? parsed : {};
   }
-  const perMin = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*min(?:ute)?\b/i.exec(description);
-  if (perMin) {
-    const val = Number(perMin[1]);
-    if (Number.isFinite(val) && val > 0) {
-      return { priceUsd: Number((val / 60).toFixed(5)), priceUnit: 'second' };
-    }
+  const priceUsdByResolution: Record<string, number> = {};
+  for (const tier of tiers) {
+    const label = typeof tier?.label === 'string' ? tier.label.trim().toLowerCase() : '';
+    if (!/^\d+(?:\.\d+)?[kp]$/.test(label) || !Number.isFinite(tier.rate_usd) || tier.rate_usd <= 0) return {};
+    if (resolutions?.length && !findResolutionMatch(resolutions, label)) continue;
+    if (label in priceUsdByResolution) return {};
+    priceUsdByResolution[label] = tier.rate_usd;
   }
-  const perImage = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:img|image)\b/i.exec(description);
-  if (perImage) {
-    const val = Number(perImage[1]);
-    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'image' };
+  const allowed = resolutions?.map(value => value.toLowerCase()) ?? Object.keys(priceUsdByResolution);
+  const rates = allowed.map(label => priceUsdByResolution[label]);
+  if (!rates.some(rate => rate !== undefined)) return {};
+  return {
+    priceUnit, priceUsdByResolution,
+    ...(rates.every(rate => rate === rates[0]) ? { priceUsd: rates[0] } : {}),
+  };
+}
+
+function hasCatalogPricing(pricing: unknown): boolean {
+  return pricing != null && (typeof pricing !== 'object' || Object.keys(pricing).length > 0);
+}
+
+function catalogPrice(
+  modelId: string, modality: ModelModality, pricing: unknown, description?: string, resolutions?: string[],
+): CatalogPrice {
+  if (modality === 'audio' && pricing !== undefined) return parseAudioPrice(pricing);
+  if (hasCatalogPricing(pricing)) return parseMediaPrice(pricing, modality, resolutions);
+  if (modelId === 'magi-2' || modelId === 'gpt-image-2') return {};
+  const parsed = parseOpenDesignDescriptionPrice(description, modality);
+  if (modality === 'audio') return parsed;
+  if (isLiteModelId(modelId)) {
+    return parsed.priceUnit === (modality === 'image' ? 'image' : 'second') ? parsed : {};
   }
-  const per1kChars = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*1k\s*char/i.exec(description);
-  if (per1kChars) {
-    const val = Number(per1kChars[1]);
-    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: '1k-chars' };
-  }
-  const perTask = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*task\b/i.exec(description);
-  if (perTask) {
-    const val = Number(perTask[1]);
-    if (Number.isFinite(val) && val > 0) {
-      return { priceUsd: val, priceUnit: modality === 'image' ? 'image' : 'request' };
-    }
-  }
-  return {};
+  return parsed;
 }
 
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
@@ -1488,7 +1580,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const caps = row.capabilities && typeof row.capabilities === 'object' ? (row.capabilities as Record<string, unknown>) : {};
-  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality);
+  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality, row);
   const recommended = Array.isArray(row.recommended_capabilities)
     ? row.recommended_capabilities.filter((v): v is string => typeof v === 'string')
     : [];
@@ -1518,6 +1610,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
     if (supportsVideoInput) supportedModes.push('video-to-video');
+    if (capabilities?.supportsOmniReferenceExtend) supportedModes.push('video-extend');
     if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
       supportedModes.push('reference-to-video');
     }
@@ -1530,10 +1623,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
-  const parsedPrice = parseOpenDesignDescriptionPrice(description, modality);
-  const curatedMatch = parsedPrice.priceUsd === undefined ? findPricingModel(modelId) : undefined;
-  const priceUsd = parsedPrice.priceUsd ?? curatedMatch?.priceUsd;
-  const priceUnit = parsedPrice.priceUnit ?? curatedMatch?.priceUnit;
+  const price = catalogPrice(modelId, modality, row.pricing, description, capabilities?.resolutions);
+  const summary = isLiteModelId(modelId) && modality !== 'audio' && description?.includes('$')
+    ? description.replace(/\s*\([^()]*\$[^()]*\)/g, '').split('$')[0].trim()
+    : description;
 
   return {
     id: `opendesign:${modelId}`,
@@ -1543,11 +1636,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     providerKind: 'opendesign-account',
     modality,
     categories: [...new Set([...categories, ...recommended.map((r) => r.toUpperCase())])],
-    ...(description ? { description: description.slice(0, 500) } : {}),
+    ...(summary ? { description: summary.slice(0, 500) } : {}),
     costTier: 'standard',
-    ...(priceUsd !== undefined ? { priceUsd } : {}),
-    ...(priceUnit ? { priceUnit } : {}),
-    priceLabel: 'OpenDesign Cloud',
+    ...price,
+    priceLabel: modality !== 'audio' && !price.priceUnit ? 'TBD' : 'OpenDesign Cloud',
     supportedModes,
     ...(capabilities ? { capabilities } : {}),
     ...(defaultParams ? { defaultParams } : {}),
@@ -1641,6 +1733,7 @@ export async function listOpenDesignModelsWithWarnings(
   forceRefresh = false,
   modality?: ModelModality,
   options?: GetAccountStatusOptions,
+  signal?: AbortSignal,
 ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
   const warnings: ModelCatalogWarning[] = [];
   const wantsText = !modality || modality === 'text';
@@ -1665,11 +1758,12 @@ export async function listOpenDesignModelsWithWarnings(
         }
         try {
           const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, {
-            refresh: forceRefresh,
+            refresh: forceRefresh, signal,
             workspaceId: profile.workspaceId,
           });
           return data;
         } catch (error) {
+          signal?.throwIfAborted();
           warnings.push({
             providerId: 'opendesign-account',
             modality: 'text',
@@ -1711,10 +1805,64 @@ export async function listOpenDesignModels(
   return models;
 }
 
+const FIXED_LITE_MODELS = new Map([
+  ['opendesign:happywan-lite', 'video'],
+  ['opendesign:nano-banana-3-lite', 'image'],
+  ['opendesign:nano-banana-2-lite', 'image'],
+]);
+
+function withoutPrice(model: ModelDescriptor): ModelDescriptor {
+  const { priceUsd, priceUnit, priceUsdByResolution, ...rest } = model;
+  return { ...rest, priceLabel: 'TBD' };
+}
+
+async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string; token: string; workspaceId?: string }) {
+  const { resolutions, durations } = model.capabilities ?? {};
+  if (!auth.workspaceId || resolutions?.length !== 1) return;
+  const resolution = resolutions[0];
+  const video = model.modality === 'video';
+  const duration = video ? durations?.[0] : 1;
+  if (!duration || (video && durations?.length !== 1)) return;
+  const cost = await fetchExactMediaUsd(auth, {
+    model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
+  });
+  if (!cost) return;
+  model.priceUsd = cost / duration;
+  model.priceUnit = video ? 'second' : 'image';
+  model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
+  model.priceLabel = 'OpenDesign Cloud';
+}
+
+export async function fetchExactMediaUsd(
+  auth: { apiUrl: string; token: string; workspaceId?: string },
+  spec: { model: string; resolution: string } & Record<string, unknown>,
+  expectedScope?: string,
+) {
+  if (!auth.workspaceId || (expectedScope && cachedStatus?.status.accountScope !== expectedScope)) return;
+  try {
+    const response = await fetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.token}`,
+        'Content-Type': 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+      },
+      body: JSON.stringify({ ...spec, mode: 'exact' }),
+      redirect: 'error', signal: AbortSignal.timeout(3_000),
+    });
+    if (response.status !== 200) return;
+    const { exact, credits, range } = await response.json();
+    if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
+    if (!expectedScope || cachedStatus?.status.accountScope === expectedScope) return credits / CREDITS_PER_USD;
+  } catch {
+    return;
+  }
+}
+
 async function listOpenDesignMediaModelsDetailed(
   forceRefresh: boolean,
   options?: GetAccountStatusOptions,
-): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning }> {
+): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning; status?: number }> {
   const auth = await getOpenDesignBearer(options);
   if (!auth) return { models: [] };
   const epoch = cacheEpoch;
@@ -1726,6 +1874,20 @@ async function listOpenDesignMediaModelsDetailed(
   if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
     return { models: matchingCache.models };
   }
+  const staleModels = () => {
+    if (!matchingCache) return [];
+    const models = matchingCache.models.map(model => {
+      const stale = isLiteModelId(model.id) ? withoutPrice(model) : model;
+      if (!stale.capabilities?.supportsOmniReferenceExtend) return stale;
+      return {
+        ...stale,
+        capabilities: { ...stale.capabilities, supportsOmniReferenceExtend: false },
+        supportedModes: stale.supportedModes?.filter(mode => mode !== 'video-extend'),
+      };
+    });
+    if (cachedModels === matchingCache) cachedModels = { ...matchingCache, models };
+    return models;
+  };
 
   try {
     const res = await fetch(`${auth.apiUrl}${OPENDESIGN_MODELS_PATH}`, {
@@ -1739,7 +1901,8 @@ async function listOpenDesignMediaModelsDetailed(
     });
     if (!res.ok) {
       return {
-        models: matchingCache?.models ?? [],
+        models: staleModels(),
+        status: res.status,
         warning: {
           providerId: 'opendesign-account',
           code: 'media_catalog_failed',
@@ -1751,13 +1914,23 @@ async function listOpenDesignMediaModelsDetailed(
     const rows = Array.isArray(json?.models) ? json.models : [];
     const seen = new Set<string>();
     const models: ModelDescriptor[] = [];
+    const missingPrices: ModelDescriptor[] = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
-      const normalized = normalizeOpenDesignRow(row as Record<string, unknown>);
+      const entry = row as Record<string, unknown>;
+      const normalized = normalizeOpenDesignRow(entry);
       if (!normalized || seen.has(normalized.id)) continue;
       seen.add(normalized.id);
-      models.push(normalized);
+      if (normalized.available !== false && FIXED_LITE_MODELS.get(normalized.id) === normalized.modality &&
+          (!hasCatalogPricing(entry.pricing) || !normalized.priceUnit)) {
+        const pending = withoutPrice(normalized);
+        missingPrices.push(pending);
+        models.push(pending);
+      } else {
+        models.push(normalized);
+      }
     }
+    await Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth)));
 
     if (epoch === cacheEpoch) {
       cachedModels = { key, fetchedAt: Date.now(), models };
@@ -1765,7 +1938,7 @@ async function listOpenDesignMediaModelsDetailed(
     return { models };
   } catch {
     return {
-      models: matchingCache?.models ?? [],
+      models: staleModels(),
       warning: {
         providerId: 'opendesign-account',
         code: 'media_catalog_failed',
@@ -1934,7 +2107,7 @@ export function buildOpenDesignImagePayload(
     uploadedAssetIds?: string[];
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> {
+): Record<string, unknown> & { output?: { resolution: string; aspect_ratio: string }; size?: string } {
   const uploaded = opts.uploadedAssetIds ?? [];
   const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
   const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);
@@ -2009,7 +2182,7 @@ export async function generateOpenDesignImage(opts: {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number; resolution?: string }> {
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
@@ -2085,6 +2258,7 @@ export async function generateOpenDesignImage(opts: {
   return {
     urls,
     taskId: submitted.task_id,
+    resolution: payload.output?.resolution ?? payload.size,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
 }
@@ -2103,6 +2277,7 @@ function checkVideoImages(modelId: string, frames: number, references: number, m
 export function buildOpenDesignVideoPayload(
   opts: {
     modelId: string;
+    mode?: string;
     prompt: string;
     images?: Array<{ asset_id: string; role: string }>;
     videos?: Array<{ asset_id: string; role: string }>;
@@ -2112,7 +2287,7 @@ export function buildOpenDesignVideoPayload(
     generateAudio?: boolean;
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> {
+): Record<string, unknown> & { resolution?: string; duration?: number } {
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
@@ -2139,14 +2314,13 @@ export function buildOpenDesignVideoPayload(
   }
 
   // AMR /api/v1/media/videos/tasks expects `ratio` (not `aspect_ratio`).
-  // For models whose first-frame geometry controls output dimensions, AMR enforces
-  // omitting `ratio` or sending `ratio: "adaptive"` when frame inputs are attached.
+  const isExtension = videos.length > 0 && caps?.supportsOmniReferenceExtend &&
+    canonicalizeVideoMode(opts.mode) === 'video-extend';
+  const followsFrame = frameCount > 0 && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId);
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (frameCount && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
-    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
-  } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
@@ -2174,6 +2348,7 @@ export function buildOpenDesignVideoPayload(
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
     ...(videos.length ? { videos } : {}),
+    ...(isExtension ? { omni_reference_task_type: 'extend' } : {}),
     ...(effectiveDuration ? { duration: effectiveDuration } : {}),
     ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
     ...(effectiveRatio ? { ratio: effectiveRatio } : {}),
@@ -2205,6 +2380,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 export async function generateOpenDesignVideo(opts: {
   beforeDispatch?: () => Promise<void>;
   model: string;
+  mode?: string;
   prompt: string;
   image?: string | Buffer;
   lastImage?: string | Buffer;
@@ -2218,7 +2394,11 @@ export async function generateOpenDesignVideo(opts: {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number }> {
+}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
+  const isExtension = canonicalizeVideoMode(opts.mode) === 'video-extend';
+  if (isExtension && !opts.video) {
+    throw new Error('OpenDesign video extension requires a source video.');
+  }
   const modelId = stripProviderPrefix(opts.model);
   const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
   const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
@@ -2233,6 +2413,9 @@ export async function generateOpenDesignVideo(opts: {
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  if (isExtension && (!modelDesc || !openDesignModelSupportsRequest(modelDesc, 'video', { mode: opts.mode }))) {
+    throw new Error(`Cannot confirm video-extend support for "${modelId}" in the OpenDesign catalog.`);
+  }
   checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
@@ -2308,6 +2491,7 @@ export async function generateOpenDesignVideo(opts: {
   const payload = buildOpenDesignVideoPayload(
     {
       modelId,
+      mode: opts.mode,
       prompt: opts.prompt,
       images,
       videos,
@@ -2353,6 +2537,8 @@ export async function generateOpenDesignVideo(opts: {
   return {
     buffers: [buf],
     taskId: submitted.task_id,
+    resolution: payload.resolution,
+    duration: payload.duration,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
 }
@@ -2383,7 +2569,7 @@ export async function generateOpenDesignAudio(opts: {
     ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
-  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');
+  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects') || modelId === 'elevenlabs-sound-v3';
   const isMusic = cats.includes('music') || modelId.includes('music');
 
   const endpoint = isSfx
@@ -2392,6 +2578,40 @@ export async function generateOpenDesignAudio(opts: {
       ? '/api/v1/media/audio/music'
       : '/api/v1/media/audio/speech';
 
+  const text = opts.prompt.trim();
+  let voice: string | undefined;
+  if (!isSfx && !isMusic) {
+    if (!text) throw new Error('OpenDesign speech parameters.text must not be empty.');
+    const catalog = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
+    if (catalog.warning && catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
+    const catalogModel = catalog.warning ? undefined : catalog.models.find(item => item.id === `opendesign:${modelId}`);
+    const requested = opts.voice?.trim();
+    const catalogDefault = catalogModel?.capabilities?.defaultVoice;
+    const canUseDefault = catalogDefault && (!requested || requested === catalogDefault);
+    let model = catalogModel;
+    if (catalog.warning || (model && !model.capabilities?.voices?.length && !canUseDefault)) {
+      const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
+      const response = await fetch(schemaUrl, {
+        headers: { Authorization: headers.Authorization, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      });
+      const schema = response.ok ? await response.json().catch(() => null) : null;
+      if (!schema?.properties?.voice) {
+        throw new Error(`OpenDesign ${modelId}: voice schema unavailable (HTTP ${response.status}).`);
+      }
+      model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
+    }
+    voice = resolveSpeechVoice(model, requested, catalogDefault);
+    if (!voice && (!requested || requested === model?.capabilities?.defaultVoice)) voice = model?.capabilities?.defaultVoice;
+    const needsVoice = requested || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
+    if (!model || (needsVoice && !voice)) {
+      throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
+    }
+    const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
+    if (max && Array.from(text).length > max) {
+      throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);
+    }
+  }
   const payload = isSfx
     ? { model: modelId, parameters: { text: opts.prompt } }
     : isMusic
@@ -2404,8 +2624,8 @@ export async function generateOpenDesignAudio(opts: {
         }
       : {
           model: modelId,
-          ...(opts.voice ? { voice: opts.voice } : {}),
-          parameters: { text: opts.prompt },
+          ...(voice ? { voice } : {}),
+          parameters: { text },
         };
 
   await opts.beforeDispatch?.();
@@ -2417,7 +2637,9 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('audio', submitRes.status, errText);
+    const detail = !isSfx && !isMusic && submitRes.status === 400 && !errText.includes('"issues"')
+      ? `${modelId}: check voice and parameters.text. ${errText}` : errText;
+    throw new OpenDesignMediaError('audio', submitRes.status, detail);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');

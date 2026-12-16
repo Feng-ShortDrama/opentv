@@ -91,16 +91,19 @@ test('take selection, entity extraction and stitching wait for the latest save a
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
+  let session: { dispose: () => Promise<void> } | undefined;
   t.after(async () => {
+    await session?.dispose();
     await server.close();
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'window');
   });
   Object.assign(globalThis, {
     document: { documentElement: { setAttribute() {}, style: {} } },
-    window: { matchMedia: () => ({ matches: false }), setTimeout() {} },
+    window: { matchMedia: () => ({ matches: false }), setTimeout() {}, clearTimeout() {} },
   });
-  const { useAppStore } = await server.ssrLoadModule('/src/store/useAppStore.ts');
+  const { useAppStore, initializeStore } = await server.ssrLoadModule('/src/store/useAppStore.ts');
+  session = initializeStore({ get: () => null, set() {} });
   const { api } = await server.ssrLoadModule('/src/api/client.ts');
   const { canvasSaves } = await server.ssrLoadModule('/src/store/canvasSaves.ts');
   const doc = { projectId: 'p', id: 'a', name: 'A', nodes: [], edges: [], createdAt: '1', updatedAt: '1', revision: 'r1' };

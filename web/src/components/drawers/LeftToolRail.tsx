@@ -39,8 +39,8 @@ export const LeftToolRail: React.FC = () => {
       requestFocusNode(created.id);
       pushToast(
         isZh
-          ? '已添加 3D 场景节点：输入一句话让 Agent 生成白模，或直接选预设'
-          : 'Added 3D Stage node: describe a scene for Agent to build or pick a preset',
+          ? '已添加 3D 场景节点：在下方输入一句话让 Agent 建模，或直接上传 .glb'
+          : 'Added 3D Stage node: describe a 3D model below for Agent, or upload .glb',
         'success',
       );
     } else {

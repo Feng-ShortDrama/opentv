@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { buildCard } from '../scripts/release/feishu-release-card.ts';
+import { plan, sums, verify } from '../scripts/release/manifest.ts';
+import { latestKey, publish, type Store } from '../scripts/release/r2.ts';
+
+const installers = [
+  'OpenTV-0.1.0-mac-arm64.dmg', 'OpenTV-0.1.0-mac-x64.dmg',
+  'OpenTV-0.1.0-win-x64-setup.exe', 'OpenTV-0.1.0-linux-x86_64.AppImage',
+];
+
+function fixture(names = installers, checksumCount = names.length) {
+  const asset = (name: string, bytes: string) => ({
+    name, size: bytes.length, digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+  });
+  const assets = names.map(name => asset(name, name));
+  const checksums = assets.slice(0, checksumCount).map(f => f.digest.slice(7) + '  ' + f.name).join('\n');
+  const release = {
+    tag_name: 'v0.1.0-test.1', draft: false, prerelease: true, published_at: '2026-12-16T01:48:02Z',
+    assets: [...assets, asset(sums, checksums)],
+  };
+  return { release, checksums };
+}
+
+function temp(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-sync-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('uses the tag for paths and the original filenames for every verified asset', async t => {
+  const dir = temp(t);
+  const names = [...installers, 'latest-mac.yml', 'OpenTV-0.1.0-mac-arm64.zip.blockmap'];
+  const { release, checksums } = fixture(names);
+  const manifest = plan(release);
+  assert.equal(latestKey(manifest), 'opentv/desktop/test/latest.json');
+  assert.equal(manifest.files[0].url, 'https://releases.open-design.ai/opentv/desktop/test/0.1.0-test.1/' + names[0]);
+  for (const name of names) writeFileSync(join(dir, name), name);
+  writeFileSync(join(dir, sums), checksums);
+  await verify(manifest, dir);
+  const incomplete = fixture(names, 3);
+  writeFileSync(join(dir, sums), incomplete.checksums);
+  await assert.rejects(verify(plan(incomplete.release), dir), /Missing checksum/);
+  writeFileSync(join(dir, names[0]), names[0].toUpperCase());
+  await assert.rejects(verify(manifest, dir), /GitHub asset mismatch/);
+});
+
+test('includes signed Mac ZIPs in checksum verification without adding download buttons', async t => {
+  const dir = temp(t);
+  const zips = ['OpenTV-0.1.0-mac-arm64.zip', 'OpenTV-0.1.0-mac-x64.zip'];
+  const names = [...installers, ...zips];
+  const { release, checksums } = fixture(names);
+  const manifest = plan(release);
+  for (const name of names) writeFileSync(join(dir, name), name);
+  writeFileSync(join(dir, sums), checksums);
+  await verify(manifest, dir);
+  assert.deepEqual(manifest.files.filter(f => f.name.endsWith('.zip')).map(f => f.name), zips);
+  assert.equal(buildCard(manifest, true).card.body.elements.filter(e => e.tag === 'button').length, 4);
+  const missingZip = fixture(names, names.length - 1);
+  writeFileSync(join(dir, sums), missingZip.checksums);
+  await assert.rejects(verify(plan(missingZip.release), dir), /Missing checksum: OpenTV-0.1.0-mac-x64.zip/);
+});
+
+test('rejects incomplete, ambiguous and unsafe releases', () => {
+  const { release } = fixture();
+  assert.throws(() => plan({ ...release, draft: true }));
+  assert.throws(() => plan({ ...release, tag_name: 'v1.0.0/../../' }));
+  assert.throws(() => plan(fixture(installers.slice(1)).release), /mac-arm64/);
+  assert.throws(() => plan(fixture([...installers, '../latest.yml']).release), /Invalid/);
+  assert.throws(() => plan(fixture([...installers, installers[0]]).release), /Duplicate/);
+  release.assets[0].digest = '';
+  assert.throws(() => plan(release), /digest/);
+});
+
+test('Card 2.0 uses GitHub until synced and maps mirror channels independently', () => {
+  const { release } = fixture();
+  for (const prerelease of [true, false]) {
+    const tag = prerelease ? release.tag_name : 'v0.1.0';
+    const manifest = plan({ ...release, tag_name: tag, prerelease }, 'https://cdn.example.org/');
+    const channel = prerelease ? 'test' : 'stable';
+    for (const synced of [true, false]) {
+      const { card } = buildCard(manifest, synced);
+      assert.equal(card.schema, '2.0');
+      assert.equal(card.header.title.content, prerelease ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布');
+      const buttons = card.body.elements.filter(b => 'behaviors' in b);
+      assert.equal(buttons.length, 4);
+      const text = JSON.stringify(card);
+      assert.equal(text.includes('测试版不自动更新'), prerelease);
+      assert.ok(text.includes('https://ops.inner.nexu.space/mirror/search?q=opentv'));
+      buttons.forEach((button, i) => {
+        const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
+          : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
+        assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
+        assert.equal(button.type, i ? 'default' : 'primary_filled');
+        assert.ok(text.includes(`/f/opentv/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${installers[i]}`));
+      });
+    }
+  }
+});
+
+test('R2 rejects conflicting bytes and failed HEAD checks before committing latest', async t => {
+  const dir = temp(t);
+  const manifest = plan(fixture().release);
+  const latest = latestKey(manifest);
+  const writes: string[] = [];
+  const store: Store = {
+    get(_key, path) { writeFileSync(path, 'different'); return 'etag'; },
+    put(key) { writes.push(key); },
+    async check() {},
+  };
+  await assert.rejects(publish(manifest, dir, store), /Refusing to overwrite/);
+  assert.equal(writes.length, 0);
+  store.get = () => undefined;
+  store.check = async url => { if (url.endsWith(sums)) throw new Error('wrong size'); };
+  await assert.rejects(publish(manifest, dir, store), /wrong size/);
+  assert.equal(writes.length, manifest.files.length);
+  assert.ok(!writes.includes(latest));
+  store.check = async () => {};
+  store.get = (key, path) => {
+    if (key === latest) return;
+    const name = key.split('/').at(-1)!;
+    writeFileSync(path, name === sums ? fixture().checksums : name);
+    return 'etag';
+  };
+  writes.length = 0;
+  await publish(manifest, dir, store);
+  assert.deepEqual(writes, [latest]);
+  writes.length = 0;
+  store.get = (key, path) => {
+    if (key !== latest) return;
+    writeFileSync(path, JSON.stringify({ publishedAt: '2027-01-01T00:00:00Z' }));
+    return 'etag';
+  };
+  await publish(manifest, dir, store);
+  assert.ok(!writes.includes(latest));
+});

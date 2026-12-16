@@ -121,7 +121,11 @@ async function storeFixture(t: TestContext) {
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
-  t.after(() => vite.close());
+  let session: { dispose(): Promise<void> } | undefined;
+  t.after(async () => {
+    await session?.dispose();
+    await vite.close();
+  });
   const storage = new Map<string, string>();
   const timers: Array<() => Promise<void>> = [];
   const stubs = {
@@ -142,12 +146,26 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { localPreferences } = await vite.ssrLoadModule('/src/store/preferences.ts');
+  session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
   const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
   return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary };
 }
+
+test('mounted builds start without standalone model presets', async (t) => {
+  const vite = await createServer({
+    configFile: false,
+    define: { __OPENTV_MOUNTED__: 'true' },
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(() => vite.close());
+  const { initialModels } = await vite.ssrLoadModule('/web/src/platform/initialModels.ts');
+  assert.deepEqual(initialModels, []);
+});
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
   const { store, storage, timers, apiUrl, BillingNotice } = await storeFixture(t);
@@ -165,6 +183,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   });
   const { useAppStore } = store;
   const state = useAppStore.getState;
+  assert.deepEqual(state().models, CURATED_MODELS);
   await state().loginOpenDesign();
   assert.ok(storage.get(store.ACCOUNT_CHANGE_KEY));
   assert.equal(state().billing.plan, 'pro');
@@ -242,6 +261,7 @@ test('standalone account changes discard the previous cloud catalog even when th
   assert.equal(state.billing.plan, 'go');
   assert.deepEqual(state.models, [byok]);
   assert.equal(state.modelsLoaded, false);
+  assert.equal(state.modelsStatus, 'error');
   assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
 });
 

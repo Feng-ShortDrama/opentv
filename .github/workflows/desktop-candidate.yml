@@ -3,6 +3,13 @@ name: Desktop candidates
 on:
   workflow_dispatch:
     inputs:
+      mac_arm64_runner:
+        description: GitHub-hosted runner for the Apple silicon build
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
       sign:
         description: Sign the macOS apps with Developer ID
         type: boolean
@@ -30,12 +37,13 @@ jobs:
           fi
 
   package:
+    name: package (${{ matrix.runner }}, ${{ matrix.arch }})
     needs: validate
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: ${{ inputs.mac_arm64_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
             arch: arm64
           - runner: macos-15-intel
             arch: x64
@@ -243,6 +251,7 @@ jobs:
           for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
+          node scripts/smoke-pi.cjs "$app"
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release

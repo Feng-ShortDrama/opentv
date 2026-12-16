@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -671,7 +672,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={building || !project || status?.mode === 'missing'}
                   icon={
                     building ? (
-                      <Loader2 size={14} className="otv-spin" aria-hidden="true" />
+                      <Loader2 ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
                     ) : (
                       <Play size={13} aria-hidden="true" />
                     )
@@ -764,7 +765,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                         flexShrink: 0,
                       }}
                     />
-                    <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--od-space-3)' }}>
+                    <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--od-space-3, var(--otv-compact-gap))' }}>
                       <div
                         style={{
                           fontSize: 'var(--od-text-sm)',
@@ -912,7 +913,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={!activeGlbUrl || capturing !== null}
                   icon={
                     capturing === 'image' ? (
-                      <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
                       <Camera size={13} aria-hidden="true" />
                     )
@@ -936,7 +937,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={!activeGlbUrl || capturing !== null}
                   icon={
                     capturing === 'video' ? (
-                      <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
                       <Film size={13} aria-hidden="true" />
                     )
@@ -956,7 +957,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={(!lastResult?.previewAsset && !activeGlbPath) || capturing !== null}
                   icon={
                     capturing === 'sheet' ? (
-                      <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
                       <ImageIcon size={13} aria-hidden="true" />
                     )

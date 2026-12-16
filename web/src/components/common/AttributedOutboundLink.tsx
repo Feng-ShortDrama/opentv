@@ -7,6 +7,7 @@ import {
   type ButtonVariant,
 } from 'open-design-ui/button';
 import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
+import { getTranslations } from '../../i18n';
 import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
@@ -18,6 +19,8 @@ import {
 } from '../../tracking/tracert';
 
 export interface AttributedOutboundLinkProps {
+  readonly billingUrl?: string;
+  readonly onOpenExternal?: (url: string) => void;
   readonly targetKind: OutboundConversionTarget;
   readonly hookId: OpenTvHookId;
   readonly area: string;
@@ -37,6 +40,8 @@ export interface AttributedOutboundLinkProps {
 
 export function AttributedOutboundLink({
   targetKind,
+  billingUrl,
+  onOpenExternal,
   hookId,
   area,
   element,
@@ -83,6 +88,7 @@ export function AttributedOutboundLink({
     () =>
       buildAttributedOutboundUrl({
         target: targetKind,
+        billingUrl,
         hookId,
         entryId,
         locale,
@@ -94,6 +100,7 @@ export function AttributedOutboundLink({
     // trackingStatus.active ensures href flips reactively when telemetry consent or DNT changes.
     [
       targetKind,
+      billingUrl,
       hookId,
       entryId,
       locale,
@@ -109,6 +116,7 @@ export function AttributedOutboundLink({
     if (targetKind !== 'go') markCheckoutOutbound();
     const freshLink = buildAttributedOutboundUrl({
       target: targetKind,
+      billingUrl,
       hookId,
       entryId,
       locale,
@@ -120,6 +128,10 @@ export function AttributedOutboundLink({
     });
     // Guarantee the navigated URL and element_clicked carry the exact same entry_id and entry_at.
     event.currentTarget.href = freshLink.url;
+    if (onOpenExternal) {
+      event.preventDefault();
+      onOpenExternal(freshLink.url);
+    }
     if (!freshLink.attributed) return;
     trackOutboundClick({
       area,
@@ -140,11 +152,12 @@ export function AttributedOutboundLink({
   const canCheckout = useAppStore(showPricing);
   const openModal = useAppStore(s => s.openModal);
   if (!standalone && targetKind !== 'go') {
-    if (!canCheckout) return null;
     return (
       <Button
         type="button"
         variant={variant}
+        disabled={!canCheckout}
+        title={canCheckout ? undefined : getTranslations(locale).app.hostBillingUnavailable}
         size={size}
         data-hook-id={hookId}
         data-testid={testId}

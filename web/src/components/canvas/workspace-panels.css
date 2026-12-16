@@ -671,6 +671,15 @@
   object-fit: cover;
 }
 
+.otv-node .otv-media-stage {
+  border-bottom: 0;
+}
+
+.otv-node .otv-media-stage img,
+.otv-node .otv-media-stage video {
+  object-fit: contain;
+}
+
 /* Overlaid Minimal Video HUD (LibTV style) */
 .otv-video-hud {
   position: absolute;
@@ -1024,6 +1033,8 @@
 }
 
 .otv-param-dock {
+  max-height: var(--otv-dock-max-h, none);
+  overflow-y: auto;
   background: var(--otv-elevated);
   border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-lg);
@@ -1186,6 +1197,14 @@
   outline: none;
 }
 
+.otv-dock-estimate-note {
+  display: block;
+  padding-top: var(--od-space-4);
+  padding-right: var(--od-space-64);
+  font-size: var(--od-text-xs);
+  color: var(--otv-description);
+}
+
 .otv-dock-char-count {
   position: absolute;
   right: var(--od-space-2);
@@ -1252,8 +1271,28 @@
   flex-shrink: 0;
 }
 
-.otv-dock-run-wrap.is-running {
+.otv-dock-run-wrap.is-running,
+.otv-dock-run-wrap.is-disabled {
   cursor: not-allowed;
+}
+
+.otv-dock-status-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  padding: var(--od-space-8) var(--od-space-10);
+  border-radius: var(--od-radius-md);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border);
+  font-size: var(--od-text-xs);
+  line-height: 1.45;
+}
+
+.otv-dock-status-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  flex-wrap: wrap;
 }
 
 .otv-param-dock button:disabled {
@@ -1450,7 +1489,7 @@
   }
 }
 
-@container canvas-stage (max-width: 480px) {
+@container canvas-stage (max-width: 540px) {
   .otv-param-dock-wrap {
     bottom: var(--od-space-56);
     width: calc(100% - var(--od-space-16));
@@ -1458,6 +1497,9 @@
   .otv-param-dock {
     padding: var(--od-space-8) var(--od-space-10);
     gap: var(--od-space-6);
+  }
+  .otv-dock-inline-btn {
+    padding-inline: var(--od-space-4);
   }
   .otv-dock-inline-label {
     max-width: 84px;
@@ -2108,4 +2150,10 @@
   background: var(--otv-surface-1);
   color: var(--otv-text-2);
   font-size: var(--od-text-xs);
+}
+
+.otv-stage3d-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: 298px;
 }

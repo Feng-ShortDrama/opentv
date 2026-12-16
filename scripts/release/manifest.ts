@@ -1,0 +1,82 @@
+import { createHash } from 'node:crypto';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const platforms = [
+  { id: 'mac-arm64', suffix: '-mac-arm64.dmg', label: 'macOS Apple 芯片' },
+  { id: 'mac-x64', suffix: '-mac-x64.dmg', label: 'macOS Intel' },
+  { id: 'win-x64', suffix: '-win-x64-setup.exe', label: 'Windows 安装版' },
+  { id: 'linux-x64', suffix: '-linux-x86_64.AppImage', label: 'Linux AppImage' },
+];
+
+type Release = {
+  tag_name: string;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: string;
+  assets: { name: string; size: number; digest: string }[];
+};
+
+export const sums = 'SHA256SUMS.txt';
+
+export function versionOf(tag: string) {
+  if (!/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag)) throw new Error('Invalid release tag');
+  return tag.replace(/^v/, '');
+}
+
+export function plan(release: Release, origin = 'https://releases.open-design.ai') {
+  const version = versionOf(release.tag_name);
+  if (release.draft || !Number.isFinite(Date.parse(release.published_at))) throw new Error('Unpublished release');
+  const base = new URL(origin);
+  if (base.protocol !== 'https:' || base.origin !== origin.replace(/\/$/, '')) throw new Error('Invalid public origin');
+  const channel = release.prerelease ? 'test' : 'stable';
+  const prefix = `opentv/desktop/${channel}`;
+  const files = release.assets.map(({ name, size, digest }) => {
+    if (!/^[\w.-]+$/.test(name) || !Number.isSafeInteger(size) || size <= 0 || !/^sha256:[a-f0-9]{64}$/.test(digest)) {
+      throw new Error('Invalid release asset or missing GitHub SHA-256 digest');
+    }
+    const platform = platforms.find(p => name.startsWith('OpenTV-') && name.endsWith(p.suffix))?.id;
+    // Signed Mac ZIPs are updater inputs, separate from the DMG download buttons.
+    const updater = /^(latest.*\.yml|OpenTV-.*\.blockmap|OpenTV-.*-mac-(arm64|x64)\.zip)$/.test(name);
+    if (!platform && name !== sums && !updater) {
+      throw new Error(`Unexpected release asset: ${name}`);
+    }
+    return { platform, name, size, sha256: digest.slice(7), url: `${base.origin}/${prefix}/${version}/${name}` };
+  });
+  if (new Set(files.map(f => f.name)).size !== files.length || !files.some(f => f.name === sums)) {
+    throw new Error('Duplicate asset or missing SHA256SUMS.txt');
+  }
+  for (const { id } of platforms) {
+    if (files.filter(f => f.platform === id).length !== 1) throw new Error(`Expected one installer for ${id}`);
+  }
+  return { tag: release.tag_name, version, channel, publishedAt: release.published_at, files };
+}
+
+export type Manifest = ReturnType<typeof plan>;
+
+export async function sha256(path: string) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+export async function verify(manifest: Manifest, dir: string) {
+  for (const file of manifest.files) {
+    const path = join(dir, file.name);
+    if (statSync(path).size !== file.size || await sha256(path) !== file.sha256) {
+      throw new Error(`GitHub asset mismatch: ${file.name}`);
+    }
+  }
+  const seen = new Set<string>();
+  for (const line of readFileSync(join(dir, sums), 'utf8').trimEnd().split(/\r?\n/)) {
+    const match = /^([a-fA-F0-9]{64}) [ *]([\w.-]+)$/.exec(line);
+    const file = manifest.files.find(f => f.name === match?.[2]);
+    if (!match || !file || file.name === sums || seen.has(file.name) || file.sha256 !== match[1].toLowerCase()) {
+      throw new Error('Invalid or inconsistent SHA256SUMS.txt');
+    }
+    seen.add(file.name);
+  }
+  for (const file of manifest.files) {
+    if (file.name !== sums && !seen.has(file.name)) throw new Error(`Missing checksum: ${file.name}`);
+  }
+}

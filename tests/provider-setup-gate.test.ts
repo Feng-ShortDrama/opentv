@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
+import { createServer } from '../server/index.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import {
@@ -246,6 +253,18 @@ test('OPEND-7131: text-only openai-compatible BYOK blocks video nodes and media-
   assert.equal(needsProviderSetupForWorkflow([modelLessVideoNode], undefined, SIGNED_OUT, arkReady, true, arkCatalog), false);
   assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkKeyless, true, arkCatalog), true);
   assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, textByokOnly, true), true);
+  const bare = makeNode('bare', 'video', { model: seedanceVideoNode.data.model });
+  const accountModel: ModelDescriptor = { ...arkCatalog[0], id: `opendesign:${bare.data.model}`,
+    providerId: 'opendesign-account', providerKind: 'opendesign-account' };
+  const hybrid = UNCONFIGURED_PROVIDERS.map(provider => ({ ...provider, hasApiKey: provider.kind === 'atlascloud' }));
+  assert.equal(needsProviderSetupForWorkflow([bare], undefined, SIGNED_IN, hybrid, true, [accountModel]), true);
+  assert.equal(needsProviderSetupForNode(bare, SIGNED_IN, UNCONFIGURED_PROVIDERS, true, [accountModel]), false);
+  for (const node of [makeNode('ark', 'video', { model: seedanceVideoNode.data.model }),
+    makeNode('image', 'image', { model: 'doubao-seedream-5-0-flash-260915' })]) {
+    assertGate(node, textByokOnly, true);
+    assertGate(node, [...textByokOnly, ...falOnly], true);
+    assertGate(node, arkReady, false);
+  }
 });
 
 test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {
@@ -271,4 +290,148 @@ test('needsProviderSetupForAgent gates unconfigured built-in agent and never blo
   ];
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, falOnly, true), true);
   assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, falOnly, true), true);
+});
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+
+function resolveChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((v): v is string => Boolean(v));
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+test('ProviderSetupModal blocks Escape and Cmd/Ctrl+, while home-launch resume is in flight', async (t) => {
+  const chrome = resolveChromeBinary();
+  if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+    t.skip('Requires npm run build and Chrome binary');
+    return;
+  }
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-provider-setup-modal-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    webDistDir: WEB_DIST_DIR,
+    enableWatcher: false,
+    tracking: { spmA: null },
+  });
+  const addr = await handle.listen(0);
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const browser = await puppeteer.launch({
+    executablePath: chrome,
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+  });
+  t.after(async () => {
+    await browser.close().catch(() => undefined);
+    await handle.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  let signedIn = false;
+  let createStartedResolve: (() => void) | undefined;
+  const createStarted = new Promise<void>((resolve) => {
+    createStartedResolve = resolve;
+  });
+  let releaseCreateResolve: (() => void) | undefined;
+  const releaseCreate = new Promise<void>((resolve) => {
+    releaseCreateResolve = resolve;
+  });
+  t.after(() => releaseCreateResolve?.());
+
+  await page.setRequestInterception(true);
+  page.on('request', async (request) => {
+    const target = new URL(request.url());
+    if (target.origin !== baseUrl) return request.abort();
+    if (target.pathname === '/api/account/status') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ account: signedIn ? SIGNED_IN : SIGNED_OUT }),
+      });
+    }
+    if (target.pathname === '/api/account/login' && request.method() === 'POST') {
+      signedIn = true;
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ account: SIGNED_IN }),
+      });
+    }
+    if (target.pathname === '/api/providers' && request.method() === 'GET') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ providers: UNCONFIGURED_PROVIDERS }),
+      });
+    }
+    if (target.pathname === '/api/models') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ models: signedIn ? [{
+          id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
+          providerId: 'opendesign-account', providerKind: 'opendesign-account', available: true, categories: [],
+        }] : [] }),
+      });
+    }
+    if (target.pathname === '/api/projects' && request.method() === 'POST') {
+      createStartedResolve?.();
+      await releaseCreate;
+      return request.respond({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Simulated createProject failure' }),
+      });
+    }
+    return request.continue();
+  });
+
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="home-composer-input"]', { visible: true });
+  await page.type('[data-testid="home-composer-input"]', 'Neon rain short drama');
+  await page.keyboard.press('Enter');
+
+  await page.waitForSelector('[data-testid="provider-setup-signin-btn"]', { visible: true });
+  await page.click('[data-testid="provider-setup-signin-btn"]');
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:enabled', { visible: true });
+
+  await page.click('[data-testid="provider-setup-continue-btn"]');
+  await createStarted;
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:disabled');
+
+  // Global shortcuts must not dismiss or replace the modal while resuming is in flight.
+  await page.keyboard.press('Escape');
+  await page.keyboard.down('Control');
+  await page.keyboard.press(',');
+  await page.keyboard.up('Control');
+  await page.evaluate(() => {
+    const target = document.activeElement ?? document.body;
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true, cancelable: true }));
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  assert.ok(
+    await page.$('[data-testid="provider-setup-modal"]'),
+    'ProviderSetupModal should stay mounted while home-launch createProject is in flight',
+  );
+  assert.equal(
+    await page.evaluate(() => window.location.pathname),
+    '/',
+    'Cmd/Ctrl+, should not navigate to Settings while resuming',
+  );
+
+  // Once createProject fails, modal remains open for retry and Escape works again.
+  releaseCreateResolve?.();
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:not(:disabled)');
+  assert.ok(await page.$('[data-testid="provider-setup-modal"]'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
 });

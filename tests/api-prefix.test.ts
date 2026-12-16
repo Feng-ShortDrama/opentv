@@ -154,6 +154,10 @@ test('standalone and mounted clients share routes and receive their own asset UR
       assert.deepEqual(events, ['connected']);
     } else {
       assert.equal(sources.at(-1)!.url, prefix + '/events?projectId=test%20project');
+      for (const type of ['agent:thinking', 'agent:confirm']) {
+        sources.at(-1)!.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ type }) }));
+      }
+      assert.deepEqual(events.slice(-2), ['agent:thinking', 'agent:confirm']);
       for (let i = 0; i < 4; i++) {
         sources.at(-1)!.dispatchEvent(new Event('error'));
         assert.equal(tick(), 2500);
@@ -166,6 +170,14 @@ test('standalone and mounted clients share routes and receive their own asset UR
     assert.deepEqual(list.mock.calls.at(-1)?.arguments, [undefined, { locale: 'en-US', refresh: true }]);
     assert.equal(api.getDiagnosticsExportUrl(), prefix + '/diagnostics/export');
     await api.sendAgentMessage('p', 'a b', { content: 'test' });
+    await assert.rejects(api.undoAgentDeletion('p', 'a b'), { status: 409 });
+    for (const [action, message] of [['abort', 'Session not found'], ['confirm', 'Approval not found']]) {
+      const res = await app.request(prefix + '/projects/p/agent/sessions/missing/' + action, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      assert.equal(res.status, 404);
+      assert.equal((await res.json()).error, message);
+    }
     const { project, canvas } = await api.createProject({ name: 'Example' });
     for (const stream of globalStreams) assert.equal((await stream.read()).type, 'project:updated');
     const streams = await streamsFor(project.id);

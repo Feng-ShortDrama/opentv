@@ -9,6 +9,23 @@ function read(file) {
 
 function licenseText(dir, pkg) {
   // These tarballs omit standalone license files.
+  // The pi monorepo publishes its MIT text only at the v1.10.0 tag's root.
+  if (pkg.name.startsWith('@earendil-works/pi-') && pkg.version === '1.10.0' && pkg.license === 'MIT') {
+    return read(join(import.meta.dirname, 'pi.LICENSE'));
+  }
+  if (pkg.name === 'data-uri-to-buffer' && pkg.version === '4.0.1' && pkg.license === 'MIT') {
+    const text = read(join(dir, 'README.md'));
+    if (!text.includes('(The MIT License)')) throw new Error('Missing data-uri-to-buffer README license');
+    return text.slice(text.indexOf('(The MIT License)')).replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+  }
+  if (pkg.name === 'proxy-agent-negotiate' && pkg.version === '1.1.0' && pkg.license === 'MIT') {
+    return read(join(import.meta.dirname, 'lazy-val.LICENSE')).replace('Vladimir Krivosheev', 'Nathan Rajlich');
+  }
+  if (['@aws-sdk/credential-provider-http', '@aws-sdk/credential-provider-login', '@aws-sdk/nested-clients']
+    .includes(pkg.name) && pkg.license === 'Apache-2.0') {
+    return read(join(dir, '../core/LICENSE'));
+  }
+  if (pkg.name === 'ignore' && pkg.license === 'MIT') return read(join(dir, 'LICENSE-MIT'));
   if (pkg.name === 'isarray') {
     const text = read(join(dir, 'README.md')).split('## License')[1]?.trim();
     if (!text) throw new Error('Missing isarray README license');

@@ -36,7 +36,7 @@ async function checkServer() {
     execFileSync(health.ffmpegPath, [
       '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=0.5', '-c:v', 'ffv1', clip,
     ]);
-    const { asset } = await post(`/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch`, {
+    const { asset } = await post(`/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch?wait=1`, {
       clipPaths: [clip],
     });
     const pixels = 1080 * 1920;
@@ -52,6 +52,45 @@ async function checkServer() {
       }
     }
     console.log('Packaged black-frame composition OK');
+
+    // The bundle decodes VP8 but has no VP8 encoder. Mux three black VP8 frames
+    // (397x219 at 24 fps, libvpx IVF) into WebM with the packaged binary.
+    const ivf = Buffer.from(
+      'REtJRgAAIABWUDgwjQHbABgAAAABAAAA/////wAAAAC1AAAAAAAAAAAAAADQFACdASqNAdsAAEcIhYWIhYSIAgIABhYE9waB' +
+      'ZJ9r25snOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsn' +
+      'OHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsn' +
+      'OHsigP7/q1CAHAAAAAEAAAAAAAAAEQMABRCsABgAGFgv9AAIgAQCB8b0TYTj/jgAABwAAAACAAAAAAAAABEDAAUQrAAYABhY' +
+      'L/QACIAEAgfG9E2E4/44AAA=',
+      'base64',
+    );
+    const webm = execFileSync(health.ffmpegPath, [
+      '-v', 'error', '-f', 'ivf', '-i', 'pipe:0', '-c:v', 'copy', '-f', 'webm', 'pipe:1',
+    ], { input: ivf });
+    const form = new FormData();
+    form.append('file', new Blob([webm], { type: 'video/webm' }), 'move.webm');
+    form.append('transcodeToMp4', '1');
+    const upload = await fetch(server.url + `/api/projects/${project.id}/assets?wait=1`, {
+      method: 'POST', body: form,
+    });
+    strictEqual(upload.status, 201);
+    const { asset: recording } = await upload.json();
+    strictEqual(recording.mimeType, 'video/mp4');
+    strictEqual(recording.relativePath.endsWith('.mp4'), true);
+    const mp4 = join(project.rootDir, recording.relativePath);
+    execFileSync(health.ffmpegPath, [
+      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', mp4,
+      '-map', '0:v:0', '-f', 'null', '-',
+    ]);
+    const probe = execFileSync(health.ffprobePath, [
+      '-v', 'error', '-show_entries', 'stream=codec_name,width,height,pix_fmt,r_frame_rate', '-of', 'json', mp4,
+    ]);
+    const [video] = JSON.parse(probe).streams;
+    strictEqual(video.codec_name, 'h264');
+    strictEqual(video.width, 1280);
+    strictEqual(video.height, 706);
+    strictEqual(video.pix_fmt, 'yuv420p');
+    strictEqual(video.r_frame_rate, '24/1');
+    console.log('Packaged WebM upload and MP4 decode OK (397x219 VP8 -> 1280x706 H.264, 24 fps)');
   } finally {
     await server.close();
   }
@@ -101,6 +140,7 @@ function smokeMac(app) {
 
 // electron-builder afterPack, before signing.
 module.exports = ({ appOutDir, electronPlatformName, packager }) => {
+  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   const product = packager.appInfo.productFilename;
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');

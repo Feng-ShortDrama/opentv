@@ -22,7 +22,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
   const env = process.env;
   loadLocalEnvOnce(home);
   process.env = {
-    HOME: home, USERPROFILE: home, PATH: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0',
+    HOME: home, USERPROFILE: home, PATH: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0', OPENTV_PI_AGENT: '0',
     SystemRoot: env.SystemRoot,
   };
   t.after(async () => {
@@ -141,7 +141,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          agentId, canvasId: canvas.id, modelId: 'default', content, selectedNodeIds: ['shot-two'],
+          agentId, canvasId: canvas.id, content, selectedNodeIds: ['shot-two'],
           mentions: [{ kind: 'model', id: model, label: 'HappyWan', value: model }],
         }),
       });
@@ -195,6 +195,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
   await t.test('a fresh CLI does not inherit another host or canvas history', async () => {
     const session = await agentRuntime.createSession(project.id, { modelId: 'test' });
     await agentRuntime.sendMessage(project.id, session.id, { content: 'Private native turn' });
+    await agentRuntime.updateSession(project.id, session.id, { agentId: 'codex', modelId: 'default' });
     await agentRuntime.sendMessage(project.id, session.id, { agentId: 'codex', modelId: 'default', content: 'First CLI turn' });
     assert.doesNotMatch(await readFile(path.join(project.rootDir, 'turn.txt'), 'utf8'), /Private native turn/);
     const other = await store.createCanvas(project.id, { name: 'Other' });

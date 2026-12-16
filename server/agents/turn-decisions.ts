@@ -68,7 +68,7 @@ export function resolveTurnDecisions(
     if (msg.role !== 'user') {
       // Tool use can split one answer across multiple messages. Its user
       // prompt may also have been projected entirely into confirmed decisions.
-      if (msg.role === 'assistant' && msg.content.trim()) prior.push(msg);
+      if (msg.role === 'assistant' && (msg.content.trim() || msg.toolCalls?.length)) prior.push(msg);
       continue;
     }
     const put = (key: string, value?: string) => {
