@@ -28,6 +28,8 @@ export type AgentChoiceCardDraft = {
 
 export interface ChoiceCardProps {
   card: AgentChoiceCard;
+  chatId?: string;
+  turnId?: string;
   isLatestTurn?: boolean;
   submittedResponse?: AgentChoiceCardResponse;
   disabled?: boolean;
@@ -53,6 +55,8 @@ function selectionsMatchDefaults(
 
 export const ChoiceCard = React.memo<ChoiceCardProps>(({
   card,
+  chatId,
+  turnId,
   isLatestTurn = true,
   submittedResponse,
   disabled = false,
@@ -107,7 +111,11 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
     !resolvedSubmission && isLatestTurn ? `choice_card:${card.id}` : null,
     'agent_card',
     'choice_card',
-    activeProjectId ? { work_id: activeProjectId } : undefined,
+    {
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+      ...(chatId ? { chat_id: chatId } : {}),
+      ...(turnId ? { turn_id: turnId } : {}),
+    },
   );
 
   useEffect(() => {
@@ -232,6 +240,8 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
     trackUiClick('agent_card', 'confirm_choice', {
       option_value: useDefaults ? 'defaults' : 'custom',
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
+      ...(chatId ? { chat_id: chatId } : {}),
+      ...(turnId ? { turn_id: turnId } : {}),
     });
     const chosenSelections = useDefaults ? resolveChoiceCardDefaultSelections(card) : selections;
     const summaryItems = summarizeChoiceCardSelections(card, chosenSelections);

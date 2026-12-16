@@ -109,7 +109,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       ? {
           hook_id: errorHookId,
           entry_id: errorEntryId,
-          option_value: nodeType,
+          node_type: nodeType,
           ...(activeProjectId ? { work_id: activeProjectId } : {}),
         }
       : undefined,
@@ -376,6 +376,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     onEntryIdRotated={setErrorEntryId}
                     area="canvas_node_error"
                     element="node_402_topup"
+                    nodeType={nodeType}
                     variant="primary"
                     size="sm"
                     icon={<ArrowUpRight size={11} aria-hidden="true" />}
@@ -391,6 +392,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     onEntryIdRotated={setErrorEntryId}
                     area="canvas_node_error"
                     element="node_403_upgrade"
+                    nodeType={nodeType}
                     recommendedPlan="plus"
                     variant="primary"
                     size="sm"
@@ -423,7 +425,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                         trackUiClick('canvas_node_error', 'open_byok', {
                           hook_id: errorHookId,
                           entry_id: errorEntryId,
-                          option_value: nodeType,
+                          node_type: nodeType,
                           ...(activeProjectId ? { work_id: activeProjectId } : {}),
                         });
                       }

@@ -1259,6 +1259,7 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
   useElementViewed(true, `approval_card:${approval.id}`, 'agent_card', 'approval_card', {
     work_id: projectId,
     chat_id: sessionId,
+    option_value: approval.kind,
   });
 
   const act = async (decision: 'approve' | 'deny' | 'session', alwaysAllow = false) => {
@@ -1713,6 +1714,8 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
               {assistant.choiceCard && (
                 <ChoiceCard
                   card={assistant.choiceCard}
+                  chatId={sessionId}
+                  turnId={turn.id}
                   isLatestTurn={isLastTurn}
                   submittedResponse={assistant.choiceCardResponse}
                   disabled={isSessionActive || hasPendingApproval}

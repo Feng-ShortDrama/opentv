@@ -29,6 +29,7 @@ export interface AttributedOutboundLinkProps<A extends UiClickArea = UiClickArea
   readonly workId?: string;
   readonly area: A;
   readonly element: UiClickElement<A>;
+  readonly nodeType?: string;
   readonly medium?: string;
   readonly campaign?: string;
   readonly placementId?: string;
@@ -52,6 +53,7 @@ export function AttributedOutboundLink<A extends UiClickArea>({
   workId,
   area,
   element,
+  nodeType,
   medium,
   campaign,
   placementId,
@@ -148,6 +150,7 @@ export function AttributedOutboundLink<A extends UiClickArea>({
       target: targetKind,
       link: freshLink,
       workId: effectiveWorkId,
+      ...(nodeType ? { nodeType } : {}),
     });
     if (rotateTimerRef.current !== null) {
       window.clearTimeout(rotateTimerRef.current);

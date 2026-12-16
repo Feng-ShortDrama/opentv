@@ -803,9 +803,11 @@ export class OpenTvTracker {
       const sessionUtm = ctx?.utmScope === 'first_touch' ? null : requestUtm;
       const utmProps = buildUtmEventProperties({ firstTouch, sessionUtm });
       const utmContext = buildUtmContextAttribution({ firstTouch, sessionUtm });
+      const defaultSurface: TrackingSurface =
+        this.sdkName === 'tracert-mcp-stdio' ? 'external_mcp' : 'server';
       const cleanedProps = sanitizeTrackingProperties({
         product: OPENTV_PRODUCT,
-        surface: ctx?.surface ?? 'server',
+        surface: ctx?.surface ?? defaultSurface,
         ...utmProps,
         ...properties,
       });

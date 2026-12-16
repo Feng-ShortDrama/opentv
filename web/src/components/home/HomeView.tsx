@@ -110,8 +110,12 @@ export function HomeView() {
     [drafts],
   );
   const markDraftEditedIfNeeded = (value: string) => {
-    if (draftTrackedRef.current || composingRef.current) return;
-    if (!value.trim()) return;
+    if (composingRef.current) return;
+    if (!value.trim()) {
+      if (draftTrackedRef.current) resetDraftTracking();
+      return;
+    }
+    if (draftTrackedRef.current) return;
     draftTrackedRef.current = true;
     trackDraftEdited('home_composer', 'text', {
       page: 'home',

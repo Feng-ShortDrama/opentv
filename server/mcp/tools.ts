@@ -178,6 +178,7 @@ export function createDefaultMcpDeps(options: {
     state: {},
     ...(options.tracker ? { tracker: options.tracker } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
+    ...(options.transport === 'stdio' ? { trackingContext: { surface: 'external_mcp' } } : {}),
   };
 }
 

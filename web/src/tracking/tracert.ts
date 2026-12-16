@@ -818,6 +818,7 @@ export function trackOutboundClick<A extends UiClickArea>(input: {
   target: OutboundConversionTarget;
   link: BuiltOutboundLink;
   workId?: string;
+  nodeType?: string;
   page?: OpenTvTrackingPage;
 }): void {
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
@@ -842,6 +843,7 @@ export function trackOutboundClick<A extends UiClickArea>(input: {
       outbound_utm_source: input.link.utmSource,
       outbound_utm_medium: input.link.utmMedium,
       outbound_utm_campaign: input.link.utmCampaign,
+      ...(input.nodeType ? { node_type: input.nodeType } : {}),
       ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
     },
     { sendInstantly: true },

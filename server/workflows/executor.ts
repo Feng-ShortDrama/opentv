@@ -403,6 +403,7 @@ export class WorkflowExecutor {
   private cancelledJobs: Set<string> = new Set();
   private abortControllers: Map<string, AbortController> = new Map();
   private activeNodeJobs: Map<string, string> = new Map();
+  private nodeAttemptCounts: Map<string, number> = new Map();
 
   constructor(
     store: ProjectStore,
@@ -1500,7 +1501,10 @@ export class WorkflowExecutor {
       lastFramePath,
     );
     const preStartMs = Date.now();
-    const attemptNo = (targetNode.data.takeHistory?.length ?? 0) + 1;
+    const attemptKey = `${project.id}:${canvas.id}:${targetNode.id}`;
+    const attemptNo =
+      Math.max(targetNode.data.takeHistory?.length ?? 0, this.nodeAttemptCounts.get(attemptKey) ?? 0) + 1;
+    this.nodeAttemptCounts.set(attemptKey, attemptNo);
     if (requiredProviderId) validationContext.requireProvider = true;
     try {
       await this.providers.validateMediaBindings?.(
@@ -2780,7 +2784,8 @@ export class WorkflowExecutor {
             ),
           );
 
-          signal.throwIfAborted();
+          let pendingThrow: unknown;
+          let hasPendingThrow = false;
           for (const res of results) {
             completedCount += 1;
             executedNodes += 1;
@@ -2788,17 +2793,28 @@ export class WorkflowExecutor {
               succeededNodes += 1;
               totalCostUsd += res.value.node.data.lastCostUsd ?? 0;
             } else {
-              const resCancelled = this.cancelledJobs.has(jobId) || signal.aborted;
-              if (resCancelled) cancelledNodes += 1;
-              else {
+              const reasonIsAbort =
+                res.reason instanceof Error && res.reason.name === 'AbortError';
+              const resCancelled = this.cancelledJobs.has(jobId) || signal.aborted || reasonIsAbort;
+              if (resCancelled) {
+                cancelledNodes += 1;
+              } else {
                 failedNodes += 1;
                 if (firstFailureError === undefined) firstFailureError = res.reason;
               }
-              if (stopOnError || res.reason instanceof CanvasRevisionConflictError) {
-                throw res.reason;
+              if (
+                !hasPendingThrow &&
+                (stopOnError || res.reason instanceof CanvasRevisionConflictError)
+              ) {
+                pendingThrow = res.reason;
+                hasPendingThrow = true;
               }
             }
           }
+          if (hasPendingThrow) {
+            throw pendingThrow;
+          }
+          signal.throwIfAborted();
 
           job = this.upsertJob({
             ...job,

@@ -49,19 +49,21 @@ export function RootLayout() {
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
-  const [expiredEntryId, setExpiredEntryId] = useState<string>(() => createTrackingEntryId());
+  const [expiredEntryId, setExpiredEntryId] = useState<string | null>(null);
   useEffect(() => {
-    if (sessionExpired) setExpiredEntryId(createTrackingEntryId());
+    setExpiredEntryId(sessionExpired ? createTrackingEntryId() : null);
   }, [sessionExpired]);
   useElementViewed(
-    Boolean(sessionExpired),
-    sessionExpired ? `session_expired_bar:${expiredEntryId}` : null,
+    Boolean(sessionExpired && expiredEntryId),
+    sessionExpired && expiredEntryId ? `session_expired_bar:${expiredEntryId}` : null,
     'session_expired_bar',
     'banner',
-    {
-      hook_id: 'session_expired_401',
-      entry_id: expiredEntryId,
-    },
+    expiredEntryId
+      ? {
+          hook_id: 'session_expired_401',
+          entry_id: expiredEntryId,
+        }
+      : undefined,
   );
   const syncAccountOnReturn = useAppStore((s) => s.syncAccountOnReturn);
   const bootstrap = useAppStore((s) => s.bootstrap);
@@ -359,7 +361,12 @@ export function RootLayout() {
                 disabled={!canLogin}
                 title={canLogin ? undefined : t.app.hostSignInUnavailable}
                 icon={<LogIn size={12} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign({ hookId: 'session_expired_401', entryId: expiredEntryId })}
+                onClick={() =>
+                  void loginOpenDesign({
+                    hookId: 'session_expired_401',
+                    ...(expiredEntryId ? { entryId: expiredEntryId } : {}),
+                  })
+                }
               >
                 <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
               </Button>
@@ -370,7 +377,7 @@ export function RootLayout() {
                 onClick={() => {
                   trackUiClick('session_expired_bar', 'dismiss', {
                     hook_id: 'session_expired_401',
-                    entry_id: expiredEntryId,
+                    ...(expiredEntryId ? { entry_id: expiredEntryId } : {}),
                   });
                   clearSessionExpired();
                 }}

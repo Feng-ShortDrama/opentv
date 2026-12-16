@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 import {
@@ -1845,7 +1846,26 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const draftEvents = collector.events.filter((e) => e.event === 'draft_edited');
       assert.equal(draftEvents.length, 1, 'draft_edited should fire once per non-empty draft');
       assert.equal(draftEvents[0].properties?.page, 'home');
+      const firstDraftId = draftEvents[0].properties?.draft_id;
+      assert.equal(typeof firstDraftId, 'string');
       assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_HOME_DRAFT_NEVER_SEND/);
+
+      // Clearing the composer and typing again resets draft state and rotates draft_id
+      await page.click('[data-testid="home-view"] textarea', { count: 3 });
+      await page.keyboard.press('Backspace');
+      await page.type('[data-testid="home-view"] textarea', 'SECOND_PRIVATE_DRAFT');
+      await waitForCondition(
+        () => collector.events.filter((e) => e.event === 'draft_edited').length >= 2,
+        10_000,
+      );
+      const draftEventsAfterReset = collector.events.filter((e) => e.event === 'draft_edited');
+      assert.equal(draftEventsAfterReset.length, 2, 'Clearing composer must reset draft_edited tracking');
+      assert.notEqual(
+        draftEventsAfterReset[1].properties?.draft_id,
+        firstDraftId,
+        'Second draft after clear must rotate draft_id',
+      );
+      assert.doesNotMatch(JSON.stringify(collector.batches), /SECOND_PRIVATE_DRAFT/);
 
       // Navigate via History router -> automatic page_view for /plugins carries both first_touch and session_utm
       await page.click('[data-testid="nav-plugins"]');
@@ -2556,6 +2576,124 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(feedbacks[1].properties?.has_note, true);
       assert.notEqual(feedbacks[0].properties?.submission_id, feedbacks[1].properties?.submission_id);
       assert.doesNotMatch(JSON.stringify(collector.batches), /SECRET_USER_FEEDBACK_NOTE_NEVER_SEND/);
+
+      // 7. Failed generation retries increment attempt_no monotonically, and mixed-batch workflow tallies every settled node
+      collector.reset();
+      const failNodeId = 'img-fail-node-1';
+      const okNodeId = 'text-ok-node-3';
+      const saveMixedRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          nodes: [
+            {
+              id: failNodeId,
+              type: 'image',
+              position: { x: 100, y: 100 },
+              data: {
+                label: 'Failing Image',
+                nodeType: 'image',
+                status: 'idle',
+                prompt: 'Will fail without key',
+                providerId: 'atlascloud',
+                model: 'atlas-test-img',
+              },
+            },
+            {
+              id: okNodeId,
+              type: 'text',
+              position: { x: 420, y: 100 },
+              data: { label: 'OK Text', nodeType: 'text', status: 'idle', prompt: 'Succeeds in parallel' },
+            },
+          ],
+          edges: [],
+        }),
+      });
+      assert.equal(saveMixedRes.status, 200);
+
+      // Run failing image node twice -> attempt_no must advance 1 -> 2 across failures
+      const failRun1 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${failNodeId}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.ok(failRun1.status >= 400);
+      const failRun2 = await fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${failNodeId}/run?wait=1`,
+        { method: 'POST', headers, body: '{}' },
+      );
+      assert.ok(failRun2.status >= 400);
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.filter(
+            (e) => e.event === 'generation_finished' && e.properties?.node_type === 'image',
+          ).length >= 2,
+      );
+      const failedAttempts = collector.events.filter(
+        (e) => e.event === 'generation_finished' && e.properties?.node_type === 'image',
+      );
+      assert.deepEqual(
+        failedAttempts.map((e) => e.properties?.attempt_no),
+        [1, 2],
+        'Failed generation retries must increment attempt_no monotonically',
+      );
+
+      // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
+      collector.reset();
+      const mixedWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ all: true }),
+      });
+      assert.ok(mixedWfRes.status >= 400);
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'workflow_run_finished') &&
+          collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
+      );
+      const mixedSummary = collector.events.find((e) => e.event === 'workflow_run_finished');
+      assert.equal(mixedSummary?.properties?.total_nodes, 2);
+      assert.equal(mixedSummary?.properties?.executed_nodes, 2, 'Workflow summary must tally every settled node before throwing');
+      assert.equal(mixedSummary?.properties?.succeeded_nodes, 1);
+      assert.equal(mixedSummary?.properties?.failed_nodes, 1);
+      assert.equal(mixedSummary?.properties?.outcome, 'failure');
+
+      // 8. Stdio MCP deps seed surface='external_mcp' for business terminal events (not 'server')
+      collector.reset();
+      const stdioTracker = new OpenTvTracker({
+        configDir: cfgDir,
+        configFilePath: path.join(cfgDir, 'config.json'),
+        sdkName: 'tracert-mcp-stdio',
+        spmA: 99,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 30,
+        batchSize: 1,
+      });
+      const stdioDeps = createDefaultMcpDeps({
+        projectsRoot,
+        configPath: path.join(cfgDir, 'config.json'),
+        templatesPath: path.join(cfgDir, 'templates.json'),
+        tracker: stdioTracker,
+        transport: 'stdio',
+      });
+      assert.equal(stdioDeps.trackingContext?.surface, 'external_mcp');
+      await callOpenTvMcpTool(
+        'opentv_create_project',
+        { name: 'Stdio MCP Surface Test', kind: 'video' },
+        stdioDeps,
+      );
+      await stdioTracker.shutdown(3000);
+      await waitForCondition(() =>
+        collector.events.some(
+          (e) =>
+            e.event === 'work_created' &&
+            e.properties?.caller === 'external_mcp' &&
+            e.properties?.surface === 'external_mcp',
+        ),
+      );
     } finally {
       await handle.close();
       await collector.close();

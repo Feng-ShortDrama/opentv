@@ -1411,7 +1411,12 @@ function createAppStore(
 
   const standalone = createStandaloneCapabilities(
     api,
-    (hookId) => store.setState({ modal: { kind: 'pricing', hookId: parseOpenTvHookId(hookId) ?? undefined } }),
+    (hookId) => {
+      const safeHookId = parseOpenTvHookId(hookId);
+      store.setState({
+        modal: safeHookId ? { kind: 'pricing', hookId: safeHookId } : { kind: 'pricing' },
+      });
+    },
     () => store.getState().userSettings.defaultModels,
   );
 

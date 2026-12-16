@@ -1251,7 +1251,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     !isPaidMultimodalPlan(plan);
   useElementViewed(
     showModelPickerUpgrade,
-    showModelPickerUpgrade ? `model_picker_upgrade:${node.id}:${modelTab}:${pickerUpgradeEntryId}` : null,
+    showModelPickerUpgrade ? `model_picker_upgrade:${node.id}:${modelTab}` : null,
     'model_picker',
     'upgrade_cta',
     {
