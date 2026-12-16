@@ -44,10 +44,13 @@ const { metafile } = await build({
     name: 'prism-origins',
     setup(builder) {
       const { prism } = JSON.parse(endpoints.__OPENTV_TEST_ENDPOINTS__);
+      const dev = resourceDeliveryOrigin('dev');
+      const internal = resourceDeliveryOrigin('prod', 'internal');
+      if ([dev, internal].includes(resourceDeliveryOrigin('prod'))) throw new Error('Unexpected Prism SDK origins');
       builder.onLoad({ filter: /[\\/]@powerformer[\\/]prism-client[\\/].*\.js$/ }, async ({ path }) => ({
         contents: (await readFile(path, 'utf8'))
-          .replaceAll(resourceDeliveryOrigin('dev'), prism)
-          .replaceAll(resourceDeliveryOrigin('prod', 'internal'), 'https://internal.example.invalid'),
+          .replaceAll(dev, prism)
+          .replaceAll(internal, 'https://internal.example.invalid'),
         loader: 'js',
       }));
     },

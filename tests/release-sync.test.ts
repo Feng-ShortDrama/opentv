@@ -238,6 +238,7 @@ for (const reference of [
   'https://code.example.invalid/org/project',
   'https://sentry.example.invalid/issues/4',
   'https://other.example.invalid/path',
+  'tracker.example.invalid/issues/5',
   'linear.app/team/issue/TV-5',
   ...['pull/432', 'issues/380', 'compare/v0.1.0...v0.1.1', 'runs/123456789', 'actions/runs/123/job/4',
     'actions/workflows/desktop-release.yml', 'commit/abcdef0', 'commits/main']

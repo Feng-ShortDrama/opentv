@@ -84,6 +84,8 @@ test('CycloneDX inventory includes both npm locks and all verified media source 
     assert.ok(pkg?.version && pkg.hashes[0]?.content);
   }
   assert.doesNotMatch(JSON.stringify(bom), /https?:\/\//);
+  const changed = lines.join('\n').replace(/^[\da-f]{64}/, '0'.repeat(64));
+  assert.throws(() => desktopSbom('.', changed, 'linux-x64'), /differs from build pin/);
   assert.throws(() => desktopSbom('.', lines.slice(1).join('\n'), 'linux-x64'), /Missing media/);
   assert.throws(() => desktopSbom('.', lines.concat(lines).join('\n'), 'linux-x64'), /Unexpected media/);
 });

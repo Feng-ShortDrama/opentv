@@ -37,10 +37,14 @@ export function desktopSbom(root: string, sources: string, platform: string) {
   }));
 
   const required = new Set(['ffmpeg', 'openh264', 'zlib']);
+  const mediaScript = readFileSync(join(root, 'desktop/scripts/media.sh'), 'utf8');
+  const pins = new Map(Array.from(mediaScript.matchAll(/^fetch (\S+) ([a-f\d]{64}) /gm),
+    ([, archive, digest]) => [archive, digest]));
   for (const line of sources.trim().split(/\r?\n/)) {
-    const match = /^([a-f\d]{64})  ([\w-]+)-(\d+(?:\.\d+)+)\.tar\.(?:gz|xz)  https:\/\/\S+$/.exec(line);
-    if (!match || !required.delete(match[2])) throw new Error('Unexpected media source');
-    const [, content, name, version] = match;
+    const match = /^([a-f\d]{64})  (([\w-]+)-(\d+(?:\.\d+)+)\.tar\.(?:gz|xz))  https:\/\/\S+$/.exec(line);
+    if (!match || !required.delete(match[3])) throw new Error('Unexpected media source');
+    const [, content, archive, name, version] = match;
+    if (pins.get(archive) !== content) throw new Error('Media source differs from build pin: ' + name);
     const purl = `pkg:generic/${name}@${version}`;
     components.push({ type: name === 'ffmpeg' ? 'application' : 'library', name, version, purl,
       'bom-ref': purl, hashes: [{ alg: 'SHA-256', content }] });
