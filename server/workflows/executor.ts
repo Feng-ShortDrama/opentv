@@ -6,7 +6,7 @@ import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
-import { markDownstreamStale } from '../../shared/canvas-graph.ts';
+import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import {
   computeEstimatedCostUsd,
@@ -2275,8 +2275,6 @@ export class WorkflowExecutor {
     revision: ExecutionRevision,
   ): Promise<CanvasDocument> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
-    const baseX = directorNode.position.x + 360;
-    const baseY = directorNode.position.y;
     const newNodes: CanvasNode[] = [];
     const newEdges: CanvasEdge[] = [];
 
@@ -2311,10 +2309,40 @@ export class WorkflowExecutor {
       ),
     ]);
 
+    // Reserve preview space using the ratios actually selected by the model bindings.
+    const gap = 96;
+    const image = getDefaultNodeDimensions('image', imgBinding?.reconciledParams?.aspectRatio ?? aspectRatio);
+    const videos = shotVidBindings.map(binding =>
+      getDefaultNodeDimensions('video', binding?.reconciledParams?.aspectRatio ?? aspectRatio),
+    );
+    const audio = getDefaultNodeDimensions('audio');
+    const editor = getDefaultNodeDimensions('editor', aspectRatio);
+    const hasDialogue = shots.some(shot => shot.dialogue?.trim());
+    const rowHeight = Math.max(image.height, editor.height, audio.height, ...videos.map(v => v.height));
+    const rowStep = rowHeight + gap;
+    const directorWidth = getDefaultNodeDimensions('director').width;
+    const baseX = directorNode.position.x + Math.max(directorWidth, directorNode.width ?? 0) + gap;
+    const videoX = baseX + image.width + gap;
+    const audioX = videoX + Math.max(...videos.map(v => v.width)) + gap;
+    const editorX = hasDialogue ? audioX + audio.width + gap : audioX;
+
+    // Slide the whole branch into the first clear vertical span, preserving existing positions.
+    const emptyEditorWidth = 400; // Template picker in EditorNode.
+    const right = editorX + Math.max(editor.width, emptyEditorWidth);
+    const branchHeight = (shots.length - 1) * rowStep + rowHeight;
+    let baseY = directorNode.position.y;
+    for (const node of [...canvas.nodes].sort((a, b) => a.position.y - b.position.y)) {
+      if (node.position.y >= baseY + branchHeight + gap) break;
+      const size = getDefaultNodeDimensions(node.type, node.data.aspectRatio);
+      const width = Math.max(size.width, node.width ?? 0, node.type === 'editor' ? emptyEditorWidth : 0);
+      if (node.position.x >= right + gap || node.position.x + width + gap <= baseX) continue;
+      baseY = Math.max(baseY, node.position.y + Math.max(size.height, node.height ?? 0) + gap);
+    }
+
     for (let i = 0; i < shots.length; i++) {
       const shot = shots[i];
       const vidBinding = shotVidBindings[i];
-      const y = baseY + i * 280;
+      const y = baseY + i * rowStep;
       const imgId = `shot-img-${i + 1}-${randomUUID().slice(0, 4)}`;
       const vidId = `shot-vid-${i + 1}-${randomUUID().slice(0, 4)}`;
 
@@ -2357,7 +2385,7 @@ export class WorkflowExecutor {
       newNodes.push({
         id: vidId,
         type: 'video',
-        position: { x: baseX + 340, y },
+        position: { x: videoX, y },
         data: {
           label: `分镜 ${shot.index} 视频`,
           nodeType: 'video',
@@ -2386,7 +2414,7 @@ export class WorkflowExecutor {
         newNodes.push({
           id: audId,
           type: 'audio',
-          position: { x: baseX + 340, y: y + 140 },
+          position: { x: audioX, y },
           data: {
             label: `分镜 ${shot.index} 配音`,
             nodeType: 'audio',
@@ -2412,14 +2440,14 @@ export class WorkflowExecutor {
       id: editorId,
       type: 'editor',
       position: {
-        x: baseX + 720,
-        y: baseY + Math.max(0, ((shots.length - 1) * 280) / 2),
+        x: editorX,
+        y: baseY + ((shots.length - 1) * rowStep) / 2,
       },
       data: {
         label: '成片剪辑合成',
         nodeType: 'editor',
         status: 'idle',
-        aspectRatio: directorNode.data.aspectRatio ?? '9:16',
+        aspectRatio,
         resolution: '1080p',
       },
     });

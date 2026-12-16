@@ -18,6 +18,7 @@ import {
   canConnectPorts,
   getQuickSpawnOptions,
 } from '../shared/canvas-ports.ts';
+import { getDefaultNodeDimensions } from '../shared/canvas-graph.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import type { CanvasNode, NodeType } from '../shared/types.ts';
 import { inferAssetKindFromFilename, ProjectStore } from '../server/projects/store.ts';
@@ -414,6 +415,52 @@ describe('server store & workflow executor integration for dropped assets', () =
     );
     assert.ok(refEdge, 'Director auto-wire should connect upstream image ref to generated shot image node');
   });
+
+  for (const aspectRatio of ['9:16', '3:4', '16:9'] as const) {
+    it(`keeps ${aspectRatio} director previews clear across repeated auto-wiring`, async () => {
+      const store = new ProjectStore(await makeTempDir('opentv-dir-layout-'));
+      const { project, canvas } = await store.createProject({ name: 'Shots', kind: 'video', aspectRatio });
+      const { node } = await store.addNode(project.id, canvas.id, {
+        type: 'director',
+        position: { x: 120, y: 80 },
+        data: { label: 'Director', prompt: 'Chase', aspectRatio, autoCreateWorkflow: true },
+      });
+      const shots = ['Stop!', '', 'Go!'].map((dialogue, i) => ({
+        visualPrompt: `Scene ${i + 1}`, dialogue,
+      }));
+      const executor = new WorkflowExecutor(store, {
+        async generateText() { return { text: JSON.stringify({ shots }), model: 'mock' }; },
+        async generateImage() { throw new Error('Unexpected image generation'); },
+        async generateVideo() { throw new Error('Unexpected video generation'); },
+        async generateAudio() { throw new Error('Unexpected audio generation'); },
+      });
+
+      const first = await executor.runNode(project.id, canvas.id, node.id);
+      const second = await executor.runNode(project.id, canvas.id, node.id);
+      const nodes = second.canvas.nodes;
+      assert.equal(first.canvas.nodes.length, 10);
+      assert.equal(nodes.length, 19);
+      assert.equal(nodes.filter(n => n.type === 'audio').length, 4);
+      for (const old of first.canvas.nodes) {
+        assert.deepEqual(nodes.find(n => n.id === old.id)?.position, old.position);
+      }
+
+      const bounds = nodes.map(n => {
+        const { width, height } = getDefaultNodeDimensions(n.type, n.data.aspectRatio);
+        const { x, y } = n.position;
+        return { id: n.id, x, y, right: x + width, bottom: y + height };
+      });
+      const overlaps: string[] = [];
+      for (const [i, a] of bounds.entries()) {
+        for (const b of bounds.slice(i + 1)) {
+          if (a.right > b.x && b.right > a.x && a.bottom > b.y && b.bottom > a.y) {
+            overlaps.push(`${a.id} overlaps ${b.id}`);
+          }
+        }
+      }
+      assert.deepEqual(overlaps, []);
+    });
+  }
 
   it('collects mixed video, image, and audio assets in spatial order for editor nodes', async () => {
     const root = await makeTempDir('opentv-editor-mix-');
