@@ -10,7 +10,6 @@ import { thumbnailServer } from './fixtures/thumbnail-server.ts';
 test('a large gallery and canvas allocate players only on demand and cull offscreen nodes', async t => {
   const executablePath = process.env.CHROME_PATH;
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and CHROME_PATH');
-  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { store, project, canvas, listen } = await thumbnailServer(t);
   const assets = await Promise.all(Array.from({ length: 30 }, async (_, i) => {
     const relativePath = 'assets/videos/shot-' + i + '.mp4';
@@ -30,6 +29,7 @@ test('a large gallery and canvas allocate players only on demand and cull offscr
     })),
   });
   const { url } = await listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(12_000);
   await page.setViewport({ width: 1400, height: 900 });

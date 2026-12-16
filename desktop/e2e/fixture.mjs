@@ -75,13 +75,13 @@ export const test = base.extend({
     const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate', 'test', 'config.json') : env.OPENTV_CONFIG_PATH;
     const errors = [];
     let current;
-    async function start({ locale = 'en-US', settings, providers, bundle } = {}) {
+    async function start({ locale = 'en-US', settings, providers, activation } = {}) {
       expect(current).toBeUndefined();
       if (!existsSync(config)) {
         for (const dir of [dirname(config), env.APPDATA, env.LOCALAPPDATA]) await mkdir(dir, { recursive: true });
         await writeFile(config, JSON.stringify({ settings: { locale, telemetryEnabled: false, ...settings }, providers }));
       }
-      const launch = { ...options, args: bundle ? [...options.args, bundle] : options.args };
+      const launch = { ...options, args: activation ? [...options.args, activation] : options.args };
       const app = asar ? await _electron.launch(launch) : undefined;
       current = app ? { child: app.process(), context: app.context(), close: () => app.close() }
         : await launchPackaged(launch);
@@ -98,7 +98,7 @@ export const test = base.extend({
       const page = app ? await app.firstWindow({ timeout: 60_000 }) : current.page;
       page.setDefaultTimeout(30_000);
       const ui = id => page.getByTestId(id);
-      await (bundle ? page.locator('.react-flow') : ui('home-view')).waitFor();
+      await (activation ? page.locator('.react-flow') : ui('home-view')).waitFor();
       const origin = new URL(page.url()).origin;
       expect(new URL(origin).hostname).toBe('127.0.0.1');
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
