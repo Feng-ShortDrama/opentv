@@ -63,7 +63,7 @@ export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): M
       selected = kind === 'text'
         ? account.find((m) => m.isDefault) ?? account[0]
         : selectMediaModel(account, [], true, kind, id);
-      selected ??= available.find((m) => m.isDefault) ?? (!id ? available[0] : undefined);
+      selected ??= available.find((m) => m.isDefault) ?? available[0];
     }
     if (selected) defaults[kind] = modelKey(selected);
   }

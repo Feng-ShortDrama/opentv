@@ -93,6 +93,8 @@ test('signed-out standalone pickers preview keyless presets without mutating the
   assert.equal(preset.available, false);
   assert.equal(selectTextModels([other, preset], [], false, other.id).selectedKey, modelKey(other));
   assert.equal(selectTextModels([other, preset, byok], [], false).selectedKey, modelKey(byok));
+  assert.equal(modelDefaults([preset, byok], DEFAULT_MODEL_BY_MODALITY).text, modelKey(byok));
+  assert.equal(modelDefaults([preset], DEFAULT_MODEL_BY_MODALITY).text, undefined);
 });
 
 test('filtered account and AtlasCloud text nodes keep their saved model', () => {
