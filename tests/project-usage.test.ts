@@ -13,7 +13,7 @@ async function setup(t: TestContext) {
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'Local usage' });
   const usage = () => computeUsageAnalytics(new ProjectStore(root));
-  return { store, ids: [project.id, canvas.id] as const, usage };
+  return { root, store, ids: [project.id, canvas.id] as const, usage };
 }
 
 test('OPEND-7242: copies, take selection, deletion and undo preserve historical usage', async t => {
@@ -59,6 +59,25 @@ test('OPEND-7250: concurrent project cost increments cannot overwrite one anothe
   const { store, ids } = await setup(t);
   await Promise.all([0.0002, 0.0006, 0.0002, 0.0006].map(cost => store.addProjectCost(ids[0], cost)));
   assert.equal((await store.getProject(ids[0])).totalCostUsd, 0.0016);
+});
+
+test('OPEND-7250: independent server and MCP stores serialize accounting and canvas changes', async t => {
+  const { root, store, ids, usage } = await setup(t);
+  const mcp = new ProjectStore(root);
+  const { node } = await store.addNode(...ids, { type: 'audio', data: {
+    takeHistory: [{ id: 'take-1', createdAt: new Date().toISOString(), costUsd: 0.0002, prompt: '' }],
+  } });
+  await Promise.all([
+    store.addProjectCost(ids[0], 0.0002),
+    mcp.addProjectCost(ids[0], 0.0006),
+    store.deleteNode(...ids, node.id),
+    mcp.updateProject(ids[0], { name: 'Renamed' }),
+  ]);
+  const project = await mcp.getProject(ids[0]);
+  assert.equal(project.totalCostUsd, 0.0008);
+  assert.equal(project.name, 'Renamed');
+  assert.equal(project.archivedTakeUsage?.length, 1);
+  assert.equal((await usage()).totalGenerations, 1);
 });
 
 for (const parallel of [true, false]) {

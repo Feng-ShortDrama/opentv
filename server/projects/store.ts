@@ -15,6 +15,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
 import { canvasPortMode } from '../../shared/canvas-ports.ts';
@@ -399,10 +400,31 @@ export class ProjectStore {
     );
   }
 
+  // The server and standalone MCP share files but have independent queues.
+  // Lock the directory because project.json is atomically replaced on each write.
+  private async withProjectFileLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+    let lost: Error | undefined;
+    const release = await lockfile.lock(root, {
+      lockfilePath: path.join(root, '.project.lock'),
+      stale: 15_000,
+      retries: { retries: 90, minTimeout: 20, maxTimeout: 250, randomize: true },
+      onCompromised: error => { lost = error; },
+    });
+    try {
+      const result = await fn();
+      if (lost) throw lost;
+      return result;
+    } finally {
+      if (!lost) await release();
+    }
+  }
+
   private async withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
     const key = sanitizeId(projectId);
     const prev = this.projectLocks.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(fn);
+    const next = prev.catch(() => undefined).then(async () =>
+      this.withProjectFileLock(await this.resolveProjectRoot(key), fn),
+    );
     const tracked = next.then(
       () => undefined,
       () => undefined,
@@ -690,6 +712,13 @@ export class ProjectStore {
       throw new Error(`Path is not a directory: ${resolvedDir}`);
     }
 
+    return this.withProjectFileLock(resolvedDir, () => this.linkFolderUnlocked(resolvedDir, opts));
+  }
+
+  private async linkFolderUnlocked(
+    resolvedDir: string,
+    opts: { name?: string; kind?: ProjectMetadata['kind']; aspectRatio?: AspectRatio },
+  ) {
     await this.readAssetIndex(resolvedDir);
     const metaPath = path.join(resolvedDir, 'project.json');
     const now = new Date().toISOString();
