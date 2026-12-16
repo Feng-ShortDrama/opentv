@@ -1280,7 +1280,7 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
         return void request.respond({
           contentType: 'application/json',
           body: JSON.stringify({
-            agents: [{ id: 'opentv-native', label: 'OpenTV Native', installed: true, models: [] }],
+            agents: [{ id: 'opentv-native', label: 'OpenDesign TV Native', installed: true, models: [] }],
           }),
         });
       }

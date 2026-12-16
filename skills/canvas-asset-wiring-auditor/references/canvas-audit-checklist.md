@@ -1,4 +1,4 @@
-# OpenTV Canvas Pre-Flight Audit Checklist
+# OpenDesign TV Canvas Pre-Flight Audit Checklist
 
 ## Edge & Mode Validation Matrix
 

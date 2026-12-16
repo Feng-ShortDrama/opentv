@@ -30,7 +30,7 @@ const MOCK_AGENTS = [
   { id: 'agy', label: 'Antigravity', bin: 'agy', installed: true, models: ['gemini-3.1-pro-preview'] },
   { id: 'claude', label: 'Claude Code', bin: 'claude', installed: true, models: ['claude-sonnet-4-6'] },
   { id: 'dsh', label: 'DeepSeek Harness', bin: 'dsh', installed: true, models: ['deepseek-r1'] },
-  { id: 'hermes', label: 'OpenTV Built-in Director', bin: 'hermes', installed: true, models: ['director-pro'] },
+  { id: 'hermes', label: 'OpenDesign TV Built-in Director', bin: 'hermes', installed: true, models: ['director-pro'] },
 ].map((agent) => ({ ...agent, version: '1.0.0', description: agent.label, website: 'https://opendesign.tv' }));
 
 interface Rect {

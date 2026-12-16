@@ -45,7 +45,7 @@ function sha256(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-describe('OpenTV Template CMS + Storage Guardrails', () => {
+describe('OpenDesign TV Template CMS + Storage Guardrails', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {

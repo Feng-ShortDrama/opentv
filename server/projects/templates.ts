@@ -312,8 +312,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
           voiceId: 'Kore',
           speakerVoice: 'Kore',
           audioTrackKind: 'voiceover',
-          dialogueText: '大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。',
-          prompt: '大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。',
+          dialogueText: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
+          prompt: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
         },
       },
       {

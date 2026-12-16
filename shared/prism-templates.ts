@@ -358,7 +358,7 @@ export function mapPrismPublicationToTemplates(
         : [],
       builtin: true,
       source: 'prism',
-      author: primary.author || 'OpenTV',
+      author: primary.author || 'OpenDesign TV',
       badge: primary.badge,
       estCost: primary.estCost,
       nodeCount: primary.nodeCount ?? nodes.length,

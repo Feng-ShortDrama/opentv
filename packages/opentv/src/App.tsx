@@ -17,8 +17,8 @@ import { shellPreferences } from './preferences';
 let mounted = false;
 
 export const mount: ProductMount = async (el, ctx) => {
-  if (typeof ctx.basePath !== 'string' || !isBasePath(ctx.basePath)) throw new Error('Invalid OpenTV base path');
-  if (mounted) throw new Error('OpenTV is already mounted');
+  if (typeof ctx.basePath !== 'string' || !isBasePath(ctx.basePath)) throw new Error('Invalid OpenDesign TV base path');
+  if (mounted) throw new Error('OpenDesign TV is already mounted');
   mounted = true;
   const cleanup: Array<() => void | Promise<void>> = [];
   let disposal: Promise<void> | undefined;
@@ -33,7 +33,7 @@ export const mount: ProductMount = async (el, ctx) => {
       }
     }
     mounted = false;
-    if (errors.length) throw new AggregateError(errors, 'OpenTV cleanup failed');
+    if (errors.length) throw new AggregateError(errors, 'OpenDesign TV cleanup failed');
   }
 
   try {
@@ -98,7 +98,7 @@ export const mount: ProductMount = async (el, ctx) => {
     try {
       await unmount();
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], 'OpenTV mount and cleanup failed');
+      throw new AggregateError([error, cleanupError], 'OpenDesign TV mount and cleanup failed');
     }
     throw error;
   }

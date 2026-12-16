@@ -22,6 +22,7 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
 
+// Keep the 0.1.0 userData directory independent of the display name.
 app.setName('OpenTV');
 
 function resolveAppRoot(): string {
@@ -117,7 +118,7 @@ async function drainPendingBundleImports(): Promise<void> {
       } catch (err) {
         const zh = app.getLocale().startsWith('zh');
         dialog.showErrorBox(
-          'OpenTV',
+          'OpenDesign TV',
           zh
             ? `导入项目包失败：${err instanceof Error ? err.message : String(err)}`
             : `Failed to import bundle: ${err instanceof Error ? err.message : String(err)}`,
@@ -131,9 +132,9 @@ async function drainPendingBundleImports(): Promise<void> {
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
-  () => dialog.showErrorBox('OpenTV', app.getLocale().startsWith('zh')
-    ? '更新安装失败。OpenTV 将退出，请重新打开应用后重试。'
-    : 'Update installation failed. OpenTV will quit. Reopen the app to try again.'),
+  () => dialog.showErrorBox('OpenDesign TV', app.getLocale().startsWith('zh')
+    ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
+    : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
 );
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
@@ -141,6 +142,7 @@ let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 async function confirmDiscard(win: BrowserWindow) {
   const zh = app.getLocale().startsWith('zh');
   const result = await dialog.showMessageBox(win, {
+    title: 'OpenDesign TV',
     type: 'info',
     message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
     detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
@@ -168,7 +170,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     minWidth: 960,
     minHeight: 620,
     show: false,
-    title: 'OpenTV',
+    title: 'OpenDesign TV',
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
     webPreferences: {
@@ -248,6 +250,7 @@ function registerIpc(): void {
           (next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
       const zh = app.getLocale().startsWith('zh');
       const { response } = await dialog.showMessageBox(win, {
+        title: 'OpenDesign TV',
         type: 'info',
         message: zh ? `切换到 ${next.toUpperCase()} 环境并重启？` : `Restart in ${next.toUpperCase()}?`,
         detail: (next === 'prod' ? (zh ? '生产环境会真实扣款。' : 'Production charges are real. ') : '') +
@@ -268,7 +271,7 @@ function registerIpc(): void {
   ipcMain.handle('opentv:select-folder', async () => {
     const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
     const options = {
-      title: '连接本地文件夹 / Connect Local OpenTV Folder',
+      title: '连接本地 OpenDesign TV 文件夹 / Connect Local OpenDesign TV Folder',
       defaultPath: projectsDir,
       properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
     };
@@ -358,18 +361,18 @@ function installMenu(): void {
   const template: Array<Record<string, unknown>> = [
     ...(platform === 'darwin'
       ? [{
-          label: 'OpenTV',
+          label: 'OpenDesign TV',
           submenu: [
-            { role: 'about' },
+            { role: 'about', label: zh ? '关于 OpenDesign TV' : 'About OpenDesign TV' },
             checkItem,
             { type: 'separator' },
             { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => dispatchMenuAction('open-settings') },
             { type: 'separator' },
-            { role: 'hide' },
+            { role: 'hide', label: zh ? '隐藏 OpenDesign TV' : 'Hide OpenDesign TV' },
             { role: 'hideOthers' },
             { role: 'unhide' },
             { type: 'separator' },
-            { role: 'quit' },
+            { role: 'quit', label: zh ? '退出 OpenDesign TV' : 'Quit OpenDesign TV' },
           ],
         }]
       : []),
@@ -616,6 +619,6 @@ void app.whenReady().then(async () => {
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
 }).catch(error => {
-  dialog.showErrorBox('OpenTV', String(error));
+  dialog.showErrorBox('OpenDesign TV', String(error));
   app.quit();
 });

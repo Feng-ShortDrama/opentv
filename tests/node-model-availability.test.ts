@@ -1685,7 +1685,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         return void request.respond({
           contentType: 'application/json',
           body: JSON.stringify({
-            agents: [{ id: 'opentv-native', label: 'OpenTV Native', installed: true, models: [] }],
+            agents: [{ id: 'opentv-native', label: 'OpenDesign TV Native', installed: true, models: [] }],
           }),
         });
       }

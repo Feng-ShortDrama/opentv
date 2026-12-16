@@ -300,7 +300,7 @@ if (isEntrypoint) {
   if (cmd === '--check-index') {
     const summary = await checkTemplateIndex(repoRoot);
     console.log(
-      `Checked OpenTV templates: ${summary.total} total (${summary.inlineOnly} inline, ${summary.withLocalBundle} local-bundle, ${summary.withHostedBundle} r2-hosted)`,
+      `Checked OpenDesign TV templates: ${summary.total} total (${summary.inlineOnly} inline, ${summary.withLocalBundle} local-bundle, ${summary.withHostedBundle} r2-hosted)`,
     );
   } else if (cmd === '--stage-prism') {
     const outDir = process.argv[3];
@@ -309,7 +309,7 @@ if (isEntrypoint) {
       uploadToR2: false,
       cleanupBundles: false,
     });
-    console.log(`Staged ${manifest.templates.length} OpenTV templates for Prism delivery into ${outDir}`);
+    console.log(`Staged ${manifest.templates.length} OpenDesign TV templates for Prism delivery into ${outDir}`);
   } else if (cmd === '--publish') {
     const outDir = process.argv[3] || path.join(tmpdir(), `opentv-publish-${Date.now()}`);
     const cleanup = process.argv.includes('--cleanup');
@@ -318,7 +318,7 @@ if (isEntrypoint) {
       cleanupBundles: cleanup,
     });
     console.log(
-      `Published ${manifest.templates.length} OpenTV templates to R2 (cleaned ${cleanedIds.length} local bundle dirs)`,
+      `Published ${manifest.templates.length} OpenDesign TV templates to R2 (cleaned ${cleanedIds.length} local bundle dirs)`,
     );
   } else {
     throw new Error('Usage: template-publication.ts --check-index | --stage-prism <dir> | --publish <dir> [--cleanup]');

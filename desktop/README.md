@@ -51,10 +51,10 @@ Set the variable in the shell before starting either command.
 | Prism templates | r.open-design.ai | r.powerformer.net |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
-| OpenTV Tracert | tracert-analytics.com | Disabled |
+| OpenDesign TV Tracert | tracert-analytics.com | Disabled |
 
 Test has no configured R2 release mirror. Templates that depend on
-production-only downloads may be unavailable. OpenTV does not substitute
+production-only downloads may be unavailable. OpenDesign TV does not substitute
 production links when a Test service is unavailable.
 
 ## OpenDesign Cloud connector
@@ -97,7 +97,7 @@ a directory and temporary path without spaces. Installed paths can contain space
 
 In resources/app-server/media see MEDIA.txt, SOURCES.txt, the license
 texts, and sources/ with corresponding build sources and build script.
-OpenTV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
+OpenDesign TV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
 Keep all notices and sources in distributed packages. Review H.264/AAC
 patent licensing before distribution. [Cisco's binary program](https://www.openh264.org/faq.html)
 does not cover our self-built OpenH264. Inventory the exact artifacts
@@ -179,7 +179,7 @@ contact the release feed.
   prompts again. Automatic installation requires a future trusted publisher
   or signed manifest verification.
 - Mac builds with a valid Developer ID signature download updates automatically,
-  with or without notarization. OpenTV checks the running app with `codesign`.
+  with or without notarization. OpenDesign TV checks the running app with `codesign`.
   A completed download prompts for restart. Accepting stops the sidecar before handing
   control to Squirrel. Later retries next launch. Unsigned and ad-hoc Mac
   builds skip checks and require manual replacement.
