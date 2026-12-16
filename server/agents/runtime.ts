@@ -1,3 +1,4 @@
+import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
@@ -70,7 +71,7 @@ import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
-import { CanvasRevisionConflictError, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { CanvasRevisionConflictError, computeCanvasRevision, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import {
   audioTrackForBinding,
   loadGraphModels,
@@ -334,7 +335,7 @@ interface ActiveRunEntry {
   session: AgentSession;
   abortController: AbortController;
   liveHandle?: AdapterLiveHandle;
-  pendingApprovals: Map<string, (approved: boolean) => void>;
+  pendingApprovals: Map<string, (approved: boolean, remember?: boolean) => void>;
   promise: Promise<{ session: AgentSession; assistantMessage?: AgentMessage }>;
   stopped: boolean;
   guard: TurnGuard;
@@ -1992,6 +1993,67 @@ ${choiceHint}
     return this.getSession(projectId, sessionId);
   }
 
+  private async authorizeCharge(
+    session: AgentSession, tool: string, args: Record<string, unknown>, title: string, detail: string,
+    explicit: boolean, turnScope: string, { canvas: turnCanvas, guard }: PreparedTurn,
+    meta?: { tool: string; target: string; summary?: string; stepIndex: number; stepTotal: number },
+  ): Promise<ChargeSnapshot | undefined> {
+    const { projectId, id } = session;
+    const key = runKey(projectId, id);
+    const providers = guard.binding.requiredProviderIds;
+    const read = async () => {
+      const account = await this.providers.getAccountStatus(true);
+      const canvas = await this.projectStore.getCanvas(projectId, turnCanvas.id);
+      return { account, canvas, snapshot: chargeSnapshot(account, canvas, tool, args, providers) };
+    };
+    let current = await read();
+    const original = current.canvas;
+    // Keep a local editor grant separate from paid BYOK tools and other providers.
+    const grantKey = ({ scope, nodes }: ChargeSnapshot) => JSON.stringify([
+      tool, scope ?? [...new Set(nodes.filter(node => node.type !== 'editor').map(node => node.provider))].sort(),
+    ]);
+    const sameTurn = current.snapshot.scope === null || turnScope === current.snapshot.scope;
+    if (sameTurn && this.grants.get(key)?.has(grantKey(current.snapshot))) return current.snapshot;
+    if (sameTurn && explicit && JSON.stringify(current.snapshot) ===
+        JSON.stringify(chargeSnapshot(current.account, turnCanvas, tool, { ...args, overrides: undefined }, providers))) return current.snapshot;
+
+    let changed = !sameTurn || explicit;
+    while (true) {
+      const { account, snapshot, canvas } = current;
+      const workspaceId = snapshot.scope ? account.activeWorkspace?.workspaceId : undefined;
+      const workspace = workspaceId && account.workspaceName ? account.workspaceName + ' (' + workspaceId + ')' : workspaceId;
+      const localOnly = snapshot.nodes.length > 0 && snapshot.nodes.every(node => node.type === 'editor');
+      const description = chargeDetail(snapshot, await this.promptModels()) || detail;
+      const videoAudio = snapshot.nodes.filter(node => node.type === 'video').map(node => ({ id: node.id, enabled: node.audio }));
+      let remember = false;
+      const workflow = tool === 'opentv_run_workflow';
+      if (!await this.requestApproval(id, projectId, meta ? 'generation' : 'tool', title, workflow ? detail : description, meta ?? tool,
+        { workspace, changed, videoAudio, localOnly, ...(workflow && { settings: description }) }, () => { remember = true; })) return;
+      current = await read();
+      if (JSON.stringify(current.snapshot) !== JSON.stringify(snapshot)) {
+        changed = true;
+        continue;
+      }
+      // A fresh approval may cover a settings-only edit. Never accept concurrent
+      // prompt, graph or other edits as a new baseline for the turn.
+      if (current.canvas.revision !== guard.binding.revision) {
+        if (!changed || original.revision !== guard.binding.revision ||
+            !current.canvas.revision || canvas.revision !== current.canvas.revision ||
+            computeCanvasRevision(withOriginalSettings(current.canvas, original, snapshot)) !== original.revision) {
+          throw new CanvasRevisionConflictError(guard.binding.revision, current.canvas.revision ?? '');
+        }
+        guard.binding.revision = current.canvas.revision;
+      }
+      if (remember) await guard.checkLogin?.();
+      if (remember && this.activeRuns.get(key)?.stopped === false) {
+        const grants = this.grants.get(key) ?? new Set<string>();
+        grants.add(grantKey(snapshot));
+        this.grants.set(key, grants);
+      }
+      return snapshot;
+    }
+  }
+
   private async requestApproval(
     sessionId: string,
     projectId: string,
@@ -1999,6 +2061,8 @@ ${choiceHint}
     title: string,
     detail: string,
     meta?: string | { target?: string; summary?: string; tool?: string; stepIndex?: number; stepTotal?: number },
+    charge?: AgentApproval['charge'],
+    onRemember?: () => void,
   ): Promise<boolean> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped || active.abortController.signal.aborted) return false;
@@ -2025,6 +2089,7 @@ ${choiceHint}
       ...(approvalMeta?.tool ? { tool: approvalMeta.tool } : {}),
       ...(approvalMeta?.stepIndex !== undefined ? { stepIndex: approvalMeta.stepIndex } : {}),
       ...(approvalMeta?.stepTotal !== undefined ? { stepTotal: approvalMeta.stepTotal } : {}),
+      ...(charge && { charge }),
     };
     session.state = 'waiting';
     session.approvals = [...(session.approvals ?? []), approval];
@@ -2036,7 +2101,10 @@ ${choiceHint}
     };
     session.updatedAt = new Date().toISOString();
     const answer = Promise.withResolvers<boolean>();
-    active.pendingApprovals.set(approvalId, answer.resolve);
+    active.pendingApprovals.set(approvalId, (approved, remember) => {
+      if (remember) onRemember?.();
+      answer.resolve(approved);
+    });
     const deny = () => answer.resolve(false);
     const signal = active.abortController.signal;
     signal.addEventListener('abort', deny, { once: true });
@@ -2116,15 +2184,16 @@ ${choiceHint}
       const paid = mayUseCredits(tool);
       active.guard.blockReason = decision === 'expired' ? 'expired' : paid ? 'chargeDenied' : 'denied';
     }
-    const resolversToRun: Array<{ resolve: (approved: boolean) => void; value: boolean }> = [];
+    const resolversToRun: Array<{ resolve: (approved: boolean, remember?: boolean) => void; value: boolean }> = [];
 
-    if (approved && alwaysAllow) {
+    if (approved && alwaysAllow && !mayUseCredits(tool)) {
       session.permissionMode = 'auto';
       for (const [id, fn] of active.pendingApprovals.entries()) {
+        if (session.approvals?.some(card => card.id === id && card.charge)) continue;
         active.pendingApprovals.delete(id);
         resolversToRun.push({ resolve: fn, value: true });
       }
-      session.approvals = [];
+      session.approvals = session.approvals?.filter(card => card.charge);
     } else {
       active.pendingApprovals.delete(approvalId);
       resolversToRun.push({ resolve: resolver, value: approved });
@@ -2148,7 +2217,7 @@ ${choiceHint}
     session.updatedAt = new Date().toISOString();
     try {
       await this.saveSession(session);
-      if (decision === 'session' && tool && !active.stopped) {
+      if (decision === 'session' && tool && !mayUseCredits(tool) && !active.stopped) {
         // Saving an approval may have overlapped another session's account switch.
         await active.guard.checkLogin?.();
         const grants = this.grants.get(key) ?? new Set<string>();
@@ -2158,7 +2227,7 @@ ${choiceHint}
       this.emitSessionSnapshot(session, true);
       const snapshot = structuredClone(session);
       for (const item of resolversToRun) {
-        item.resolve(item.value);
+        item.resolve(item.value, decision === 'session' && item.resolve === resolver);
       }
       return snapshot;
     } catch (error) {
@@ -3319,6 +3388,7 @@ ${choiceHint}
     callbacks: ProviderAdapterCallbacks,
   ): Promise<void> {
     const { projectDir, canvas } = context;
+    const turnScope = chargeScope(await this.providers.getAccountStatus());
     const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id, context.guard.binding.executionScope);
     const progress = new TurnSummary();
     const maxRounds = 10;
@@ -3521,7 +3591,15 @@ ${choiceHint}
                   (GATED_NATIVE_TOOLS.has(normName) || normName === 'stitch_video_clips'))) &&
               !this.grants.get(runKey(session.projectId, session.id))?.has(name) &&
               (session.permissionMode === 'on-request' || !authorize(name, parsedArgs));
-            if (needsPolicyApproval) {
+            let charge: ChargeSnapshot | undefined;
+            if (mayUseCredits(name)) {
+              if (needsPolicyApproval) await callbacks.onToolUpdated({ ...toolEv, waitingApproval: true });
+              charge = await this.authorizeCharge(session, name, parsedArgs, classified.label,
+                JSON.stringify(parsedArgs, null, 2).slice(0, 1200), !needsPolicyApproval, turnScope, context,
+                { tool: normName, target: name, summary: classified.summary, stepIndex: ++gatedCursor, stepTotal: gatedIndices.length });
+              if (needsPolicyApproval) await callbacks.onToolUpdated({ ...toolEv, waitingApproval: false });
+              if (!charge) throw new Error(actionBlockMessage(guard.blockReason ?? 'unverified'));
+            } else if (needsPolicyApproval) {
               gatedCursor += 1;
               const approvalKind: AgentApproval['kind'] =
                 normName === 'write_canvas_file'
@@ -3558,12 +3636,10 @@ ${choiceHint}
             }
             abortSignal.throwIfAborted();
             let details: NativeToolOutput | undefined;
-            toolResult =
-              normName === READ_TOOL_RESULT.function.name
-                ? guard.progress.readPage(parsedArgs)
-                : await this.executeNativeTool(session, normName, parsedArgs, guard, (out) => {
-                    details = out;
-                  });
+            const execute = () => this.executeNativeTool(session, normName, parsedArgs, guard, out => { details = out; });
+            toolResult = normName === READ_TOOL_RESULT.function.name
+              ? guard.progress.readPage(parsedArgs)
+              : await (charge ? activeCharge.run(charge, execute) : execute());
             executedValidTool = true;
             if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
               ok = false;
@@ -4812,6 +4888,8 @@ ${choiceHint}
         const { canvas } = context;
         if (session.canvasId === turn.canvasId) session.canvasId = canvas.id;
         turn.canvasId = canvas.id;
+        const charges = new Map<string, ChargeSnapshot>();
+        const turnScope = chargeScope(await this.providers.getAccountStatus());
         const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id, context.guard.binding.executionScope);
         const signal = abortController.signal;
         const extraTools: OpenTvAgentTool[] = [];
@@ -4878,7 +4956,19 @@ ${choiceHint}
             blockMessage: () => context.guard.blockReason && actionBlockMessage(context.guard.blockReason),
             authorized: (name, args) => this.grants.get(key)?.has(name) ||
               (turn.permissionMode !== 'on-request' && authorize(name, args)),
-            confirm: req => this.requestApproval(sessionId, projectId, 'tool', req.title, req.detail, req.toolName),
+            takeCharge: callId => {
+              const charge = charges.get(callId);
+              charges.delete(callId);
+              return charge;
+            },
+            confirm: async req => {
+              if (!req.charge) return this.requestApproval(sessionId, projectId, 'tool', req.title, req.detail, req.toolName);
+              const { args, explicit, callId } = req.charge;
+              const charge = await this.authorizeCharge(turn, req.toolName, args, req.title, req.detail, explicit, turnScope, context);
+              if (!charge) return false;
+              charges.set(callId, charge);
+              return true;
+            },
             rememberDeletion: (before, nodeId) => this.rememberDeletion(session, before, nodeId),
           },
         });
