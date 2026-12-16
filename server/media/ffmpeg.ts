@@ -424,32 +424,38 @@ function millis(stamp: string) {
   return Math.round((h * 3600 + m * 60 + s) * 1000);
 }
 
-// Clamp after cue minimums and transitions, before writing either the sidecar or the movie.
-// Keep supplied SRT formatting and styling instead of re-wrapping it for display.
-function limitSrtToVideo(srt: string, durationSec: number): string {
-  const limit = Math.floor(durationSec * 1000);
-  if (limit <= 0) return srt;
-  return srt.split(/\r?\n[ \t]*\r?\n/).flatMap(block => {
-    const lines = block.split(/\r?\n/);
+function srtBlocks(srt: string) {
+  return srt.trim().replace(/\r\n?/g, '\n').split(/\n(?:[ \t]*\n)+/).map(block => {
+    const lines = block.trim().split('\n');
     const index = /^\d+$/.test(lines[0].trim()) ? 1 : 0;
     const timing = lines[index]?.trim().match(SRT_TIMING);
-    if (!timing) return [block];
-    if (millis(timing[1]) >= limit) return [];
-    if (millis(timing[2]) <= limit) return [block];
-    lines[index] = lines[index].replace(timing[2], formatSrtTimestamp(limit / 1000));
+    return { lines, index, timing };
+  });
+}
+
+// Clamp after cue minimums and transitions, before writing either the sidecar or the movie.
+// Keep supplied SRT styling instead of re-wrapping it for display.
+function limitSrtToVideo(srt: string, durationSec: number): string {
+  const limit = Math.floor(durationSec * 1000);
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Cannot determine video duration for subtitles');
+  return srtBlocks(srt).flatMap(({ lines, index, timing }) => {
+    if (timing) {
+      if (millis(timing[1]) >= limit) return [];
+      if (millis(timing[2]) > limit) {
+        lines[index] = lines[index].replace(timing[2], formatSrtTimestamp(limit / 1000));
+      }
+    }
     return [lines.join('\n')];
   }).join('\n\n');
 }
 
 function captionCues(srt: string, maxUnits: number) {
-  return srt.trim().replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/).map(block => {
-    const lines = block.trim().split('\n');
-    if (/^\d+$/.test(lines[0].trim())) lines.shift();
-    const match = SRT_TIMING.exec(lines.shift()?.trim() ?? '');
-    const text = lines.map(line => wrapCaption(line.replace(/<\/?(?:i|b|u|font)\b[^>]*>/gi, '').trim(), maxUnits)).join('\n').trim();
-    if (!match || !text) throw new Error('Invalid SRT subtitle cue');
-    const start = millis(match[1]);
-    const end = millis(match[2]);
+  return srtBlocks(srt).map(({ lines, index, timing }) => {
+    const text = lines.slice(index + 1)
+      .map(line => wrapCaption(line.replace(/<\/?(?:i|b|u|font)\b[^>]*>/gi, '').trim(), maxUnits)).join('\n').trim();
+    if (!timing || !text) throw new Error('Invalid SRT subtitle cue');
+    const start = millis(timing[1]);
+    const end = millis(timing[2]);
     if (!Number.isSafeInteger(end) || end <= start) throw new Error('Invalid SRT subtitle time');
     return { start, end, text };
   });
