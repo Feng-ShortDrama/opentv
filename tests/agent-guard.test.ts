@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
+import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
+import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
@@ -25,7 +27,7 @@ async function fixture(t: TestContext) {
     process.env = env;
     await rm(home, { recursive: true, force: true });
   });
-  const { store, app, agentRuntime, providers, executor } = server;
+  const { store, app, agentRuntime, providers, executor, templateStore } = server;
   const { project } = await store.createProject({ name: 'Rain' });
   const projectId = project.id, canvasId = project.activeCanvasId;
   for (const id of ['one', 'two']) await store.addNode(projectId, canvasId, { id, type: 'text', data: { prompt: id } });
@@ -44,10 +46,78 @@ async function fixture(t: TestContext) {
       selectedNodeIds: ['two'], initialNodeIds: ['one', 'two'], requiredProviderIds: { video: 'atlascloud' },
     }, '<user_query>改这个镜头</user_query>');
   const mcp = async (turn: TurnGuard | undefined, name: string, args: object) =>
-    callOpenTvMcpTool('opentv_' + name, { projectId, ...args }, { projectStore: store, providers, executor, turn });
+    callOpenTvMcpTool('opentv_' + name, { projectId, ...args }, { projectStore: store, providers, executor, templateStore, turn });
   t.mock.method(providers, 'listModels', async () => []);
   return { server, store, providers, projectId, session, canvasId, canvas, post, send, bind, mcp };
 }
+
+async function templateFixture(t: TestContext) {
+  const context = await fixture(t);
+  t.mock.method(context.server.templateStore, 'getTemplate', async (id: string) =>
+    BUILTIN_WORKFLOW_TEMPLATES.find(template => template.id === id));
+  return context;
+}
+
+test('OPEND-7137 native template edits default to the new canvas without rebinding the conversation', async t => {
+  const { server, session, canvasId, store, projectId, canvas } = await templateFixture(t);
+  const call = (name: string, args: Record<string, unknown>) =>
+    server.agentRuntime.executeNativeTool(session, name, args);
+  const created = await call('instantiate_template', { templateId: 'tpl-short-drama-9x16' }) as { canvasId: string };
+  assert.notEqual(created.canvasId, canvasId);
+  const graph = await call('get_canvas', { canvasId: created.canvasId }) as typeof canvas;
+  const [edge] = graph.edges;
+  const nodeId = edge.source;
+  for (const name of ['update_node', 'update_canvas_node']) {
+    const result = await call(name, { nodeId, prompt: name }) as { canvasId: string };
+    assert.equal(result.canvasId, created.canvasId);
+    const saved = await store.getCanvas(projectId, created.canvasId);
+    assert.equal(saved.nodes.find(node => node.id === nodeId)?.data.prompt, name);
+  }
+  const disconnected = await call('disconnect_nodes', { edgeId: edge.id }) as { canvasId: string };
+  assert.equal(disconnected.canvasId, created.canvasId);
+  assert.ok(!(await store.getCanvas(projectId, created.canvasId)).edges.some(e => e.id === edge.id));
+  const deleted = await call('delete_node', { nodeId }) as { canvasId: string };
+  assert.equal(deleted.canvasId, created.canvasId);
+  assert.ok(!(await store.getCanvas(projectId, created.canvasId)).nodes.some(n => n.id === nodeId));
+  assert.equal(session.canvasId, canvasId);
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
+
+test('OPEND-7137 missing nodes and edges fail without committing a canvas write', async t => {
+  const { server, session, canvasId, store, projectId, canvas, mcp } = await fixture(t);
+  for (const [name, args] of [
+    ['delete_node', { nodeId: 'missing' }],
+    ['disconnect_nodes', { edgeId: 'missing' }],
+    ['disconnect_nodes', { source: 'one', target: 'two' }],
+  ] as const) {
+    await assert.rejects(server.agentRuntime.executeNativeTool(session, name, args), /not found/i);
+    assert.equal((await mcp(undefined, name, { canvasId, ...args })).isError, true);
+  }
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
+
+test('OPEND-7137 a bound Studio turn explains how to switch and cannot implicitly edit the original canvas', async t => {
+  const { server, session, canvasId, store, projectId, canvas, bind, mcp } = await templateFixture(t);
+  const guard = bind('auto');
+  const created = await mcp(guard, 'instantiate_template', { templateId: 'tpl-short-drama-9x16' });
+  assert.equal(created.isError, undefined);
+  const target = (await store.getProject(projectId)).activeCanvasId;
+  assert.notEqual(target, canvasId);
+  assert.match(String(created.structuredContent?.canvasGuidance), /switch/i);
+  assert.ok(String(created.structuredContent?.canvasGuidance).includes(target));
+  assert.equal((await mcp(guard, 'delete_node', { nodeId: 'one' })).isError, true);
+  const tools = createOpenTvAgentTools({
+    projectStore: store, providers: server.providers, executor: server.executor, turn: guard,
+  });
+  const remove = tools.find(tool => tool.name === 'opentv_delete_node')!;
+  const result = await remove.execute({ nodeId: 'one' }, { projectId, canvasId, mode: 'auto', confirm: async () => true });
+  assert.equal(result.isError, true);
+  assert.match(JSON.stringify(result.content), /switch/i);
+  await assert.rejects(server.agentRuntime.executeNativeTool(session, 'update_canvas_node',
+    { nodeId: 'one', prompt: 'wrong' }, guard), /switch/i);
+  await assert.rejects(server.agentRuntime.executeNativeTool(session, 'get_canvas', { canvasId: target }, guard), /switch/i);
+  assert.deepEqual(await store.getCanvas(projectId, canvasId), canvas);
+});
 
 test('a bound MCP failure reaches the next progress reminder without exposing credentials', async t => {
   const { store, bind, mcp } = await fixture(t);

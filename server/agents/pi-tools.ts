@@ -334,7 +334,8 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
                 return failure('Canvas not found in this project.');
               }
             }
-            args.canvasId = canvasId;
+            // A guarded handler supplies its own binding and must distinguish omitted targets.
+            if (!deps.turn) args.canvasId = canvasId;
             const local: McpDeps = {
               ...deps, signal,
               projectScope: { id: projectId, writeArchive: (file, data) => writeArchive(root, file, data, signal) },

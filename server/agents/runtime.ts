@@ -453,6 +453,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
         type: 'object',
         required: ['nodeId'],
         properties: {
+          canvasId: { type: 'string' },
           nodeId: { type: 'string' },
         },
       },
@@ -501,6 +502,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          canvasId: { type: 'string' },
           edgeId: { type: 'string' },
           source: { type: 'string' },
           target: { type: 'string' },
@@ -1245,6 +1247,8 @@ export class AgentRuntime {
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
   private closing = false;
+  // Direct tool chains can follow a template without moving the persisted conversation.
+  private readonly templateTargets = new WeakMap<AgentSession, string>();
   private readonly removed = new Map<string, DeletedNode[]>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
@@ -2179,7 +2183,8 @@ ${choiceHint}
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
-    const defaultCanvasId = String(args.canvasId || session.canvasId || project.activeCanvasId || 'canvas-1');
+    const target = guard ? guard.binding.canvasId : this.templateTargets.get(session);
+    const defaultCanvasId = String(args.canvasId || target || session.canvasId || project.activeCanvasId || 'canvas-1');
 
     if (
       session.mode === 'plan' &&
@@ -2408,7 +2413,7 @@ ${choiceHint}
         );
         if (name === 'update_node') {
           emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
-          return { result: { updatedNode: summarizeNode(node), canvasRevision: updatedCanvas.revision }, nodeId: node.id };
+          return { result: { updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
         }
         emitEvent({
           type: 'canvas:updated',
@@ -2418,7 +2423,7 @@ ${choiceHint}
           payload: { reason: 'agent-update-node', node },
         });
         return {
-          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasRevision: updatedCanvas.revision },
+          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
           nodeId: node.id,
         };
       }
@@ -3041,6 +3046,7 @@ ${choiceHint}
           templateId,
           { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined },
         );
+        if (!guard) this.templateTargets.set(session, res.canvas.id);
         emitEvent({
           type: 'canvas:updated',
           projectId: res.canvas.projectId,
