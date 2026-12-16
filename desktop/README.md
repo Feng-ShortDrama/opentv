@@ -24,6 +24,13 @@ in `resources/app-server` alongside the web build and skills. No system
 Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
 can fall back to Electron in Node mode while the installation is available.
 
+## Windows pull request checks
+
+The [Windows platform tests](../.github/workflows/windows-tests.yml) job runs
+`test:updates` and `test:tools` alongside offline server and agent coverage.
+It does not build an installer or launch Electron. Changes to this README
+alone should leave the Windows job skipped.
+
 ## API environment
 
 The **Desktop candidates** workflow defaults to `api_env=prod`. Release
