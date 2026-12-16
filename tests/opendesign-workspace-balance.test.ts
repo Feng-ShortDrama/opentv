@@ -27,6 +27,7 @@ import {
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
   computeEstimatedCostUsd,
+  findCuratedModel,
   estimateModelGenerationCostUsd,
   quoteModelGenerationCostUsd,
   resolveModelAlias,
@@ -1590,6 +1591,105 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
     return text.includes('$0.4345');
   });
+});
+
+test('OPEND-7176/7229/7243/7238: pricing, saved tier failures and delayed checkout follow the active workspace', async t => {
+  const executablePath = process.env.CHROME_PATH;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+  const { home, runtime, providers, signInAs, state } = await createWorkspaceFixture(t);
+  const workspaces = Object.values(state.workspacesByToken).flat();
+  const amy = workspaces.find(w => w.workspaceId === 'ws_personal_amy')!;
+  const bob = workspaces.find(w => w.workspaceId === 'ws_personal_bob')!;
+  bob.planTier = 'plus';
+  await signInAs('amy');
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { project, canvas } = await studio.store.createProject({ name: 'Tier history', kind: 'short-drama', aspectRatio: '9:16' });
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [{
+    id: 'saved-video', type: 'video', position: { x: 100, y: 100 },
+    data: { nodeType: 'video', label: 'Shot', status: 'error', errorCode: 'tier_limit_exceeded',
+      model: 'opendesign:happywan', providerId: 'opendesign-account' },
+  }] });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.setViewport({ width: 1440, height: 900 });
+  const tag = '.otv-plan-tag--member';
+  const pill = '.otv-member-status-pill';
+  const cta = '[data-testid="node-error-cta-tier_limit_exceeded"]';
+  const text = (selector: string) => page.$eval(selector, el => el.textContent?.trim() ?? '');
+  const canvasUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
+  const label = '[data-testid="settings-usage-plan-label"]';
+  const openPlans = async () => {
+    await page.waitForSelector('[data-testid="settings-nav-usage"]');
+    await page.click('[data-testid="settings-nav-usage"]');
+    await page.waitForSelector(label);
+    await page.click('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button');
+    await page.waitForSelector(tag);
+  };
+  const openCanvas = async () => {
+    await page.goto(canvasUrl);
+    await page.waitForSelector('.otv-node-error-strip');
+  };
+  await page.evaluateOnNewDocument(() => {
+    if (!localStorage.getItem('od.opentv.v1.locale')) localStorage.setItem('od.opentv.v1.locale', 'en-US');
+  });
+  await openCanvas();
+  await page.click('[data-testid="open-pricing-btn"]');
+  await openPlans();
+  assert.equal(await text(pill), 'Current · Go');
+  assert.equal(await text(tag), 'Multimodal');
+  assert.equal(await text('[data-testid="pricing-modal-upgrade-link"]'), 'Upgrade to Plus');
+  const shot = quoteModelGenerationCostUsd(findCuratedModel('h3-developer-t2v')!, { durationSec: 5, resolution: '720p' });
+  assert.equal(shot, 0.075);
+  const estimate = await text('.otv-member-pass-metrics');
+  assert.ok(estimate?.includes(`~$${(shot * 12).toFixed(2)}`));
+  assert.match(estimate, /H3 Developer T2V · 720p · Video only, 12 shots × 5s = 60s at \$0.015\/s/);
+
+  amy.planTier = 'free';
+  amy.balanceUsd = '0';
+  amy.rechargeCreditsUsd = '0';
+  await signInAs('amy');
+  await page.evaluate(() => localStorage.setItem('od.opentv.v1.locale', 'zh-CN'));
+  await openCanvas();
+  assert.match(await text(cta), /升级 Plus/);
+  await page.click('[data-testid="open-pricing-btn"]');
+  await openPlans();
+  assert.match(await text('.otv-member-pass-metrics'), /仅视频，12 镜 × 5 秒 = 60 秒，按 \$0.015\/秒估算/);
+  await signInAs('bob');
+  await openCanvas();
+  assert.match(await text('.otv-node-error-strip'), /上次生成/);
+  assert.equal(await page.$(cta), null);
+  assert.equal((await studio.store.getCanvas(project.id, canvas.id))?.nodes[0].data.errorCode, 'tier_limit_exceeded');
+  await page.click('[data-testid="open-pricing-btn"]');
+  await openPlans();
+  assert.equal(await text(pill), '当前 · Plus');
+  assert.equal(await text(tag), '当前权益');
+
+  await signInAs('amy');
+  await page.goto(`${url}/settings/account`);
+  await openPlans();
+  assert.match(await text(label), /Free/);
+  assert.equal(await text(pill), '当前 · Free 免费版');
+  assert.equal(await text(tag), '推荐 · 含多模态');
+  assert.equal(await text('[data-testid="pricing-modal-upgrade-link"]'), '升级 Plus');
+  await page.evaluate(() => document.addEventListener('click', e => e.preventDefault(), { once: true }));
+  await page.click('[data-testid="pricing-modal-upgrade-link"]');
+  const other = await browser.newPage();
+  await other.bringToFront();
+  const returned = page.waitForResponse(res => res.url().endsWith('/account/status?refresh=true'));
+  await page.bringToFront();
+  await returned;
+  assert.equal(await text('[data-testid="usage-cloud-balance"]'), '$0.0000');
+  amy.planTier = 'plus';
+  amy.balanceUsd = amy.subscriptionCreditsUsd = '10';
+  await page.waitForFunction(() => document.querySelector('[data-testid="usage-cloud-balance"]')?.textContent?.includes('$10.0000'));
+  assert.match(await text(label), /Plus/);
+  assert.equal(await text(tag), '当前权益');
 });
 
 async function loginBrowser(t: TestContext) {
