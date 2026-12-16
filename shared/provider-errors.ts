@@ -361,29 +361,6 @@ export function formatProviderTestFailureMessage(
   return raw || (opts.isZh ? '连接失败，请检查配置与网络连接。' : 'Connection failed.');
 }
 
-export function formatProviderActionError(
-  error: unknown,
-  opts: {
-    providerKind?: ProviderKind;
-    baseUrl?: string;
-    isZh: boolean;
-    fallback: string;
-  },
-): string {
-  const inferred = classifyProviderConnectionError(error);
-  if (inferred) {
-    return formatProviderConnectionError({
-      code: inferred,
-      locale: opts.isZh ? 'zh-CN' : 'en',
-      providerKind: opts.providerKind,
-      target: extractSafeEndpointTarget(opts.baseUrl),
-      isLocal: isLocalProviderEndpoint(opts.providerKind, opts.baseUrl),
-    });
-  }
-  const msg = error instanceof Error ? sanitizeProviderErrorMessage(error.message) : '';
-  return msg || opts.fallback;
-}
-
 export function formatLocalApiError(error: unknown, isZh: boolean, fallback: string): string {
   const inferred = classifyProviderConnectionError(error);
   if (inferred) {

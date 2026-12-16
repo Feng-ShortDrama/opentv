@@ -14,7 +14,7 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
-import { formatLocalApiError, formatProviderActionError, formatProviderTestFailureMessage } from '@shared/provider-errors';
+import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey } from '../../platform/models';
@@ -286,12 +286,11 @@ export function ModelProvidersSection() {
         setFeedback({
           id,
           ok: false,
-          message: formatProviderActionError(error, {
-            providerKind: kind,
-            baseUrl: baseUrl ?? provider.baseUrl,
+          message: formatLocalApiError(
+            error,
             isZh,
-            fallback: isZh ? '连接失败，请检查服务地址与网络连接。' : 'Connection failed',
-          }),
+            isZh ? '连接测试失败，请确认本地 OpenDesign TV 服务正在运行后重试。' : 'Connection test failed.',
+          ),
         });
       }
     } finally {

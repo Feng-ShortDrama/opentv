@@ -14,7 +14,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
-import { formatLocalApiError, formatProviderActionError, formatProviderTestFailureMessage } from '@shared/provider-errors';
+import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ProviderConfig, ProviderEndpointExpectation, ProviderKind } from '@shared/types';
 import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -138,12 +138,11 @@ export function ModelManagerPanel() {
         ...prev,
         [id]: {
           ok: false,
-          message: formatProviderActionError(err, {
-            providerKind: provider.kind,
-            baseUrl: draft.baseUrl.trim() || provider.baseUrl,
-            isZh: locale === 'zh-CN',
-            fallback: locale === 'zh-CN' ? '连接失败，请检查服务地址与网络连接。' : 'Test error',
-          }),
+          message: formatLocalApiError(
+            err,
+            locale === 'zh-CN',
+            locale === 'zh-CN' ? '连接测试失败，请确认本地 OpenDesign TV 服务正在运行后重试。' : 'Test error',
+          ),
         },
       }));
     } finally {
