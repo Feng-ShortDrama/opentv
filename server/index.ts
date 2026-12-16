@@ -17,7 +17,7 @@ import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
-import { createDiagnosticsZip } from './diagnostics.ts';
+import { createDiagnosticsZip, healthVersion } from './diagnostics.ts';
 import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
 import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
@@ -32,6 +32,7 @@ import type {
   AssetRole,
   CanvasDocument,
   CanvasNode,
+  EditorTimelineClip,
   EditorTimelineState,
   ImportedBlockedNode,
   LocalAgentInfo,
@@ -100,6 +101,7 @@ import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   inferAssetKindFromFilename,
+  isCanonicalProjectId,
   mimeTypeFromFilename,
   ProjectStore,
   clientProject,
@@ -509,7 +511,7 @@ export async function createServer(
     const media = await getMediaToolStatus();
     return c.json({
       ok: true,
-      version: '0.1.1',
+      version: healthVersion(),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -530,8 +532,10 @@ export async function createServer(
   });
 
   const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
+  // File lookups normalize project IDs, whereas event and job filters compare them verbatim.
+  const canReadProject = (c: Context, id: string) => isCanonicalProjectId(id) && allowed(c, id);
   api.use('/projects/:id/*', async (c, next) => {
-    if (!allowed(c, c.req.param('id'))) return c.notFound();
+    if (!canReadProject(c, c.req.param('id'))) return c.notFound();
     await next();
   });
   // Electron keeps the renderer alive until its sidecar has stopped. End
@@ -953,16 +957,17 @@ export async function createServer(
     } else if (rawIncludeSessions === '1' || rawIncludeSessions === 'true') {
       exportOpts.includeSessions = true;
     }
+    const canAccessProject = (id: string) => allowed(c, id);
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts);
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
-          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts);
+          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts, canAccessProject);
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
@@ -1201,7 +1206,7 @@ export async function createServer(
     if (typeof sourceProjectId !== 'string' || !sourceProjectId || !isSafeRelativeAssetPath(relativePath)) {
       return c.json({ error: 'A source project and a relative asset path are required' }, 400);
     }
-    if (!allowed(c, sourceProjectId)) return c.notFound();
+    if (!canReadProject(c, sourceProjectId)) return c.notFound();
     const source = (await store.listProjectAssets(sourceProjectId))
       .find((item) => item.relativePath === relativePath);
     if (!source) return c.json({ error: 'Source asset not found' }, 404);
@@ -1467,7 +1472,7 @@ export async function createServer(
     });
   });
 
-  app.get('/api/projects/:id/media/probe', async (c) => {
+  api.get('/projects/:id/media/probe', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path')?.trim() || '';
     if (!relPath) {
@@ -1618,6 +1623,7 @@ export async function createServer(
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
       return executor.runNode(projectId, canvasId, nodeId, {
+        canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
@@ -1693,6 +1699,7 @@ export async function createServer(
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
       return executor.runWorkflow(projectId, canvasId, {
+        canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
@@ -1756,10 +1763,14 @@ export async function createServer(
           return Response.json({ error }, { status: 400 });
         }
 
+        const resolveClipPath = (clip: EditorTimelineClip) => {
+          const owner = clip.sourceProjectId || projectId;
+          if (!canReadProject(c, owner)) throw new Error('Asset not found');
+          return store.resolveAssetAbsolutePath(owner, clip.assetPath);
+        };
+
         for (const cl of videoTimelineClips) {
-          const abs = path.isAbsolute(cl.assetPath)
-            ? cl.assetPath
-            : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+          const abs = await resolveClipPath(cl);
           absClips.push({
             path: abs,
             trimStartSec: cl.trimStartSec,
@@ -1779,9 +1790,7 @@ export async function createServer(
 
         for (const cl of timeline.clips) {
           if (cl.track === 'video' || cl.muted) continue;
-          const abs = path.isAbsolute(cl.assetPath)
-            ? cl.assetPath
-            : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+          const abs = await resolveClipPath(cl);
           const role: 'voiceover' | 'bgm' | 'sfx' =
             cl.track === 'audio-bgm' ? 'bgm' : cl.track === 'audio-sfx' ? 'sfx' : 'voiceover';
           absAudios.push({
@@ -1808,7 +1817,9 @@ export async function createServer(
           if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
           return Response.json({ error }, { status: 400 });
         }
-        const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId, signal);
+        const resolved = await executor.resolveEditorStitchInputs(
+          project, canvas, body.nodeId, signal, id => canReadProject(c, id),
+        );
         editorSettings = editorRenderSettings(resolved.editorNode.data, project.aspectRatio);
         absClips.push(...resolved.clips);
         const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
@@ -2810,7 +2821,7 @@ export async function createServer(
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': 'attachment; filename="opentv-diagnostics.zip"',
+        'Content-Disposition': 'attachment; filename="opendesign-tv-diagnostics.zip"',
         'Cache-Control': 'no-store',
       },
     });
@@ -3552,6 +3563,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
+      canAccessProject: id => canReadProject(c, id),
       eventsShutdown: eventsShutdown.signal,
       store,
       executor,

@@ -38,6 +38,7 @@ import {
   buildInitialTimelineFromCanvas,
   clampNum,
   computeActualContentEndSec,
+  createDurationReconciler,
   DEFAULT_AUDIO_DURATION_SEC,
   DEFAULT_IMAGE_DURATION_SEC,
   DEFAULT_VIDEO_DURATION_SEC,
@@ -118,7 +119,7 @@ function sanitizeDownloadFilename(label: string, fallback?: string): string {
     .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  const base = cleaned || fallback?.trim() || 'opentv-final.mp4';
+  const base = cleaned || fallback?.trim() || 'opendesign-tv-final.mp4';
   return /\.mp4$/i.test(base) ? base : `${base}.mp4`;
 }
 
@@ -169,6 +170,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     }
     return buildInitialTimelineFromCanvas(effectiveNodeId, canvas, activeProjectId);
   });
+  const [durations] = useState(() => createDurationReconciler(timeline.clips));
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
 
@@ -206,81 +208,6 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     }
   }, [activeProjectId, refreshProjectAssets]);
 
-  // Probe real durations once on mount for video/audio clips missing sourceDurationSec
-  const didProbeInitialRef = useRef(false);
-  useEffect(() => {
-    if (didProbeInitialRef.current || !activeProjectId) return;
-    didProbeInitialRef.current = true;
-    const candidates = timelineRef.current.clips.filter(
-      (c) =>
-        (c.kind === 'video' || c.kind === 'audio') &&
-        Boolean(c.assetPath) &&
-        c.sourceDurationSec === undefined,
-    );
-    if (candidates.length === 0) return;
-
-    let cancelled = false;
-    void (async () => {
-      const probedByPath = new Map<string, number>();
-      for (const clip of candidates) {
-        if (cancelled || !clip.assetPath || probedByPath.has(clip.assetPath)) continue;
-        try {
-          const probe = await api.probeMedia(activeProjectId, clip.assetPath);
-          if (probe.durationSec > 0) {
-            probedByPath.set(clip.assetPath, roundSec(probe.durationSec));
-          }
-        } catch {
-          // Ignore probe failures for offline/mock assets
-        }
-      }
-      if (cancelled || probedByPath.size === 0) return;
-
-      const latest = timelineRef.current;
-      let changed = false;
-      const nextClips = latest.clips.map((c) => {
-        if (!c.assetPath || c.sourceDurationSec !== undefined) return c;
-        const probedDur = probedByPath.get(c.assetPath);
-        if (!probedDur || probedDur <= 0) return c;
-        changed = true;
-        const speed = clampNum(c.speed ?? 1, 0.5, 2.0);
-        const isUntrimmed =
-          (c.trimStartSec ?? 0) === 0 &&
-          (c.trimEndSec === undefined ||
-            Math.abs(c.trimEndSec - c.durationSec * speed) < 0.05);
-        const fallbackDur =
-          c.kind === 'audio' ? DEFAULT_AUDIO_DURATION_SEC : DEFAULT_VIDEO_DURATION_SEC;
-        const looksLikeFallback = Math.abs(c.durationSec - fallbackDur) < 0.05;
-        if (isUntrimmed && looksLikeFallback && Math.abs(c.durationSec - probedDur) > 0.15) {
-          const nextDur = roundSec(Math.max(MIN_CLIP_DURATION_SEC, probedDur / speed));
-          return {
-            ...c,
-            sourceDurationSec: probedDur,
-            durationSec: nextDur,
-            trimEndSec: probedDur,
-          };
-        }
-        return { ...c, sourceDurationSec: probedDur };
-      });
-      if (changed) {
-        const nextTimeline = { ...latest, clips: nextClips };
-        timelineRef.current = nextTimeline;
-        setTimeline(nextTimeline);
-        if (effectiveNodeId) {
-          updateNode(effectiveNodeId, {
-            editorTimeline: nextTimeline,
-            aspectRatio: nextTimeline.aspectRatio,
-            resolution: nextTimeline.resolution,
-            fps: nextTimeline.fps,
-          });
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeProjectId, effectiveNodeId, updateNode]);
-
   // Persist timeline edits to EditorNode in canvas store
   const persistTimelineToNode = useCallback(
     (next: EditorTimelineState, immediate = false) => {
@@ -308,6 +235,48 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     [effectiveNodeId, updateNode],
   );
 
+  const sourceKey = useCallback((clip: EditorTimelineClip) =>
+    JSON.stringify([clip.sourceProjectId || activeProjectId, clip.assetPath]), [activeProjectId]);
+
+  // Match the original candidates again after awaiting probes. Preview metadata can
+  // arrive in between, and a user may trim, replace or remove a clip.
+  useEffect(() => {
+    if (!activeProjectId) return;
+    const candidates = timelineRef.current.clips.filter(
+      c => (c.kind === 'video' || c.kind === 'audio') && c.assetPath && c.sourceDurationSec === undefined,
+    );
+    if (!candidates.length) return;
+    const initial = new Map(candidates.map(clip => [clip.id, sourceKey(clip)]));
+    let cancelled = false;
+    void (async () => {
+      const probedDurations = new Map<string, number>();
+      for (const clip of candidates) {
+        if (cancelled) return;
+        const key = sourceKey(clip);
+        if (probedDurations.has(key)) continue;
+        try {
+          const probe = await api.probeMedia(clip.sourceProjectId || activeProjectId, clip.assetPath);
+          if (probe.durationSec > 0) probedDurations.set(key, roundSec(probe.durationSec));
+        } catch {
+          // Leave unknown durations eligible for another probe on reopen.
+        }
+      }
+      if (cancelled || !probedDurations.size) return;
+      const latest = timelineRef.current;
+      const clips = durations.reconcile(latest.clips, clip => {
+        const key = sourceKey(clip);
+        return initial.get(clip.id) === key ? probedDurations.get(key) : undefined;
+      });
+      const next = { ...latest, clips };
+      timelineRef.current = next;
+      setTimeline(next);
+      persistTimelineToNode(next, true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId, durations, persistTimelineToNode, sourceKey]);
+
   // Persist initial auto-assembled timeline once if node had no editorTimeline yet
   const didInitialSaveRef = useRef(false);
   useEffect(() => {
@@ -329,6 +298,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const handleChangeTimeline = useCallback(
     (next: EditorTimelineState, recordHistory = true) => {
       const prevTimeline = timelineRef.current;
+      durations.recordEdits(prevTimeline.clips, next.clips);
       if (recordHistory) {
         setPastHistory((prev) => [...prev.slice(-39), prevTimeline]);
         setFutureHistory([]);
@@ -337,7 +307,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       setTimeline(next);
       persistTimelineToNode(next, recordHistory);
     },
-    [persistTimelineToNode],
+    [durations, persistTimelineToNode],
   );
 
   const handleCommitSnapshot = useCallback(
@@ -384,21 +354,20 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       const rounded = roundSec(durationSec);
       const latest = timelineRef.current;
       const target = latest.clips.find((c) => c.id === clipId);
-      if (!target || target.kind !== 'video') return;
-      if (target.sourceDurationSec !== undefined && rounded <= target.sourceDurationSec + 0.05) {
-        return;
-      }
-      const nextClips = latest.clips.map((c) =>
-        c.id === clipId || (target.assetPath && c.assetPath === target.assetPath && (c.sourceDurationSec === undefined || rounded > c.sourceDurationSec + 0.05))
-          ? { ...c, sourceDurationSec: rounded }
-          : c,
+      if (!target || target.kind !== 'video' || target.sourceDurationSec !== undefined) return;
+      const key = sourceKey(target);
+      const nextClips = durations.reconcile(latest.clips, c =>
+        c.kind === 'video' && c.sourceDurationSec === undefined &&
+        (c.id === clipId || (target.assetPath && sourceKey(c) === key))
+          ? rounded
+          : undefined,
       );
       const nextTimeline = { ...latest, clips: nextClips };
       timelineRef.current = nextTimeline;
       setTimeline(nextTimeline);
       persistTimelineToNode(nextTimeline, false);
     },
-    [persistTimelineToNode],
+    [durations, persistTimelineToNode, sourceKey],
   );
 
   const handleStartTimelineResize = useCallback(
@@ -628,10 +597,10 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       pushToast(isZh ? '请选择与目标轨道匹配的素材' : 'Choose media that matches this track', 'error');
       return;
     }
-    let probedDuration = asset.durationSec ?? opts?.fallbackDuration;
+    let probedDuration = asset.durationSec && asset.durationSec > 0 ? asset.durationSec : undefined;
     if (activeProjectId && asset.relativePath && (asset.kind === 'video' || asset.kind === 'audio')) {
       try {
-        const probe = await api.probeMedia(activeProjectId, asset.relativePath);
+        const probe = await api.probeMedia(asset.sourceProjectId || activeProjectId, asset.relativePath);
         if (probe.durationSec > 0) {
           probedDuration = probe.durationSec;
         }
@@ -653,7 +622,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           : DEFAULT_VIDEO_DURATION_SEC;
 
     const durationSec = roundSec(
-      Math.max(MIN_CLIP_DURATION_SEC, probedDuration && probedDuration > 0 ? probedDuration : defaultDur),
+      Math.max(MIN_CLIP_DURATION_SEC, probedDuration ?? (opts?.fallbackDuration && opts.fallbackDuration > 0 ? opts.fallbackDuration : defaultDur)),
     );
 
     const currentTimeline = timelineRef.current;
@@ -678,7 +647,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       kind,
       startSec: roundSec(trackEnd),
       durationSec,
-      ...(kind !== 'image' ? { sourceDurationSec: durationSec } : {}),
+      ...(kind !== 'image' && probedDuration ? { sourceDurationSec: roundSec(probedDuration) } : {}),
       trimStartSec: 0,
       trimEndSec: durationSec,
       speed: 1,

@@ -167,3 +167,136 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
     },
   }), { width: 720, height: 720, fps: '24/1', subtitles: '' });
 });
+
+test('timeline export resolves video and audio in their source projects and rejects unsafe paths', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-source-clips-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+    canAccessProject: (req, id) => req.headers.get('x-hidden-project') !== id,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, store } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Edit' });
+  const { project: footage } = await store.createProject({ name: 'Footage' });
+  const { project: music } = await store.createProject({ name: 'Music' });
+  const video = { track: 'video', assetPath: 'assets/shot.mp4', sourceProjectId: footage.id, startSec: 0, durationSec: 1 };
+  const audio = { track: 'audio-bgm', assetPath: 'assets/music.wav', sourceProjectId: music.id, startSec: 0, durationSec: 1 };
+  const videoPath = path.join(footage.rootDir, video.assetPath);
+  const audioPath = path.join(music.rootDir, audio.assetPath);
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x90:d=1', '-c:v', 'libx264', videoPath]);
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', audioPath]);
+
+  const stitch = (clips: typeof video[], hidden = '') => app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hidden-project': hidden },
+    body: JSON.stringify({ timeline: { aspectRatio: '16:9', resolution: '720p', fps: 24, clips, subtitles: [] } }),
+  });
+  for (const hidden of [footage.id, music.id]) {
+    assert.equal((await stitch([video, audio], hidden)).status, 404);
+  }
+  // Non-canonical IDs must not pass an access check then normalize to a denied project.
+  assert.equal((await stitch([{ ...video, sourceProjectId: footage.id + ' ' }], footage.id)).status, 404);
+  assert.ok((await stitch([{ ...video, sourceProjectId: '', assetPath: videoPath }])).status >= 400);
+  const response = await stitch([video, audio]);
+  assert.equal(response.status, 200);
+  const { asset } = await response.json() as { asset: AssetRef };
+  const { stdout } = await exec('ffprobe', [
+    '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', path.join(project.rootDir, asset.relativePath),
+  ]);
+  assert.deepEqual(stdout.trim().split(/\s+/).sort(), ['audio', 'video']);
+  assert.ok((await stitch([{ ...video, sourceProjectId: music.id, assetPath: videoPath }])).status >= 400);
+  assert.ok((await stitch([video, { ...audio, sourceProjectId: footage.id, assetPath: audioPath }])).status >= 400);
+  assert.ok((await stitch([{ ...video, assetPath: 'assets/../assets/shot.mp4' }])).status >= 400);
+});
+
+for (const prefix of ['/api', '/api/opentv']) {
+  test(prefix + ' authorizes the owning project before probing media', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-probe-'));
+    const accesses: string[] = [];
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      enableWatcher: false,
+      canAccessProject: (req, id) => {
+        accesses.push(id);
+        return req.headers.get('x-workspace') === 'owner';
+      },
+    });
+    t.after(async () => {
+      await handle.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    const { app, store } = handle;
+    const { project } = await store.createProject({ name: 'Footage' });
+    await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=2', path.join(project.rootDir, 'assets/clip.wav')]);
+    const resolve = t.mock.method(store, 'resolveAssetAbsolutePath');
+    const url = `${prefix}/projects/${project.id}/media/probe?path=assets/clip.wav`;
+    assert.equal((await app.request(url)).status, 404);
+    assert.equal(resolve.mock.callCount(), 0);
+    const response = await app.request(url, { headers: { 'x-workspace': 'owner' } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).durationSec, 2);
+    assert.deepEqual(accesses, [project.id, project.id]);
+  });
+}
+
+test('editor stitch, node and workflow runs reject inaccessible upstream media before path resolution', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-editor-access-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    enableWatcher: false,
+    canAccessProject: (req, id) => req.headers.get('x-hidden-project') !== id,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, store } = handle;
+  const { project: source } = await store.createProject({ name: 'Footage' });
+  const { project, canvas } = await store.createProject({ name: 'Edit' });
+  const nodes: CanvasNode[] = (['video', 'audio'] as const).map(kind => ({
+    id: kind, type: kind, position: { x: 0, y: 0 },
+    data: { label: kind, nodeType: kind, status: 'completed', outputAssets: [{
+      id: kind, kind, sourceProjectId: source.id, name: kind, createdAt: source.createdAt,
+      relativePath: kind === 'video' ? 'assets/shot.mp4' : 'assets/music.wav',
+    }] },
+  }));
+  await store.updateCanvas(project.id, canvas.id, {
+    nodes: [...nodes, {
+      id: 'edit', type: 'editor', position: { x: 400, y: 0 },
+      data: { label: 'Edit', nodeType: 'editor', status: 'idle' },
+    }],
+    edges: nodes.map(n => ({ id: n.id, source: n.id, target: 'edit' })),
+  });
+  const resolve = t.mock.method(store, 'resolveAssetAbsolutePath');
+  for (const [route, body] of [
+    ['stitch', { nodeId: 'edit' }], ['nodes/edit/run', {}], ['run', { nodeIds: ['edit'], stopOnError: true }],
+  ] as const) {
+    const response = await app.request(`/api/projects/${project.id}/canvases/${canvas.id}/${route}?wait=1`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-hidden-project': source.id },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400, route);
+    assert.equal(resolve.mock.callCount(), 0, route);
+  }
+
+  const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
+  for (const [tool, args] of [['run_node', { nodeId: 'edit' }], ['run_workflow', { nodeIds: ['edit'] }]] as const) {
+    await assert.rejects(handle.agentRuntime.executeNativeTool(session, tool, args));
+    assert.equal(resolve.mock.callCount(), 0, tool);
+    const rpc = await app.request('/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-hidden-project': source.id },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'opentv_' + tool, arguments: { projectId: project.id, canvasId: canvas.id, ...args } },
+      }),
+    });
+    assert.equal((await rpc.json()).result.isError, true, tool);
+    assert.equal(resolve.mock.callCount(), 0, tool);
+  }
+});

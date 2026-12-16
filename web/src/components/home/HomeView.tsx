@@ -1100,7 +1100,7 @@ export function HomeView() {
                 <input
                   ref={zipInputRef}
                   type="file"
-                  accept=".zip,.opentv.zip"
+                  accept=".zip,.opendesign-tv.zip,.opentv.zip"
                   hidden
                   onChange={(e) => {
                     void handleZipChange(e.currentTarget.files?.[0]);

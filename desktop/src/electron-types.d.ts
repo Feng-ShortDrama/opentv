@@ -142,6 +142,11 @@ declare module 'electron' {
 
   export class Notification {
     static isSupported(): boolean;
+    static handleActivation(callback: (details: { type: string; arguments: string }) => void): void;
+    readonly id: string;
+    title: string;
+    body: string;
+    toastXml: string;
     constructor(options: {
       title: string; body: string; silent: boolean; actions?: { type: 'button'; text: string }[];
     });

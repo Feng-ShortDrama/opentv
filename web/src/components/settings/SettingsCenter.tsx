@@ -1,5 +1,7 @@
+import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
 import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
@@ -97,6 +99,15 @@ export function SettingsCenter() {
   const [accountBusy, setAccountBusy] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const host = getHost();
+  const [appVersion, setAppVersion] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void desktopAppVersion(host).then(version => {
+      if (active) setAppVersion(version);
+    });
+    return () => { active = false; };
+  }, [host]);
+  const version = host.surface === 'desktop' ? appVersion ?? health?.version : BUILD_VERSION;
   const canCheckUpdates = host.surface === 'desktop' && host.available(appUpdates);
   useEffect(() => {
     if (canCheckUpdates) return host.subscribe(appUpdates, 'checking', value => setCheckingUpdates(value === true));
@@ -1368,7 +1379,7 @@ export function SettingsCenter() {
                 </div>
                 <a
                   href={api.getDiagnosticsExportUrl()}
-                  download="opentv-diagnostics.zip"
+                  download="opendesign-tv-diagnostics.zip"
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
@@ -1472,7 +1483,7 @@ export function SettingsCenter() {
                 </div>
                 <a
                   href={api.getDiagnosticsExportUrl()}
-                  download="opentv-diagnostics.zip"
+                  download="opendesign-tv-diagnostics.zip"
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
@@ -1522,7 +1533,7 @@ export function SettingsCenter() {
                   ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
-              <span className="otv-sc-pill">v{health?.version ?? '0.1.1'}</span>
+              {version && <span className="otv-sc-pill">v{version}</span>}
               {canCheckUpdates && (
                 <Button
                   type="button"
@@ -1561,6 +1572,7 @@ export function SettingsCenter() {
     <div className="otv-sc" data-testid="settings-modal">
       {settingsCss && <LazyStyle id="settings-center" css={settingsCss} />}
       <SettingsNavRail
+        windowsUpdates={canCheckUpdates && host.platform === 'win32'}
         section={section}
         onSelectSection={setSettingsSection}
         onClose={closeSettings}

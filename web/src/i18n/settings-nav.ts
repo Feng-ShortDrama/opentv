@@ -92,3 +92,18 @@ export const settingsNav = {
     },
   },
 } as const;
+
+// Windows uses a custom title bar without a visible native Help menu.
+export function settingsNavFor(locale: SettingsNavLocale, windowsUpdates: boolean) {
+  const labels = settingsNav[locale];
+  if (!windowsUpdates) return labels;
+  const { nav } = labels;
+  return {
+    ...labels,
+    nav: {
+      ...nav,
+      items: { ...nav.items, about: locale === 'zh-CN' ? '关于与更新' : 'About & Updates' },
+      keywords: { ...nav.keywords, about: nav.keywords.about + ' check for updates 检查更新 升级' },
+    },
+  };
+}
