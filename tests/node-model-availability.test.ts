@@ -1906,11 +1906,15 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     assert.match(videoBannerText, /Magi-2/);
     await capture('02-video-missing-model-blocked');
 
+    // The dock follows the node during fitView after navigation. Locator clicks
+    // wait for a stable bounding box before sending pointer events.
+    const switchModel = page.locator('[data-testid="dock-model-unavailable-banner"] button:first-child');
+
     // One-click switch video node to Magi-2 -> recovers immediately.
     const savePromise = page.waitForResponse(
       (res) => res.request().method() === 'PUT' && res.url().includes(`/canvases/${canvas.id}`),
     );
-    await page.click('[data-testid="dock-model-unavailable-banner"] button:first-child');
+    await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
     await savePromise;
     const recoveredVideo = await readDockRun();
@@ -1943,12 +1947,19 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     forceModelsHttp500 = false;
     mediaCatalogStatus = 200;
     clearOpenDesignCaches();
-    await page.click('[data-testid="dock-catalog-retry-btn"]');
+    const [retryResponse] = await Promise.all([
+      page.waitForResponse((res) => {
+        const target = new URL(res.url());
+        return target.pathname === '/api/models' && target.searchParams.get('refresh') === 'true';
+      }),
+      page.locator('[data-testid="dock-catalog-retry-btn"]').click(),
+    ]);
+    assert.equal(retryResponse.status(), 200);
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
     assert.equal((await readDockRun()).disabled, true);
 
     // ---- 5. Switch to authorized workspace (Team Pro) -> auto-recovers price + Generate button ----
-    await page.click('[data-testid="dock-switch-workspace-btn"]');
+    await page.locator('[data-testid="dock-switch-workspace-btn"]').click();
     await page.waitForSelector('[data-testid="account-workspace-select"]', { visible: true });
     await page.click('[data-testid="account-workspace-select"]');
     await page.waitForSelector('[data-testid="account-workspace-select-option-ws_team_pro"]', { visible: true });
@@ -2011,7 +2022,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     // Old opendesign:byteplus-tts-2 node now suggests switching to the configured BYOK TTS model.
     await selectNode('node-audio-od');
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
-    await page.click('[data-testid="dock-model-unavailable-banner"] button:first-child');
+    await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
     const byokSwitchedDock = await readDockRun();
     assert.equal(byokSwitchedDock.disabled, false);
