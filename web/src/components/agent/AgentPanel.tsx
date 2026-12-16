@@ -88,7 +88,7 @@ import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
-import { CanvasContinuation, type CanvasTask } from './CanvasContinuation';
+import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
 import agentPanelCss from './agent-panel.css?inline';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
@@ -183,13 +183,6 @@ export const AgentPanel: React.FC = () => {
 
   const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined);
   const [input, setInput] = useCanvasDraftField<string>(composerKey, '');
-  const [tasks, setTasks] = useState<Record<string, CanvasTask | undefined>>({});
-  const setTask = useCallback((key: string, task?: CanvasTask) => {
-    setTasks(current => ({ ...current, [key]: task }));
-  }, []);
-  const taskKey = activeProjectId && activeCanvasId ? canvasKey(activeProjectId, activeCanvasId) : '';
-  const task = tasks[taskKey];
-  const createdByAgent = !!activeProject?.canvases.find(ref => ref.id === activeCanvasId)?.agentSourceCanvasId;
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
@@ -222,6 +215,14 @@ export const AgentPanel: React.FC = () => {
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
   const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
+
+  const [tasks, setTasks] = useState<Record<string, CanvasTask | undefined>>({});
+  const setTask = useCallback((key: string, task?: CanvasTask) => {
+    setTasks(current => ({ ...current, [key]: task }));
+  }, []);
+  const taskKey = canvasTaskKey(activeSession, accountStatus);
+  const task = tasks[taskKey];
+  const createdByAgent = !!activeProject?.canvases.find(ref => ref.id === activeCanvasId)?.agentSourceCanvasId;
 
   const activeChoiceCardDraftRef = useRef<AgentChoiceCardDraft | null>(null);
   const streamRef = useRef<HTMLDivElement>(null);
@@ -1437,6 +1438,7 @@ export const AgentPanel: React.FC = () => {
       <div ref={composerRef} className="otv-agent-composer">
         {canvas && (
           <CanvasContinuation
+            key={taskKey}
             canvas={canvas}
             session={activeSession}
             task={task}

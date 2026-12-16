@@ -733,3 +733,16 @@ test('delete waits for an in-flight save or take, then respects a switch to anot
     assert.equal(calls.at(-1), 'other save');
   }
 });
+
+test('OPEND-7137: canvas task previews belong to the receiving conversation and workspace', async t => {
+  const { vite } = await loadUi(t);
+  const { canvasTaskKey } = await vite.ssrLoadModule('/src/components/agent/CanvasContinuation.tsx');
+  const account = { signedIn: true, userId: 'owner', workspaceId: 'one', accountScope: 'login' };
+  const session = sessionFixture('first', 'same-canvas');
+  const key = canvasTaskKey(session, account);
+  assert.notEqual(key, canvasTaskKey({ ...session, id: 'second' }, account));
+  assert.notEqual(key, canvasTaskKey(session, { ...account, workspaceId: 'two' }));
+  assert.notEqual(key, canvasTaskKey(session, { ...account, userId: 'other' }));
+  assert.notEqual(key, canvasTaskKey(session, null));
+  assert.equal(key, canvasTaskKey(session, { ...account, accountScope: 'reauthorized' }));
+});

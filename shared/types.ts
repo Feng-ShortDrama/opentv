@@ -768,13 +768,13 @@ export interface AgentCanvasReceipt {
 }
 
 export interface AgentMessage {
-  canvasReceipt?: AgentCanvasReceipt;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
   canvasId?: string;
+  canvasReceipt?: AgentCanvasReceipt;
   modelId?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;

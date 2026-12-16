@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
-import type { AgentCanvasReceipt, AgentMessage, AgentSession, CanvasDocument } from '@shared/types';
+import type { AccountStatus, AgentCanvasReceipt, AgentMessage, AgentSession, CanvasDocument } from '@shared/types';
 import { api } from '@/api/client';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import continuationCss from './canvas-continuation.css?inline';
 import { buildWorkspacePath } from '@/router/paths';
 import { canvasKey, useAppStore } from '@/store/useAppStore';
 
@@ -12,6 +14,13 @@ export type CanvasTask = {
   source: string;
   filled?: boolean;
 };
+
+// A transfer belongs to one destination conversation, even if other sessions use the same canvas.
+export function canvasTaskKey(session: AgentSession | null, account: AccountStatus | null) {
+  if (!session) return '';
+  const owner = account?.signedIn ? [account.userId || account.email || account.accountScope, account.workspaceId] : null;
+  return JSON.stringify([owner, session.projectId, session.canvasId, session.id]);
+}
 
 // References have project and canvas semantics. Do not turn text copied from another
 // conversation into model, entity, file or node references in this one.
@@ -52,12 +61,14 @@ export function CanvasContinuation({ canvas, session, task, setTask, fill, zh }:
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState<{ messageId: string; revision: string; nodeCount: number; edgeCount: number }>();
   const { projectId, id } = canvas;
-  const key = canvasKey(projectId, id);
+  const account = useAppStore(state => state.accountStatus);
+  const key = canvasTaskKey(session, account);
   const message = session?.messages.findLast(item => item.role === 'user');
   const receipt = message && dismissed !== message.id ? message.canvasReceipt : undefined;
   const active = () => {
     const state = useAppStore.getState();
-    return state.activeProjectId === projectId && state.activeCanvasId === id;
+    return state.activeProjectId === projectId && state.activeCanvasId === id &&
+      state.activeSessionId[canvasKey(projectId, id)] === session?.id && canvasTaskKey(session, state.accountStatus) === key;
   };
   const issueKey = task ? key : message?.id;
   const error = issue?.key === issueKey ? issue?.reason : undefined;
@@ -86,10 +97,10 @@ export function CanvasContinuation({ canvas, session, task, setTask, fill, zh }:
         } else {
           await state.refreshProjects();
           if (!active()) return;
-          await state.createSession(projectId, { canvasId: target.id, mode: 'canvas-only' });
+          const targetSession = await state.createSession(projectId, { canvasId: target.id, mode: 'canvas-only' });
           if (!active()) return;
           const text = plainTask(message);
-          if (text) setTask(canvasKey(projectId, target.id), { text, revision: target.revision, source: canvas.name });
+          if (text) setTask(canvasTaskKey(targetSession, account), { text, revision: target.revision, source: canvas.name });
           setPreview(undefined);
           void navigate(buildWorkspacePath(projectId, 'canvas', target.id));
         }
@@ -111,6 +122,7 @@ export function CanvasContinuation({ canvas, session, task, setTask, fill, zh }:
   };
   return (
     <div className="otv-agent-continuation" data-testid="canvas-continuation">
+      <LazyStyle id="agent-canvas-continuation" css={continuationCss} />
       {error || changed ? (
         <>
           <span role="status">{error === 'missing'
