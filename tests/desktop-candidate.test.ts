@@ -66,11 +66,12 @@ test('test builds exactly the selected platform without Certum, Intel or notariz
 
 test('preview jobs pin test mode and the hosted signing runner', () => {
   const preview = {
-    PREVIEW_SHA: 'a'.repeat(40), PREVIEW_ENV: 'test', PROFILE: 'test',
+    PREVIEW_ID: 'pr-32', PREVIEW_SHA: 'a'.repeat(40), PREVIEW_ENV: 'test', PROFILE: 'test',
     TEST_PLATFORM: 'mac-arm64', MAC_ARM64_RUNNER: 'macos-15', NOTARIZE: 'false',
   };
   assert.deepEqual(matrix(preview), [{ runner: 'macos-15', host: 'macos-15', arch: 'arm64' }]);
-  for (const invalid of [{ PREVIEW_SHA: 'main' }, { PREVIEW_ENV: 'prod' },
+  assert.deepEqual(matrix({ ...preview, PREVIEW_ID: 'nightly' }), matrix(preview));
+  for (const invalid of [{ PREVIEW_ID: 'pr-0' }, { PREVIEW_ID: '../bad' }, { PREVIEW_ID: '' }, { PREVIEW_SHA: 'main' }, { PREVIEW_ENV: 'prod' },
     { PROFILE: 'release' }, { MAC_ARM64_RUNNER: 'opentv-macos-arm64' }]) {
     assert.throws(() => matrix({ ...preview, ...invalid }));
   }

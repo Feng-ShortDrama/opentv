@@ -123,6 +123,7 @@ jobs:
         id: plan
         env:
           PREVIEW_SHA: ${{ inputs.preview_sha }}
+          PREVIEW_ID: ${{ inputs.preview_id }}
           PREVIEW_ENV: ${{ inputs.api_env }}
           PROFILE: ${{ inputs.profile }}
           TEST_PLATFORM: ${{ inputs.test_platform }}
@@ -132,7 +133,8 @@ jobs:
           INCLUDE_LINUX: ${{ inputs.include_linux }}
           INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
         run: |
-          if [[ -n "$PREVIEW_SHA" ]]; then
+          if [[ -n "$PREVIEW_SHA" || -n "$PREVIEW_ID" ]]; then
+            [[ "$PREVIEW_ID" =~ ^(nightly|pr-[1-9][0-9]*)$ ]]
             [[ "$PREVIEW_SHA" =~ ^[0-9a-f]{40}$ && "$PROFILE" == test && "$PREVIEW_ENV" == test && "$MAC_ARM64_RUNNER" == macos-15 ]]
           fi
           if [[ "$NOTARIZE" == "true" && "$SIGN" != "true" ]]; then

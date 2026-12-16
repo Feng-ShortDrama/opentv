@@ -1,5 +1,7 @@
 // Run from a trusted checkout. No Plane credentials are used by GitHub Actions.
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { api, evidence, github, repo, trusted } from '../../.github/scripts/desktop-preview.ts';
 
@@ -9,8 +11,26 @@ export function workItem(title: string, body: string | null) {
   return [...keys][0];
 }
 
+// The official installer writes @echo off followed by "<version dir>\plane.exe" %*.
+// Keep JSON arguments out of cmd.exe, including its percent-variable expansion.
+export function windowsPlaneExecutable(path = process.env.PATH ?? '') {
+  for (const entry of path.split(';')) {
+    const dir = entry.trim().replace(/^"(.*)"$/, '$1');
+    if (!isAbsolute(dir)) continue;
+    const executable = join(dir, 'plane.exe');
+    if (existsSync(executable)) return executable;
+    const wrapper = join(dir, 'plane.cmd');
+    if (!existsSync(wrapper)) continue;
+    const target = /^@echo off\r?\n"([^"\r\n]+[\\/]plane\.exe)" %\*\s*$/i.exec(readFileSync(wrapper, 'utf8'))?.[1];
+    if (target && isAbsolute(target) && existsSync(target)) return target;
+    throw new Error('Cannot resolve plane.exe from plane.cmd. Check your Plane CLI installation.');
+  }
+  throw new Error('Add plane.exe or the official plane.cmd to PATH.');
+}
+
 function plane(...args: string[]) {
-  return JSON.parse(execFileSync('plane', ['api', ...args, '--json'], {
+  const executable = process.platform === 'win32' ? windowsPlaneExecutable() : 'plane';
+  return JSON.parse(execFileSync(executable, ['api', ...args, '--json'], {
     encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'],
   }));
 }
@@ -37,10 +57,13 @@ export function handoff(number: number, run: string, apply?: string, get = api, 
     const runs = get(`actions/workflows/${workflow}/runs?event=pull_request&head_sha=${sha}&per_page=100`);
     const latest = runs.workflow_runs.find((r: { pull_requests: { number: number }[] }) =>
       r.pull_requests.some(p => p.number === number));
-    if (latest?.conclusion !== 'success' || latest.head_sha !== sha ||
-        !get(`actions/runs/${latest.id}/jobs`).jobs.some((job: { name: string; conclusion: string }) =>
-          job.name === name && job.conclusion === 'success')) throw new Error(`${name} must pass on ${sha}`);
-    return link(`${github}/actions/runs/${latest.id}`, name + ' ✓');
+    if (latest?.conclusion !== 'success' || latest.head_sha !== sha) throw new Error(`${name} must pass on ${sha}`);
+    const jobs: { name: string; conclusion: string | null }[] = get(`actions/runs/${latest.id}/jobs`).jobs;
+    const result = jobs.find(job => job.name === name)?.conclusion;
+    const skipped = workflow === 'windows-tests.yml' && result === 'skipped' &&
+      jobs.some(job => job.name === 'Check Windows test scope' && job.conclusion === 'success');
+    if (!skipped && result !== 'success') throw new Error(`${name} must pass on ${sha}`);
+    return link(`${github}/actions/runs/${latest.id}`, name + (skipped ? ' (skipped by scope)' : ' ✓'));
   });
 
   const marker = `Desktop preview #${number} / ${run} / ${build.run_attempt}`;
@@ -62,7 +85,8 @@ export function handoff(number: number, run: string, apply?: string, get = api, 
   const comments = list(send('comment', 'list', '--work-item', key, '--all'));
   const fresh = get(`pulls/${number}`);
   if (!trusted(fresh, sha) || fresh.draft || workItem(fresh.title, fresh.body) !== key) throw new Error('PR changed during handoff');
-  if (!comments.some((c: { comment_html: string }) => c.comment_html.includes(marker))) {
+  if (!comments.some((c: { comment_html?: string | null }) =>
+    typeof c.comment_html === 'string' && c.comment_html.includes(marker))) {
     send('comment', 'create', '--work-item', key, '--data', JSON.stringify({ comment_html: html }));
   }
   if (current.id !== matches[0].id) {

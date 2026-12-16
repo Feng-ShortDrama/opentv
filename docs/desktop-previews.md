@@ -10,9 +10,9 @@
 | `/pack mac` | `preview:mac` | Apple Silicon，Developer ID 签名，免公证 |
 | `/pack all` | `preview:all` | 两个独立的单平台任务 |
 
-也接受命令末尾的 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。无需新增签名密钥。复用现有 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`，以及可选的缓存公共地址 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
+可在平台后指定当前提交的 7 至 40 位 SHA，例如 `/pack mac a1b2c3d`。签名前建议使用完整 SHA。命令末尾也可加 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。无需新增签名密钥。复用现有 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`，以及可选的缓存公共地址 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
 
-- 标签事件先排除 fork。评论事件需要只读查询 PR 才能判断来源。外部 fork、无写权限、过期请求均不会进入构建或评论步骤。若请求排队期间 PR 有变化，请重新评论。后续 push 不会自动打包。
+- 标签事件先排除 fork。评论事件需要只读查询 PR 才能判断来源。外部 fork、无写权限、过期请求均不会进入构建或评论步骤。未指定 SHA 且排队期间 PR 有更新时，用该 PR 最新一次 OpenTV CI 的提交和创建时间核对评论，避免后续讨论使请求失效。若无法确认，Actions 的 `request` 日志会显示跳过原因。核对当前提交后，可带 SHA 重新评论或添加对应标签。后续 push 不会自动打包。
 - 成功后 GitHub Actions 按平台更新自己的评论。核对版本、完整 SHA 和构建链接，登录 GitHub 下载产物及冒烟截图，保留 7 天。评论中的 SHA-256 校验下载的整个 artifact ZIP。若 PR 已更新，旧构建不会回贴到新提交。两平台一起请求时要等两者都成功。失败时从 Actions 运行页检查日志和已上传的分平台截图。
 - 真机验证时，先核验 ZIP，再解压。Windows 运行安装程序，核对 SmartScreen 提示和安装后的首次启动。Mac 挂载 DMG，把应用拖入 Applications，检查 Developer ID 和未经公证的首次打开提示。仅对已核验的包使用系统的“仍要运行”或“仍要打开”。确认连接测试环境，重新登录，新建、保存、重开项目并导出，记录平台和结果。CI 冒烟的生成服务是本地模拟服务。
 
@@ -24,13 +24,13 @@
 node scripts/ci/preview-plane.ts --pr 123 --run 456
 ```
 
-预演只读 GitHub。确认工单、SHA、下载与截图链接正确后，使用已有的 `plane auth login` 登录态，在 plane.toml 中配置 workspace_slug 或设置 `PLANE_WORKSPACE_SLUG`。无交互环境支持 Plane CLI 自带的 `PLANE_API_KEY`。账号需要 OPEND 项目的状态和工单读取、评论和修改状态权限。GitHub Actions 不需要 Plane secret。
+预演只读 GitHub。确认工单、SHA、下载与截图链接正确后，使用已有的 `plane auth login` 登录态，在 plane.toml 中配置 workspace_slug 或设置 `PLANE_WORKSPACE_SLUG`。无交互环境支持 Plane CLI 自带的 `PLANE_API_KEY`。账号需要 OPEND 项目的状态和工单读取、评论和修改状态权限。GitHub Actions 不需要 Plane secret。Windows 请在 PATH 中提供官方安装的 `plane.cmd` 或 `plane.exe`。脚本读取官方包装文件指向的程序，直接调用 `plane.exe`。
 
 ```sh
 node scripts/ci/preview-plane.ts --pr 123 --run 456 --apply OPEND-1234
 ```
 
-脚本要求当前非草稿 PR、预览运行成功、当前提交的包及截图未过期，且 OpenTV checks 和 Windows platform tests 均实际通过。若 Windows 按范围跳过，脚本也会停止。脚本查找唯一的“待测试”或“Ready for QA”状态，先写评论，再改状态。若状态更新失败，重跑同一条命令会复用已有证据评论。关闭的工单不会流转。两次独立构建请分别提交证据。
+脚本要求当前非草稿 PR、预览运行成功、当前提交的包及截图未过期，且两条 CI 工作流均成功。OpenTV checks 必须实际通过。若 Windows platform tests 跳过，仅当同一次运行的 Check Windows test scope 成功时才放行，证据会标注 `Windows platform tests (skipped by scope)`。脚本查找唯一的“待测试”或“Ready for QA”状态，先写评论，再改状态。若状态更新失败，重跑同一条命令会复用已有证据评论。关闭的工单不会流转。两次独立构建请分别提交证据。
 
 ## 每日测试包
 

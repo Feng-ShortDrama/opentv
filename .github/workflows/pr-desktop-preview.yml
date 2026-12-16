@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
@@ -119,5 +120,5 @@ jobs:
             key="opentv/desktop/test/nightly/$GITHUB_RUN_ID/$(basename "$file")"
             aws s3api put-object --bucket "${BUCKET:?}" --endpoint-url "${ENDPOINT:?}" --region auto \
               --key "$key" --body "$file" --content-disposition attachment
-            echo "- [$(basename "$file")](${ORIGIN:?}/$key) SHA-256 $(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- [$(basename "$file")](${ORIGIN%/}/$key) SHA-256 $(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
           done

@@ -11,7 +11,7 @@ export function api(path: string, ...args: string[]) {
 
 type Pull = {
   number: number; state: string; updated_at: string;
-  base: { ref: string }; head: { sha: string; repo: { full_name: string } | null };
+  base: { ref: string }; head: { sha: string; ref: string; repo: { full_name: string } | null };
 };
 type Event = {
   pull_request?: Pull; label?: { name: string }; issue?: { number: number; pull_request?: object };
@@ -29,25 +29,57 @@ const platforms = {
 };
 type Platform = keyof typeof platforms;
 
+function skip(reason: string) {
+  console.log('Skipping preview: ' + reason);
+  return undefined;
+}
+
+function canBuild(actor: string, get: typeof api) {
+  try {
+    const access = get(`collaborators/${encodeURIComponent(actor)}/permission`);
+    return ['write', 'maintain', 'admin'].includes(access.permission);
+  } catch (error) {
+    if (error instanceof Error && 'stderr' in error && /\(HTTP 404\)/.test(String(error.stderr))) return false;
+    throw error;
+  }
+}
+
+function matchesComment(pr: Pull, created: string, prefix: string | undefined, get: typeof api) {
+  if (prefix) return pr.head.sha.startsWith(prefix.toLowerCase());
+  if (Date.parse(pr.updated_at) <= Date.parse(created)) return true;
+  // A new comment also advances updated_at. Check the latest PR run, including
+  // newer SHAs, so an earlier run cannot grant permission to a later push.
+  const branch = encodeURIComponent(pr.head.ref);
+  const runs = get(`actions/workflows/ci.yml/runs?event=pull_request&branch=${branch}&per_page=100`);
+  const latest = runs.workflow_runs.find((run: { pull_requests: { number: number }[] }) =>
+    run.pull_requests.some(p => p.number === pr.number));
+  return latest?.head_sha === pr.head.sha && Date.parse(latest.created_at) < Date.parse(created);
+}
+
 export function plan(event: Event, env: NodeJS.ProcessEnv, get = api) {
-  if (env.GITHUB_REPOSITORY !== repo) return;
+  if (env.GITHUB_REPOSITORY !== repo) return skip('Unexpected repository.');
   if (env.GITHUB_EVENT_NAME === 'schedule') {
-    if (env.GITHUB_REF !== 'refs/heads/main') return;
+    if (env.GITHUB_REF !== 'refs/heads/main') return skip('Nightlies require main.');
     return { id: 'nightly', sha: env.GITHUB_SHA, platforms: Object.keys(platforms) };
   }
   const label = env.GITHUB_EVENT_NAME === 'pull_request_target';
-  const target = label ? /^preview:(mac|win|all)$/.exec(event.label?.name ?? '')?.[1]
-    : /^\/pack (mac|win|all)(?: test)?$/.exec(event.comment?.body.trim() ?? '')?.[1];
+  const command = label ? /^preview:(mac|win|all)$/.exec(event.label?.name ?? '')
+    : /^\/pack (mac|win|all)(?: ([0-9a-fA-F]{7,40}))?(?: test)?$/.exec(event.comment?.body.trim() ?? '');
+  if (!command) return skip('Expected preview:mac|win|all or /pack mac|win|all [SHA] [test].');
+  const [, target, prefix] = command;
   const number = label ? event.pull_request?.number : event.issue?.number;
-  if (!target || !number || (!label && (env.GITHUB_EVENT_NAME !== 'issue_comment' ||
-      !event.issue?.pull_request || event.comment?.user.login !== env.GITHUB_ACTOR))) return;
+  if (!number || (!label && (env.GITHUB_EVENT_NAME !== 'issue_comment' ||
+      !event.issue?.pull_request || event.comment?.user.login !== env.GITHUB_ACTOR))) {
+    return skip('Expected a PR label or a PR comment by the triggering account.');
+  }
   const pr: Pull = get(`pulls/${number}`);
-  if (!trusted(pr, label ? event.pull_request!.head.sha : pr.head.sha)) return;
-  // Do not grant an old comment to a newer revision, including on a re-run.
-  if (!label && !(Date.parse(pr.updated_at) <= Date.parse(event.comment!.created_at))) return;
+  if (!trusted(pr, pr.head.sha)) return skip('Only open, same-repository PRs targeting main are eligible.');
+  if (label && event.pull_request!.head.sha !== pr.head.sha) return skip('PR head changed. Reapply the preview label.');
   for (const actor of new Set([env.GITHUB_ACTOR, env.GITHUB_TRIGGERING_ACTOR])) {
-    if (!actor || !['write', 'maintain', 'admin'].includes(
-      get(`collaborators/${encodeURIComponent(actor)}/permission`).permission)) return;
+    if (!actor || !canBuild(actor, get)) return skip('Requester and rerun actor both need write permission.');
+  }
+  if (!label && !matchesComment(pr, event.comment!.created_at, prefix, get)) {
+    return skip('Cannot confirm this comment targets the current head. Review it and retry with its SHA or a preview label.');
   }
   return {
     id: `pr-${number}`, sha: pr.head.sha,

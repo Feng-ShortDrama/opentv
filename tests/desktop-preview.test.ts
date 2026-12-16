@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as planeCli from '../scripts/ci/preview-plane.ts';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { comment, evidence, plan, repo } from '../.github/scripts/desktop-preview.ts';
@@ -8,7 +12,7 @@ import { handoff, workItem } from '../scripts/ci/preview-plane.ts';
 const sha = 'a'.repeat(40);
 const pr = {
   number: 32, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
-  base: { ref: 'main' }, head: { repo: { full_name: repo }, sha },
+  base: { ref: 'main' }, head: { repo: { full_name: repo }, ref: 'feature/preview', sha },
 };
 const env = {
   GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: 'issue_comment',
@@ -42,7 +46,8 @@ test('reject forks, stale approvals, issue comments outside PRs and unauthorized
   for (const headRepo of [null, { full_name: 'fork/repo' }]) {
     assert.equal(plan(request, env, () => ({ ...pr, head: { ...pr.head, repo: headRepo } })), undefined);
   }
-  assert.equal(plan(request, env, () => ({ ...pr, updated_at: '2026-04-02T00:00:00Z' })), undefined);
+  assert.equal(plan(request, env, path => path === 'pulls/32'
+    ? { ...pr, updated_at: '2026-04-02T00:00:00Z' } : { permission: 'write', workflow_runs: [] }), undefined);
   assert.equal(plan({ ...request, issue: { number: 32 } }, env, grant), undefined);
   assert.equal(plan(request, { ...env, GITHUB_REPOSITORY: 'fork/repo' }, grant), undefined);
   assert.equal(plan(request, env, path => path === 'pulls/32' ? pr : { permission: 'triage' }), undefined);
@@ -68,6 +73,8 @@ test('preview workflow isolates signing, comment permissions and optional test-c
   assert.match(jobs.build.secrets.APPLE_SIGNING_CERTIFICATE_BASE64, /matrix.platform == 'mac-arm64'/);
   assert.equal(jobs.comment.permissions['pull-requests'], 'write');
   assert.equal(jobs.request.permissions['pull-requests'], 'read');
+  assert.equal(jobs.request.permissions.actions, 'read');
+  assert.ok(jobs.nightly.steps.at(-1).run.includes('${ORIGIN%/}/$key'));
   assert.match(jobs.nightly.if, /event_name == 'schedule'.*refs\/heads\/main.*DESKTOP_NIGHTLY_R2/);
   assert.match(jobs.nightly.steps.at(-1).run, /opentv\/desktop\/test\/nightly\//);
   assert.doesNotMatch(jobs.nightly.steps.at(-1).run, /latest|stable/);
@@ -124,7 +131,7 @@ test('Plane handoff requires a unique key, current artifacts and both actual che
 
 test('Plane transitions only after evidence is written, including partial retry', () => {
   const writes: string[] = [];
-  const comments: { comment_html: string }[] = [];
+  const comments: { comment_html?: string | null }[] = [{ comment_html: null }, {}];
   const plane = (...args: string[]) => {
     if (args[0] === 'state') return [{ name: '开发中', id: 'dev' }, { name: '待测试', id: 'qa' }];
     if (args[1] === 'get') return { state: 'dev' };
@@ -143,4 +150,77 @@ test('Plane transitions only after evidence is written, including partial retry'
     return plane(...args);
   }), /failed comment/);
   assert.equal(writes.length, 3);
+});
+
+test('a later comment does not invalidate a request for the same PR head', t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const updated = { ...pr, updated_at: '2026-04-02T00:00:00Z' };
+  const run = { created_at: '2026-03-31T23:59:00Z', head_sha: sha, pull_requests: [{ number: 32 }] };
+  const lookup = (runs: typeof run[]) => (path: string) => {
+    if (path === 'pulls/32') return updated;
+    if (path.startsWith('actions/')) {
+      assert.match(path, /branch=feature%2Fpreview/);
+      return { workflow_runs: runs };
+    }
+    return grant(path);
+  };
+  assert.equal(plan(request, env, lookup([run]))?.sha, sha);
+  const pinned = (ref: string) => ({ ...request, comment: { ...request.comment, body: '/pack mac ' + ref } });
+  assert.equal(plan(pinned('AAAAAAA'), env, lookup([]))?.sha, sha);
+  for (const ref of ['aaaaaa', 'b'.repeat(40), 'a'.repeat(41)]) {
+    assert.equal(plan(pinned(ref), env, lookup([run])), undefined);
+  }
+  for (const newer of [{ ...run, created_at: updated.updated_at }, { ...run, head_sha: 'b'.repeat(40) }]) {
+    assert.equal(plan(request, env, lookup([newer, run])), undefined);
+  }
+  assert.equal(plan(request, env, lookup([{ ...run, pull_requests: [{ number: 14 }] }])), undefined);
+  assert.equal(log.mock.calls.length, 6);
+  for (const call of log.mock.calls) assert.match(call.arguments[0], /^Skipping preview: /);
+});
+
+test('permission 404 skips with a safe diagnostic, other API errors still fail', t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const lookup = (status: number) => (path: string) => {
+    if (path === 'pulls/32') return pr;
+    throw Object.assign(new Error('unexpected response'), { stderr: 'private details (HTTP ' + status + ')' });
+  };
+  assert.equal(plan(request, env, lookup(404)), undefined);
+  assert.match(log.mock.calls[0].arguments[0], /permission/i);
+  assert.doesNotMatch(log.mock.calls[0].arguments[0], /private/);
+  assert.throws(() => plan(request, env, lookup(500)), /unexpected/);
+});
+
+test('only a successful Windows scope check justifies a skipped job in the evidence', () => {
+  const lookup = (scope: string, windows = 'skipped', core = 'success') => (path: string) =>
+    path.includes('/jobs') ? { jobs: [
+      { name: 'OpenTV checks', conclusion: core },
+      { name: 'Check Windows test scope', conclusion: scope },
+      { name: 'Windows platform tests', conclusion: windows },
+    ] } : github(path);
+  const { html } = handoff(32, '99', undefined, lookup('success'));
+  assert.match(html, /Windows platform tests \(skipped by scope\)/);
+  assert.doesNotMatch(html, /Windows platform tests ✓/);
+  for (const status of ['skipped', 'failure', 'cancelled']) {
+    assert.throws(() => handoff(32, '99', undefined, lookup(status)), /Windows/);
+  }
+  assert.throws(() => handoff(32, '99', undefined, lookup('success', 'failure')), /Windows/);
+  assert.throws(() => handoff(32, '99', undefined, lookup('success', 'skipped', 'skipped')), /OpenTV/);
+});
+
+test('resolve the official Windows Plane shim and pass JSON to the native executable intact', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'plane test '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'plane.exe');
+  const shimDir = mkdtempSync(join(dir, 'bin'));
+  const shim = join(shimDir, 'plane.cmd');
+  if (process.platform === 'win32') copyFileSync(process.execPath, bin);
+  else symlinkSync(process.execPath, bin);
+  writeFileSync(shim, '@echo off\r\n"' + bin + '" %*\r\n');
+  assert.equal(planeCli.windowsPlaneExecutable(dir), bin);
+  const executable = planeCli.windowsPlaneExecutable('"' + shimDir + '"');
+  assert.equal(executable, bin);
+  const payload = JSON.stringify({ comment_html: '<a href="https://example.invalid/">QA & %PATH%</a>' });
+  assert.equal(execFileSync(executable, ['-p', 'process.argv[1]', payload], { encoding: 'utf8' }).trim(), payload);
+  writeFileSync(shim, '@echo off\r\n"' + bin + '" %* & echo unexpected\r\n');
+  assert.throws(() => planeCli.windowsPlaneExecutable(shimDir), /plane.exe/);
 });
