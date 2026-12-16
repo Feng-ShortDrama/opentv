@@ -16,3 +16,13 @@ export function mediaLimitMessage(code: string | undefined, zh: boolean) {
         : 'Canvas was updated by a background task. Synced the latest version — please retry.';
   }
 }
+
+const CANVAS_REVISION_CONFLICT_RE = /\bCanvas revision conflict\b/i;
+
+export function sanitizeUserErrorMessage(message: string | undefined, zh: boolean): string | undefined {
+  if (!message) return message;
+  if (CANVAS_REVISION_CONFLICT_RE.test(message)) {
+    return mediaLimitMessage('CANVAS_REVISION_CONFLICT', zh);
+  }
+  return message;
+}

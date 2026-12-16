@@ -1788,7 +1788,7 @@ export class WorkflowExecutor {
           outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
           lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
           staleReason: undefined, staleSince: undefined,
-        }, undefined, new ExecutionRevision(current.revision));
+        });
         canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新')).canvas;
         emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
       }
@@ -1822,7 +1822,10 @@ export class WorkflowExecutor {
     const project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
-    const revision = workflowRevision ?? new ExecutionRevision(options.expectedRevision ?? (guarded ? canvas.revision : undefined));
+    // For unguarded (GUI) runs, expectedRevision guards launch only; mid-run writes
+    // rely on mutateCanvas + expectedJobId so concurrent node runs or unrelated edits
+    // never drop finished assets with a CanvasRevisionConflictError.
+    const revision = workflowRevision ?? new ExecutionRevision(guarded ? (options.expectedRevision ?? canvas.revision) : undefined);
     const readCanvas = () => this.store.getCanvas(project.id, canvas.id);
     if (!workflowRevision && options.expectedRevision !== undefined && options.expectedRevision !== canvas.revision) {
       throw new CanvasRevisionConflictError(options.expectedRevision, canvas.revision ?? '');
@@ -3336,7 +3339,7 @@ export class WorkflowExecutor {
     if (options.expectedRevision !== undefined && options.expectedRevision !== initialCanvas.revision) {
       throw new CanvasRevisionConflictError(options.expectedRevision, initialCanvas.revision ?? '');
     }
-    const revision = new ExecutionRevision(options.expectedRevision ?? (guarded ? initialCanvas.revision : undefined));
+    const revision = new ExecutionRevision(guarded ? (options.expectedRevision ?? initialCanvas.revision) : undefined);
     const known = new Set(initialCanvas.nodes.map(n => n.id));
     for (const id of targetIds ?? known) {
       if (!known.has(id)) throw new NodeValidationError(`Node not found: ${id}`);
