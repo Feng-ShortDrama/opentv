@@ -31,16 +31,22 @@ function isPositiveFinite(value: unknown): value is number {
 
 export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: number; cssAspect: string } {
   switch (aspectRatio) {
+    case '21:9':
+      return { width: 368, cssAspect: '21 / 9' };
     case '2.39:1':
       return { width: MAX_LANDSCAPE_WIDTH, cssAspect: '2.39 / 1' };
     case '16:9':
       return { width: 344, cssAspect: '16 / 9' };
+    case '3:2':
+      return { width: 328, cssAspect: '3 / 2' };
     case '4:3':
       return { width: 312, cssAspect: '4 / 3' };
     case '1:1':
       return { width: 280, cssAspect: '1 / 1' };
     case '3:4':
       return { width: 256, cssAspect: '3 / 4' };
+    case '2:3':
+      return { width: 248, cssAspect: '2 / 3' };
     case '9:16':
       return { width: 236, cssAspect: '9 / 16' };
     default:
@@ -129,4 +135,11 @@ export function resolveMediaStageLayout(opts: {
     width: opts.minWidth ? Math.max(fallback.width, opts.minWidth) : fallback.width,
     cssAspect: fallback.cssAspect,
   };
+}
+
+export function getEmptyMediaNodeLayout(nodeType: 'image' | 'video'): MediaStageLayout {
+  if (nodeType === 'image') {
+    return { width: 420, cssAspect: '16 / 10' };
+  }
+  return { width: 320, cssAspect: '1 / 1' };
 }

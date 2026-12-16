@@ -93,7 +93,8 @@ function detectHardware(installDir) {
   const platform = rawPlatform === 'darwin' || rawPlatform === 'win32' ? rawPlatform : 'linux';
   const arch = os.arch();
   const totalRamGb = round1(os.totalmem() / 1024 ** 3);
-  const freeDiskGb = detectFreeDiskGb(installDir);
+  const modelDir = path.join(installDir, 'models', 'MiniMax-H3');
+  const freeDiskGb = detectFreeDiskGb(existsSync(modelDir) ? modelDir : installDir);
 
   let cpuModel = os.cpus()?.[0]?.model?.trim() || undefined;
   const appleSilicon = platform === 'darwin' && arch === 'arm64';
@@ -188,37 +189,56 @@ function hasIncompleteWeightDownloads(rootDir) {
   }
 }
 
+const weightComponents = ['transformer', 'text_encoder', 'audio_vae', 'video_vae/source'];
+
+function cachedWeightGb(modelDir) {
+  let bytes = 0;
+  for (const component of weightComponents) {
+    const dir = path.join(modelDir, 'FL2VA', component);
+    try {
+      for (const file of readdirSync(dir, { withFileTypes: true })) {
+        if (file.isFile() && /^model(?:-\d+-of-\d+)?\.safetensors$/.test(file.name)) {
+          bytes += statSync(path.join(dir, file.name)).blocks * 512;
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+  return Math.floor(bytes / 1024 ** 3);
+}
+
 function hasVerifiedH3cWeights(dirPath) {
+  if (!dirPath) return false;
+  const fl2vaDir = path.join(dirPath, 'FL2VA');
+  return existsSync(path.join(fl2vaDir, 'transformer/config.json')) &&
+    existsSync(path.join(fl2vaDir, 'tokenizer/tokenizer.json')) &&
+    !hasIncompleteWeightDownloads(fl2vaDir) &&
+    weightComponents.every((component) => hasCompleteShards(path.join(fl2vaDir, component)));
+}
+
+function hasCompleteShards(dir) {
   try {
-    if (!existsSync(dirPath)) return false;
-    const fl2vaDir = path.join(dirPath, 'FL2VA');
-    if (hasIncompleteWeightDownloads(fl2vaDir)) return false;
-    if (existsSync(path.join(dirPath, '.fl2va-complete'))) return true;
-
-    // For manually placed / --offline-dir weights (without .fl2va-complete),
-    // verify the full transformer shard set is present rather than a single partial shard.
-    const transformerDir = path.join(fl2vaDir, 'transformer');
-    if (!existsSync(path.join(transformerDir, 'config.json'))) return false;
-
-    const indexPath = path.join(transformerDir, 'model.safetensors.index.json');
+    const indexPath = path.join(dir, 'model.safetensors.index.json');
     if (existsSync(indexPath)) {
       const parsed = JSON.parse(readFileSync(indexPath, 'utf8'));
       const shards = new Set(Object.values(parsed?.weight_map ?? {}).filter((v) => typeof v === 'string'));
       if (shards.size === 0) return false;
       for (const shard of shards) {
-        const shardPath = path.join(transformerDir, shard);
+        const shardPath = path.join(dir, shard);
         if (!existsSync(shardPath) || statSync(shardPath).size <= 0) return false;
       }
       return true;
     }
 
-    const files = readdirSync(transformerDir);
+    const files = readdirSync(dir);
     const sharded = files
       .map((f) => /^model-(\d+)-of-(\d+)\.safetensors$/i.exec(f))
       .filter(Boolean);
     if (sharded.length > 0) {
       const expectedTotal = Number(sharded[0][2]);
-      if (!Number.isFinite(expectedTotal) || expectedTotal <= 0) return false;
+      if (expectedTotal !== sharded.length || sharded.some((match) =>
+        Number(match[2]) !== expectedTotal || !statSync(path.join(dir, match[0])).size)) return false;
       const present = new Set(sharded.map((m) => Number(m[1])));
       for (let i = 1; i <= expectedTotal; i++) {
         if (!present.has(i)) return false;
@@ -226,7 +246,7 @@ function hasVerifiedH3cWeights(dirPath) {
       return true;
     }
 
-    const singlePath = path.join(transformerDir, 'model.safetensors');
+    const singlePath = path.join(dir, 'model.safetensors');
     return existsSync(singlePath) && statSync(singlePath).size > 0;
   } catch {
     return false;
@@ -271,13 +291,16 @@ function detectH3cBinary(installDir, platform) {
   return findBinaryOnPath(platform === 'win32' ? ['h3.exe', 'h3'] : ['h3']);
 }
 
-async function probeServices(port, installDir, platform) {
+async function probeServices(port, installDir, hardware) {
+  const { platform, freeDiskGb } = hardware;
   const comfyBaseUrl = `http://127.0.0.1:${port}`;
   const freeVideoPath = detectFreeVideoInstallPath(installDir, platform);
   const comfyUiPath = detectComfyUiInstallPath(installDir);
   const h3cBin = detectH3cBinary(installDir, platform);
   const h3cModelDir = path.join(installDir, 'models', 'MiniMax-H3');
   const h3cHasWeights = hasVerifiedH3cWeights(h3cModelDir);
+  const h3cReady = Boolean(h3cBin && h3cHasWeights && (platform !== 'darwin' || Number.parseInt(os.release(), 10) >= 24));
+  const cachedGb = h3cHasWeights || platform === 'win32' ? 0 : cachedWeightGb(h3cModelDir);
 
   const [statsRes, objInfoRes, sglang30k, sglang8k] = await Promise.all([
     fetchJson(`${comfyBaseUrl}/system_stats`),
@@ -375,12 +398,15 @@ async function probeServices(port, installDir, platform) {
     },
     {
       engine: 'h3c',
-      running: Boolean(h3cBin && h3cHasWeights),
+      running: h3cReady,
       installed: Boolean(h3cBin),
-      ...(h3cBin && h3cHasWeights ? { endpoint: `h3c://${h3cModelDir}` } : {}),
+      weightsReady: h3cHasWeights,
+      cachedGb,
+      lowDisk: !h3cHasWeights && freeDiskGb + cachedGb < 140,
+      ...(h3cReady ? { endpoint: `h3c://${h3cModelDir}` } : {}),
       ...(h3cBin ? { binaryPath: h3cBin } : {}),
       detail: h3cBin
-        ? h3cHasWeights
+        ? h3cReady
           ? `CLI + weights ready (${h3cModelDir})`
           : `Binary found at ${h3cBin} (weights not in ${h3cModelDir})`
         : 'Not installed',
@@ -439,50 +465,74 @@ function evaluateRecommendation(hardware, services) {
   const hasStrongApple = hardware.appleSilicon && hardware.totalRamGb >= 24;
 
   let recommendedEngine = 'cloud-fallback';
+  let recommendationCode = 'hardware_below_threshold';
   let canRunLocally = false;
   let summary = '';
+
+  const nvidiaLabel = hardware.gpuName
+    ? /^nvidia\b/i.test(hardware.gpuName)
+      ? hardware.gpuName
+      : `NVIDIA ${hardware.gpuName}`
+    : 'NVIDIA GPU';
 
   if (hasStrongNvidia) {
     canRunLocally = true;
     if (byEngine.get('comfyui')?.running) {
       recommendedEngine = 'comfyui';
-      summary = `NVIDIA ${hardware.gpuName} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with ComfyUI already running — ready to connect.`;
+      recommendationCode = 'nvidia_comfyui_running';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with ComfyUI already running — ready to connect.`;
     } else if (byEngine.get('sglang')?.running) {
       recommendedEngine = 'sglang';
-      summary = `NVIDIA ${hardware.gpuName} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with SGLang server already running — ready to connect.`;
+      recommendationCode = 'nvidia_sglang_running';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with SGLang server already running — ready to connect.`;
+    } else if (byEngine.get('freevideo')?.running) {
+      recommendedEngine = 'freevideo';
+      recommendationCode = 'nvidia_freevideo_running';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with FreeVideo already running — ready to connect.`;
     } else {
       recommendedEngine = 'freevideo';
-      summary = `NVIDIA ${hardware.gpuName} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) meets local MiniMax H3 requirements. FreeVideo is recommended.`;
+      recommendationCode = 'nvidia_freevideo_recommended';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) meets local MiniMax H3 requirements. FreeVideo is recommended.`;
     }
   } else if (hasStrongApple) {
     canRunLocally = true;
     if (byEngine.get('comfyui')?.running) {
       recommendedEngine = 'comfyui';
+      recommendationCode = 'apple_comfyui_running';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with ComfyUI running — ready to connect.`;
     } else if (byEngine.get('sglang')?.running) {
       recommendedEngine = 'sglang';
+      recommendationCode = 'apple_sglang_running';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with SGLang running — ready to connect.`;
+    } else if (byEngine.get('freevideo')?.running) {
+      recommendedEngine = 'freevideo';
+      recommendationCode = 'apple_freevideo_running';
+      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with FreeVideo running — ready to connect.`;
     } else if (byEngine.get('h3c')?.running) {
       recommendedEngine = 'h3c';
+      recommendationCode = 'apple_h3c_ready';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) with native Metal h3.c + weights ready — click Connect to generate locally.`;
     } else {
       recommendedEngine = 'h3c';
-      const diskNote =
-        hardware.freeDiskGb < 140
-          ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`
-          : ' Native Metal h3.c (headless C binary, no external client app) is recommended.';
+      const isLowDisk = Boolean(byEngine.get('h3c')?.lowDisk);
+      recommendationCode = isLowDisk ? 'apple_h3c_low_disk' : 'apple_h3c_recommended';
+      const diskNote = isLowDisk
+        ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`
+        : ' Native Metal h3.c (headless C binary, no external client app) is recommended.';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) supports native Metal h3.c.${diskNote}`;
     }
   } else if (activeService) {
     canRunLocally = true;
     recommendedEngine = activeService.engine;
+    recommendationCode = 'running_service_detected';
     summary = `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenTV.`;
   } else {
     canRunLocally = false;
     recommendedEngine = 'cloud-fallback';
+    recommendationCode = 'hardware_below_threshold';
     const hwDesc =
       hardware.gpuVendor === 'nvidia'
-        ? `NVIDIA ${hardware.gpuName} (${hardware.vramGb ?? '?'} GB VRAM, SM ${hardware.computeCapability ?? '?'})`
+        ? `${nvidiaLabel} (${hardware.vramGb ?? '?'} GB VRAM, SM ${hardware.computeCapability ?? '?'})`
         : hardware.appleSilicon
           ? `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB RAM)`
           : `${hardware.cpuModel || hardware.arch} (${hardware.totalRamGb} GB RAM, no CUDA GPU)`;
@@ -491,6 +541,7 @@ function evaluateRecommendation(hardware, services) {
 
   return {
     recommendedEngine,
+    recommendationCode,
     canRunLocally,
     summary,
     ...(activeService?.endpoint ? { activeEndpoint: activeService.endpoint } : {}),
@@ -556,9 +607,13 @@ function printPretty(report) {
 }
 
 async function main() {
+  if (process.argv[2] === '--check-weights') {
+    process.exitCode = hasVerifiedH3cWeights(process.argv[3]) ? 0 : 1;
+    return;
+  }
   const { json, port, installDir } = parseArgs(process.argv.slice(2));
   const hardware = detectHardware(installDir);
-  const services = await probeServices(port, installDir, hardware.platform);
+  const services = await probeServices(port, installDir, hardware);
   const evalResult = evaluateRecommendation(hardware, services);
   const commands = buildCommands(hardware.platform, evalResult.recommendedEngine, port);
 
@@ -567,6 +622,7 @@ async function main() {
     hardware,
     services,
     recommendedEngine: evalResult.recommendedEngine,
+    recommendationCode: evalResult.recommendationCode,
     canRunLocally: evalResult.canRunLocally,
     summary: evalResult.summary,
     setupCommand: commands.setupCommand,

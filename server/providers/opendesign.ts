@@ -14,6 +14,7 @@ import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import type { VideoSpec } from '../../shared/workflow-scope.ts';
+import { canUsePersonalSummary } from '../../shared/workspace-billing.ts';
 import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
@@ -189,10 +190,11 @@ export async function withWorkflowAccount<T>(
     ? cachedStatus.status : undefined;
   const apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
   const userId = nonEmptyString(profile?.user?.id);
-  const preferred = resolvePreferredWorkspaceId(cached?.userId ?? userId, options);
+  const { workspaceId: preferred, unresolved } = resolveWorkspaceSelection(cached?.userId ?? userId, options);
   const status: AccountStatus = cached ? { ...cached } : {
     signedIn: Boolean(tokenHash), mode: tokenHash ? 'opendesign' : 'byok',
     userId, email: nonEmptyString(profile?.user?.email), connectorInstalled: false, checkedAt: new Date().toISOString(),
+    ...(tokenHash && unresolved ? { billingWorkspaceUnresolved: true } : {}),
   };
 
   // Compare known scopes locally. After a cache reset an opaque UI scope
@@ -203,7 +205,7 @@ export async function withWorkflowAccount<T>(
     throw new MissingProviderCredentialsError('OpenDesign account changed before submission.');
   }
   const resolve = async (): Promise<WorkflowAccount> => {
-    if (cached || !tokenHash || expectedScope) return { status, preferred, tokenHash, apiUrl, currentSelection };
+    if (cached || !tokenHash || expectedScope || unresolved) return { status, preferred, tokenHash, apiUrl, currentSelection };
     const current = (await resolveActiveCredentials()).profile;
     const token = nonEmptyString(current?.controlKey);
     if (!token || current?.pendingLogin || hashToken(token) !== tokenHash) return { status, preferred, tokenHash, apiUrl, currentSelection };
@@ -240,8 +242,8 @@ async function verifiedWorkflowProfile(checkMembership: boolean) {
     const current = await readWorkspaces(binding.apiUrl, token);
     // A single direct request has no running workflow to keep on a previous selection.
     if (binding.currentSelection) {
-      const selected = resolvePreferredWorkspaceId(binding.status.userId, await binding.currentSelection());
-      if (selected !== binding.preferred ||
+      const selected = resolveWorkspaceSelection(binding.status.userId, await binding.currentSelection());
+      if (selected.unresolved || selected.workspaceId !== binding.preferred ||
           (binding.status.accountScope && binding.status.accountScope !== cachedStatus?.status.accountScope)) {
         throw new WorkspaceUnavailableError();
       }
@@ -415,6 +417,9 @@ export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWo
       (typeof rec.name === 'string' && rec.name.trim()) ||
       (workspaceType === 'team' ? workspaceId : 'Personal Workspace');
     const role = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : undefined;
+    const permissions = rec.permissions && typeof rec.permissions === 'object'
+      ? rec.permissions as Record<string, unknown>
+      : undefined;
     const isDefault = rec.isDefault === true || rec.is_default === true;
     const memberCount =
       typeof rec.memberCount === 'number' && Number.isFinite(rec.memberCount)
@@ -429,6 +434,10 @@ export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWo
       workspaceName,
       workspaceType,
       ...(role ? { role } : {}),
+      ...(typeof permissions?.canManageBilling === 'boolean'
+        ? { permissions: { canManageBilling: permissions.canManageBilling } }
+        : {}),
+      ...(typeof rec.canManageBilling === 'boolean' ? { canManageBilling: rec.canManageBilling } : {}),
       ...(isDefault ? { isDefault: true } : {}),
       ...(memberCount !== undefined ? { memberCount } : {}),
       ...(lifecycleState ? { lifecycleState } : {}),
@@ -442,6 +451,12 @@ export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWo
     if (aPrimary !== bPrimary) return aPrimary - bPrimary;
     return a.workspaceName.localeCompare(b.workspaceName);
   });
+}
+
+function matchesBillingWorkspace(payload: unknown, workspaceId: string): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const record = payload as Record<string, unknown>;
+  return [record.workspaceId, record.workspace_id].every(id => id === undefined || id === workspaceId);
 }
 
 export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBillingOverview | null {
@@ -562,15 +577,17 @@ function hashToken(token: string | undefined): string | undefined {
   return token ? createHash('sha256').update(token).digest('hex').slice(0, 16) : undefined;
 }
 
-function resolvePreferredWorkspaceId(
+function resolveWorkspaceSelection(
   userId: string | undefined,
   options?: GetAccountStatusOptions,
-): string | undefined {
+): { workspaceId?: string; unresolved?: boolean } {
   const explicit = nonEmptyString(options?.workspaceId);
-  if (explicit) return explicit;
+  if (explicit) return { workspaceId: explicit };
+  if (!userId && Object.values(options?.workspaceByUser ?? {}).some(nonEmptyString)) {
+    return { unresolved: true };
+  }
   const persisted = userId ? nonEmptyString(options?.workspaceByUser?.[userId]) : undefined;
-  if (persisted) return persisted;
-  return readEnvWorkspaceId();
+  return { workspaceId: persisted ?? readEnvWorkspaceId() };
 }
 
 function buildSelectionKey(options?: GetAccountStatusOptions): string {
@@ -644,11 +661,6 @@ async function fetchWorkspaceAndBillingState(params: {
   }
 
   const effectiveWorkspaceId = activeWorkspace?.workspaceId ?? preferredWorkspaceId;
-  // Only treat billing scope as personal when `/api/v1/workspaces` confirmed it is personal.
-  // If a preferred workspace is set while `/api/v1/workspaces` failed or omitted it, fail closed
-  // on the workspace billing snapshot so personal credits never leak into a team workspace.
-  const isConfirmedPersonal = activeWorkspace?.workspaceType === 'personal';
-  const isTeamWorkspace = activeWorkspace?.workspaceType === 'team';
   const isSyncErrorStatus = (status: number) =>
     status === 401 || status === 403 || status === 429 || status >= 500;
 
@@ -656,17 +668,17 @@ async function fetchWorkspaceAndBillingState(params: {
   let billingSyncWarning: string | undefined;
 
   if (effectiveWorkspaceId) {
+    const allowSummary = canUsePersonalSummary({ workspaceId: effectiveWorkspaceId, activeWorkspace, workspaces });
     const snapshotPath = `/api/v1/workspaces/${encodeURIComponent(effectiveWorkspaceId)}/billing/snapshot`;
     const [snapshotRes, summaryRes] = await Promise.all([
       fetchOpenDesignJson(`${apiUrl}${snapshotPath}`, token),
-      // Only query personal billing summary when the active workspace is confirmed personal.
-      isConfirmedPersonal
-        ? fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token)
-        : Promise.resolve<{ ok: boolean; status: number; data?: unknown; networkError?: boolean } | null>(null),
+      allowSummary ? fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token) : null,
     ]);
 
-    const snapshot = snapshotRes.ok ? parseOpenDesignBillingSnapshot(snapshotRes.data) : null;
-    const summary = summaryRes?.ok ? parseOpenDesignBillingSummary(summaryRes.data) : null;
+    const snapshot = snapshotRes.ok && matchesBillingWorkspace(snapshotRes.data, effectiveWorkspaceId)
+      ? parseOpenDesignBillingSnapshot(snapshotRes.data) : null;
+    const summary = summaryRes?.ok && matchesBillingWorkspace(summaryRes.data, effectiveWorkspaceId)
+      ? parseOpenDesignBillingSummary(summaryRes.data) : null;
 
     if (snapshot) {
       billing = {
@@ -684,18 +696,12 @@ async function fetchWorkspaceAndBillingState(params: {
           ? { billingInterval: summary.billingInterval }
           : {}),
       };
-    } else if (isConfirmedPersonal && summary) {
+    } else if (summary) {
       billing = summary;
-    } else if (
-      snapshotRes.networkError ||
-      isSyncErrorStatus(snapshotRes.status) ||
-      snapshotRes.status === 404
-    ) {
-      billingSyncWarning = isTeamWorkspace
+    } else {
+      billingSyncWarning = activeWorkspace?.workspaceType === 'team'
         ? 'Failed to sync team workspace balance from OpenDesign.'
-        : !isConfirmedPersonal
-          ? 'Failed to sync selected workspace balance from OpenDesign.'
-          : 'Failed to sync OpenDesign cloud balance.';
+        : 'Failed to sync selected workspace balance from OpenDesign.';
     }
   } else if (!wsRes.ok) {
     // Never query the personal billing summary when `/api/v1/workspaces` failed to confirm the
@@ -870,25 +876,21 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions, gen
     sameTokenCachedStatus!.selectionKey === selectionKey &&
     Date.now() - sameTokenCachedStatus!.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
     !pendingLogin;
-  let workspaceId: string | undefined;
-  if (cacheFresh) {
-    // Only emit the workspace validated against `/api/v1/workspaces` on the last sync.
-    if (sameTokenCachedStatus!.status.workspaceConfirmationRequired ||
-        (sameTokenCachedStatus!.status.workspaceId && !sameTokenCachedStatus!.status.activeWorkspace)) return null;
-    workspaceId = sameTokenCachedStatus!.status.activeWorkspace?.workspaceId;
-  } else {
-    const preferredWorkspaceId = resolvePreferredWorkspaceId(userId, options);
+  let validatedStatus = cacheFresh ? sameTokenCachedStatus?.status : undefined;
+  if (!validatedStatus) {
+    const { workspaceId: preferredWorkspaceId, unresolved } = resolveWorkspaceSelection(userId, options);
     const previouslyValidatedWorkspaceId =
       sameTokenCachedStatus?.status.activeWorkspace?.workspaceId;
     // Reconcile/validate a preferred or previously cached workspace on cold/expired cache.
     // When neither exists, avoid an unnecessary outbound call to the AMR API.
-    if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
-      const validatedStatus = await getAccountStatus(true, options);
+    if (unresolved || preferredWorkspaceId || previouslyValidatedWorkspaceId) {
+      validatedStatus = await getAccountStatus(true, options);
       if (!validatedStatus.signedIn || !cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
-      if (validatedStatus.workspaceConfirmationRequired || (preferredWorkspaceId && !validatedStatus.activeWorkspace)) return null;
-      workspaceId = validatedStatus.activeWorkspace?.workspaceId;
     }
   }
+  if (validatedStatus?.workspaceConfirmationRequired || validatedStatus?.billingWorkspaceUnresolved ||
+      (validatedStatus?.workspaceId && !validatedStatus.activeWorkspace)) return null;
+  const workspaceId = validatedStatus?.activeWorkspace?.workspaceId;
   return {
     runtimeKey: nonEmptyString(profile?.runtimeKey),
     linkBaseUrl:
@@ -981,7 +983,9 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
     const current = await resolveActiveCredentials();
     if (profile?.controlKey !== current.profile?.controlKey || amrHome !== current.amrHome) return null;
     if (!(await matchesCli())) return null;
-    const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
+    const summary = JSON.parse(stdout);
+    if (account.workspaceId && !matchesBillingWorkspace(summary, account.workspaceId)) return null;
+    const value: unknown = summary?.totalAvailableCreditsUsd;
     if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
     const amount = Number(value);
     return Number.isFinite(amount) && amount >= 0 ? amount : null;
@@ -1005,18 +1009,16 @@ export async function getAccountBalanceUsd(
   ) {
     return account.billing.balanceUsd;
   }
-  // Never fall back to personal CLI summary when scoped to a team or unverified preferred workspace.
-  if (account.workspaceId && account.workspaceType !== 'personal') {
-    return null;
-  }
-  if (!account.connectorInstalled) return null;
+  if (!account.connectorInstalled || !canUsePersonalSummary(account)) return null;
   if (pendingBalance?.account !== account) {
     pendingBalance = { account, result: readAvailableBalance(account) };
   }
   const request = pendingBalance;
   const amount = await request.result;
   if (pendingBalance === request) pendingBalance = null;
-  return account.accountScope && cachedStatus?.status.accountScope === account.accountScope ? amount : null;
+  const current = cachedStatus?.status;
+  return account.accountScope && current?.accountScope === account.accountScope && canUsePersonalSummary(current)
+    ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
@@ -1048,7 +1050,8 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions, exp
   const status = await getAccountStatus(false, options);
   if (!status.signedIn || !cachedStatus?.token || cachedStatus.status !== status) return null;
   if (expectedScope && status.accountScope !== expectedScope) return null;
-  if (status.workspaceConfirmationRequired) return null;
+  if (status.billingWorkspaceUnresolved && generation) throw new WorkspaceUnavailableError();
+  if (status.billingWorkspaceUnresolved || status.workspaceConfirmationRequired) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
@@ -1064,6 +1067,7 @@ export async function getAccountStatus(
 ): Promise<AccountStatus> {
   const bound = workflowAccount.getStore();
   if (bound && !forceRefresh) return (await bound()).status;
+  const request = ++statusRequest;
   const selectionKey = buildSelectionKey(options);
   if (
     !forceRefresh &&
@@ -1080,7 +1084,6 @@ export async function getAccountStatus(
     }
   }
 
-  const request = ++statusRequest;
   const bin = await resolveVelaBinary();
   const checkedAt = new Date().toISOString();
 
@@ -1136,18 +1139,21 @@ export async function getAccountStatus(
   const reauthRequired = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
   if (reauthRequired) signedIn = false;
 
-  const preferredWorkspaceId = signedIn ? resolvePreferredWorkspaceId(userId, options) : undefined;
+  const { workspaceId: preferredWorkspaceId, unresolved: unresolvedSelection } = signedIn
+    ? resolveWorkspaceSelection(userId, options) : {};
   const remoteState =
-    signedIn && token
+    signedIn && token && !unresolvedSelection
       ? await fetchWorkspaceAndBillingState({
           apiUrl,
           token,
           preferredWorkspaceId,
         })
-      : {};
+      : preferredWorkspaceId || unresolvedSelection
+        ? { workspaceId: preferredWorkspaceId, billingSyncWarning: 'Failed to sync selected workspace balance from OpenDesign.' }
+        : {};
 
   const activeWorkspace = remoteState.activeWorkspace;
-  const resolvedWorkspaceId = activeWorkspace?.workspaceId ?? remoteState.workspaceId;
+  const resolvedWorkspaceId = remoteState.workspaceId;
   const resolvedPlan = remoteState.billing?.planTier;
 
   const status: AccountStatus = {
@@ -1164,6 +1170,7 @@ export async function getAccountStatus(
     ...(activeWorkspace ? { activeWorkspace } : {}),
     ...(remoteState.workspaces?.length ? { workspaces: remoteState.workspaces } : {}),
     ...(remoteState.personalWithoutWorkspace ? { personalWithoutWorkspace: true } : {}),
+    ...(unresolvedSelection ? { billingWorkspaceUnresolved: true } : {}),
     ...(preferredWorkspaceId && activeWorkspace && preferredWorkspaceId !== activeWorkspace.workspaceId
       ? { workspaceConfirmationRequired: true } : {}),
     ...(remoteState.billing ? { billing: remoteState.billing } : {}),
@@ -1199,6 +1206,7 @@ export async function getAccountStatus(
       prevStatus?.status.email !== status.email ||
       prevStatus?.status.signedIn !== status.signedIn ||
       prevStatus?.tokenHash !== nextTokenHash ||
+      prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
       prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
       prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
       prevStatus?.status.workspaceId !== status.workspaceId);
@@ -2373,6 +2381,28 @@ function mediaLimitCode(body: string): MediaLimit {
   return 'rate_limited';
 }
 
+export function parseUnknownRequestState(errText: string): { isUnknownState: boolean; taskId?: string } {
+  let parsed: Record<string, any> | undefined;
+  try {
+    const json = JSON.parse(errText);
+    if (json && typeof json === 'object') parsed = json as Record<string, any>;
+  } catch {
+    // plain text error body
+  }
+  const code = String(parsed?.code ?? parsed?.error?.code ?? '').trim().toLowerCase();
+  const isUnknownState = code === 'request_state_unknown' || /\brequest_state_unknown\b/i.test(errText);
+  const rawTaskId =
+    parsed?.task_id ??
+    parsed?.taskId ??
+    parsed?.data?.task_id ??
+    parsed?.data?.taskId ??
+    parsed?.error?.task_id ??
+    parsed?.error?.taskId ??
+    errText.match(/\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0];
+  const taskId = typeof rawTaskId === 'string' && rawTaskId.trim() ? rawTaskId.trim() : undefined;
+  return { isUnknownState, taskId };
+}
+
 export class OpenDesignMediaError extends Error {
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -2383,7 +2413,16 @@ export class OpenDesignMediaError extends Error {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
     const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
     const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
-    super(blocked ? '内容未通过审核，请调整后再试。' : mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    const unknownState = status === 409 ? parseUnknownRequestState(errText) : undefined;
+    const message = blocked
+      ? '内容未通过审核，请调整后再试。'
+      : mediaLimitMessage(code, false) ??
+        (unknownState?.isUnknownState
+          ? unknownState.taskId
+            ? `OpenDesign ${modality} submission state is pending confirmation (task ${unknownState.taskId}). Do not resubmit blindly — recover or retry after confirmation. 云端提交状态待确认（任务 ID：${unknownState.taskId}），请勿重复下单，稍后可按任务 ID 恢复。`
+            : `OpenDesign ${modality} submission state is unknown (HTTP 409 request_state_unknown). Check workspace orders before retrying to avoid duplicate charges. 云端提交状态未知，请先核对工作区订单再决定是否重试，避免重复扣费。`
+          : `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    super(message);
     this.limitCode = limit;
     this.status = status;
     if (status === 402 || (status === 403 && !blocked)) {
@@ -2486,6 +2525,17 @@ async function pollOpenDesignTask(
         );
         continue;
       }
+      if (res.status === 409) {
+        const bodyText = await res.text().catch(() => '');
+        if (parseUnknownRequestState(bodyText).isUnknownState) {
+          const elapsedMs = Date.now() - startedAt;
+          onProgress?.(
+            Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
+            `云端正在确认任务状态（已等待 ${formatElapsedZh(elapsedMs)}）`,
+          );
+          continue;
+        }
+      }
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }
     const task = (await res.json()) as Record<string, any>;
@@ -2509,6 +2559,7 @@ export function buildOpenDesignImagePayload(
     prompt: string;
     aspectRatio?: string;
     resolution?: string;
+    background?: 'auto' | 'opaque' | 'transparent';
     uploadedAssetIds?: string[];
   },
   modelDesc?: ModelDescriptor,
@@ -2568,11 +2619,16 @@ export function buildOpenDesignImagePayload(
     }
   }
 
+  const allowBackground =
+    (opts.background === 'transparent' || opts.background === 'opaque') &&
+    (/gpt[- ]image[- ]2/i.test(opts.modelId) || /seedream[- ]5[.-]5/i.test(opts.modelId));
+
   return {
     model: opts.modelId,
     prompt: opts.prompt,
     ...(uploaded.length ? { images: uploaded } : {}),
     ...(output ? { output } : size ? { size } : {}),
+    ...(allowBackground ? { background: opts.background } : {}),
   };
 }
 
@@ -2583,6 +2639,7 @@ export async function generateOpenDesignImage(opts: {
   prompt: string;
   aspectRatio?: string;
   resolution?: string;
+  background?: 'auto' | 'opaque' | 'transparent';
   referenceImages?: Array<string | Buffer>;
   idempotencyKey?: string;
   workspaceId?: string;
@@ -2629,6 +2686,7 @@ export async function generateOpenDesignImage(opts: {
       prompt: opts.prompt,
       aspectRatio: opts.aspectRatio,
       resolution: opts.resolution,
+      background: opts.background,
       uploadedAssetIds: uploaded,
     },
     modelDesc,
@@ -2642,16 +2700,24 @@ export async function generateOpenDesignImage(opts: {
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
   });
+  let imageTaskId: string | undefined;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
+    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
+    if (parsed409?.isUnknownState && parsed409.taskId) {
+      imageTaskId = parsed409.taskId;
+    } else {
+      throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
+    }
+  } else {
+    const submitted = (await submitRes.json()) as { task_id?: string };
+    imageTaskId = submitted.task_id;
   }
-  const submitted = (await submitRes.json()) as { task_id?: string };
-  if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
+  if (!imageTaskId) throw new Error('OpenDesign did not return task_id');
 
   opts.onProgress?.(18, '已提交云端，正在生成图片...');
   const task = await pollOpenDesignTask(
-    `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(submitted.task_id)}`,
+    `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(imageTaskId)}`,
     auth.token,
     180_000,
     opts.signal,
@@ -2668,7 +2734,7 @@ export async function generateOpenDesignImage(opts: {
   const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
-    taskId: submitted.task_id,
+    taskId: imageTaskId,
     resolution: payload.output?.resolution ?? payload.size,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
@@ -2840,7 +2906,13 @@ export async function recoverOpenDesignVideo(
       headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
       signal: AbortSignal.timeout(30_000),
     });
-    if (!res.ok) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
+    if (!res.ok) {
+      if (res.status === 409) {
+        const bodyText = await res.text().catch(() => '');
+        if (parseUnknownRequestState(bodyText).isUnknownState) return;
+      }
+      throw new Error(`OpenDesign task poll HTTP ${res.status}`);
+    }
     const task = await res.json();
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
       await update('failed');
@@ -3001,28 +3073,57 @@ export async function generateOpenDesignVideo(opts: {
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
   }).catch(unknownSubmission);
+  let submittedTaskId: string | undefined;
+  let recoveredFromUnknown409 = false;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('video', submitRes.status, errText, auth.workspaceId);
+    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
+    if (parsed409?.isUnknownState) {
+      if (parsed409.taskId) {
+        submittedTaskId = parsed409.taskId;
+        recoveredFromUnknown409 = true;
+      } else {
+        return unknownSubmission();
+      }
+    } else {
+      throw new OpenDesignMediaError('video', submitRes.status, errText, auth.workspaceId);
+    }
+  } else {
+    const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
+    if (!submitted?.task_id) return unknownSubmission();
+    submittedTaskId = submitted.task_id;
   }
-  const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
-  if (!submitted?.task_id) return unknownSubmission();
 
-  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
+  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submittedTaskId)}`;
   const receipt = {
-    taskId: submitted.task_id, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
+    taskId: submittedTaskId, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
   };
   await opts.onReceipt?.({ ...receipt, status: 'pending' }, spec);
-  opts.onProgress?.(15, '已提交云端，正在排队生成视频...');
-  const task = await pollOpenDesignTask(
-    taskUrl,
-    auth.token,
-    600_000,
-    opts.signal,
-    auth.workspaceId,
-    async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
-    opts.onProgress,
+  opts.onProgress?.(
+    15,
+    recoveredFromUnknown409
+      ? `云端提交状态确认中（${submittedTaskId}），正在自动同步任务结果...`
+      : '已提交云端，正在排队生成视频...',
   );
+  let task: Record<string, any>;
+  try {
+    task = await pollOpenDesignTask(
+      taskUrl,
+      auth.token,
+      600_000,
+      opts.signal,
+      auth.workspaceId,
+      async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
+      opts.onProgress,
+    );
+  } catch (err) {
+    if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
+      throw new Error(
+        `Video submission state is still pending confirmation (task ${submittedTaskId}). Saved for recovery without placing a duplicate order — retry or click Recover later. 视频提交状态待确认（任务 ID：${submittedTaskId}），已保存待恢复订单且未重复下单，请稍后重试或点击恢复订单。`,
+      );
+    }
+    throw err;
+  }
   invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
@@ -3030,7 +3131,7 @@ export async function generateOpenDesignVideo(opts: {
   const buf = await downloadVideo(taskUrl, auth, opts.signal);
   return {
     buffers: [buf],
-    taskId: submitted.task_id,
+    taskId: submittedTaskId,
     resolution: payload.resolution,
     duration: payload.duration,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),

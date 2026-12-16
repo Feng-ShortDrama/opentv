@@ -6,7 +6,7 @@ import {
   createOpenTvMcpServer,
 } from '../server/mcp/tools.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
-import { loadLocalEnvOnce } from '../server/providers/store.ts';
+import { getProviderService, loadLocalEnvOnce } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 import { startTurnBridge, studioTurnEndpoint } from './turn-bridge.ts';
 
@@ -18,14 +18,14 @@ async function main(): Promise<void> {
   if (endpoint) return startTurnBridge(endpoint);
 
   loadLocalEnvOnce(REPO_ROOT);
-  const baseDeps = createDefaultMcpDeps({ transport: 'stdio' });
+  const configPath = getProviderService().configPath;
   const tracker = new OpenTvTracker({
-    configFilePath: baseDeps.providers.configPath,
-    configDir: path.dirname(baseDeps.providers.configPath),
+    configFilePath: configPath,
+    configDir: path.dirname(configPath),
     sdkName: 'tracert-mcp-stdio',
     getUserId: getCachedAccountUserId,
   });
-  const deps = { ...baseDeps, tracker };
+  const deps = createDefaultMcpDeps({ transport: 'stdio', tracker });
   const server = createOpenTvMcpServer(deps);
   const transport = new StdioServerTransport();
 

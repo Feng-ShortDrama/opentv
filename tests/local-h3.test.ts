@@ -44,6 +44,15 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     return dir;
   }
 
+  async function addWeightFixture(root: string) {
+    for (const file of ['tokenizer/tokenizer.json', 'transformer/config.json', 'transformer/model.safetensors',
+      'text_encoder/model.safetensors', 'video_vae/source/model.safetensors', 'audio_vae/model.safetensors']) {
+      const target = path.join(root, 'FL2VA', file);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, '{}');
+    }
+  }
+
   async function startMockServer(
     handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
   ): Promise<{ server: http.Server; baseUrl: string }> {
@@ -63,6 +72,72 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('OPEND-7356 stops before git, make or registration on low disk or an unusable SDK', async () => {
+    if (process.platform === 'win32') return;
+    const home = await makeTempDir('opentv-h3-preflight-');
+    const preload = path.join(home, 'disk.mjs');
+    await writeFile(preload, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      fs.statfsSync = () => ({ bavail: Number(process.env.FREE_GB), bsize: 1024 ** 3 });
+      syncBuiltinESMExports();
+      globalThis.fetch = async () => ({ ok: false });
+    `);
+    for (const [name, body] of Object.entries({
+      uname: 'echo Darwin',
+      clang: 'exit 1',
+      du: 'echo 83886080',
+      git: 'touch "$HOME/unexpected"; exit 1',
+      make: 'touch "$HOME/unexpected"; exit 1',
+      curl: 'exit 1',
+    })) {
+      await writeFile(path.join(home, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    }
+    const run = (freeGb: number, ...args: string[]) =>
+      execFileAsync('bash', ['scripts/local-h3/start-h3.sh', '--engine', 'h3c', ...args], {
+        cwd: REPO_ROOT, timeout: 10_000,
+        env: {
+          ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, FREE_GB: String(freeGb),
+          OPENTV_CONFIG_PATH: path.join(home, 'config.json'), NODE_OPTIONS: `--import="${preload}"`,
+        },
+      });
+    await assert.rejects(run(69.2), { code: 20, stdout: /磁盘空间不足.*69\.2.*135 GB.*--offline-dir/s });
+    await assert.rejects(run(150), { code: 21, stdout: /SDK.*Command Line Tools/s });
+    const weights = path.join(home, '.opentv', 'local-h3', 'models', 'MiniMax-H3');
+    await mkdir(weights, { recursive: true });
+    await writeFile(path.join(weights, '.fl2va-complete'), 'ok');
+    await writeFile(path.join(weights, 'unrelated.bin'), 'unrelated');
+    await assert.rejects(run(65), { code: 20 });
+    await addWeightFixture(weights);
+    await assert.rejects(run(5), { code: 21 });
+    await assert.rejects(readFile(path.join(home, 'unexpected')), { code: 'ENOENT' });
+    await assert.rejects(readFile(path.join(home, 'config.json')), { code: 'ENOENT' });
+  });
+
+  it('OPEND-7356 retries a checkout at the pinned revision and reports a failed rebuild', async () => {
+    if (process.platform === 'win32') return;
+    const home = await makeTempDir('opentv-h3-retry-');
+    await mkdir(path.join(home, 'h3.c', '.git'), { recursive: true });
+    for (const [name, body] of Object.entries({
+      clang: 'exit 0',
+      git: 'echo "$*" >> "$HOME/calls"; test "$3" != cat-file',
+      make: 'echo "$*" >> "$HOME/calls"; exit 2',
+    })) {
+      await writeFile(path.join(home, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    }
+    const setup = ['scripts/local-h3/setup-h3.sh', '--install-dir', home, '--build-only'];
+    await assert.rejects(execFileAsync('bash', setup, {
+      cwd: REPO_ROOT, timeout: 10_000,
+      env: { ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, OPENTV_CONFIG_PATH: path.join(home, 'config.json') },
+    }), { code: 22, stdout: /编译或启动检查失败/ });
+    const calls = await readFile(path.join(home, 'calls'), 'utf8');
+    const revision = calls.match(/fetch --depth 1 https:\/\/github\.com\/antirez\/h3\.c\.git ([a-f0-9]{40})\n/)?.[1];
+    assert.ok(revision && calls.includes(`checkout --detach ${revision}`));
+    assert.match(calls, /-B .* -include h3-compat\.h/);
+    assert.doesNotMatch(calls, /pull/);
+    await assert.rejects(readFile(path.join(home, 'config.json')), { code: 'ENOENT' });
   });
 
   it('doctor-h3.mjs --json returns a valid LocalH3DoctorReport', async () => {
@@ -87,6 +162,10 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
 
     assert.ok(
       ['freevideo', 'comfyui', 'sglang', 'h3c', 'cloud-fallback'].includes(report.recommendedEngine),
+    );
+    assert.ok(
+      typeof report.recommendationCode === 'string' && report.recommendationCode.length > 0,
+      'Expected doctor-h3.mjs to emit structured recommendationCode',
     );
     assert.equal(typeof report.canRunLocally, 'boolean');
     assert.ok(report.summary.length > 10);
@@ -126,9 +205,12 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(partialH3c?.installed, true);
     assert.equal(partialH3c?.running, false, 'partial sharded download must NOT report h3c as running');
 
-    // Once incomplete files are gone and .fl2va-complete marker is written, h3c becomes ready
     await rm(path.join(transformerDir, 'model-00002-of-00013.safetensors.incomplete'));
     await writeFile(path.join(fakeInstallDir, 'models', 'MiniMax-H3', '.fl2va-complete'), 'ok\n', 'utf8');
+    const stale = await execFileAsync(process.execPath, [doctorPath, '--json', '--install-dir', fakeInstallDir]);
+    assert.equal(JSON.parse(stale.stdout).services.find((service: { engine: string }) => service.engine === 'h3c').running, false);
+    await rm(path.join(transformerDir, 'model-00001-of-00013.safetensors'));
+    await addWeightFixture(path.join(fakeInstallDir, 'models', 'MiniMax-H3'));
     const readyOut = await execFileAsync(
       process.execPath,
       [doctorPath, '--json', '--install-dir', fakeInstallDir],

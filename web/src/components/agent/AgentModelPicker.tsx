@@ -33,6 +33,8 @@ import { useAppStore } from '@/store/useAppStore';
 import { AgentAvatar, ModelAvatar } from '@/components/common/BrandIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import agentPanelCss from './agent-panel.css?inline';
 
@@ -110,6 +112,7 @@ export interface AgentModelPickerProps {
   emptyLabel?: string;
   isZh?: boolean;
   testId?: string;
+  trackingArea?: 'home_composer' | 'agent_panel';
 }
 
 export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
@@ -125,6 +128,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   emptyLabel,
   isZh = true,
   testId,
+  trackingArea,
 }) => {
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
@@ -139,6 +143,12 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
 
   const canonicalAgentId = canonicalizeAgentId(agentId);
   const [open, setOpen] = useState(false);
+  useElementViewed(
+    Boolean(open && trackingArea),
+    open && trackingArea ? `${trackingArea}:agent_picker` : null,
+    trackingArea ?? 'home_composer',
+    'agent_picker',
+  );
   const [activeTab, setActiveTab] = useState<string>(canonicalAgentId);
   const [search, setSearch] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
@@ -530,7 +540,12 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
         data-testid={testId}
         data-agent={canonicalAgentId}
         data-reasoning={activeReasoningMatched ?? 'default'}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (!open && trackingArea) {
+            trackUiClick(trackingArea, 'open_agent_picker');
+          }
+          setOpen((o) => !o);
+        }}
         title={triggerTooltip}
       >
         <span className="otv-picker-avatar" data-engine={activeAgent.id} aria-hidden="true">
