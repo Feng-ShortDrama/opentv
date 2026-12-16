@@ -49,52 +49,52 @@ export function useDocumentMeta(): void {
     if (route === 'workspace' && activeProject) {
       if (viewMode === 'storyboard') {
         title = isZh
-          ? `${activeProject.name} · 分镜故事板与多轨成片 — OpenTV`
-          : `${activeProject.name} · Storyboard & Multi-Track Timeline — OpenTV`;
+          ? `${activeProject.name} · 分镜故事板与多轨成片 — OpenDesign TV`
+          : `${activeProject.name} · Storyboard & Multi-Track Timeline — OpenDesign TV`;
         description = isZh
-          ? `正在 OpenTV 分镜故事板编辑《${activeProject.name}》：锁定角色画风一致性、调整多轨配音与字幕，一键合成成品 MP4。`
-          : `Editing ${activeProject.name} in OpenTV Storyboard: character consistency lock, multi-track TTS/BGM timeline, and FFmpeg SRT export.`;
+          ? `正在 OpenDesign TV 分镜故事板编辑《${activeProject.name}》：锁定角色画风一致性、调整多轨配音与字幕，一键合成成品 MP4。`
+          : `Editing ${activeProject.name} in OpenDesign TV Storyboard: character consistency lock, multi-track TTS/BGM timeline, and FFmpeg SRT export.`;
       } else {
         title = isZh
-          ? `${activeProject.name} · 无限画布工作台 — OpenTV`
-          : `${activeProject.name} · Infinite Canvas — OpenTV`;
+          ? `${activeProject.name} · 无限画布工作台 — OpenDesign TV`
+          : `${activeProject.name} · Infinite Canvas — OpenDesign TV`;
         description = isZh
-          ? `正在 OpenTV 无限画布编排《${activeProject.name}》：结合 GPT 6.3 Astra / Codex / Antigravity 与 1/10 成本多模态模型制作短剧与漫剧。`
-          : `Orchestrating ${activeProject.name} on OpenTV Infinite Canvas with reasoning agents and 1/10-cost multimodal video models.`;
+          ? `正在 OpenDesign TV 无限画布编排《${activeProject.name}》：结合 GPT 6.3 Astra / Codex / Antigravity 与 1/10 成本多模态模型制作短剧与漫剧。`
+          : `Orchestrating ${activeProject.name} on OpenDesign TV Infinite Canvas with reasoning agents and 1/10-cost multimodal video models.`;
       }
     } else if (route === 'settings') {
-      title = isZh ? '设置中心 · OpenTV 无限画布视频工作站' : 'Settings · OpenTV AI Video Studio';
+      title = isZh ? '设置中心 · OpenDesign TV 无限画布视频工作站' : 'Settings · OpenDesign TV AI Video Studio';
       description = isZh
-        ? '在 OpenTV 设置中心配置 OpenDesign 云端账号、AtlasCloud / Fal / WaveSpeed 等多模态供应商、本地 Codex / Antigravity / Claude Code Agent 与 MCP 连接。'
-        : 'Configure OpenDesign Cloud sign-in, BYOK multimodal providers (AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in OpenTV.';
+        ? '在 OpenDesign TV 设置中心配置 OpenDesign 云端账号、AtlasCloud / Fal / WaveSpeed 等多模态供应商、本地 Codex / Antigravity / Claude Code Agent 与 MCP 连接。'
+        : 'Configure OpenDesign Cloud sign-in, BYOK multimodal providers (AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in OpenDesign TV.';
     } else {
       const tabTitlesZh: Record<string, string> = {
-        home: 'OpenTV — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV',
-        projects: '全部本地项目 · OpenTV 无限画布视频工作站',
-        assets: '生成历史与素材库 · OpenTV 无限画布视频工作站',
-        mcp: 'Headless MCP 工具与外部 Agent 接入 · OpenTV',
-        plugins: '插件扩展与内置创作技能 · OpenTV',
-        usage: '积分、消耗与 1/10 成本对比统计 · OpenTV',
-        academy: '短剧与漫剧实战学院 · OpenTV',
-        featured: '全部模板 · OpenTV',
-        challenge: '创作者挑战赛与榜单 · OpenTV',
+        home: 'OpenDesign TV — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV',
+        projects: '全部本地项目 · OpenDesign TV 无限画布视频工作站',
+        assets: '生成历史与素材库 · OpenDesign TV 无限画布视频工作站',
+        mcp: 'Headless MCP 工具与外部 Agent 接入 · OpenDesign TV',
+        plugins: '插件扩展与内置创作技能 · OpenDesign TV',
+        usage: '积分、消耗与 1/10 成本对比统计 · OpenDesign TV',
+        academy: '短剧与漫剧实战学院 · OpenDesign TV',
+        featured: '全部模板 · OpenDesign TV',
+        challenge: '创作者挑战赛与榜单 · OpenDesign TV',
       };
       const tabTitlesEn: Record<string, string> = {
-        home: 'OpenTV — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio',
-        projects: 'All Local Projects · OpenTV AI Video Studio',
-        assets: 'Assets & Generation History · OpenTV AI Video Studio',
-        mcp: 'Headless MCP Tools & Local Agent Hub · OpenTV',
-        plugins: 'Plugins, Importers & Built-In Director Skills · OpenTV',
-        usage: 'Usage, Cost & 1/10-Cost Savings Analytics · OpenTV',
-        academy: 'Short Drama & Motion Comic Academy · OpenTV',
-        featured: 'All templates · OpenTV',
-        challenge: 'Creator Arena & Challenges · OpenTV',
+        home: 'OpenDesign TV — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio',
+        projects: 'All Local Projects · OpenDesign TV AI Video Studio',
+        assets: 'Assets & Generation History · OpenDesign TV AI Video Studio',
+        mcp: 'Headless MCP Tools & Local Agent Hub · OpenDesign TV',
+        plugins: 'Plugins, Importers & Built-In Director Skills · OpenDesign TV',
+        usage: 'Usage, Cost & 1/10-Cost Savings Analytics · OpenDesign TV',
+        academy: 'Short Drama & Motion Comic Academy · OpenDesign TV',
+        featured: 'All templates · OpenDesign TV',
+        challenge: 'Creator Arena & Challenges · OpenDesign TV',
       };
       const titles = isZh ? tabTitlesZh : tabTitlesEn;
-      title = homeTab === 'pricing' ? `${pricingLabels[locale]} · OpenTV` : titles[homeTab] ?? titles.home;
+      title = homeTab === 'pricing' ? `${pricingLabels[locale]} · OpenDesign TV` : titles[homeTab] ?? titles.home;
       description = isZh
-        ? 'OpenTV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
-        : 'OpenTV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
+        ? 'OpenDesign TV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
+        : 'OpenDesign TV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
     }
 
     const keywords = isZh
@@ -141,8 +141,8 @@ export function useDocumentMeta(): void {
       'property',
       'og:image:alt',
       isZh
-        ? 'OpenTV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
-        : 'OpenTV infinite-canvas AI short drama and motion comic production studio',
+        ? 'OpenDesign TV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
+        : 'OpenDesign TV infinite-canvas AI short drama and motion comic production studio',
     );
     upsertMeta('name', 'twitter:title', title);
     upsertMeta('name', 'twitter:description', description);
@@ -151,8 +151,8 @@ export function useDocumentMeta(): void {
       'name',
       'twitter:image:alt',
       isZh
-        ? 'OpenTV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
-        : 'OpenTV infinite-canvas AI short drama and motion comic production studio',
+        ? 'OpenDesign TV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
+        : 'OpenDesign TV infinite-canvas AI short drama and motion comic production studio',
     );
 
     return () => {

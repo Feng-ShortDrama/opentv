@@ -52,7 +52,7 @@ test('OpenTV SEO TDK, OG tags, Structured Data, and Icon Assets', async () => {
   const html = await readFile(indexPath, 'utf8');
 
   // Core TDK & canonical/alternates
-  assert.match(html, /<title>[^<]*OpenTV[^<]*<\/title>/i);
+  assert.match(html, /<title>[^<]*OpenDesign TV[^<]*<\/title>/i);
   assert.match(html, /<meta\s+name="description"\s+content="[^"]{40,}"/i);
   assert.match(html, /<meta\s+name="keywords"\s+content="[^"]*OpenTV[^"]*"/i);
   assert.match(html, /<link\s+rel="canonical"\s+href="https:\/\/opendesign\.tv\/"/i);
@@ -225,7 +225,7 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
       };
     });
 
-    assert.ok(zhMeta.title.includes('OpenTV'), `Unexpected zh title: ${zhMeta.title}`);
+    assert.ok(zhMeta.title.includes('OpenDesign TV'), `Unexpected zh title: ${zhMeta.title}`);
     assert.ok(
       zhMeta.title.includes('Open-Source Alternative to Higgsfield & LibTV'),
       `Unexpected zh title: ${zhMeta.title}`,

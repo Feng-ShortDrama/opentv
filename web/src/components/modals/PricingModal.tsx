@@ -74,7 +74,7 @@ export function PricingModal() {
               <div style={{ minWidth: 0 }}>
                 <div className="otv-member-eyebrow">
                   <RiVipCrown2Line size={12} />
-                  <span>{isZh ? 'OpenTV 会员与成本优势' : 'OpenTV Membership & Cost Advantage'}</span>
+                  <span>{isZh ? 'OpenDesign TV 会员与成本优势' : 'OpenDesign TV Membership & Cost Advantage'}</span>
                 </div>
                 <h3 className="otv-member-pass-title">
                   {isZh

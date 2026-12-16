@@ -1043,12 +1043,33 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector('[data-testid="projects-new-btn"]:enabled');
   await page.click('[data-testid="projects-new-btn"]');
   await page.waitForSelector('.react-flow__viewport');
-  await page.setViewport({ width: 1080, height: 480 });
+  await page.setViewport({ width: 1280, height: 800 });
   const trigger = '.otv-picker-trigger';
   await page.waitForSelector(trigger + '[data-value="opendesign:one"]');
   await page.click(trigger);
   await page.waitForSelector(filter + ':focus');
   assert.equal(await page.$$eval(panel + ' [data-model]', rows => rows.length), 122);
+  const searchPosition = () => page.$eval(filter, el => el.getBoundingClientRect().top);
+  const initialTop = await searchPosition();
+  for (const query of ['mOdEL oNe', 'OPENDESIGN:ONE', 'no-such-model']) {
+    await page.keyboard.type(query);
+    assert.equal(await page.$eval(panel, el => el.getBoundingClientRect().height), 360);
+    assert.equal(await searchPosition(), initialTop);
+    if (query === 'no-such-model') {
+      assert.match(await page.$eval(results, el => el.textContent!), /没有匹配的模型|No matching models/);
+    } else {
+      assert.deepEqual(await page.$$eval(results + ' [data-model]', rows => rows.map(row => row.getAttribute('data-model'))),
+        ['opendesign:one']);
+    }
+    await page.click(panel + ' [aria-label="清空搜索"], ' + panel + ' [aria-label="Clear search"]');
+    assert.equal(await page.$$eval(panel + ' [data-model]', rows => rows.length), 122);
+  }
+  await page.mouse.click(100, 160);
+  await page.waitForSelector(panel, { hidden: true });
+  assert.ok(await page.$(trigger + '[data-value="opendesign:one"]'));
+  await page.setViewport({ width: 1080, height: 480 });
+  await page.click(trigger);
+  await page.waitForSelector(filter + ':focus');
   await page.keyboard.type('restricted');
   const disabled = '[data-model="opendesign:restricted"]:disabled';
   await page.waitForSelector(disabled);
@@ -1070,13 +1091,12 @@ test('model picker keeps search visible and restores the selected model in a lon
   }));
   const canvasTransform = () => page.$eval('.react-flow__viewport', el => getComputedStyle(el).transform);
   const zoom = await canvasTransform();
-  const searchTop = () => page.$eval(filter, el => el.getBoundingClientRect().top);
-  const top = await searchTop();
+  const top = await searchPosition();
   await page.hover(results);
   await page.mouse.wheel({ deltaY: 6000 });
   await page.waitForFunction(sel => document.querySelector(sel)!.scrollTop > 0, {}, results);
   assert.equal(await canvasTransform(), zoom);
-  assert.equal(await searchTop(), top);
+  assert.equal(await searchPosition(), top);
   await page.click('[data-model="opendesign:example-59"]');
   await page.waitForSelector(trigger + '[data-value="opendesign:example-59"]');
   await page.click(trigger);

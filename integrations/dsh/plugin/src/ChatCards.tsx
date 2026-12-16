@@ -253,7 +253,7 @@ export function OpenTvMediaResultCard({
           <div className="otv-chat-title-wrap">
             <span className="otv-chat-dot otv-chat-dot-pulse" />
             <span className="otv-chat-title">
-              {isStitch ? 'FFmpeg 混音合成成片中' : '节点渲染生成中'}
+              {isStitch ? '正在合成视频与音轨' : '节点渲染生成中'}
             </span>
             {parsed.args?.nodeId ? <span className="otv-chat-mono-tag">{parsed.args.nodeId}</span> : null}
           </div>
@@ -935,7 +935,7 @@ export function OpenTv3DResultCard({
         <div className="otv-chat-head">
           <div className="otv-chat-title-wrap">
             <span className="otv-chat-dot otv-chat-dot-pulse" />
-            <span className="otv-chat-title">{isBuild ? 'Sculta 3D 建模中 (零 GPU)' : '3D 多机位视角渲染中'}</span>
+            <span className="otv-chat-title">{isBuild ? '正在生成 3D 模型' : '3D 多机位视角渲染中'}</span>
           </div>
           <span className="otv-chat-meta-mono">{parsed.args?.views || 'quad'}</span>
         </div>
@@ -972,7 +972,7 @@ export function OpenTv3DResultCard({
   const glbAsset = res.glbAsset ?? {};
   const previewUrl = resolveMediaUrl(previewAsset.url, studioOrigin, projectId, previewAsset.relativePath);
   const glbUrl = resolveMediaUrl(glbAsset.url, studioOrigin, projectId, glbAsset.relativePath);
-  const modelName = parsed.args?.name || glbAsset.name || previewAsset.name || 'Sculta 3D 模型';
+  const modelName = parsed.args?.name || glbAsset.name || previewAsset.name || '3D 模型';
 
   return (
     <section className="otv-chat-card" data-otv-chat-card="3d-result">
@@ -981,7 +981,7 @@ export function OpenTv3DResultCard({
           <div className="otv-chat-video-stage is-light-3d">
             <img className="otv-chat-img-el" src={previewUrl} alt={modelName} loading="lazy" />
             <div className="otv-chat-media-overlay-badges">
-              <span className="otv-chat-overlay-pill">Sculta 3D</span>
+              <span className="otv-chat-overlay-pill">3D 模型</span>
               {parsed.args?.views ? <span className="otv-chat-overlay-pill is-accent">{parsed.args.views}</span> : null}
             </div>
           </div>

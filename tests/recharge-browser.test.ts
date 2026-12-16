@@ -167,11 +167,17 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const { project, canvas } = await handle.store.createProject({ name: 'Host pricing' });
   const canvasPath = `/projects/${project.id}/canvas/${canvas.id}`;
   await web.setViewport({ width: 1600, height: 900 });
+  await web.goto(url + canvasPath);
+  await web.locator('[data-testid="global-account-menu"] [data-testid="open-pricing-btn"]').click();
+  await web.waitForSelector(pay);
+  assert.equal(new URL(web.url()).pathname, '/pricing');
+  assert.equal(targets.length, 3);
+
   await web.goto(url + canvasPath + '?hostChrome=1');
-  await web.waitForSelector('[data-testid="open-pricing-btn"]', { visible: true });
-  await web.click('[data-testid="open-pricing-btn"]');
-  await web.waitForSelector('[data-testid="settings-modal"]');
-  assert.equal(new URL(web.url()).pathname, '/settings/account');
+  await web.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
+  assert.equal(await web.$('[data-testid="open-pricing-btn"]'), null);
+  assert.equal(await web.$('.tv-balance'), null);
+  assert.equal(new URL(web.url()).pathname, canvasPath);
 
   await page.bringToFront();
   await page.reload();
