@@ -212,12 +212,12 @@ publishes releases.
 
 Stable releases require `include_mac_x64`, `sign` and `notarize` enabled.
 Prereleases may omit Intel. Both `sign` and `notarize` default to true, including
-for test builds. They affect only macOS. Run signed builds only on trusted
+for test builds. Signing covers Windows and macOS. Notarization is macOS only. Run signed builds only on trusted
 revisions. For an unsigned internal build, turn off both options.
 Without notarization, the macOS job summary includes first-launch instructions
 for internal testers.
 
-| `sign` | `notarize` | macOS package | Required secrets |
+| `sign` | `notarize` | macOS package | Required Apple secrets |
 | --- | --- | --- | --- |
 | false | false | Unsigned | None |
 | true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD` |
@@ -230,3 +230,22 @@ Without notarization, Gatekeeper may reject the download. The workflow
 logs the `spctl` assessment without failing the build. With notarization,
 the app must pass `xcrun stapler validate`. Check Gatekeeper on a fresh Mac
 and test the actual downloaded DMG and extracted ZIP on both chips.
+
+### Windows signing
+
+Before enabling Certum, create the GitHub environment `windows-signing`.
+Require a reviewer and restrict deployments to trusted branches or release
+tags. Review the exact revision before approval. The job builds and signs on
+the same disposable GitHub-hosted Windows runner. Add **environment secrets**
+`CERTUM_USERNAME` and `CERTUM_TOTP_SECRET` (the Base32 secret only). Set the
+environment variable `CERTUM_TOTP_ALGORITHM` to the algorithm from the
+authenticator URI. The workflow defaults to SHA-256 and supports SHA-1,
+SHA-256 and SHA-512 with six digits every 30 seconds.
+
+With `sign=true`, missing credentials, login failures and signature errors
+fail the Windows job. The job verifies the official SimplySign Desktop MSI
+against its pinned SHA-256 before installing. SignTool signs with SHA-256
+and timestamps via Certum RFC 3161. After disconnecting, the job verifies the
+installer, installs it silently and checks every installed EXE and DLL against
+the same certificate, including the uninstaller. On a clean Windows 11 VM,
+also confirm the UAC publisher matches the certificate subject.
