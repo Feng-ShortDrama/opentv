@@ -9,6 +9,8 @@ import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './prelo
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { createDesktopTracker } from './desktopTracking.ts';
+import { createSessionHealth } from './sessionHealth.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
@@ -166,8 +168,11 @@ async function drainPendingBundleImports(): Promise<void> {
   }
 }
 // Installation errors can arrive after the sidecar has exited.
-const updateTracking = app.isPackaged && !candidate
-  ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
+const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
+const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), candidate ? 'candidate' : 'stable');
+app.on('quit', () => health?.end());
+const updateTracking = tracker && !candidate
+  ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
   : undefined;
 const shutdown = createShutdown(
   () => sidecar.stop(),
@@ -513,6 +518,7 @@ function installMenu(): void {
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
   const started = await sidecar.start();
+  health?.sidecarReady();
   sidecarAppUrl = started.appUrl;
 
   const savedTheme = preferences.theme;
@@ -536,8 +542,11 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
+  win.webContents.on('render-process-gone', (_event, details) => health?.rendererGone(details.reason));
+  win.on('session-end', () => health?.end());
   win.once('ready-to-show', () => {
     win.show();
+    health?.windowRevealed();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
@@ -758,6 +767,8 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  health?.electronReady();
+  if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
@@ -765,7 +776,9 @@ void app.whenReady().then(async () => {
   await openMainWindow(startupPreferences);
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
-}).catch(error => {
+  health?.loaded();
+}).catch(async error => {
+  await health?.failed(error);
   dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? `无法启动 OpenDesign TV：${String(error)}`
     : `Unable to start OpenDesign TV: ${String(error)}`);
