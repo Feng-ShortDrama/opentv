@@ -35,6 +35,7 @@ declare module 'electron' {
     readonly webContents: {
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
+      focus?(): void;
       executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
@@ -51,6 +52,7 @@ declare module 'electron' {
     show(): void;
     hide(): void;
     focus(): void;
+    moveTop?(): void;
     restore(): void;
     minimize(): void;
     maximize(): void;
@@ -80,6 +82,7 @@ declare module 'electron' {
     quit(): void;
     exit(exitCode?: number): void;
     hide(): void;
+    focus?(options?: { steal?: boolean }): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
   };

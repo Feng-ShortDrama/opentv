@@ -216,7 +216,10 @@ test('schemas hide session IDs, retain native capabilities and leave MCP frozen'
     if (!hostTools.includes(spec.name)) tool(spec.name === 'stitch_video_clips' ? 'stitch_video' : spec.name);
   }
   for (const name of ['opentv_create_project', 'opentv_list_projects', 'opentv_open_project', 'opentv_open_preview',
-    'opentv_account_login', 'opentv_account_status']) {
+    'opentv_account_login', 'opentv_account_status',
+    'opentv_analyze_reference', 'opentv_adapt_analyze', 'opentv_adapt_list_sources',
+    'opentv_adapt_get_source', 'opentv_adapt_draft_script', 'opentv_adapt_build_workflow',
+  ]) {
     assert.ok(OPENTV_MCP_TOOL_MAP.has(name));
     assert.ok(!tools.some(t => t.name === name));
   }

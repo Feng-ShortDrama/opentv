@@ -1,16 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Check,
-  Download,
-  Loader2,
-  Minimize2,
-  Pencil,
-  Pin,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPencilLine from 'open-design-ui/icons/pencil-line';
+import RiPushpinLine from 'open-design-ui/icons/pushpin-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import type { AgentSession, AgentTaskSummary } from '@shared/types';
 
 const EMPTY_SESSIONS: AgentSession[] = [];
@@ -196,7 +194,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
             onClick={handleNewSession}
             title={isZh ? '新建会话' : 'New session'}
           >
-            <Plus size={14} />
+            <RiAddLine size={14} />
           </Button>
           <Button variant="plain"
             type="button"
@@ -204,13 +202,13 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
             onClick={onClose}
             title={isZh ? '关闭' : 'Close'}
           >
-            <X size={14} />
+            <RiCloseLine size={14} />
           </Button>
         </div>
       </div>
 
       <div className="otv-session-search-wrap">
-        <Search size={12} />
+        <RiSearchLine size={12} />
         <input
           type="text"
           data-panel-search-input
@@ -265,7 +263,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       className="otv-icon-action"
                       onClick={() => void commitRename(task)}
                     >
-                      <Check size={12} />
+                      <RiCheckLine size={12} />
                     </Button>
                   </div>
                 ) : (
@@ -283,7 +281,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                   >
                     <span className="otv-session-status-col">
                       {task.state === 'running' ? (
-                        <Loader2 size={12} className="otv-spin otv-tool-icon-running" />
+                        <RiLoader4Line size={12} className="otv-spin otv-tool-icon-running" />
                       ) : unread ? (
                         <span className="otv-unread-dot" />
                       ) : (
@@ -311,7 +309,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       }
                       title={isZh ? '置顶' : 'Pin'}
                     >
-                      <Pin size={11} />
+                      <RiPushpinLine size={11} />
                     </Button>
                     <Button variant="plain"
                       type="button"
@@ -322,7 +320,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       }}
                       title={isZh ? '重命名' : 'Rename'}
                     >
-                      <Pencil size={11} />
+                      <RiPencilLine size={11} />
                     </Button>
                     <Button variant="plain"
                       type="button"
@@ -330,7 +328,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       onClick={() => void compactAgentSession(task.projectId, task.id)}
                       title={isZh ? '压缩上下文' : 'Compact context'}
                     >
-                      <Minimize2 size={11} />
+                      <RiCollapseDiagonalLine size={11} />
                     </Button>
                     <a
                       className="otv-icon-action"
@@ -338,7 +336,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       download={`session-${task.id}.md`}
                       title={isZh ? '导出 Markdown' : 'Export Markdown'}
                     >
-                      <Download size={11} />
+                      <RiDownload2Line size={11} />
                     </a>
                     <Button variant="plain"
                       type="button"
@@ -346,7 +344,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       onClick={() => void deleteAgentSession(task.projectId, task.id)}
                       title={isZh ? '删除' : 'Delete'}
                     >
-                      <Trash2 size={11} />
+                      <RiDeleteBinLine size={11} />
                     </Button>
                   </div>
                 )}

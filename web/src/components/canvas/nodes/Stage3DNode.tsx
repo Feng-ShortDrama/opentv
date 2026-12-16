@@ -1,15 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import {
-  Box,
-  Code2,
-  FileText,
-  Layers,
-  Loader2,
-  Maximize2,
-  Sparkles,
-  Sun,
-} from 'lucide-react';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiSunLine from 'open-design-ui/icons/sun-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import type {
@@ -302,7 +300,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <div className="otv-node-inputs-strip nodrag nopan nowheel">
             {upstreamPrompt && (
               <span className="otv-node-input-chip" title={upstreamPrompt}>
-                <FileText size={11} aria-hidden="true" />
+                <RiFileTextLine size={11} aria-hidden="true" />
                 <span>{isZh ? '已接入场景指令' : 'Scene Brief'}</span>
               </span>
             )}
@@ -377,12 +375,12 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           )}
 
           <div className="otv-stage3d-hud-badge">
-            <Box size={11} aria-hidden="true" />
+            <RiBox3Line size={11} aria-hidden="true" />
             <span>{presetLabel}</span>
           </div>
 
           <div className="otv-stage3d-preset-badge">
-            <Sun size={11} aria-hidden="true" />
+            <RiSunLine size={11} aria-hidden="true" />
             <span>{lightingLabel}</span>
           </div>
         </div>
@@ -395,7 +393,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               : `${stage.actors.length} Actors · ${stage.cameras.length} Cams · ${propsCount} Props`}
           </span>
           <span className={cn('otv-badge', stage.glbRelativePath && 'otv-badge-accent')}>
-            <Sparkles size={10} aria-hidden="true" />
+            <RiSparkling2Line size={10} aria-hidden="true" />
             <span>{stage.glbRelativePath ? (isZh ? '已载白模' : 'GLB Ready') : presetLabel}</span>
           </span>
         </div>
@@ -409,7 +407,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             className="otv-stage3d-open-btn"
             onClick={() => openDirector3D(id)}
             data-testid="open-director-3d-btn"
-            icon={<Maximize2 size={13} aria-hidden="true" />}
+            icon={<RiExpandDiagonalLine size={13} aria-hidden="true" />}
           >
             <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director Desk'}</span>
           </Button>
@@ -425,9 +423,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             onClick={handleQuickSyncCameras}
             icon={
               syncing ? (
-                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Layers size={12} aria-hidden="true" />
+                <RiStackLine size={12} aria-hidden="true" />
               )
             }
           >
@@ -439,9 +437,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             variant="secondary"
             size="xs"
             onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
-            icon={<Code2 size={12} aria-hidden="true" />}
+            icon={<RiCodeSSlashLine size={12} aria-hidden="true" />}
           >
-            <span>{isZh ? 'Sculta 代码' : 'Sculta Code'}</span>
+            <span>{isZh ? '建模代码' : 'Modeling Code'}</span>
           </Button>
         </div>
       </NodeFrame>

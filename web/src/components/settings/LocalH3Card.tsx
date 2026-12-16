@@ -1,21 +1,19 @@
 import { animateSpinner } from '@/utils/animateSpinner';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Cloud,
-  Copy,
-  Cpu,
-  HardDrive,
-  Loader2,
-  Play,
-  Plug,
-  RefreshCw,
-  Terminal,
-} from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloudLine from 'open-design-ui/icons/cloud-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiHardDrive2Line from 'open-design-ui/icons/hard-drive-2-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
@@ -233,7 +231,7 @@ export function LocalH3Card() {
       <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)', alignItems: 'flex-start' }}>
         <div style={{ flex: '1 1 280px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
-            <Cpu size={15} className="otv-accent-text" />
+            <RiCpuLine size={15} className="otv-accent-text" />
             <strong style={{ fontSize: 'var(--od-text-base, var(--otv-body-size))' }}>
               {isZh ? '本地免费部署 MiniMax H3' : 'Local MiniMax H3 (Free)'}
             </strong>
@@ -284,7 +282,7 @@ export function LocalH3Card() {
             )}
             {localProvider && isReadyRunning && (
               <span className="otv-badge otv-badge-success">
-                {isZh ? '已接入 OpenTV' : 'Connected'}
+                {isZh ? '已接入 OpenDesign TV' : 'Connected'}
               </span>
             )}
           </div>
@@ -297,8 +295,8 @@ export function LocalH3Card() {
                 ? error
                 : isReadyRunning && localProvider
                   ? isZh
-                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenTV，可直接回画布免费生成视频。'
-                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenTV — generate locally at $0.'
+                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
+                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
                   : report?.summary}
           </div>
         </div>
@@ -310,7 +308,7 @@ export function LocalH3Card() {
             variant="secondary"
             size="md"
             disabled={loading}
-            icon={<RefreshCw size={13} aria-hidden="true" />}
+            icon={<RiRefreshLine size={13} aria-hidden="true" />}
             onClick={() => {
               void loadStatus(true);
               void loadLaunchLogs();
@@ -328,9 +326,9 @@ export function LocalH3Card() {
               disabled={connecting}
               icon={
                 localProvider ? (
-                  <Check size={13} aria-hidden="true" />
+                  <RiCheckLine size={13} aria-hidden="true" />
                 ) : (
-                  <Plug size={13} aria-hidden="true" />
+                  <RiPlugLine size={13} aria-hidden="true" />
                 )
               }
               onClick={() => void handleConnect()}
@@ -360,9 +358,9 @@ export function LocalH3Card() {
               disabled={isLaunching}
               icon={
                 isLaunching ? (
-                  <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                  <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <Play size={13} aria-hidden="true" />
+                  <RiPlayLine size={13} aria-hidden="true" />
                 )
               }
               onClick={() => void handleStartScript()}
@@ -394,11 +392,11 @@ export function LocalH3Card() {
       {report && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
           <span className="otv-badge">
-            <Cpu size={11} />
+            <RiCpuLine size={11} />
             <span>{formatGpuBadge(report)}</span>
           </span>
           <span className="otv-badge">
-            <HardDrive size={11} />
+            <RiHardDrive2Line size={11} />
             <span>
               {isZh
                 ? `可用磁盘 ${report.hardware.freeDiskGb} GB`
@@ -428,7 +426,7 @@ export function LocalH3Card() {
             lineHeight: 1.5,
           }}
         >
-          <AlertTriangle
+          <RiAlertLine
             size={15}
             style={{ marginTop: 'var(--od-space-2)', flexShrink: 0, color: 'var(--otv-warning)' }}
             aria-hidden="true"
@@ -437,7 +435,7 @@ export function LocalH3Card() {
             {isLowDiskForWeights ? (
               isZh ? (
                 <>
-                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenTV，但{' '}
+                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenDesign TV，但{' '}
                   <code>MiniMax-H3 FL2VA</code> 完整权重约需 <strong>135 GB</strong> 硬盘（当前剩余{' '}
                   <strong>{report.hardware.freeDiskGb} GB</strong>），脚本已自动跳过下载以免撑爆磁盘。
                   <br />
@@ -482,7 +480,7 @@ export function LocalH3Card() {
             fontSize: 'var(--od-text-sm)',
           }}
         >
-          <Cloud size={15} style={{ marginTop: 'var(--od-space-2)', flexShrink: 0 }} className="otv-accent-text" />
+          <RiCloudLine size={15} style={{ marginTop: 'var(--od-space-2)', flexShrink: 0 }} className="otv-accent-text" />
           <div className="otv-muted">
             {isZh ? (
               <>
@@ -517,9 +515,9 @@ export function LocalH3Card() {
           <div className="otv-form-row" style={{ gap: 'var(--od-space-8)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
               {launchState.running ? (
-                <Loader2 ref={animateSpinner} size={12} className="otv-spin otv-accent-text" />
+                <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin otv-accent-text" />
               ) : (
-                <Terminal size={12} className="otv-subtle" />
+                <RiTerminalBoxLine size={12} className="otv-subtle" />
               )}
               <span style={{ fontWeight: 600 }}>
                 {launchState.running
@@ -543,7 +541,7 @@ export function LocalH3Card() {
               onClick={() => setShowLogs((v) => !v)}
             >
               <span>{showLogs ? (isZh ? '收起日志' : 'Hide log') : isZh ? '展开日志' : 'Show log'}</span>
-              {showLogs ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+              {showLogs ? <RiArrowUpSLine size={12} aria-hidden="true" /> : <RiArrowDownSLine size={12} aria-hidden="true" />}
             </Button>
           </div>
           {launchState.running && launchState.progressPercent !== undefined && (
@@ -593,14 +591,14 @@ export function LocalH3Card() {
               type="button"
               variant="ghost"
               size="sm"
-              icon={<Terminal size={12} aria-hidden="true" />}
+              icon={<RiTerminalBoxLine size={12} aria-hidden="true" />}
               onClick={() => setShowCommands((v) => !v)}
               data-testid="local-h3-toggle-cmds"
             >
               <span>
                 {isZh ? '安装与启动命令' : 'Setup & Start Commands'}
               </span>
-              {showCommands ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+              {showCommands ? <RiArrowUpSLine size={13} aria-hidden="true" /> : <RiArrowDownSLine size={13} aria-hidden="true" />}
             </Button>
 
             <label
@@ -628,13 +626,13 @@ export function LocalH3Card() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
                 <div className="otv-form-row">
                   <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {isZh ? '1. 首次一键安装（自动写入 OpenTV 配置）' : '1. One-time setup (auto-registers in OpenTV)'}
+                    {isZh ? '1. 首次一键安装（自动写入 OpenDesign TV 配置）' : '1. One-time setup (auto-registers in OpenDesign TV)'}
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    icon={copiedKey === 'setup' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                    icon={copiedKey === 'setup' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                     onClick={() => void handleCopy('setup', setupCmd)}
                   >
                     <span>{copiedKey === 'setup' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
@@ -652,7 +650,7 @@ export function LocalH3Card() {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    icon={copiedKey === 'start' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                    icon={copiedKey === 'start' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                     onClick={() => void handleCopy('start', report.startCommand)}
                   >
                     <span>{copiedKey === 'start' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>

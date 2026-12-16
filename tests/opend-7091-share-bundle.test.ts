@@ -511,16 +511,18 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       timeout: 20_000,
     });
     await page.waitForSelector('.react-flow__node', { visible: true, timeout: 10_000 });
+    await page.locator('[data-testid="canvas-switcher-btn"]').click();
+    await page.waitForSelector('.otv-canvas-switcher-item');
     const importedView = await page.evaluate(() => {
       const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('.react-flow__node img'));
       return {
         nodeCount: document.querySelectorAll('.react-flow__node').length,
-        canvasTabs: document.querySelectorAll('.otv-canvas-tab').length,
+        canvasItems: document.querySelectorAll('.otv-canvas-switcher-item').length,
         loadedImages: imgs.filter((img) => img.complete && img.naturalWidth > 0).length,
       };
     });
     assert.equal(importedView.nodeCount, 1);
-    assert.equal(importedView.canvasTabs, 2);
+    assert.equal(importedView.canvasItems, 2);
     assert.ok(importedView.loadedImages >= 1, 'Imported project media asset must render in second environment');
     assert.deepEqual(pageErrors, [], `Unexpected browser page errors: ${pageErrors.join('; ')}`);
   });

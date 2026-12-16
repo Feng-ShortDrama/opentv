@@ -83,7 +83,11 @@ export interface StitchOptions {
   fps?: number;
   subtitlesSrt?: string;
   subtitles?: SubtitleCue[];
+  /** Render into the video pixels instead of attaching a selectable mov_text track. */
+  burnSubtitles?: boolean;
   keepClipAudio?: boolean;
+  /** De-click original sound at hard cuts, without overlapping or moving clips. */
+  smoothClipAudio?: boolean;
 }
 
 export interface StitchResult {
@@ -120,7 +124,8 @@ export function buildSrtFromCues(cues: SubtitleCue[]): string {
 }
 
 export function buildSrtFromShots(
-  shots: Array<{ dialogue?: string; scene?: string; durationSec?: number }>,
+  shots: Array<{ dialogue?: string; scene?: string; durationSec?: number;
+    lines?: { startSec: number; endSec: number; text: string }[] }>,
   clipDurations: number[] = [],
 ): string {
   const cues: SubtitleCue[] = [];
@@ -131,6 +136,15 @@ export function buildSrtFromShots(
       0.5,
       clipDurations[i] ?? shot.durationSec ?? 5,
     );
+    if (shot.lines) {
+      for (const line of shot.lines) {
+        const start = Math.max(0, line.startSec);
+        const end = Math.min(dur, line.endSec);
+        if (end > start && line.text.trim()) cues.push({ startSec: cursor + start, endSec: cursor + end, text: line.text.trim() });
+      }
+      cursor += dur;
+      continue;
+    }
     const text = (shot.dialogue || shot.scene || '').trim();
     if (text) {
       cues.push({
@@ -193,7 +207,7 @@ function parseFrameRate(raw?: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export async function probeMedia(filePath: string, signal?: AbortSignal): Promise<MediaProbeResult> {
+export async function probeMedia(filePath: string, signal?: AbortSignal, allowedFormats?: string): Promise<MediaProbeResult> {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) {
     throw new Error('ffprobe binary not found; set FFPROBE_PATH or install ffmpeg');
@@ -210,6 +224,7 @@ export async function probeMedia(filePath: string, signal?: AbortSignal): Promis
       'json',
       '-show_format',
       '-show_streams',
+      ...(allowedFormats ? ['-protocol_whitelist', 'file', '-format_whitelist', allowedFormats] : []),
       filePath,
     ],
     { signal, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
@@ -258,9 +273,9 @@ export async function probeMedia(filePath: string, signal?: AbortSignal): Promis
   };
 }
 
-async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal): Promise<string> {
+async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal, cwd?: string): Promise<string> {
   signal?.throwIfAborted();
-  const running = execFileAsync(ffmpegBin, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
+  const running = execFileAsync(ffmpegBin, args, { cwd, timeout, maxBuffer: 16 * 1024 * 1024 });
   // execFile's built-in abort rejects before exit. Wait for close before
   // cleaning temporary files or letting the next writer use the same output.
   const abort = () => running.child.kill('SIGKILL');
@@ -305,6 +320,143 @@ export async function videoEncoderArgs(ffmpeg: string, width: number, height: nu
   if (encoder === 'libx264') return ['-c:v', encoder, '-preset', 'fast', '-crf', '20'];
   const bitrate = Math.min(50_000_000, Math.max(500_000, Math.round(width * height * fps * 0.15)));
   return ['-c:v', encoder, '-b:v', String(bitrate)];
+}
+
+// Homebrew's minimal FFmpeg has neither libass nor drawtext. Use the system
+// AppKit bridge to rasterize each caption once, without requiring Xcode or npm
+// native modules. Only JSON data crosses into this fixed program.
+const renderCaptions = String.raw`
+ObjC.import('AppKit')
+function run() {
+  const data = $.NSString.stringWithContentsOfFileEncodingError('captions.json', $.NSUTF8StringEncoding, $())
+  const { width, height, size, texts, arm64 } = JSON.parse(ObjC.unwrap(data))
+  const style = $.NSMutableParagraphStyle.alloc.init
+  // The JXA bridge exposes the Intel enum value (2) even on arm64 (1).
+  style.alignment = arm64 ? 1 : 2
+  const attrs = $.NSMutableDictionary.alloc.init
+  attrs.setObjectForKey($.NSFont.fontWithNameSize('PingFangSC-Semibold', size), $.NSFontAttributeName)
+  attrs.setObjectForKey(style, $.NSParagraphStyleAttributeName)
+  attrs.setObjectForKey($.NSColor.whiteColor, $.NSForegroundColorAttributeName)
+  attrs.setObjectForKey($.NSColor.blackColor, $.NSStrokeColorAttributeName)
+  const flags = $.NSStringDrawingUsesLineFragmentOrigin
+  const bounds = $.NSMakeSize(width * 0.9, 100000)
+  const heights = texts.map(text => Math.ceil($(text).boundingRectWithSizeOptionsAttributesContext(
+    bounds, flags, attrs, $()).size.height))
+  const pad = Math.ceil(size * 0.15)
+  const strip = Math.max.apply(null, heights) + 2 * pad
+  if (strip > height * 0.93) throw Error('Subtitle is too long for the frame. Split it into shorter cues.')
+  texts.forEach((text, i) => {
+    const bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+      $(), width, strip, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)
+    $.NSGraphicsContext.saveGraphicsState
+    $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))
+    const rect = $.NSMakeRect(width * 0.05, pad, bounds.width, heights[i])
+    // Stroke first, then fill so the outline cannot obscure small Chinese strokes.
+    attrs.setObjectForKey($(10), $.NSStrokeWidthAttributeName)
+    $(text).drawWithRectOptionsAttributesContext(rect, flags, attrs, $())
+    attrs.setObjectForKey($(0), $.NSStrokeWidthAttributeName)
+    $(text).drawWithRectOptionsAttributesContext(rect, flags, attrs, $())
+    $.NSGraphicsContext.restoreGraphicsState
+    const png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.alloc.init)
+    if (!png.writeToFileAtomically('caption-' + i + '.png', true)) throw Error('Cannot save subtitle image')
+  })
+}
+`;
+
+// Older libass builds cannot wrap CJK text without spaces. Balance the
+// lines and prefer a natural pause, without modifying the sidecar SRT.
+function wrapCaption(line: string, maxUnits: number) {
+  const chars = Array.from(line);
+  const units = chars.map(c => /[\x00-\x7f]/.test(c) ? 0.6 : 1);
+  let remaining = units.reduce((sum, n) => sum + n, 0);
+  const lines: string[] = [];
+  let start = 0;
+  while (remaining > maxUnits) {
+    const target = remaining / Math.ceil(remaining / maxUnits);
+    let end = start + 1;
+    let best = Infinity;
+    let used = 0;
+    for (let i = start; i < chars.length; i++) {
+      used += units[i];
+      if (used > maxUnits) break;
+      const next = chars[i + 1] ?? '';
+      const splitsWord = /[a-zA-Z0-9]/.test(chars[i]) && /[a-zA-Z0-9]/.test(next);
+      const badBreak = splitsWord || /^[，。！？、：；”’）,.!?]/.test(next) || /[“‘（]/.test(chars[i]);
+      const pause = /[，。！？、：；,.!?\s]/.test(chars[i]);
+      const score = Math.abs(used - target) + (badBreak ? maxUnits : pause ? -2 : 0);
+      if (score < best) { best = score; end = i + 1; }
+    }
+    lines.push(chars.slice(start, end).join('').trim());
+    while (start < end) remaining -= units[start++];
+  }
+  lines.push(chars.slice(start).join('').trim());
+  return lines.join('\n');
+}
+
+function captionCues(srt: string, maxUnits: number) {
+  const millis = (stamp: string) => {
+    const [h, m, s] = stamp.replace(',', '.').split(':').map(Number);
+    return Math.round((h * 3600 + m * 60 + s) * 1000);
+  };
+  return srt.trim().replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/).map(block => {
+    const lines = block.trim().split('\n');
+    if (/^\d+$/.test(lines[0].trim())) lines.shift();
+    const match = /^(\d+:\d\d:\d\d[,.]\d+)\s*-->\s*(\d+:\d\d:\d\d[,.]\d+)/.exec(lines.shift()?.trim() ?? '');
+    const text = lines.map(line => wrapCaption(line.replace(/<\/?(?:i|b|u|font)\b[^>]*>/gi, '').trim(), maxUnits)).join('\n').trim();
+    if (!match || !text) throw new Error('Invalid SRT subtitle cue');
+    const start = millis(match[1]);
+    const end = millis(match[2]);
+    if (!Number.isSafeInteger(end) || end <= start) throw new Error('Invalid SRT subtitle time');
+    return { start, end, text };
+  });
+}
+
+function subtitleTimeline(cues: ReturnType<typeof captionCues>) {
+  // One sparse image stream, including clear frames in gaps and after the
+  // last cue. Overlapping cues share a strip rather than covering each other.
+  const times = [...new Set([0, ...cues.flatMap(c => [c.start, c.end])])].sort((a, b) => a - b);
+  const ids = new Map<string, number>();
+  const files = times.map((time, i) => {
+    const text = cues.filter(c => c.start <= time && time < c.end).map(c => c.text).join('\n');
+    if (!ids.has(text)) ids.set(text, ids.size);
+    const duration = i + 1 < times.length ? 'duration ' + (times[i + 1] - time) / 1000 + '\n' : '';
+    return `file caption-${ids.get(text)}.png\noption framerate 1000\n${duration}`;
+  });
+  return { texts: [...ids.keys()], concat: files.join('') };
+}
+
+async function burnSubtitleVideo(
+  ffmpeg: string, dir: string, input: string, output: string, srt: string,
+  width: number, height: number, videoArgs: string[], signal?: AbortSignal,
+) {
+  const filters = await runFfmpeg(ffmpeg, ['-hide_banner', '-filters'], 15_000);
+  const size = Math.max(14, Math.round(Math.min(width, height) * 0.055));
+  const cues = captionCues(srt, Math.max(1, Math.floor(width * 0.85 / size)));
+  const args = ['-y', '-i', input];
+  if (/\bsubtitles\s+V->V/.test(filters)) {
+    // SRT uses a 288-unit ASS canvas. Keep the path relative to the private
+    // working directory so filenames never enter the filter expression.
+    const wrapped = cues.map(({ start, end, text }, index) =>
+      `${index + 1}\n${formatSrtTimestamp(start / 1000)} --> ${formatSrtTimestamp(end / 1000)}\n${text}\n`).join('\n');
+    await writeFile(path.join(dir, 'burn.srt'), wrapped);
+    const font = process.platform === 'darwin' ? 'PingFang SC' : process.platform === 'win32' ? 'Microsoft YaHei' : 'Noto Sans CJK SC';
+    const fontSize = (size * 1.3 * 288 / height).toFixed(2);
+    const outline = (size * 0.055 * 288 / height).toFixed(2);
+    const style = `FontName=${font},FontSize=${fontSize},Bold=1,Alignment=2,MarginV=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=${outline},Shadow=0`;
+    args.push('-vf', `subtitles=filename=burn.srt:force_style='${style}'`, '-map', '0:v:0');
+  } else if (process.platform === 'darwin') {
+    const { texts, concat } = subtitleTimeline(cues);
+    await Promise.all([
+      writeFile(path.join(dir, 'captions.json'), JSON.stringify({ width, height, size, texts, arm64: process.arch === 'arm64' })),
+      writeFile(path.join(dir, 'captions.txt'), concat),
+    ]);
+    await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', renderCaptions], { cwd: dir, timeout: 60_000 });
+    args.push('-f', 'concat', '-safe', '0', '-i', 'captions.txt',
+      '-filter_complex', '[0:v][1:v]overlay=x=0:y=H*0.93-h[v]', '-map', '[v]');
+  } else {
+    throw new Error('Burning subtitles requires FFmpeg with the libass subtitles filter.');
+  }
+  await runFfmpeg(ffmpeg, [...args, '-map', '0:a?', '-c:a', 'copy', ...videoArgs, '-pix_fmt', 'yuv420p', output], 300_000, signal, dir);
 }
 
 const VALID_XFADE_TRANSITIONS = new Set([
@@ -383,6 +535,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const height = options.height ?? 1920;
   const fps = options.fps ?? 24;
   const keepClipAudio = options.keepClipAudio ?? true;
+  const transitions = options.clips.map((clip, i) =>
+    i > 0 && Boolean(clip.transitionIn && VALID_XFADE_TRANSITIONS.has(clip.transitionIn)));
   const videoArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
@@ -500,6 +654,19 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         if (clipVol !== 1) {
           afParts.push(`volume=${Math.max(0, clipVol)}`);
         }
+        // Only touch the inside edges of hard cuts. Existing transitions
+        // already have acrossfade, and the final audio mix comes later.
+        if (options.smoothClipAudio && options.clips.length > 1) {
+          const remaining = Math.max(0, probe.durationSec - Math.max(0, clip.trimStartSec ?? 0));
+          const limit = trimSourceDur !== undefined ? trimSourceDur / speed :
+            clip.durationSec && clip.durationSec > 0 ? clip.durationSec : Infinity;
+          const seconds = Math.min(remaining / speed, limit);
+          const fade = Math.min(0.008, seconds / 4);
+          if (fade > 0 && i > 0 && !transitions[i]) afParts.push(`afade=t=in:d=${fade.toFixed(6)}`);
+          if (fade > 0 && i + 1 < options.clips.length && !transitions[i + 1]) {
+            afParts.push(`afade=t=out:st=${(seconds - fade).toFixed(6)}:d=${fade.toFixed(6)}`);
+          }
+        }
         if (afParts.length > 0) {
           args.push('-af', afParts.join(','));
         }
@@ -528,11 +695,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     }
 
     options.onProgress?.(75);
-    const hasTransitions =
-      normalizedPaths.length >= 2 &&
-      options.clips
-        .slice(1)
-        .some((c) => Boolean(c.transitionIn && VALID_XFADE_TRANSITIONS.has(c.transitionIn)));
+    const hasTransitions = transitions.some(Boolean);
 
     const stitchedVideoPath = path.join(tempDir, 'stitched-video.mp4');
     let xfadeSucceeded = false;
@@ -742,35 +905,40 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         savedSrtPath = sidecarSrtPath;
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
-      try {
-        await encode([
-          '-y',
-          '-i',
-          currentVideoPath,
-          '-i',
-          srtPath,
-          '-map',
-          '0:v:0',
-          '-map',
-          '0:a:0',
-          '-map',
-          '1:0',
-          '-c:v',
-          'copy',
-          '-c:a',
-          'copy',
-          '-c:s',
-          'mov_text',
-          '-metadata:s:s:0',
-          'language=zho',
-          '-movflags',
-          '+faststart',
-          subPath,
-        ]);
+      if (options.burnSubtitles) {
+        await burnSubtitleVideo(ffmpeg, tempDir, currentVideoPath, subPath, resolvedSrt, width, height, videoArgs, options.signal);
         currentVideoPath = subPath;
-      } catch {
-        options.signal?.throwIfAborted();
-        // Fallback silently to non-subtitled MP4 if mov_text muxing fails
+      } else {
+        try {
+          await encode([
+            '-y',
+            '-i',
+            currentVideoPath,
+            '-i',
+            srtPath,
+            '-map',
+            '0:v:0',
+            '-map',
+            '0:a:0',
+            '-map',
+            '1:0',
+            '-c:v',
+            'copy',
+            '-c:a',
+            'copy',
+            '-c:s',
+            'mov_text',
+            '-metadata:s:s:0',
+            'language=zho',
+            '-movflags',
+            '+faststart',
+            subPath,
+          ]);
+          currentVideoPath = subPath;
+        } catch {
+          options.signal?.throwIfAborted();
+          // Fallback silently to non-subtitled MP4 if mov_text muxing fails
+        }
       }
     }
 
@@ -921,6 +1089,647 @@ export async function alignSequentialAudioTracks(
   return aligned;
 }
 
+function ensureEvenDimension(n: number): number {
+  const rounded = Math.max(2, Math.round(n));
+  return rounded % 2 === 0 ? rounded : rounded + 1;
+}
+
+function padShotIndex(idx: number): string {
+  return String(idx + 1).padStart(2, '0');
+}
+
+export interface DetectedRemakeShot {
+  index: number;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}
+
+export interface DetectRemakeShotsResult {
+  aspectRatio: '9:16' | '16:9' | '1:1';
+  width: number;
+  height: number;
+  durationSec: number;
+  hasAudio: boolean;
+  shots: DetectedRemakeShot[];
+  /** Scene-change estimates, before synthetic splits and the shot cap. */
+  sceneCutsSec: number[];
+}
+
+// Reject playlists, concat scripts and network protocols before any untrusted
+// file is passed to a decoder. FFprobe sniffs contents independently of the suffix.
+const remakeFormats = {
+  image: 'png_pipe,jpeg_pipe,webp_pipe',
+  video: 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
+  audio: 'mp3,wav,ogg,aac,flac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
+};
+
+export async function probeRemakeInput(file: string, kind: keyof typeof remakeFormats) {
+  const probe = await probeMedia(file, undefined, remakeFormats[kind]);
+  if (kind === 'audio' ? !probe.hasAudio : !probe.hasVideo || !probe.width || !probe.height ||
+      probe.width * probe.height > 50_000_000) throw new Error('Invalid media stream');
+  if (kind !== 'image' && probe.durationSec <= 0) throw new Error('Invalid media duration');
+  return probe;
+}
+
+export async function convertRemakePortrait(input: string, output: string) {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new Error('FFmpeg unavailable');
+  await probeRemakeInput(input, 'image');
+  await runFfmpeg(ffmpeg, ['-y', '-i', input, '-frames:v', '1', output]);
+}
+
+export async function trimRemakeSource(input: string, output: string, start: number, duration: number) {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new Error('FFmpeg unavailable');
+  const probe = await probeRemakeInput(input, 'video');
+  await runFfmpeg(ffmpeg, [
+    '-y', '-ss', String(start), '-i', input, '-t', String(duration), '-map', '0:v:0', '-map', '0:a:0?',
+    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+    ...await videoEncoderArgs(ffmpeg, probe.width, probe.height, 24),
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', output,
+  ]);
+}
+
+// Existing previews already have the correct dimensions and duration. Keep
+// the encoded video intact, including when removing the last spoken line.
+export async function remuxRemakeSpeech(video: string, speech: string | null, duration: number, output: string) {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new Error('FFmpeg unavailable');
+  const args = ['-y', '-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.video, '-i', video];
+  if (speech) {
+    const probe = await probeRemakeInput(speech, 'audio');
+    args.push('-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.audio, '-i', speech,
+      '-af', `atempo=${Math.max(1, probe.durationSec / duration)},apad`);
+  } else {
+    args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+  }
+  await runFfmpeg(ffmpeg, [...args, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
+    '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-t', String(duration), '-movflags', '+faststart', output]);
+}
+
+// All inputs are decoded with explicit stream selection. Never use incidental
+// audio from generated clips, including when the entire timeline is silent.
+export async function stitchRemakeClips(opts: {
+  clips: Array<{ file: string; durationSec: number; speech?: string | null }>;
+  originalAudio?: string | null;
+  width: number;
+  height: number;
+  output: string;
+}) {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg || !opts.clips.length) throw new Error('No encoder or clips');
+  const { width, height } = opts;
+  const args = ['-y', '-filter_complex_threads', '2'];
+  const filters: string[] = [];
+  const video: string[] = [];
+  const audio: string[] = [];
+  let cursor = 0;
+  let input = 0;
+  for (const [i, clip] of opts.clips.entries()) {
+    const dur = clip.durationSec;
+    // Round cumulative boundaries to prevent independent frame rounding from drifting.
+    const frames = Math.max(1, Math.round((cursor + dur) * 24) - Math.round(cursor * 24));
+    cursor += dur;
+    args.push('-threads', '1', '-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.video,
+      '-stream_loop', '-1', '-i', clip.file);
+    filters.push(`[${input++}:v:0]setpts=PTS-STARTPTS,fps=24,trim=end_frame=${frames},` +
+      `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,` +
+      `setsar=1,format=yuv420p[v${i}]`);
+    video.push(`[v${i}]`);
+    if (opts.originalAudio) continue;
+    if (clip.speech) {
+      const probe = await probeRemakeInput(clip.speech, 'audio');
+      args.push('-i', clip.speech);
+      const speed = Math.max(1, probe.durationSec / dur);
+      filters.push(`[${input++}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,` +
+        `atempo=${speed},apad,atrim=duration=${dur},asetpts=PTS-STARTPTS[a${i}]`);
+    } else {
+      filters.push(`anullsrc=r=48000:cl=stereo:d=${dur}[a${i}]`);
+    }
+    audio.push(`[a${i}]`);
+  }
+  filters.push(`${video.join('')}concat=n=${video.length}:v=1:a=0[v]`);
+  if (opts.originalAudio) {
+    args.push('-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.audio, '-i', opts.originalAudio);
+    filters.push(`[${input}:a:0]apad,atrim=duration=${cursor},asetpts=PTS-STARTPTS[a]`);
+  } else {
+    filters.push(`${audio.join('')}concat=n=${audio.length}:v=0:a=1[a]`);
+  }
+  await runFfmpeg(ffmpeg, [...args, '-filter_complex', filters.join(';'), '-map', '[v]', '-map', '[a]',
+    ...await videoEncoderArgs(ffmpeg, width, height, 24), '-c:a', 'aac', '-b:a', '192k',
+    '-t', String(cursor), '-movflags', '+faststart', opts.output]);
+}
+
+export async function detectRemakeShots(
+  videoPath: string,
+  opts?: { maxDurationSec?: number; maxShots?: number },
+): Promise<DetectRemakeShotsResult> {
+  const absVideo = path.resolve(videoPath);
+  const probe = await probeMedia(absVideo);
+  if (!probe.hasVideo) {
+    throw new Error(`Input file has no video stream: ${absVideo}`);
+  }
+
+  const maxDurationSec = Math.max(0.5, Math.min(300, opts?.maxDurationSec ?? 180));
+  const maxShots = Math.max(1, Math.min(60, Math.floor(opts?.maxShots ?? 30)));
+  const effectiveDur = Number(Math.min(probe.durationSec, maxDurationSec).toFixed(3));
+  if (effectiveDur < 0.5) throw new Error('Reference video too short');
+
+  const width = probe.width || 720;
+  const height = probe.height || 1280;
+  const aspectRatio: '9:16' | '16:9' | '1:1' =
+    height > width * 1.15 ? '9:16' : width > height * 1.15 ? '16:9' : '1:1';
+
+  const { ffmpeg } = await resolveMediaBinaries();
+  const cutPoints: number[] = [];
+
+  if (ffmpeg) {
+    try {
+      const { stderr } = await execFileAsync(
+        ffmpeg,
+        [
+          '-hide_banner',
+          '-t',
+          String(effectiveDur),
+          '-i',
+          absVideo,
+          '-vf',
+          "scale=320:-2,select='gt(scene,0.32)',showinfo",
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
+      );
+      const regex = /pts_time:([0-9]+(?:\.[0-9]+)?)/g;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(stderr)) !== null) {
+        const ts = Number.parseFloat(match[1]);
+        if (Number.isFinite(ts) && ts >= 1.2 && ts <= effectiveDur - 1.2) {
+          cutPoints.push(Number(ts.toFixed(3)));
+        }
+      }
+    } catch {
+      // Fall through cleanly to even-interval split if scene detection errors.
+    }
+  }
+
+  cutPoints.sort((a, b) => a - b);
+  const dedupedCuts: number[] = [];
+  for (const ts of cutPoints) {
+    const prev = dedupedCuts.length > 0 ? dedupedCuts[dedupedCuts.length - 1] : 0;
+    if (ts - prev >= 1.2) {
+      dedupedCuts.push(ts);
+    }
+  }
+
+  // Keep cuts when possible. At the shot cap, even spacing minimizes the
+  // longest required loop (e.g. 180s cannot fit in 30 shots of 5.5s).
+  const boundaries = [0, ...dedupedCuts, effectiveDur];
+  const ends: number[] = [];
+  const split = (start: number, end: number, count: number) => {
+    for (let i = 1; i <= count; i++) {
+      ends.push(Number((start + (end - start) * i / count).toFixed(3)));
+    }
+  };
+  for (let i = 1; i < boundaries.length; i++) {
+    const start = boundaries[i - 1];
+    const end = boundaries[i];
+    const lengthMs = Math.round((end - start) * 1000);
+    split(start, end, Math.ceil(lengthMs / 5500));
+  }
+  if (ends.length > maxShots) {
+    ends.length = 0;
+    split(0, effectiveDur, maxShots);
+  }
+  const shots: DetectedRemakeShot[] = ends.map((endSec, index) => {
+    const startSec = ends[index - 1] ?? 0;
+    return { index, startSec, endSec, durationSec: Number((endSec - startSec).toFixed(3)) };
+  });
+
+  return {
+    aspectRatio,
+    width,
+    height,
+    durationSec: effectiveDur,
+    hasAudio: probe.hasAudio,
+    sceneCutsSec: dedupedCuts,
+    shots,
+  };
+}
+
+export interface ExtractedRemakeShotAsset {
+  index: number;
+  framePath: string;
+  clipPath: string;
+  audioPath: string | null;
+}
+
+export async function extractShotAssets(
+  videoPath: string,
+  shots: Array<{ index: number; startSec: number; endSec: number }>,
+  outDir: string,
+  hasAudio: boolean,
+): Promise<{
+  fullAudioPath: string | null;
+  shots: ExtractedRemakeShotAsset[];
+}> {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) {
+    throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
+  }
+
+  const absVideo = path.resolve(videoPath);
+  const absOutDir = path.resolve(outDir);
+  await mkdir(absOutDir, { recursive: true });
+
+  const totalEndSec =
+    shots.length > 0 ? Math.max(...shots.map((s) => s.endSec)) : 10;
+
+  let fullAudioPath: string | null = null;
+  if (hasAudio) {
+    const candidateMp3 = path.join(absOutDir, 'full-audio.mp3');
+    try {
+      await runFfmpeg(ffmpeg, [
+        '-y',
+        '-i',
+        absVideo,
+        '-t',
+        String(Number(totalEndSec.toFixed(3))),
+        '-vn',
+        '-c:a',
+        'libmp3lame',
+        '-q:a',
+        '4',
+        candidateMp3,
+      ]);
+      if (existsSync(candidateMp3)) {
+        fullAudioPath = candidateMp3;
+      }
+    } catch {
+      const candidateM4a = path.join(absOutDir, 'full-audio.m4a');
+      try {
+        await runFfmpeg(ffmpeg, [
+          '-y',
+          '-i',
+          absVideo,
+          '-t',
+          String(Number(totalEndSec.toFixed(3))),
+          '-vn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '160k',
+          candidateM4a,
+        ]);
+        if (existsSync(candidateM4a)) {
+          fullAudioPath = candidateM4a;
+        }
+      } catch {
+        fullAudioPath = null;
+      }
+    }
+  }
+
+  const dimensions = await probeMedia(absVideo);
+  const encoder = await videoEncoderArgs(ffmpeg, dimensions.width, dimensions.height, dimensions.fps ?? 24);
+  const extractedShots: ExtractedRemakeShotAsset[] = [];
+  for (const shot of shots) {
+    const tag = padShotIndex(shot.index);
+    const shotDur = Math.max(0.4, Number((shot.endSec - shot.startSec).toFixed(3)));
+    const midSec = Number((shot.startSec + shotDur * 0.5).toFixed(3));
+    const framePath = path.join(absOutDir, `orig-shot-${tag}.jpg`);
+    const clipPath = path.join(absOutDir, `orig-clip-${tag}.mp4`);
+
+    // 1. Mid-frame JPEG extraction with start-frame fallback near EOF.
+    try {
+      await runFfmpeg(ffmpeg, [
+        '-y',
+        '-ss',
+        String(midSec),
+        '-i',
+        absVideo,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '3',
+        '-vf',
+        "scale='min(1080,iw)':-2",
+        framePath,
+      ]);
+    } catch {
+      // Retry at shot start below if midSec missed a frame.
+    }
+    if (!existsSync(framePath)) {
+      await runFfmpeg(ffmpeg, [
+        '-y',
+        '-ss',
+        String(Math.max(0, shot.startSec)),
+        '-i',
+        absVideo,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '3',
+        '-vf',
+        "scale='min(1080,iw)':-2",
+        framePath,
+      ]);
+    }
+
+    // 2. Per-shot trimmed MP4 clip for synchronized side-by-side audition.
+    const clipArgs = [
+      '-y',
+      '-ss',
+      String(Math.max(0, shot.startSec)),
+      '-i',
+      absVideo,
+      '-t',
+      String(shotDur),
+      '-vf',
+      'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+      ...encoder,
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart',
+    ];
+    if (hasAudio) {
+      clipArgs.push('-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+    } else {
+      clipArgs.push('-an');
+    }
+    clipArgs.push(clipPath);
+    await runFfmpeg(ffmpeg, clipArgs);
+
+    // 3. Per-shot audio slice MP3 for hover preview.
+    let audioPath: string | null = null;
+    if (hasAudio) {
+      const candidateShotMp3 = path.join(absOutDir, `orig-audio-${tag}.mp3`);
+      try {
+        await runFfmpeg(ffmpeg, [
+          '-y',
+          '-ss',
+          String(Math.max(0, shot.startSec)),
+          '-i',
+          absVideo,
+          '-t',
+          String(shotDur),
+          '-vn',
+          '-c:a',
+          'libmp3lame',
+          '-q:a',
+          '4',
+          candidateShotMp3,
+        ]);
+        if (existsSync(candidateShotMp3)) {
+          audioPath = candidateShotMp3;
+        }
+      } catch {
+        audioPath = null;
+      }
+    }
+
+    extractedShots.push({
+      index: shot.index,
+      framePath,
+      clipPath,
+      audioPath,
+    });
+  }
+
+  return { fullAudioPath, shots: extractedShots };
+}
+
+export async function renderStillKenBurnsClip(
+  imagePath: string,
+  durationSec: number,
+  outPath: string,
+  opts?: { width?: number; height?: number; fps?: number },
+): Promise<string> {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) {
+    throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
+  }
+
+  const absImg = path.resolve(imagePath);
+  const absOut = path.resolve(outPath);
+  await mkdir(path.dirname(absOut), { recursive: true });
+
+  const width = ensureEvenDimension(opts?.width ?? 720);
+  const height = ensureEvenDimension(opts?.height ?? 1280);
+  const fps = Math.max(12, Math.min(60, Math.round(opts?.fps ?? 24)));
+  const dur = Math.max(1, Number(durationSec.toFixed(3)));
+  const totalFrames = Math.max(fps, Math.round(dur * fps));
+
+  const zoomFilter = [
+    `scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase`,
+    `crop=${width * 2}:${height * 2}`,
+    `zoompan=z='min(1.08,1+0.08*on/${totalFrames})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${fps}`,
+    'setsar=1',
+    'format=yuv420p',
+  ].join(',');
+
+  try {
+    await runFfmpeg(ffmpeg, [
+      '-y',
+      '-loop',
+      '1',
+      '-t',
+      String(dur),
+      '-i',
+      absImg,
+      '-f',
+      'lavfi',
+      '-t',
+      String(dur),
+      '-i',
+      'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-vf',
+      zoomFilter,
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:a:0',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'fast',
+      '-crf',
+      '20',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ar',
+      '44100',
+      '-ac',
+      '2',
+      '-shortest',
+      '-movflags',
+      '+faststart',
+      absOut,
+    ]);
+    return absOut;
+  } catch {
+    // Fallback to clean static loop if zoompan fails on unusual input dimensions.
+    const staticFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},format=yuv420p`;
+    await runFfmpeg(ffmpeg, [
+      '-y',
+      '-loop',
+      '1',
+      '-t',
+      String(dur),
+      '-i',
+      absImg,
+      '-f',
+      'lavfi',
+      '-t',
+      String(dur),
+      '-i',
+      'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-vf',
+      staticFilter,
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:a:0',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'fast',
+      '-crf',
+      '20',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ar',
+      '44100',
+      '-ac',
+      '2',
+      '-shortest',
+      '-movflags',
+      '+faststart',
+      absOut,
+    ]);
+    return absOut;
+  }
+}
+
+export async function buildSplitCompareVideo(
+  origVideoPath: string,
+  cloneVideoPath: string,
+  outPath: string,
+  opts?: { audioPath?: string | null; height?: number; useCloneAudio?: boolean },
+): Promise<string> {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) {
+    throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
+  }
+
+  const absOrig = path.resolve(origVideoPath);
+  const absClone = path.resolve(cloneVideoPath);
+  const absOut = path.resolve(outPath);
+  await mkdir(path.dirname(absOut), { recursive: true });
+
+  const [origProbe, cloneProbe] = await Promise.all([
+    probeRemakeInput(absOrig, 'video'),
+    probeRemakeInput(absClone, 'video'),
+  ]);
+
+  const targetH = ensureEvenDimension(opts?.height ?? 960);
+  const filterComplex = [
+    `[0:v]scale=-2:${targetH}:flags=lanczos,setsar=1,fps=24,format=yuv420p[v0]`,
+    `[1:v]scale=-2:${targetH}:flags=lanczos,setsar=1,fps=24,format=yuv420p[v1]`,
+    '[v0][v1]hstack=inputs=2:shortest=1[vout]',
+  ].join(';');
+
+  const externalAudio =
+    opts?.audioPath && existsSync(opts.audioPath) ? path.resolve(opts.audioPath) : null;
+
+  const tryEncode = async (audioMode: 'external' | 'orig' | 'clone' | 'silent') => {
+    const args: string[] = ['-y', '-i', absOrig, '-i', absClone];
+    if (audioMode === 'external' && externalAudio) {
+      args.push('-i', externalAudio);
+    } else if (audioMode === 'silent') {
+      const silentDur = Math.max(
+        1,
+        Math.min(origProbe.durationSec || 5, cloneProbe.durationSec || 5),
+      );
+      args.push(
+        '-f',
+        'lavfi',
+        '-t',
+        String(silentDur),
+        '-i',
+        'anullsrc=channel_layout=stereo:sample_rate=44100',
+      );
+    }
+
+    args.push('-filter_complex', filterComplex, '-map', '[vout]');
+    if (audioMode === 'external') {
+      args.push('-map', '2:a:0');
+    } else if (audioMode === 'orig') {
+      args.push('-map', '0:a:0');
+    } else if (audioMode === 'clone') {
+      args.push('-map', '1:a:0');
+    } else {
+      args.push('-map', '2:a:0');
+    }
+
+    args.push(
+      ...await videoEncoderArgs(ffmpeg, ensureEvenDimension(targetH *
+        (origProbe.width / origProbe.height + cloneProbe.width / cloneProbe.height)), targetH, 24),
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ar',
+      '44100',
+      '-ac',
+      '2',
+      '-shortest',
+      '-movflags',
+      '+faststart',
+      absOut,
+    );
+    await runFfmpeg(ffmpeg, args);
+  };
+
+  if (opts?.useCloneAudio) {
+    await tryEncode('clone');
+    return absOut;
+  }
+
+  const preferredMode: 'external' | 'orig' | 'clone' | 'silent' = externalAudio
+    ? 'external'
+    : origProbe.hasAudio
+      ? 'orig'
+      : cloneProbe.hasAudio
+        ? 'clone'
+        : 'silent';
+
+  try {
+    await tryEncode(preferredMode);
+  } catch {
+    if (preferredMode !== 'silent') {
+      await tryEncode('silent');
+    } else {
+      throw new Error('Failed to build split comparison video');
+    }
+  }
+
+  return absOut;
+}
+
 export async function extractVideoPosterFrame(
   videoPath: string,
   outputPath: string,
@@ -1034,4 +1843,8 @@ export const ffmpegMedia = {
   alignSequentialAudioTracks,
   buildSrtFromCues,
   buildSrtFromShots,
+  detectRemakeShots,
+  extractShotAssets,
+  renderStillKenBurnsClip,
+  buildSplitCompareVideo,
 };

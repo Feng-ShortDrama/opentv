@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { Cloud, Code2, Plug, Server, Sparkles, Terminal } from 'lucide-react';
+import RiCloudLine from 'open-design-ui/icons/cloud-line';
+import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiServerLine from 'open-design-ui/icons/server-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { cn } from 'open-design-ui/cn';
 import {
   BRAND_ICON_SPECS,
@@ -46,22 +51,22 @@ function renderFallbackIcon(
   const px = FALLBACK_ICON_SIZE[size];
   switch (symbol) {
     case 'terminal':
-      return <Terminal size={px} aria-hidden="true" />;
+      return <RiTerminalBoxLine size={px} aria-hidden="true" />;
     case 'code':
-      return <Code2 size={px} aria-hidden="true" />;
+      return <RiCodeSSlashLine size={px} aria-hidden="true" />;
     case 'plug':
-      return <Plug size={px} aria-hidden="true" />;
+      return <RiPlugLine size={px} aria-hidden="true" />;
     case 'sparkles':
-      return <Sparkles size={px} aria-hidden="true" />;
+      return <RiSparkling2Line size={px} aria-hidden="true" />;
     case 'cloud':
-      return <Cloud size={px} aria-hidden="true" />;
+      return <RiCloudLine size={px} aria-hidden="true" />;
     case 'server':
-      return <Server size={px} aria-hidden="true" />;
+      return <RiServerLine size={px} aria-hidden="true" />;
     default:
-      if (fallbackKind === 'agent') return <Terminal size={px} aria-hidden="true" />;
-      if (fallbackKind === 'mcp') return <Plug size={px} aria-hidden="true" />;
-      if (fallbackKind === 'model') return <Sparkles size={px} aria-hidden="true" />;
-      return <Server size={px} aria-hidden="true" />;
+      if (fallbackKind === 'agent') return <RiTerminalBoxLine size={px} aria-hidden="true" />;
+      if (fallbackKind === 'mcp') return <RiPlugLine size={px} aria-hidden="true" />;
+      if (fallbackKind === 'model') return <RiSparkling2Line size={px} aria-hidden="true" />;
+      return <RiServerLine size={px} aria-hidden="true" />;
   }
 }
 

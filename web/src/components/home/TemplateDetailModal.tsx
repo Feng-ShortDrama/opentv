@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  ArrowRight,
-  Check,
-  Copy,
-  ExternalLink,
-  Share2,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiShareLine from 'open-design-ui/icons/share-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useHref } from 'react-router';
@@ -295,7 +293,7 @@ function DetailVideoPlayer({
               target="_blank"
               rel="noopener noreferrer"
             >
-              <ExternalLink size={13} aria-hidden="true" />
+              <RiExternalLinkLine size={13} aria-hidden="true" />
               {zh ? '打开原视频页' : 'Open source'}
             </a>
           )}
@@ -579,7 +577,7 @@ export function TemplateDetailModal({
               variant="ghost"
               size="md"
               aria-label={t.app.close}
-              icon={<X size={16} />}
+              icon={<RiCloseLine size={16} />}
               onClick={onClose}
             />
           </header>
@@ -719,7 +717,7 @@ export function TemplateDetailModal({
                         <pre className="otv-tpl-prompt-text">{resolvedPrompt}</pre>
                         <div className="otv-tpl-prompt-actions">
                           <Button type="button" variant="secondary" size="sm" onClick={() => void handleCopyPrompt()}>
-                            {copiedPrompt ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                            {copiedPrompt ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                             {copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制提示词' : 'Copy prompt')}
                           </Button>
                         </div>
@@ -779,7 +777,7 @@ export function TemplateDetailModal({
                       onRemix(item);
                     }}
                   >
-                    <Sparkles size={15} aria-hidden="true" />
+                    <RiSparkling2Line size={15} aria-hidden="true" />
                     {zh ? '一键做同款' : 'Remix Template'}
                   </Button>
 
@@ -807,7 +805,7 @@ export function TemplateDetailModal({
                         className="otv-tpl-cta-secondary"
                         onClick={() => void handleCopyPrompt()}
                       >
-                        {copiedPrompt ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                        {copiedPrompt ? <RiCheckLine size={14} aria-hidden="true" /> : <RiFileCopyLine size={14} aria-hidden="true" />}
                         {copiedPrompt ? (zh ? '已复制提示词' : 'Prompt Copied') : (zh ? '复制提示词' : 'Copy Prompt')}
                       </Button>
                     )}
@@ -822,7 +820,7 @@ export function TemplateDetailModal({
                         aria-label={isMultiEpisode ? (zh ? '查看完整剧集' : 'View full series') : (zh ? '查看原页' : 'Open source')}
                         data-testid="template-source-link"
                       >
-                        <ExternalLink size={14} aria-hidden="true" />
+                        <RiExternalLinkLine size={14} aria-hidden="true" />
                       </a>
                     )}
 
@@ -832,7 +830,7 @@ export function TemplateDetailModal({
                       size="md"
                       aria-label={zh ? '分享模板链接' : 'Share template'}
                       title={zh ? '复制模板链接' : 'Copy template link'}
-                      icon={copiedShare ? <Check size={14} /> : <Share2 size={14} />}
+                      icon={copiedShare ? <RiCheckLine size={14} /> : <RiShareLine size={14} />}
                       onClick={() => void handleShare()}
                     />
                   </div>
@@ -845,7 +843,7 @@ export function TemplateDetailModal({
                       rel="noopener noreferrer"
                     >
                       <span>{zh ? `查看完整剧集（${item.episodesLabel}）` : `View full series (${item.episodesLabel})`}</span>
-                      <ExternalLink size={12} aria-hidden="true" />
+                      <RiExternalLinkLine size={12} aria-hidden="true" />
                     </a>
                   )}
                 </div>
@@ -896,7 +894,7 @@ export function TemplateDetailModal({
                       }}
                     >
                       {zh ? `全部${categoryLabel}` : `All ${categoryLabel}`}
-                      <ArrowRight size={13} aria-hidden="true" />
+                      <RiArrowRightLine size={13} aria-hidden="true" />
                     </Button>
                   )}
                 </div>
