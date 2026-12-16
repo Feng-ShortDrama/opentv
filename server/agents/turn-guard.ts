@@ -2,16 +2,47 @@ import { actionBlockMessage, type ActionBlockReason } from '../../shared/agent-a
 import { randomUUID } from 'node:crypto';
 import type { AgentCanvasReceipt, CanvasDocument, AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
-import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import { CanvasRevisionConflictError, computeCanvasRevision, type ProjectStore } from '../projects/store.ts';
 import type { RequestTrackingContext } from '../tracking.ts';
 import type { RunNodeOptions } from '../workflows/executor.ts';
 import { TurnProgress } from './turn-progress.ts';
+
+const TRANSIENT_EXECUTION_DATA_KEYS = new Set([
+  'status',
+  'lastJobId',
+  'lastDurationMs',
+  'errorMessage',
+  'errorCode',
+  'stale',
+  'staleReason',
+  'staleSince',
+]);
+
+export function computeStructuralCanvasRevision(
+  canvas: Pick<CanvasDocument, 'id' | 'projectId' | 'name' | 'nodes' | 'edges' | 'consistencyLock'>,
+): string {
+  return computeCanvasRevision({
+    id: canvas.id,
+    projectId: canvas.projectId,
+    name: canvas.name,
+    consistencyLock: canvas.consistencyLock,
+    edges: canvas.edges,
+    nodes: canvas.nodes.map((node) => {
+      const cleanedData: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node.data ?? {})) {
+        if (!TRANSIENT_EXECUTION_DATA_KEYS.has(k)) cleanedData[k] = v;
+      }
+      return { ...node, data: cleanedData as CanvasDocument['nodes'][number]['data'] };
+    }),
+  });
+}
 
 interface TurnBinding {
   videoVersions?: number;
   projectId: string;
   canvasId: string;
   revision: string;
+  structuralRevision?: string;
   mode: AgentExecutionMode;
   executionScope?: AgentExplicitSettings['executionScope'];
   selectedNodeIds: string[];
@@ -69,7 +100,9 @@ export class TurnGuard {
   get writesClosed() { return Boolean(this.canvasGuidance); }
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
+  private readonly transientRevisions = new Set<string>();
   private readonly workflowIds = new Set<string>();
+  private structuralRevision?: string;
 
   readonly checkLogin?: () => Promise<void>;
 
@@ -80,7 +113,18 @@ export class TurnGuard {
     this.checkLogin = checkLogin;
     this.onReceipt = onReceipt;
     this.binding = binding;
+    this.structuralRevision = binding.structuralRevision;
     this.progress = new TurnProgress(turn);
+  }
+
+  acceptTransientDrift(canvas: CanvasDocument): boolean {
+    const b = this.binding;
+    if (!canvas.revision || canvas.revision === b.revision) return false;
+    if (!this.structuralRevision) return false;
+    if (computeStructuralCanvasRevision(canvas) !== this.structuralRevision) return false;
+    this.transientRevisions.add(b.revision);
+    this.recordCommit(canvas.revision, canvas);
+    return true;
   }
 
   hasPendingWrite() {
@@ -104,7 +148,7 @@ export class TurnGuard {
       if (canvas.revision !== b.revision || node?.type !== 'stage3d' || node.data.prompt !== prompt) return;
       const saved = await store.updateNode(b.projectId, b.canvasId, nodeId,
         { data: { prompt: '' } }, { expectedRevision: b.revision });
-      this.recordCommit(saved.canvas.revision);
+      this.recordCommit(saved.canvas.revision, saved.canvas);
       return saved.canvas;
     } finally {
       this.writing.done.resolve();
@@ -112,7 +156,10 @@ export class TurnGuard {
     }
   }
 
-  private recordCommit(revision?: string) {
+  private recordCommit(revision?: string, canvas?: CanvasDocument) {
+    if (canvas) {
+      this.structuralRevision = computeStructuralCanvasRevision(canvas);
+    }
     if (!revision || revision === this.binding.revision) return;
     this.committedFrom.add(this.binding.revision);
     this.binding.revision = revision;
@@ -251,7 +298,13 @@ export class TurnGuard {
     this.writing = { kind: 'tool', done: Promise.withResolvers<void>() };
     try {
       const canvas = await store.getCanvas(b.projectId, b.canvasId);
-      if (canvas.revision !== b.revision) throw new CanvasRevisionConflictError(b.revision, canvas.revision ?? '');
+      if (canvas.revision !== b.revision) {
+        if (!this.acceptTransientDrift(canvas)) {
+          throw new CanvasRevisionConflictError(b.revision, canvas.revision ?? '');
+        }
+      } else if (!this.structuralRevision) {
+        this.structuralRevision = computeStructuralCanvasRevision(canvas);
+      }
       // A brand-new workflow may name every node it just built. Covering all
       // pre-existing nodes (including across several tool calls) needs a choice.
       const next = new Set(this.executed);
@@ -263,7 +316,11 @@ export class TurnGuard {
       if (name === 'batch_build_workflow' && args.replaceExisting && canvas.nodes.length && b.executionScope !== 'all') {
         throw new Error('Replacing a non-empty graph requires explicit whole-canvas permission.');
       }
-      if (args.expectedRevision !== undefined && args.expectedRevision !== b.revision) {
+      if (
+        args.expectedRevision !== undefined &&
+        args.expectedRevision !== b.revision &&
+        !this.transientRevisions.has(String(args.expectedRevision))
+      ) {
         throw new CanvasRevisionConflictError(String(args.expectedRevision), b.revision);
       }
       const result = await run();
@@ -281,11 +338,11 @@ export class TurnGuard {
       if (name === 'open_project') return result;
       const revision = output?.canvasRevision ?? output?.canvas?.revision;
       if (revision && revision !== b.revision) {
-        this.recordCommit(revision);
+        const after = output.canvas ?? await store.getCanvas(b.projectId, b.canvasId).catch(() => undefined);
+        this.recordCommit(revision, after?.id === b.canvasId && after.revision === revision ? after : undefined);
         if (this.onReceipt && canvasWrites.has(name) && !executeTools.has(name)) {
           // Report committed graph changes only. A later writer must never be credited to this turn.
           this.beforeEdit ??= canvas;
-          const after = output.canvas ?? await store.getCanvas(b.projectId, b.canvasId).catch(() => undefined);
           if (after?.id === b.canvasId && after.revision === revision) this.onReceipt(canvasChanges(this.beforeEdit, after));
         }
       }

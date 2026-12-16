@@ -157,6 +157,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     seed?: number;
     mode?: string;
     idempotencyKey?: string;
+    onProgress?: (progress: number, message?: string) => void;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -170,6 +171,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     beforeDispatch?: BeforeVideoDispatch;
     requiredProviderId?: string;
     onReceipt?: (receipt: VideoReceipt) => Promise<void>;
+    onProgress?: (progress: number, message?: string) => void;
     model?: string;
     providerId?: string;
     prompt: string;
@@ -260,11 +262,23 @@ export interface RunWorkflowOptions extends ExecutionOptions {
 }
 
 // Use the same provider for preflight and generation without mutating the stored node.
+function hasPriorAtlasCloudTake(node: CanvasNode): boolean {
+  if (node.data.providerId !== 'atlascloud') return false;
+  if (node.data.model?.trim().startsWith('opendesign:')) return false;
+  return Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud'));
+}
+
 function bindExecutionProvider(node: CanvasNode, options: ExecutionOptions) {
   const type = node.type;
-  const required = type === 'image' || type === 'video' || type === 'audio'
+  const isMedia = type === 'image' || type === 'video' || type === 'audio';
+  let required = isMedia
     ? options.requiredProviderIds?.[type] ?? options.requiredProviderId
     : undefined;
+  // Preserve explicit AtlasCloud BYOK billing boundary when a node already ran on AtlasCloud
+  // so clearing the BYOK key blocks instead of silently switching to platform OpenDesign credits.
+  if (!required && isMedia && hasPriorAtlasCloudTake(node)) {
+    required = 'atlascloud';
+  }
   const requiredProviderId = required === 'opendesign' ? 'opendesign-account' : required;
   if (requiredProviderId !== undefined && !requiredProviderId.trim()) {
     throw new NodeValidationError('An explicit provider ID cannot be empty.');
@@ -2096,6 +2110,13 @@ export class WorkflowExecutor {
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode || imageMode,
           idempotencyKey: executionIdempotencyKey,
+          onProgress: (pct, msg) => {
+            job = this.upsertJob({
+              ...job,
+              progress: Math.max(job.progress ?? 10, Math.min(95, Math.round(pct))),
+              ...(msg ? { message: msg } : {}),
+            });
+          },
           signal: controller.signal,
         });
         usedModel = res.model || requestedModel;
@@ -2173,6 +2194,13 @@ export class WorkflowExecutor {
             if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
             if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
             await beforeDispatch(submission);
+          },
+          onProgress: (pct, msg) => {
+            job = this.upsertJob({
+              ...job,
+              progress: Math.max(job.progress ?? 10, Math.min(95, Math.round(pct))),
+              ...(msg ? { message: msg } : {}),
+            });
           },
           onReceipt: async event => {
             const { modelId, estimatedCostUsd, ...task } = event;
