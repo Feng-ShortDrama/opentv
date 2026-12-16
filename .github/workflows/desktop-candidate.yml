@@ -1,18 +1,31 @@
 name: Desktop candidates
+run-name: Desktop candidates · ${{ inputs.profile }} · ${{ inputs.api_env }}
 
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Test builds one platform, signs Mac without notarization and leaves Windows unsigned
+        type: choice
+        default: release
+        options: [release, test]
+      test_platform:
+        description: Only for profile=test (ignores include_linux, include_mac_x64 and notarize)
+        type: choice
+        default: windows
+        options: [windows, mac-arm64, linux]
       api_env:
         description: Default API environment (test enables switching and requires a fresh login)
         type: choice
         default: prod
         options: [prod, test]
       mac_arm64_runner:
-        description: GitHub-hosted runner for the Apple silicon build
+        description: Apple silicon runner (opentv-macos-arm64 uses self-hosted Mac minis; select macos-15 or macos-26 for GitHub-hosted)
         type: choice
-        default: macos-15
+        default: opentv-macos-arm64
         options:
+          - opentv-macos-arm64
+          - blacksmith-6vcpu-macos-15
           - macos-15
           - macos-26
       include_linux:
@@ -22,11 +35,6 @@ on:
       include_mac_x64:
         description: Build for Intel Macs (x64). This must be enabled for stable releases.
         type: boolean
-        default: false
-      enable_pricing:
-        description: Enable Pricing in the desktop candidate
-        type: boolean
-        required: false
         default: false
       sign:
         description: Sign macOS and enable Windows signing when WINDOWS_SIGNER is configured
@@ -40,6 +48,14 @@ on:
 permissions:
   contents: read
 
+# A shared main group would still evict pending runs, even with cancellation disabled.
+concurrency:
+  group: desktop-candidate-${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' }}
+
+env:
+  NOTARIZE: ${{ inputs.profile == 'release' && inputs.notarize }}
+
 jobs:
   validate:
     permissions:
@@ -52,7 +68,7 @@ jobs:
       # GitHub would silently create an unprotected environment if it did not exist.
       - name: Check for the Windows signing environment
         id: signing
-        if: inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
+        if: inputs.profile == 'release' && inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,9 +79,10 @@ jobs:
       - name: Check signing options and build matrix
         id: plan
         env:
+          PROFILE: ${{ inputs.profile }}
+          TEST_PLATFORM: ${{ inputs.test_platform }}
           SIGN: ${{ inputs.sign }}
           WINDOWS_SIGNER: ${{ vars.WINDOWS_SIGNER || 'none' }}
-          NOTARIZE: ${{ inputs.notarize }}
           MAC_ARM64_RUNNER: ${{ inputs.mac_arm64_runner }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
           INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
@@ -75,37 +92,57 @@ jobs:
             exit 1
           fi
           matrix=$(node -e '
-            const signer = process.env.SIGN === "true" ? process.env.WINDOWS_SIGNER : "none";
+            const test = process.env.PROFILE === "test";
+            if (!test && process.env.PROFILE !== "release") throw new Error("Invalid profile");
+            if (test && process.env.TEST_PLATFORM === "mac-arm64" && process.env.SIGN !== "true") {
+              throw new Error("Mac test builds require sign=true.");
+            }
+            const signer = !test && process.env.SIGN === "true" ? process.env.WINDOWS_SIGNER : "none";
             if (!["none", "ssign"].includes(signer)) {
               throw new Error("WINDOWS_SIGNER must be none or ssign.");
             }
-            const include = [
-              { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
-              { runner: process.env.MAC_ARM64_RUNNER === "macos-26" ? "macos-26" : "macos-15", arch: "arm64" },
-            ];
-            if (process.env.INCLUDE_MAC_X64 === "true") {
-              include.push({ runner: "macos-15-intel", arch: "x64" });
+            const macHost = process.env.MAC_ARM64_RUNNER;
+            if (!["opentv-macos-arm64", "blacksmith-6vcpu-macos-15", "macos-15", "macos-26"].includes(macHost)) {
+              throw new Error("Unsupported Apple silicon runner.");
             }
-            if (process.env.INCLUDE_LINUX === "true") {
-              include.push({ runner: "ubuntu-24.04", arch: "x64" });
+            // Keep artifact names and prewarmed R2 keys tied to the OS image.
+            const platforms = {
+              windows: { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
+              "mac-arm64": { runner: macHost === "macos-26" ? "macos-26" : "macos-15", host: macHost, arch: "arm64" },
+              linux: { runner: "ubuntu-24.04", arch: "x64" },
+            };
+            const include = [];
+            if (test) {
+              if (!Object.hasOwn(platforms, process.env.TEST_PLATFORM)) throw new Error("Invalid test platform");
+              include.push(platforms[process.env.TEST_PLATFORM]);
+            } else {
+              include.push(platforms.windows, platforms["mac-arm64"]);
+              if (process.env.INCLUDE_MAC_X64 === "true") include.push({ runner: "macos-15-intel", arch: "x64" });
+              if (process.env.INCLUDE_LINUX === "true") include.push(platforms.linux);
             }
             console.log(JSON.stringify({ include }));
           ')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   package:
-    name: package (${{ matrix.runner }}, ${{ matrix.arch }})
+    name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
     environment: >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
-          !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+          inputs.profile == 'release' && !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
     concurrency:
       group: ${{ matrix.certum && 'opentv-windows-signing' || format('desktop-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.runner) }}
-      cancel-in-progress: false
+      # Serialize Certum sessions without evicting other pending releases.
+      queue: max
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{
+        (matrix.host || matrix.runner) == 'opentv-macos-arm64' &&
+        ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'opentv-macos-arm64' || 'macos-15') ||
+        (matrix.host || matrix.runner)
+      }}
     timeout-minutes: 90
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
@@ -119,7 +156,7 @@ jobs:
           WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
         run: |
           if ($env:SIGN_WINDOWS -ne 'true') {
-            Write-Host '::warning::Windows candidate will be unsigned. Signing requires sign=true and WINDOWS_SIGNER=ssign.'
+            Write-Host '::warning::Windows candidate will be unsigned. Signing requires profile=release, sign=true and WINDOWS_SIGNER=ssign.'
           } elseif ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
             throw 'Certum signing requires an ephemeral GitHub-hosted Windows runner.'
           } elseif ($env:SIGNING_READY -ne 'true') {
@@ -227,7 +264,7 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
@@ -274,8 +311,6 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
       - name: Build application
-        env:
-          VITE_OPENTV_PRICING: ${{ inputs.enable_pricing }}
         run: npm --prefix desktop run build
       - name: Package AppImage
         if: runner.os == 'Linux'
@@ -328,6 +363,29 @@ jobs:
           WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
           SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
         run: ./scripts/windows-signing/Verify-Installer.ps1
+      - name: Smoke test the installed Windows UI
+        id: windows_ui
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          SIGNED: ${{ matrix.certum }}
+        run: |
+          # Verify-Installer.ps1 already installed and verified the signed build here.
+          $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
+          if ($env:SIGNED -ne 'true') {
+            $installer = @(Get-ChildItem -File desktop/release/*-setup.exe)
+            if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }
+            $install = Start-Process $installer[0].FullName -ArgumentList "/S /currentuser /D=$root" -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "NSIS installation failed (exit $($install.ExitCode))." }
+          }
+          node desktop/e2e/smoke.mjs "$root/OpenTV.exe" "$env:RUNNER_TEMP/ui-screenshots"
+      - name: Clean up temporary Windows installation
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
       - name: Package unsigned macOS app
         if: runner.os == 'macOS' && !inputs.sign
         working-directory: desktop
@@ -335,7 +393,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.mac.identity=null -c.mac.notarize=false --publish never
       - name: Sign macOS app without notarization
-        if: runner.os == 'macOS' && inputs.sign && !inputs.notarize
+        if: runner.os == 'macOS' && inputs.sign && env.NOTARIZE != 'true'
         working-directory: desktop
         env:
           CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
@@ -346,7 +404,7 @@ jobs:
       - name: Sign and notarize macOS app and DMG
         id: notarize
         shell: bash
-        if: runner.os == 'macOS' && inputs.sign && inputs.notarize
+        if: runner.os == 'macOS' && inputs.sign && env.NOTARIZE == 'true'
         working-directory: desktop
         env:
           CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
@@ -428,25 +486,60 @@ jobs:
           fi
       - name: Verify signed macOS app
         if: runner.os == 'macOS' && inputs.sign
+        shell: bash
         working-directory: desktop
-        env:
-          NOTARIZE: ${{ inputs.notarize }}
         run: |
           apps=(release/mac*/"OpenDesign TV.app")
           app="${apps[0]}"
+          plist="$app/Contents/Info.plist"
+          [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OpenTV ]]
+          [[ "$(plutil -extract CFBundleName raw "$plist")" == "OpenDesign TV" ]]
+          [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "OpenDesign TV" ]]
+          test -x "$app/Contents/MacOS/OpenTV"
+          test -x "$app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
+          server="$app/Contents/Resources/app-server"
+          for binary in "$app/Contents/MacOS/OpenTV" "$server/connector/vela" "$server/media/ffmpeg" "$server/media/ffprobe"; do
+            lipo "$binary" -verify_arch "$(uname -m)"
+          done
+          for binary in "$server/media/ffmpeg" "$server/media/ffprobe"; do
+            xcrun vtool -show-build "$binary" | grep -E '^[[:space:]]*minos[[:space:]]+12\.0$'
+          done
           node scripts/smoke-sidecar.cjs "$app"
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
+            spctl --assess --type execute -vv "$app" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.log"
+            grep -Fx 'source=Notarized Developer ID' "$RUNNER_TEMP/gatekeeper.log"
             codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/*.dmg
             ls -l release/*.dmg release/*.zip
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi
-          for bundle in "$app" "$app/Contents/Frameworks/OpenDesign TV Helper.app"; do
+          for bundle in "$app" "$app/Contents/Frameworks/OpenDesign TV Helper.app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
           node scripts/smoke-pi.cjs "$app"
+          node scripts/smoke-mac-update.mjs release/*.zip
+      - name: Smoke test the packaged macOS UI
+        id: mac_ui
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apps=(desktop/release/mac*/"OpenDesign TV.app/Contents/MacOS/OpenTV")
+          [[ ${#apps[@]} -eq 1 && -x "${apps[0]}" ]]
+          node desktop/e2e/smoke.mjs "${apps[0]}" "$RUNNER_TEMP/ui-screenshots"
+      - name: Stage UI screenshots even on smoke failure
+        if: always() && (steps.windows_ui.outcome != 'skipped' || steps.mac_ui.outcome != 'skipped')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-smoke-screenshots-stage-${{ runner.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ui-screenshots/*.png
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 1
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release
@@ -483,8 +576,22 @@ jobs:
           esac
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
+      - name: Upload candidates and update metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/candidate-api-env.txt
+            desktop/release/OpenDesign-TV-*.AppImage
+            desktop/release/OpenDesign-TV-*.dmg
+            desktop/release/OpenDesign-TV-*.zip
+            desktop/release/OpenDesign-TV-*-setup.exe
+            desktop/release/OpenDesign-TV-*.blockmap
+            desktop/release/latest*.yml
       - name: Save Electron cache to R2
-        if: github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
@@ -514,27 +621,34 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir" \
             "${paths[@]}"
-      - name: Upload candidates and update metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            desktop/release/candidate-api-env.txt
-            desktop/release/OpenDesign-TV-*.AppImage
-            desktop/release/OpenDesign-TV-*.dmg
-            desktop/release/OpenDesign-TV-*.zip
-            desktop/release/OpenDesign-TV-*-setup.exe
-            desktop/release/OpenDesign-TV-*.blockmap
-            desktop/release/latest*.yml
       - name: Show first-launch instructions for internal testers
-        if: runner.os == 'macOS' && !inputs.notarize
+        shell: bash
+        if: (runner.os == 'macOS' && env.NOTARIZE != 'true') || (runner.os == 'Windows' && inputs.profile == 'test')
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ### 内部测试包首次打开说明
-          macOS 包未经公证，仅供内部测试。请先确认安装包来自本次构建。
+          仅供内部测试。请先确认安装包来自本次构建。
 
-          - macOS 首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
+          - macOS 包未经公证，首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
           - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
           EOF
+
+  screenshots:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result != 'skipped' && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - name: Collect UI screenshots from the package matrix
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ui-smoke-screenshots-stage-*
+          merge-multiple: true
+          path: screenshots
+      - name: Upload combined Windows and macOS screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-smoke-screenshots-combined
+          path: screenshots/*.png
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0

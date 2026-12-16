@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { channelObjects, compareVersions } from './channel.ts';
 import { sha256, type Manifest } from './manifest.ts';
@@ -14,6 +15,12 @@ export interface Store {
   put(key: string, path: string, etag?: string, headers?: Headers): void;
   copy(source: string, key: string, headers: Headers): void;
   check(url: string, size: number): Promise<void>;
+}
+
+export async function downloadPublic(url: URL, path: string) {
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(180_000) });
+  if (!response.ok || !response.body) throw new Error(`Cannot read ${url.pathname} (HTTP ${response.status})`);
+  await pipeline(response.body, createWriteStream(path));
 }
 
 export function r2Store(bucket: string, endpoint: string): Store {
@@ -62,7 +69,7 @@ export function installScriptKey(manifest: Manifest) {
   return `opentv/desktop/${manifest.channel}/install.sh`;
 }
 
-export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: number) {
+export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: number, allowReplacement = false) {
   const previous = join(dir, 'previous');
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
@@ -72,6 +79,10 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     if (typeof current.version !== 'string' || current.channel !== manifest.channel ||
         !Number.isFinite(Date.parse(current.publishedAt))) throw new Error('Invalid existing latest.json');
     currentVersion = current.version;
+    // An alias can change latest.json even when all versioned files are byte-identical.
+    if (currentVersion === manifest.version && current.tag !== manifest.tag && !allowReplacement) {
+      throw new Error(`Refusing to overwrite ${key} with another tag for ${currentVersion}`);
+    }
   }
   const newerVersion = currentVersion !== undefined && compareVersions(currentVersion, manifest.version) > 0;
   const sameVersion = latestRelease && currentVersion === manifest.version;
@@ -81,7 +92,7 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     const fileEtag = store.get(fileKey, previous);
     // Multipart ETags guard against concurrent writes but do not identify the bytes.
     if (!fileEtag || await sha256(previous) !== file.sha256) {
-      if (fileEtag && !sameVersion) throw new Error(`Refusing to overwrite ${fileKey}`);
+      if (fileEtag && (!sameVersion || !allowReplacement)) throw new Error(`Refusing to overwrite ${fileKey}`);
       store.put(fileKey, join(dir, 'files', file.name), fileEtag);
       if (fileEtag) replaced++;
     }

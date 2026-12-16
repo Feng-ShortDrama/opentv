@@ -795,7 +795,7 @@ export function ModelProvidersSection() {
                         <span className="otv-sc-field-label">
                           API Key{' '}
                           {activeProvider.apiKeyPreview ? (
-                            <span style={{ color: 'var(--otv-success)', marginLeft: 4 }}>
+                            <span style={{ color: 'var(--otv-success)', marginLeft: 'var(--od-space-4)' }}>
                               ({activeProvider.apiKeyPreview})
                             </span>
                           ) : null}

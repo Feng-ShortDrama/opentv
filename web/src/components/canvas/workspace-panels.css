@@ -104,14 +104,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px 10px;
+  gap: var(--od-space-8);
+  padding: var(--od-space-12) var(--od-space-14) var(--od-space-10);
   flex-shrink: 0;
 }
 
 .otv-drawer-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--od-text-md);
   font-weight: 600;
   color: var(--otv-text-1);
 }
@@ -120,17 +120,17 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: var(--od-space-12) var(--od-space-14);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--od-space-12);
 }
 
 .otv-seg-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
+  gap: var(--od-space-4);
+  padding: var(--od-space-2);
   border-radius: var(--otv-radius-sm);
   background: var(--otv-inset);
   flex-shrink: 0;
@@ -139,27 +139,27 @@
 .otv-seg-tab {
   flex: 1 1 0;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-xs);
   color: var(--otv-text-2);
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: var(--od-space-4);
 }
 
 .otv-chip-rail {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--od-space-6);
   overflow-x: auto;
   scrollbar-width: none;
   flex-shrink: 0;
-  padding-bottom: 2px;
+  padding-bottom: var(--od-space-2);
 }
 
 .otv-chip-rail::-webkit-scrollbar {
@@ -169,13 +169,13 @@
 .otv-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--od-space-5);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-surface-1);
   color: var(--otv-text-2);
-  font-size: 11.5px;
+  font-size: var(--od-text-sm);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -196,7 +196,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--od-space-8);
   margin-inline: calc(-1 * var(--od-space-4));
   padding: var(--od-space-8) var(--od-space-4);
   border-radius: var(--otv-radius-sm);
@@ -218,7 +218,7 @@
 .otv-list-row-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--od-space-2);
   flex-shrink: 0;
 }
 
@@ -229,8 +229,8 @@
 .otv-preset-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 11px 12px;
+  gap: var(--od-space-6);
+  padding: var(--od-space-10) var(--od-space-12);
   border-radius: var(--otv-radius-md);
   background: var(--otv-surface-2);
   text-align: left;
@@ -246,14 +246,14 @@
 .otv-swatch-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--od-space-4);
   height: 16px;
 }
 
 .otv-swatch-bar {
   flex: 1 1 0;
   height: 100%;
-  border-radius: 4px;
+  border-radius: var(--od-radius-sm);
 }
 
 .otv-menu-node-item {
@@ -286,7 +286,7 @@
 .otv-asset-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--od-space-8);
 }
 
 .otv-asset-tile {
@@ -712,6 +712,17 @@
 .otv-node.running .otv-node-surface {
   border-color: var(--otv-cyan);
   box-shadow: 0 0 0 1px var(--otv-cyan), var(--otv-shadow-md);
+}
+
+.otv-node.queued .otv-node-surface {
+  border: 1px dashed var(--otv-border);
+  box-shadow: var(--otv-shadow-sm);
+  min-height: 128px;
+}
+
+.otv-node.selected.queued .otv-node-surface {
+  border-color: var(--otv-node-selected);
+  box-shadow: var(--otv-shadow-sm);
 }
 
 .otv-node.error .otv-node-surface {
@@ -2054,11 +2065,11 @@
 .otv-msg-user {
   align-self: flex-end;
   max-width: 88%;
-  padding: 9px 12px;
+  padding: var(--od-space-8) var(--od-space-12);
   border-radius: var(--otv-radius-md);
   background: var(--otv-surface-2);
   color: var(--otv-text-1);
-  font-size: 12.5px;
+  font-size: var(--od-text-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -2078,7 +2089,7 @@
 .otv-tool-chip {
   border-radius: var(--otv-radius-sm);
   background: var(--otv-inset);
-  padding: 7px 10px;
+  padding: var(--od-space-6) var(--od-space-10);
   font-size: var(--od-text-sm);
 }
 
@@ -2087,7 +2098,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--od-space-8);
   list-style: none;
   font-weight: 500;
 }
@@ -2108,8 +2119,8 @@
 
 .otv-agent-composer-box {
   border-radius: var(--otv-radius-md);
-  background: var(--otv-inset);
-  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   padding: var(--od-space-8) var(--od-space-10) var(--od-space-6);
   display: flex;
   flex-direction: column;

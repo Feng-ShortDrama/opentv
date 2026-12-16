@@ -1963,8 +1963,10 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       await page.click('[data-testid="sidebar-user-btn"]');
       await page.waitForSelector('[data-testid="sidebar-membership-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="sidebar-membership-btn"]');
-      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-      await page.keyboard.press('Escape');
+      await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
+      assert.equal(new URL(page.url()).pathname, '/pricing');
+      await page.goBack({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
       const modalClicks = () => collector.events.filter(event =>
         event.event === 'element_clicked' &&
         event.properties?.area === 'sidebar' &&
@@ -2171,12 +2173,10 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       assert.ok(rotatedEntryId);
       assert.notEqual(rotatedEntryId, clickedEntryId, 'Expected fresh od_entry_id after click');
 
-      // 3b. Open PricingModal from user menu -> element_viewed.entry_id matches outbound CTA & Escape emits dismiss
-      await page.click('[data-testid="settings-go-back"]');
-      await page.waitForSelector('[data-testid="sidebar-user-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="sidebar-user-btn"]');
-      await page.waitForSelector('[data-testid="sidebar-membership-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="sidebar-membership-btn"]');
+      // 3b. Open PricingModal from Settings usage plan action -> element_viewed.entry_id matches outbound CTA & Escape emits dismiss
+      await page.click('[data-testid="settings-nav-usage"]');
+      await page.waitForSelector('[data-testid="settings-usage-plan-label"]', { timeout: 10_000 });
+      await page.click('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button');
       await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
       const pricingHref = await page.evaluate(() => {
         const anchor = document.querySelector<HTMLAnchorElement>(
@@ -2209,6 +2209,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
           ),
         10_000,
       );
+      await page.click('[data-testid="settings-go-back"]');
 
       // 4. Create a project in the same SPA session
       assert.equal(firstPageView.properties?.page, 'home', 'Auto page_view on / must include normalized page="home"');

@@ -32,7 +32,6 @@ interface FeaturedTemplateWallProps {
 type ModeFilter = 'all' | 'canvas' | 'agent-remix';
 
 const HOME_VISIBLE_LIMIT = 18;
-const PAGE_BATCH_SIZE = 24;
 
 function mapTemplateCategory(cat: WorkflowTemplateCategory): Exclude<FeaturedCategory, 'recommended'> {
   switch (cat) {
@@ -81,7 +80,6 @@ export function FeaturedTemplateWall({
   const zh = locale === 'zh-CN';
   const [category, setCategory] = useState<FeaturedCategory>('recommended');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
-  const [visibleCount, setVisibleCount] = useState(PAGE_BATCH_SIZE);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const handledQueryCategoryRef = useRef<string | null>(null);
   const handledQueryTemplateRef = useRef<string | null>(null);
@@ -228,10 +226,6 @@ export function FeaturedTemplateWall({
     setModeFilter('all');
   }, [category]);
 
-  useEffect(() => {
-    setVisibleCount(PAGE_BATCH_SIZE);
-  }, [category, modeFilter]);
-
   const categoryItems = useMemo(
     () => (category === 'recommended'
       ? featuredItems
@@ -273,7 +267,7 @@ export function FeaturedTemplateWall({
 
   const displayedItems = variant === 'home'
     ? items.slice(0, HOME_VISIBLE_LIMIT)
-    : items.slice(0, visibleCount);
+    : items;
   const remainingCount = items.length - displayedItems.length;
 
   const onOpenCanvas = async (
@@ -490,33 +484,21 @@ export function FeaturedTemplateWall({
         </div>
       )}
 
-      {remainingCount > 0 && (
+      {variant === 'home' && remainingCount > 0 && (
         <div className="otv-featured-more">
-          {variant === 'home' ? (
-            <Button
-              type="button"
-              variant="secondary"
-              className="otv-template-link"
-              size="md"
-              onClick={() => {
-                const target = category === 'recommended' ? '/featured' : `/featured?category=${encodeURIComponent(category)}`;
-                void navigate(target);
-              }}
-            >
-              {zh ? `查看全部 ${items.length} 个模板` : `View all ${items.length} templates`}
-              <RiArrowRightLine size={13} aria-hidden="true" />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              data-testid="featured-load-more"
-              onClick={() => setVisibleCount((prev) => prev + PAGE_BATCH_SIZE)}
-            >
-              {zh ? `加载更多（剩余 ${remainingCount} 套）` : `Load more (${remainingCount} remaining)`}
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="secondary"
+            className="otv-template-link"
+            size="md"
+            onClick={() => {
+              const target = category === 'recommended' ? '/featured' : `/featured?category=${encodeURIComponent(category)}`;
+              void navigate(target);
+            }}
+          >
+            {zh ? `查看全部 ${items.length} 个模板` : `View all ${items.length} templates`}
+            <RiArrowRightLine size={13} aria-hidden="true" />
+          </Button>
         </div>
       )}
 

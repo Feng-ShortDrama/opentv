@@ -12,8 +12,8 @@ export function mediaLimitMessage(code: string | undefined, zh: boolean) {
     case 'rate_limited':
       return zh ? '请求过于频繁，请稍后重试。' : 'Too many requests. Try again later.';
     case 'CANVAS_REVISION_CONFLICT':
-      return zh ? '画布已被后台任务更新，已自动同步最新版本，请重试。'
-        : 'Canvas was updated by a background task. Synced the latest version — please retry.';
+      return zh ? '画布刚才有新变化，本次操作未生效。已为你更新到最新画布，请再试一次。'
+        : 'The canvas just changed, so this action was not applied. Updated to the latest canvas — please try again.';
   }
 }
 

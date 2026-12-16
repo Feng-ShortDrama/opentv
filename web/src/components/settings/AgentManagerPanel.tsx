@@ -41,19 +41,19 @@ export function AgentManagerPanel() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }} data-testid="agent-manager-panel">
-      <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-16)' }} data-testid="agent-manager-panel">
+      <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)' }}>
         <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>
+          <div style={{ fontWeight: 600, fontSize: 'var(--od-text-body)' }}>
             {locale === 'zh-CN' ? '本地 Agent CLI 发现与配置' : 'Local CLI Agent Discovery & Custom Agents'}
           </div>
-          <div className="otv-muted" style={{ fontSize: 12, marginTop: 2 }}>
+          <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-2)' }}>
             {locale === 'zh-CN'
               ? '自动扫描本机已安装的 Codex、Antigravity、Claude Code、OpenCode 并支持自定义 CLI Agent'
               : 'Detects Codex, Antigravity, Claude Code, OpenCode and supports custom local CLI agents'}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: 'var(--od-space-8)', flexWrap: 'wrap', flexShrink: 0 }}>
           <Button
             type="button"
             variant="secondary"
@@ -76,10 +76,10 @@ export function AgentManagerPanel() {
       </div>
 
       {showCustomForm && (
-        <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
+        <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-10)' }}>
           <div className="otv-grid-2">
             <div className="otv-form-stack">
-              <label className="otv-muted" style={{ fontSize: 11 }}>Label</label>
+              <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Label</label>
               <input
                 className="otv-input"
                 value={label}
@@ -88,7 +88,7 @@ export function AgentManagerPanel() {
               />
             </div>
             <div className="otv-form-stack">
-              <label className="otv-muted" style={{ fontSize: 11 }}>Binary / Command</label>
+              <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Binary / Command</label>
               <input
                 className="otv-input"
                 value={bin}
@@ -97,7 +97,7 @@ export function AgentManagerPanel() {
               />
             </div>
             <div className="otv-form-stack">
-              <label className="otv-muted" style={{ fontSize: 11 }}>Args Template</label>
+              <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Args Template</label>
               <input
                 className="otv-input"
                 value={args}
@@ -105,7 +105,7 @@ export function AgentManagerPanel() {
               />
             </div>
             <div className="otv-form-stack">
-              <label className="otv-muted" style={{ fontSize: 11 }}>Description</label>
+              <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Description</label>
               <input
                 className="otv-input"
                 value={description}
@@ -113,7 +113,7 @@ export function AgentManagerPanel() {
               />
             </div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-8)' }}>
             <Button type="button" variant="secondary" size="lg" onClick={() => setShowCustomForm(false)}>
               {t.app.cancel}
             </Button>
@@ -124,10 +124,10 @@ export function AgentManagerPanel() {
         </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-8)' }}>
         <div
           className="otv-card otv-card-pad"
-          style={{ background: 'var(--otv-surface-2)', gap: 6 }}
+          style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}
         >
           <div className="otv-form-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
@@ -136,7 +136,7 @@ export function AgentManagerPanel() {
             </div>
             <span className="otv-badge otv-badge-success">Built-in</span>
           </div>
-          <div className="otv-muted" style={{ fontSize: 12 }}>
+          <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
             {locale === 'zh-CN'
               ? '原生集成画布工具调用（添加节点、连线、运行、FFmpeg 合成），支持任何已配置的文本大模型。'
               : 'Native function-calling agent operating directly on canvas nodes, DAG runs, and FFmpeg stitching.'}
@@ -147,9 +147,9 @@ export function AgentManagerPanel() {
           <div
             key={agent.id}
             className="otv-card otv-card-pad"
-            style={{ background: 'var(--otv-surface-2)', gap: 6 }}
+            style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}
           >
-            <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap', minWidth: 0 }}>
                 <AgentAvatar agent={agent} size="sm" />
                 <strong>{agent.label}</strong>
@@ -163,7 +163,7 @@ export function AgentManagerPanel() {
             <div
               className="otv-subtle"
               style={{
-                fontSize: 11,
+                fontSize: 'var(--od-text-xs)',
                 fontFamily: 'var(--otv-font-mono)',
                 wordBreak: 'break-all',
               }}

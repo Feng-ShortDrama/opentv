@@ -220,15 +220,15 @@ export function ModelManagerPanel() {
   });
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="model-manager-panel">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="model-manager-panel">
       {/* OpenDesign Account Card */}
-      <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
+      <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-10)' }}>
         <div className="otv-form-row">
           <div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 'var(--od-text-body)' }}>
               OpenDesign Cloud {locale === 'zh-CN' ? '账号模式' : 'Account Mode'}
             </div>
-            <div className="otv-muted" style={{ fontSize: 12, marginTop: 2 }}>
+            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-2)' }}>
               {accountStatus?.signedIn
                 ? `${t.app.signedIn}: ${accountStatus.email ?? accountStatus.userId ?? 'OpenDesign'}`
                 : locale === 'zh-CN'
@@ -236,7 +236,7 @@ export function ModelManagerPanel() {
                   : 'Runs in BYOK mode below when signed out; sign in via vela CLI to unlock OpenDesign models'}
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <Button
               type="button"
               variant="secondary"
@@ -269,7 +269,7 @@ export function ModelManagerPanel() {
             ))}
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
           <span className={`otv-badge ${accountStatus?.signedIn ? 'otv-badge-success' : ''}`}>
             {accountStatus?.signedIn ? 'OpenDesign Connected' : t.app.byokMode}
           </span>
@@ -284,9 +284,9 @@ export function ModelManagerPanel() {
       <LocalH3Card />
 
       {/* Providers List */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-10)' }}>
         <div className="otv-form-row">
-          <div style={{ fontWeight: 600, fontSize: 14 }}>
+          <div style={{ fontWeight: 600, fontSize: 'var(--od-text-body)' }}>
             {locale === 'zh-CN' ? '模型供应商 (AtlasCloud & BYOK)' : 'Model Providers (AtlasCloud & BYOK)'}
           </div>
           <Button
@@ -303,10 +303,10 @@ export function ModelManagerPanel() {
         </div>
 
         {showAddProvider && (
-          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
+          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-10)' }}>
             <div className="otv-grid-2">
               <div className="otv-form-stack">
-                <label className="otv-muted" style={{ fontSize: 11 }}>
+                <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
                   {locale === 'zh-CN' ? '供应商名称' : 'Provider Name'}
                 </label>
                 <input
@@ -318,7 +318,7 @@ export function ModelManagerPanel() {
                 />
               </div>
               <div className="otv-form-stack">
-                <label className="otv-muted" style={{ fontSize: 11 }}>
+                <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
                   {locale === 'zh-CN' ? '协议类型' : 'Protocol Kind'}
                 </label>
                 <SelectDropdown
@@ -338,7 +338,7 @@ export function ModelManagerPanel() {
                 />
               </div>
               <div className="otv-form-stack">
-                <label className="otv-muted" style={{ fontSize: 11 }}>Base URL</label>
+                <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Base URL</label>
                 <input
                   className="otv-input"
                   value={newBaseUrl}
@@ -347,7 +347,7 @@ export function ModelManagerPanel() {
                 />
               </div>
               <div className="otv-form-stack">
-                <label className="otv-muted" style={{ fontSize: 11 }}>API Key</label>
+                <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>API Key</label>
                 <input
                   className="otv-input"
                   type="password"
@@ -358,7 +358,7 @@ export function ModelManagerPanel() {
                 />
               </div>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-8)' }}>
               <Button
                 type="button"
                 variant="secondary"
@@ -388,9 +388,9 @@ export function ModelManagerPanel() {
           const revealed = revealedKeys[p.id] === true;
           const testRes = testResults[p.id];
           return (
-            <div key={p.id} className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
+            <div key={p.id} className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-10)' }}>
               <div className="otv-form-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
                   <ProviderAvatar provider={p} size="sm" />
                   <strong>{p.name}</strong>
                   <span className="otv-badge">{p.kind}</span>
@@ -401,8 +401,8 @@ export function ModelManagerPanel() {
                   )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', fontSize: 'var(--od-text-sm)', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={d.enabled}
@@ -451,7 +451,7 @@ export function ModelManagerPanel() {
               </div>
 
               {p.kind === 'opendesign-account' ? (
-                <div className="otv-muted" style={{ fontSize: 12 }}>
+                <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
                   {locale === 'zh-CN'
                     ? '通过上方 OpenDesign Cloud (Vela OAuth) 会话自动鉴权，无需手动填写 API Key。'
                     : 'Authenticated automatically via OpenDesign Cloud (Vela OAuth) session above.'}
@@ -459,7 +459,7 @@ export function ModelManagerPanel() {
               ) : (
                 <div className="otv-grid-2">
                   <div className="otv-form-stack">
-                    <label className="otv-muted" style={{ fontSize: 11 }}>API Key</label>
+                    <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>API Key</label>
                     <div className="otv-search-wrap" style={{ background: 'var(--otv-panel, var(--otv-inset))' }}>
                       <input
                         type={revealed ? 'text' : 'password'}
@@ -480,7 +480,7 @@ export function ModelManagerPanel() {
                   </div>
 
                   <div className="otv-form-stack">
-                    <label className="otv-muted" style={{ fontSize: 11 }}>Base URL</label>
+                    <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Base URL</label>
                     <input
                       className="otv-input"
                       value={d.baseUrl}
@@ -504,7 +504,7 @@ export function ModelManagerPanel() {
       </div>
 
       {/* Model Catalog Browser */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-12)' }}>
         <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
           <div className="otv-composer-pills">
             <Button
@@ -552,7 +552,7 @@ export function ModelManagerPanel() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 280, overflowY: 'auto' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', maxHeight: 280, overflowY: 'auto' }}>
           {filteredModels.slice(0, 60).map((m) => {
             const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
             return (
@@ -562,16 +562,16 @@ export function ModelManagerPanel() {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '8px 12px',
+                  gap: 'var(--od-space-10)',
+                  padding: 'var(--od-space-8) var(--od-space-12)',
                   borderRadius: 'var(--otv-radius-sm)',
                   background: 'var(--otv-surface-2)',
                   flexShrink: 0,
                 }}
               >
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <strong style={{ fontSize: 12 }}>{m.displayName}</strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                    <strong style={{ fontSize: 'var(--od-text-sm)' }}>{m.displayName}</strong>
                     <span className="otv-badge">{m.modality}</span>
                     {savings && (
                       <span className="otv-badge otv-badge-cyan">
@@ -582,12 +582,12 @@ export function ModelManagerPanel() {
                   </div>
                   <div
                     className="otv-subtle"
-                    style={{ fontSize: 11, fontFamily: 'var(--otv-font-mono)', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                    style={{ fontSize: 'var(--od-text-xs)', fontFamily: 'var(--otv-font-mono)', overflow: 'hidden', textOverflow: 'ellipsis' }}
                   >
                     {m.id}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexShrink: 0 }}>
                   {m.priceLabel && <span className="otv-badge otv-badge-gold">{m.priceLabel}</span>}
                   <span className="otv-badge">{m.providerId}</span>
                 </div>

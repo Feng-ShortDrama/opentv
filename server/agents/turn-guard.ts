@@ -198,7 +198,7 @@ export class TurnGuard {
       videoRuns: nodeId ? this.videos : undefined,
       videoVersionLimit: nodeId ? this.versionLimit(nodeId) : undefined,
       checkLogin: this.checkLogin,
-      onRejected: (revision: string) => this.recordCommit(revision),
+      onRejected: (revision: string, canvas?: CanvasDocument) => this.recordCommit(revision, canvas),
       expectedRevision: b.revision,
       idempotencyKey: nodeId ? operation + ':' + nodeId : this.taskId,
       authorizedNodeIds: b.executionScope === 'selected' || (nodeId === undefined && this.selectedWorkflow)

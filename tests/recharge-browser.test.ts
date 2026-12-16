@@ -9,7 +9,7 @@ import { buildFallbackPricingConfig } from '../shared/prism-pricing.ts';
 import { createServer } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
-// Build the opt-in feature separately so the default product bundle stays unchanged.
+// Verify the default Pricing build opens one AMR intent through the real sidecar.
 test('Pricing sends one AMR intent through the real sidecar and refreshes the wallet on return', async t => {
   const executablePath = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(file => existsSync(file));
@@ -19,7 +19,6 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const webDistDir = path.join(home, 'dist');
   await build({
     configFile: path.resolve('web/vite.config.ts'), logLevel: 'error',
-    define: { 'import.meta.env.VITE_OPENTV_PRICING': JSON.stringify('true') },
     build: { outDir: webDistDir },
   });
   fixture.setEnvironment({

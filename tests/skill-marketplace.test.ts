@@ -247,7 +247,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     assert.ok(dryRes.pointerUrl?.endsWith('/main/catalog.json'));
 
     // 2. Full mocked R2 publish + public HTTP readback check + HTTP 412 idempotency
-    const bucketStore = new Map<string, { body: Buffer; cacheControl: string; ifNoneMatch: boolean }>();
+    const bucketStore = new Map<string, { body: Buffer; contentType: string; cacheControl: string; ifNoneMatch: boolean }>();
     const awsCalls: string[][] = [];
 
     const mockOrigin = 'https://releases.open-design.ai';
@@ -263,6 +263,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       }
       bucketStore.set(key, {
         body: await readFile(bodyPath),
+        contentType: args[args.indexOf('--content-type') + 1]!,
         cacheControl,
         ifNoneMatch,
       });
@@ -274,7 +275,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       const key = url.pathname.replace(/^\/+/, '');
       const stored = bucketStore.get(key);
       if (!stored) return new Response('Not Found', { status: 404 });
-      return new Response(new Uint8Array(stored.body), { status: 200 });
+      return new Response(new Uint8Array(stored.body), { headers: { 'Content-Type': stored.contentType } });
     }) as typeof fetch;
 
     const liveRes = await publishSkillCatalogToR2(

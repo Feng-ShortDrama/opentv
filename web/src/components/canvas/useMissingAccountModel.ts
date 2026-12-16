@@ -10,6 +10,8 @@ import {
 export function useNodeAvailabilityEvaluator(forExecution = false) {
   const models = useAppStore(s => s.models);
   const providers = useAppStore(s => s.providers);
+  const localAgents = useAppStore(s => s.localAgents);
+  const allLocalAgents = useAppStore(s => s.allLocalAgents);
   const accountStatus = useAppStore(s => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
   const modelsLoaded = useAppStore(s => s.modelsLoaded);
@@ -20,6 +22,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
   const isZh = useAppStore(s => s.locale === 'zh-CN');
 
   return useMemo(() => {
+    const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
     const textSelection = selectTextModels(
       models,
       providers,
@@ -36,6 +39,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
         models,
         textModels: textSelection.textModels,
         selectedTextModelId: textSelection.selectedModelId,
+        localAgents: discoveredAgents,
         providers,
         accountStatus,
         standalone,
@@ -48,6 +52,8 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
     forExecution,
     models,
     providers,
+    localAgents,
+    allLocalAgents,
     accountStatus,
     standalone,
     modelsLoaded,

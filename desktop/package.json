@@ -32,7 +32,8 @@
   "devDependencies": {
     "electron": "43.9.2",
     "electron-builder": "26.18.1",
-    "esbuild": "0.25.12"
+    "esbuild": "0.25.12",
+    "playwright": "1.66.0"
   },
   "homepage": "https://github.com/nexu-io/opendesign-tv"
 }

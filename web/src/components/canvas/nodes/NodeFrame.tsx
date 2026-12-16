@@ -8,6 +8,7 @@ import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
 import RiKey2Line from 'open-design-ui/icons/key-2-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiTimeLine from 'open-design-ui/icons/time-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import {
@@ -116,7 +117,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     };
   }, []);
 
-  const isRunning = data.status === 'running' || data.status === 'queued';
+  const isActive = data.status === 'running';
+  const isQueued = data.status === 'queued';
+  const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
   const errorHookId =
@@ -335,7 +338,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         mediaFrameless && 'otv-node-frameless',
         wide && 'wide',
         selected && 'selected',
-        isRunning && 'running',
+        isActive && 'running',
+        isQueued && 'queued',
         isError && 'error',
         isStale && 'stale',
         errorNumber && 'preflight-error',
@@ -350,7 +354,13 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       <div className="otv-node-eyebrow">
         <div className="otv-node-eyebrow-left">
           <span className="otv-node-eyebrow-icon">
-            {isRunning || isUploading ? <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+            {isActive || isUploading ? (
+              <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" />
+            ) : isQueued ? (
+              <RiTimeLine size={12} aria-hidden="true" />
+            ) : (
+              getNodeTypeIcon(nodeType)
+            )}
           </span>
           <span className="otv-node-eyebrow-title" title={title}>
             {errorNumber && `#${errorNumber} `}{title}
@@ -385,7 +395,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         <NodeActions
           id={id}
           hovered={hovered}
-          busy={isRunning || isUploading}
+          busy={isBusy || isUploading}
+          queued={isQueued}
           runDisabledReason={runDisabledReason}
           onPreview={previewKey && readyPreview !== previewKey ? undefined : onPreview}
         />
@@ -440,7 +451,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           </RecoverableMedia>
         ) : children}
 
-        {isRunning && (
+        {isBusy && (
           <NodeGenerationOverlay
             nodeId={id}
             nodeType={nodeType}
@@ -449,7 +460,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           />
         )}
 
-        {!isRunning && isUploading && (
+        {!isBusy && isUploading && (
           <div role="status" className="otv-node-uploading-badge">
             <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             <span>{isZh ? '上传中…' : 'Uploading…'}</span>

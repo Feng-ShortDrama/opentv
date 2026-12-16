@@ -1,4 +1,5 @@
 import type { ModelDescriptor } from './types.ts';
+import { isLocalCodingAgentModel } from './local-agent-models.ts';
 
 export type ModelTagTone = 'new' | 'hot' | 'value' | 'fast' | 'audio' | 'alpha';
 
@@ -109,6 +110,13 @@ export function estimateRunPowerCredits(costUsd?: number, explicitPower?: number
 }
 
 function resolveModelSummaries(model: ModelDescriptor): { zh: string; en: string } {
+  if (model.providerKind === 'local-agent' || isLocalCodingAgentModel(model.id, model.providerId)) {
+    const customDesc = model.description?.trim();
+    return {
+      zh: customDesc || `通过本机已安装的 ${model.displayName} 执行剧本拆解与文本生成`,
+      en: customDesc || `Run script breakdown & text generation via local ${model.displayName}`,
+    };
+  }
   const token = normalizeToken(model);
   if (/seedream[- ]5[.-]5/.test(token)) {
     return {
@@ -258,6 +266,10 @@ export function getModelPresentation(model: ModelDescriptor): ModelPresentationM
       tags.push(tag);
     }
   };
+
+  if (model.providerKind === 'local-agent' || isLocalCodingAgentModel(model.id, model.providerId)) {
+    pushTag({ id: 'local-agent', labelZh: '本地 Agent', labelEn: 'Local Agent', tone: 'hot' });
+  }
 
   if (
     /seedream[- ]5[.-]5|gpt[- ]image[- ]2\.6|kling[- ]image[- ]4|kling[- ]4|magi[- ]2|seedance[- ]2\.5|happywan/.test(token) ||

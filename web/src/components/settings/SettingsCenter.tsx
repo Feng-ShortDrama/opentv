@@ -31,6 +31,7 @@ import {
   subscribeTrackingStatus,
   trackUiClick,
 } from '../../tracking/tracert';
+import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
@@ -98,6 +99,7 @@ export function SettingsCenter() {
 
   const [accountBusy, setAccountBusy] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const host = getHost();
   const [appVersion, setAppVersion] = useState<string>();
   useEffect(() => {
@@ -136,6 +138,31 @@ export function SettingsCenter() {
     setCopiedId(id);
     pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
     schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+  };
+
+  const downloadDiagnostics = async () => {
+    if (exportingDiagnostics) return;
+    setExportingDiagnostics(true);
+    try {
+      const snapshot = getClientDiagnosticsSnapshot({ locale, theme });
+      const { blob, filename } = await api.exportDiagnosticsZip(snapshot);
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      pushToast(isZh ? `已导出诊断压缩包：${filename}` : `Exported diagnostic archive: ${filename}`, 'success');
+    } catch {
+      pushToast(isZh ? '导出诊断日志失败，请重试。' : 'Failed to export diagnostic archive. Please try again.', 'error');
+    } finally {
+      setExportingDiagnostics(false);
+    }
   };
 
   const modelsByModality = useMemo(
@@ -952,7 +979,7 @@ export function SettingsCenter() {
                   </summary>
                   <div
                     className="otv-sc-card-pad"
-                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}
+                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
                   >
                     {mcpConfig.tools.map((t) => (
                       <span key={t.name} className="otv-sc-pill" style={{ fontFamily: 'var(--otv-font-mono)' }}>
@@ -1377,15 +1404,20 @@ export function SettingsCenter() {
                       : 'Download a redacted ZIP containing health, Agent discovery, and job logs for bug reports. API keys are stripped.'}
                   </div>
                 </div>
-                <a
-                  href={api.getDiagnosticsExportUrl()}
-                  download="opendesign-tv-diagnostics.zip"
-                  data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.sm)}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={exportingDiagnostics}
+                  onClick={() => { void downloadDiagnostics(); }}
                 >
                   <RiDownload2Line size={13} aria-hidden="true" />
-                  <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
-                </a>
+                  <span>
+                    {exportingDiagnostics
+                      ? (isZh ? '正在导出…' : 'Exporting…')
+                      : (isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP')}
+                  </span>
+                </Button>
               </div>
 
               <div className="otv-sc-row">
@@ -1481,15 +1513,20 @@ export function SettingsCenter() {
                     {isZh ? '提交问题时可附上脱敏后的诊断压缩包' : 'Attach a redacted diagnostics archive when reporting an issue.'}
                   </div>
                 </div>
-                <a
-                  href={api.getDiagnosticsExportUrl()}
-                  download="opendesign-tv-diagnostics.zip"
-                  data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.sm)}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={exportingDiagnostics}
+                  onClick={() => { void downloadDiagnostics(); }}
                 >
                   <RiDownload2Line size={13} aria-hidden="true" />
-                  <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
-                </a>
+                  <span>
+                    {exportingDiagnostics
+                      ? (isZh ? '正在导出…' : 'Exporting…')
+                      : (isZh ? '导出 ZIP' : 'Export ZIP')}
+                  </span>
+                </Button>
               </div>
             </div>
           </div>

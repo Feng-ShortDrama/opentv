@@ -2,15 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { channelObjects } from './channel.ts';
+import type { Release } from './github.ts';
 import { plan, sha256, sums, verify, versionOf } from './manifest.ts';
-
-type Published = Parameters<typeof plan>[0];
-type Release = Omit<Published, 'assets'> & {
-  id: number;
-  immutable: boolean;
-  body: string | null;
-  assets: (Published['assets'][number] & { id: number })[];
-};
 
 type Replacement = {
   repo: string;
@@ -93,7 +86,7 @@ export async function replaceLatest({ repo, tag, sha, dir, notes, dryRun }: Repl
         (latest.body ?? '').replaceAll('\r\n', '\n') !== expectedBody.replaceAll('\r\n', '\n')) {
       throw new Error('Unexpected final release, tag or notes');
     }
-    console.log(`Verified ${names.length} assets on Latest release ${release.id}. Run release-sync.yml manually for ${tag}.`);
+    console.log(`Verified ${names.length} assets on Latest release ${release.id}.`);
   } catch (error) {
     console.error(`Replacement failed during ${step}. Original tag SHA: ${original}. No automatic rollback. Do not sync yet.`);
     try {

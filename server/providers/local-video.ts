@@ -1515,6 +1515,7 @@ export async function launchLocalH3StartScript(
     bin = 'powershell.exe';
     args = [
       '-NoProfile',
+      '-NonInteractive',
       '-ExecutionPolicy',
       'Bypass',
       '-File',
@@ -1540,7 +1541,10 @@ export async function launchLocalH3StartScript(
     writeSync(logFd, `\n--- [${startedAt}] Launching: ${command} ---\n`);
     const child = spawn(bin, args, {
       cwd: repoRoot,
-      detached: true,
+      // A detached Windows PowerShell can exit successfully without running -File.
+      // Keep the launcher in the current process group and hide its console instead.
+      detached: process.platform !== 'win32',
+      windowsHide: true,
       stdio: ['ignore', logFd, logFd],
       env: {
         ...process.env,

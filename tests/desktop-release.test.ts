@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse, stringify } from 'yaml';
 import { assemble } from '../scripts/release/assemble.ts';
 import { plan, sha256, sums, verify } from '../scripts/release/manifest.ts';
-import { candidateCommit } from '../scripts/release/prepare-draft.ts';
+import { candidateCommit, checkPublication } from '../scripts/release/prepare-draft.ts';
 import { replaceLatest } from '../scripts/release/replace.ts';
 
 const repo = 'nexu-io/opendesign-tv';
@@ -26,6 +27,88 @@ test('only accepts a successful candidate dispatch from this repository', () => 
   ]) {
     assert.throws(() => candidateCommit({ ...run, ...change }, repo, '123'));
   }
+});
+
+test('automatic publication requires a main candidate with signed Windows and two notarized Macs', () => {
+  const run = {
+    id: 123, path: '.github/workflows/desktop-candidate.yml', event: 'workflow_dispatch', head_branch: 'main',
+    head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success', head_repository: { full_name: repo },
+  };
+  const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-candidate.yml', import.meta.url), 'utf8'));
+  const job = (pattern: RegExp) => ({
+    conclusion: 'success',
+    steps: workflow.jobs.package.steps.filter((step: { name?: string }) => pattern.test(step.name ?? ''))
+      .map(({ name }: { name: string }) => ({ name, conclusion: 'success' })),
+  });
+  const mac = job(/^Sign and notarize/);
+  const win = job(/^Verify NSIS/);
+  const jobs = [mac, mac, win];
+  const main = 'refs/heads/main';
+  checkPublication(run, jobs, main, false);
+  checkPublication(run, jobs, 'refs/heads/preview', true);
+  assert.throws(() => checkPublication(run, jobs, 'refs/heads/other', false), /main/);
+  assert.throws(() => checkPublication({ ...run, head_branch: 'other' }, jobs, main, false), /main/);
+  assert.throws(() => checkPublication(run, [mac, win], main, false), /notarized/);
+  win.steps[0].conclusion = 'skipped';
+  assert.throws(() => checkPublication(run, jobs, main, false), /Windows/);
+});
+
+test('stable drafts and replacements reject unsigned candidates even without automatic sync', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-sign-check-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = {
+    id: 123, path: '.github/workflows/desktop-candidate.yml', event: 'workflow_dispatch', head_branch: 'main',
+    head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success', head_repository: { full_name: repo },
+  };
+  // Only the run and job lookups should happen before rejection.
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh
+case "$2" in
+  */runs/123) echo '${JSON.stringify(run)}' ;;
+  */runs/123/jobs*) echo '{"jobs":[]}' ;;
+  *) exit 42 ;;
+esac
+`, { mode: 0o755 });
+  for (const replace of ['false', 'true']) {
+    const result = spawnSync(process.execPath, ['scripts/release/prepare-draft.ts'], {
+      encoding: 'utf8', env: {
+        PATH: dir, CANDIDATE_RUN_ID: '123', GITHUB_REPOSITORY: repo, GITHUB_REF: 'refs/heads/main',
+        RELEASE_TAG: 'v0.1.0', PRERELEASE: 'false', PUBLISH_AND_SYNC: 'false', REPLACE_EXISTING: replace, DRY_RUN: 'false',
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /both notarized Macs and verified Windows signing/);
+  }
+});
+
+test('new drafts reject both tag spellings before uploading any asset', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8'));
+  const create = workflow.jobs.release.steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
+  assert.equal(workflow.concurrency.queue, 'max');
+  assert.doesNotMatch(workflow.concurrency.group, /inputs.tag/);
+  const stub = `gh() {
+    if [[ $1 == release ]]; then echo "unexpected upload"; return; fi
+    case "$2" in
+      --paginate) echo "$DRAFT" ;;
+      */tags/"$EXISTING") printf '[{"ref":"refs/tags/%s"}]' "$EXISTING" ;;
+      *) echo '[]' ;;
+    esac
+  }`;
+  for (const [tag, existing, draft] of [
+    ['v0.1.1', '0.1.1'], ['0.1.1', 'v0.1.1'], ['0.1.1', '0.1.1'], ['v0.1.1', '', '0.1.1'],
+  ]) {
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + '\n' + create.run], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, RELEASE_TAG: tag, EXISTING: existing, DRAFT: draft },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /already exists/);
+    assert.doesNotMatch(result.stdout, /unexpected upload/);
+  }
+});
+
+test('test-profile artifacts cannot be promoted even alongside a complete stable matrix', async t => {
+  const { source, win, build } = fixture(t);
+  renameSync(win.path, join(source, 'test-' + basename(win.path)));
+  await assert.rejects(build(), /test profile/i);
 });
 
 function fixture(t: TestContext, prerelease = false) {
@@ -83,6 +166,22 @@ for (const prerelease of [false, true]) {
     await verify(manifest, output);
   });
 }
+
+test('skips only UI screenshot artifacts alongside OpenTV and OpenDesign-TV candidates', async t => {
+  const { source, output, win, expected, build } = fixture(t);
+  renameSync(win.path, join(source, 'OpenTV-windows-2025-x64'));
+  for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined']) {
+    const dir = join(source, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'windows-home.png'), 'screenshot');
+  }
+  const unexpected = join(source, 'unrelated-artifact');
+  mkdirSync(unexpected);
+  await assert.rejects(build(), /Missing candidate-api-env.txt in unrelated-artifact/);
+  rmSync(unexpected, { recursive: true });
+  await build();
+  assert.deepEqual(readdirSync(output).sort(), expected.sort());
+});
 
 test('rejects missing installers, updater payloads and blockmaps', async t => {
   for (const suffix of ['x64.dmg', 'arm64.zip', 'x64.zip.blockmap', 'setup.exe', 'setup.exe.blockmap']) {
@@ -204,6 +303,14 @@ test('replaces the same published release, removes obsolete assets and uploads f
   }
 });
 
+test('replacement rebuilds a pruned release from the complete verified candidate', async t => {
+  const { options, gh, release, expected } = await replacement(t);
+  release.assets = expected.filter(name => /\.(dmg|exe|AppImage)$/.test(name))
+    .map((name, id) => ({ id, name, size: 1, digest: 'old' }));
+  await replaceLatest(options, gh);
+  assert.deepEqual(release.assets.map(a => a.name).sort(), expected.sort());
+});
+
 test('logs the observed tag and remaining assets after interrupted replacement operations', async t => {
   const log = t.mock.method(console, 'error', () => {});
   for (const failure of ['delete', 'upload', 'metadata']) {
@@ -230,6 +337,7 @@ test('workflow keeps replacement opt-in and mutually exclusive with draft creati
   const path = new URL('../.github/workflows/desktop-release.yml', import.meta.url);
   const workflow = parse(readFileSync(path, 'utf8'));
   const { inputs } = workflow.on.workflow_dispatch;
+  assert.equal(inputs.publish_and_sync.default, false);
   assert.equal(inputs.replace_existing.default, false);
   assert.equal(inputs.dry_run.default, true);
   const steps = workflow.jobs.release.steps;
@@ -239,4 +347,16 @@ test('workflow keeps replacement opt-in and mutually exclusive with draft creati
   assert.equal(replace.env.CANDIDATE_SHA, '${{ steps.prepare.outputs.sha }}');
   const draft = steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
   assert.equal(draft.if, 'inputs.dry_run == false && inputs.replace_existing == false');
+  assert.match(draft.run, /draft=\(--draft\)/);
+  assert.match(draft.run, /if \[\[ "\$PUBLISH_AND_SYNC" == true \]\]; then draft=\(\)/);
+  assert.match(draft.run, /"\$\{draft\[@\]\}" --target "\$CANDIDATE_SHA"/);
+  const { sync } = workflow.jobs;
+  assert.equal(sync.needs, 'release');
+  assert.equal(sync.if, 'inputs.publish_and_sync && !inputs.dry_run');
+  assert.equal(sync.uses, './.github/workflows/release-sync.yml');
+  assert.deepEqual(sync.with, { tag: '${{ inputs.tag }}', dry_run: false, notify: true, prune_github: true,
+    replace_existing: '${{ inputs.replace_existing }}', require_sync: true });
+  const target = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  assert.equal(target.on.workflow_call.inputs.dry_run.default, true);
+  assert.deepEqual(Object.keys(sync.secrets).sort(), Object.keys(target.on.workflow_call.secrets).sort());
 });

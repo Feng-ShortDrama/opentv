@@ -373,9 +373,9 @@
   gap: var(--od-space-10);
   height: 44px;
   padding: 0 var(--od-space-14);
-  border: 1px solid var(--od-border);
+  border: 1px solid var(--otv-border);
   border-radius: var(--od-radius-lg);
-  background: var(--otv-inset);
+  background: var(--otv-composer-bg);
   color: var(--od-dim);
   transition: border-color var(--od-duration-fast) var(--od-ease-out);
 }
