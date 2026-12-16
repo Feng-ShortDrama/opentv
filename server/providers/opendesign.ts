@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -221,6 +222,7 @@ async function verifiedWorkflowProfile(checkMembership: boolean) {
     throw new WorkspaceUnavailableError();
   }
   if (checkMembership) {
+    checkChargeAccount(binding.status, workspaceId);
     const current = await readWorkspaces(binding.apiUrl, token);
     // A single direct request has no running workflow to keep on a previous selection.
     if (binding.currentSelection) {
@@ -305,9 +307,9 @@ function parseFiniteUsd(value: unknown): number | undefined {
 export function extractUpstreamCostUsd(payload: unknown): number | undefined {
   if (!payload || typeof payload !== 'object') return undefined;
   const obj = payload as Record<string, unknown>;
+  const actual = parseFiniteUsd(obj.actual_cost_usd) ?? parseFiniteUsd(obj.actualCostUsd);
+  if (actual !== undefined) return actual;
   const direct =
-    parseFiniteUsd(obj.actual_cost_usd) ??
-    parseFiniteUsd(obj.actualCostUsd) ??
     parseFiniteUsd(obj.billed_usd) ??
     parseFiniteUsd(obj.billedUsd) ??
     parseFiniteUsd(obj.cost_usd) ??
@@ -2473,6 +2475,7 @@ export async function generateOpenDesignImage(opts: {
   );
 
   await opts.beforeDispatch?.();
+  checkChargeAccount(cachedStatus?.status, auth.workspaceId);
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,
@@ -2822,6 +2825,7 @@ export async function generateOpenDesignVideo(opts: {
     throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
   };
   await opts.beforeDispatch?.({ workspaceId: auth.workspaceId });
+  checkChargeAccount(cachedStatus?.status, auth.workspaceId);
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
@@ -2941,6 +2945,7 @@ export async function generateOpenDesignAudio(opts: {
         };
 
   await opts.beforeDispatch?.();
+  checkChargeAccount(cachedStatus?.status, auth.workspaceId);
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,
@@ -2991,6 +2996,7 @@ export async function generateOpenDesignText(
   await opts.authorizeText?.({
     providerId: 'opendesign-account', baseUrl: linkRoot(linkBaseUrl) + '/v1', apiKey: runtimeKey, workspaceId,
   });
+  checkChargeAccount(cachedStatus?.status, workspaceId);
   try {
     const res = await generateCompatibleText({
       ...opts,

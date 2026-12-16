@@ -970,3 +970,16 @@ test('OPEND-7233: local stop without a task ID warns about the submitting worksp
   assert.match(toast.message, /No task ID received.*ws_plus may still be charged/);
   assert.doesNotMatch(toast.message, /Check Jobs/);
 });
+
+test('OPEND-7137: canvas task previews belong to the receiving conversation and workspace', async t => {
+  const { vite } = await loadUi(t);
+  const { canvasTaskKey } = await vite.ssrLoadModule('/src/components/agent/CanvasContinuation.tsx');
+  const account = { signedIn: true, userId: 'owner', workspaceId: 'one', accountScope: 'login' };
+  const session = sessionFixture('first', 'same-canvas');
+  const key = canvasTaskKey(session, account);
+  assert.notEqual(key, canvasTaskKey({ ...session, id: 'second' }, account));
+  assert.notEqual(key, canvasTaskKey(session, { ...account, workspaceId: 'two' }));
+  assert.notEqual(key, canvasTaskKey(session, { ...account, userId: 'other' }));
+  assert.notEqual(key, canvasTaskKey(session, null));
+  assert.equal(key, canvasTaskKey(session, { ...account, accountScope: 'reauthorized' }));
+});
