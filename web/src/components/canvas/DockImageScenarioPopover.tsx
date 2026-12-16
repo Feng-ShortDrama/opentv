@@ -2,7 +2,6 @@ import React from 'react';
 import RiArchiveLine from 'open-design-ui/icons/archive-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
 import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
-import RiCameraLine from 'open-design-ui/icons/camera-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
@@ -17,6 +16,7 @@ import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiUser3Line from 'open-design-ui/icons/user-3-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
+import { CharacterViewsIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import {
   IMAGE_SCENARIO_PRESETS,
@@ -47,7 +47,7 @@ function renderScenarioIcon(icon: ImageScenarioIconKey): React.ReactNode {
     case 'grid-9':
       return <RiLayoutGridLine size={14} aria-hidden="true" />;
     case 'char-3view':
-      return <RiCameraLine size={14} aria-hidden="true" />;
+      return <CharacterViewsIcon size={14} />;
     case 'face-3view':
       return <RiFocus3Line size={14} aria-hidden="true" />;
     case 'char-sheet':

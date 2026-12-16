@@ -2,8 +2,6 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiMicLine from 'open-design-ui/icons/mic-line';
-import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPauseLine from 'open-design-ui/icons/pause-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
@@ -18,6 +16,7 @@ import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { speechVoiceState, speechVoiceLabel } from '@shared/model-capabilities';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
+import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
@@ -244,22 +243,18 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const quickTryItems: Array<{
     mode: 'text-to-speech' | 'text-to-music' | 'text-to-sfx';
     label: string;
-    icon: React.ReactNode;
   }> = [
     {
       mode: 'text-to-speech',
       label: isZh ? '配音旁白' : 'Voiceover TTS',
-      icon: <RiMicLine size={13} aria-hidden="true" />,
     },
     {
       mode: 'text-to-music',
       label: isZh ? '音乐配乐' : 'Background Music',
-      icon: <RiMusic2Line size={13} aria-hidden="true" />,
     },
     {
       mode: 'text-to-sfx',
       label: isZh ? '场景音效' : 'Scene SFX',
-      icon: <RiRhythmLine size={13} aria-hidden="true" />,
     },
   ];
 
@@ -332,7 +327,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     applyQuickAudioMode(item.mode);
                   }}
                 >
-                  {item.icon}
+                  <GenerationModeIcon mode={item.mode} />
                   <span className="otv-empty-try-label">{item.label}</span>
                   <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>

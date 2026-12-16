@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiAppsLine from 'open-design-ui/icons/apps-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
-import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import { ModelAssetIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -310,12 +310,12 @@ export const AssetLibraryDrawer: React.FC = () => {
       <div className="otv-chip-rail">
         {(
           [
-            { id: 'all', label: isZh ? '全部' : 'All', icon: <RiLayoutGridLine size={12} aria-hidden="true" /> },
+            { id: 'all', label: isZh ? '全部' : 'All', icon: <RiAppsLine size={12} aria-hidden="true" /> },
             { id: 'image', label: isZh ? '图片' : 'Images', icon: <RiImageLine size={12} aria-hidden="true" /> },
             { id: 'video', label: isZh ? '视频' : 'Videos', icon: <RiFilmLine size={12} aria-hidden="true" /> },
             { id: 'audio', label: isZh ? '音频' : 'Audio', icon: <RiMusic2Line size={12} aria-hidden="true" /> },
             { id: 'script', label: isZh ? '文本/脚本' : 'Text', icon: <RiFileTextLine size={12} aria-hidden="true" /> },
-            { id: 'model3d', label: isZh ? '3D 模型' : '3D', icon: <RiBox3Line size={12} aria-hidden="true" /> },
+            { id: 'model3d', label: isZh ? '3D 模型' : '3D', icon: <ModelAssetIcon size={12} /> },
           ] as const
         ).map((k) => (
           <Button
@@ -333,7 +333,7 @@ export const AssetLibraryDrawer: React.FC = () => {
 
       {filtered.length === 0 && !uploading ? (
         <div className="otv-muted otv-drawer-empty otv-asset-empty">
-          <RiFolderOpenLine size={24} className="otv-subtle" aria-hidden="true" />
+          <RiMultiImageLine size={24} className="otv-subtle" aria-hidden="true" />
           <div className="otv-asset-empty-title">
             {query.trim() || kindFilter !== 'all'
               ? isZh
@@ -412,7 +412,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                   {asset.kind === 'video' && <video src={src} muted preload="metadata" />}
                   {asset.kind === 'audio' && <RiMusic2Line size={22} className="otv-subtle" aria-hidden="true" />}
                   {asset.kind === 'script' && <RiFileTextLine size={22} className="otv-subtle" aria-hidden="true" />}
-                  {asset.kind === 'model3d' && <RiBox3Line size={22} className="otv-accent-text" aria-hidden="true" />}
+                  {asset.kind === 'model3d' && <ModelAssetIcon size={22} className="otv-accent-text" />}
                   {asset.kind !== 'image' &&
                     asset.kind !== 'video' &&
                     asset.kind !== 'audio' &&
@@ -426,7 +426,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                     ) : asset.kind === 'script' ? (
                       <RiFileTextLine size={10} aria-hidden="true" />
                     ) : asset.kind === 'model3d' ? (
-                      <RiBox3Line size={10} aria-hidden="true" />
+                      <ModelAssetIcon size={10} />
                     ) : (
                       <RiImageLine size={10} aria-hidden="true" />
                     )}

@@ -14,23 +14,23 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCrosshair2Line from 'open-design-ui/icons/crosshair-2-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
-import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMovie2Line from 'open-design-ui/icons/movie-2-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
+import RiZoomInLine from 'open-design-ui/icons/zoom-in-line';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { ASSET_UPLOAD_ACCEPT, inferAspectRatioFromDimensions } from '@shared/asset-drop';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -952,7 +952,7 @@ export const StoryboardView: React.FC = () => {
                 }}
               >
                 <span className="otv-sb-menu-item-main">
-                  <RiScissorsCutLine size={13} aria-hidden="true" />
+                  <RiMovie2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '一键合成' : 'Stitch Final MP4'}</span>
                 </span>
               </Button>
@@ -1095,7 +1095,7 @@ export const StoryboardView: React.FC = () => {
                     size="xs"
                     title={isZh ? '放大预览' : 'Expand preview'}
                     aria-label={isZh ? '放大预览' : 'Expand preview'}
-                    icon={<RiExpandDiagonalLine size={14} aria-hidden="true" />}
+                    icon={<RiZoomInLine size={14} aria-hidden="true" />}
                     onClick={() =>
                       openMediaLightbox({
                         kind: selectedItem.kind === 'video' ? 'video' : 'image',
@@ -1171,7 +1171,7 @@ export const StoryboardView: React.FC = () => {
                           }}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <RiFileCopyLine size={13} aria-hidden="true" />
+                            <DuplicateIcon size={13} aria-hidden="true" />
                             <span>{isZh ? '复制节点' : 'Duplicate Node'}</span>
                           </span>
                         </Button>

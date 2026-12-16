@@ -219,7 +219,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                   key={st.id}
                   type="button"
                   size="xs"
-                  variant={activeStyle === st.id ? 'primary' : 'secondary'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={activeStyle === st.id}
                   onClick={() => {
                     onChangeSubtitleStyle(selectedSubtitle.id, st.id);
                     onChangeDefaultSubtitleStyle(st.id);
@@ -364,7 +366,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                   key={opt.id}
                   type="button"
                   size="xs"
-                  variant={selectedClip.track === opt.id ? 'primary' : 'secondary'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={selectedClip.track === opt.id}
                   onClick={() => updateClip(selectedClip.id, { track: opt.id }, true)}
                 >
                   {isZh ? opt.zh : opt.en}
@@ -400,7 +404,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
               <IconButton
                 type="button"
                 size="xs"
-                variant={selectedClip.muted ? 'primary' : 'secondary'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                data-active={selectedClip.muted}
                 aria-label={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
                 title={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
                 icon={selectedClip.muted ? <RiVolumeMuteLine size={13} aria-hidden="true" /> : <RiVolumeUpLine size={13} aria-hidden="true" />}
@@ -732,7 +738,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                     key={sp}
                     type="button"
                     size="xs"
-                    variant={Math.abs(speed - sp) < 0.01 ? 'primary' : 'secondary'}
+                    variant="ghost"
+                    className="otv-editor-toggle"
+                    aria-pressed={Math.abs(speed - sp) < 0.01}
                     onClick={() => {
                       const sourceSpan = Math.max(0.2, trimEnd - trimStart);
                       const nextDur = Math.max(MIN_CLIP_DURATION_SEC, roundSec(sourceSpan / sp));
@@ -779,7 +787,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                 <IconButton
                   type="button"
                   size="xs"
-                  variant={selectedClip.muted ? 'primary' : 'secondary'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  data-active={selectedClip.muted}
                   aria-label={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
                   title={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
                   icon={selectedClip.muted ? <RiVolumeMuteLine size={13} aria-hidden="true" /> : <RiVolumeUpLine size={13} aria-hidden="true" />}
@@ -926,6 +936,8 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
             </summary>
             <div className="otv-ve-disclosure-body">
               <SelectDropdown
+                variant="ghost"
+                className="otv-editor-toggle"
                 value={activeTransition}
                 options={TRANSITION_OPTIONS.map((t) => ({
                   value: t.value,
@@ -1243,7 +1255,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                     key={fpsVal}
                     type="button"
                     size="xs"
-                    variant={timeline.fps === fpsVal ? 'primary' : 'secondary'}
+                    variant="ghost"
+                    className="otv-editor-toggle"
+                    aria-pressed={timeline.fps === fpsVal}
                     onClick={() => onChangeTimeline({ ...timeline, fps: fpsVal }, true)}
                   >
                     {fpsVal} fps

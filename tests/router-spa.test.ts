@@ -1110,6 +1110,29 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Import');
     await page.keyboard.press('Escape');
     assert.equal(await page.$(tip), null);
+
+    // The sidebar uses a filled link, while the project filter slides an indicator behind its tab.
+    const fill = (selector: string) => page.$eval(selector, async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      return getComputedStyle(el).backgroundColor;
+    });
+    for (const theme of ['dark', 'light']) {
+      await page.goto(`${url}/projects?theme=${theme}`, { waitUntil: 'domcontentloaded' });
+      const indicator = '[data-testid="projects-view"] [data-slot="tabs-indicator"]';
+      await page.waitForSelector(`html[data-theme="${theme}"] ${indicator}`, { visible: true });
+      const current = '[data-testid="nav-projects"]';
+      const other = '[data-testid="nav-home"]';
+      await page.hover(other);
+      const selected = await fill(current);
+      const hover = await fill(other);
+      assert.notEqual(hover, selected, `${theme}: hover must be distinct from selection`);
+      await page.hover(current);
+      assert.equal(await fill(current), selected, `${theme}: hover must preserve selection`);
+      const filter = '[data-testid="projects-view"] [role="tab"][aria-selected="false"]';
+      await page.hover(filter);
+      assert.equal(await fill(filter), hover, `${theme}: filter and navigation hover must match`);
+      assert.equal(await fill(indicator), selected, `${theme}: filter and navigation selection must match`);
+    }
   });
 
   it('keeps GitHub stars legible and the reused tooltip clear of the announcement', async (t) => {

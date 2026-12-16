@@ -5,8 +5,8 @@ import RiAlignItemTopLine from 'open-design-ui/icons/align-item-top-line';
 import RiAlignItemVerticalCenterLine from 'open-design-ui/icons/align-item-vertical-center-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -114,7 +114,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '复制所选节点 (⌘D)' : 'Duplicate Selected (⌘D)'}
         aria-label={isZh ? '复制所选节点' : 'Duplicate Selected'}
-        icon={<RiFileCopyLine size={14} aria-hidden="true" />}
+        icon={<DuplicateIcon size={14} aria-hidden="true" />}
         onClick={onDuplicateSelected}
       />
 

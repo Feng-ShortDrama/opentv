@@ -1,18 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -200,6 +200,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const [subtitleStyles, setSubtitleStyles] = useState<Record<string, SubtitleStyleKind>>({});
   const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyleKind>('classic');
 
+  const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const persistTimerRef = useRef<number | null>(null);
   const lastRenderedSignatureRef = useRef<string | null>(null);
@@ -447,6 +448,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Focus may still be on the trigger while the portaled menu is opening.
+      if (editorRef.current?.querySelector('.otv-select-trigger[aria-expanded="true"]')) return;
+      if (e.composedPath().some(el => el instanceof Element && el.matches('[role="menu"], [role="listbox"]'))) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         if (!rendering) {
@@ -878,6 +882,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   return (
     <div
+      ref={editorRef}
       className="otv-ve-overlay"
       role="dialog"
       aria-modal="true"
@@ -907,7 +912,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           <span className="otv-ve-header-sep" aria-hidden="true" />
 
           <div className="otv-ve-node-badge">
-            <RiClapperboardLine size={14} aria-hidden="true" />
+            <RiTimelineView size={14} aria-hidden="true" />
             <span>{nodeTitle}</span>
           </div>
         </div>
@@ -919,7 +924,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 key={ar}
                 type="button"
                 size="xs"
-                variant={timeline.aspectRatio === ar ? 'primary' : 'ghost'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                aria-pressed={timeline.aspectRatio === ar}
                 onClick={() =>
                   handleChangeTimeline({ ...timeline, aspectRatio: ar }, true)
                 }
@@ -935,7 +942,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 key={res}
                 type="button"
                 size="xs"
-                variant={timeline.resolution === res ? 'primary' : 'ghost'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                aria-pressed={timeline.resolution === res}
                 onClick={() =>
                   handleChangeTimeline({ ...timeline, resolution: res }, true)
                 }
@@ -1034,7 +1043,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <TabsTrigger value="canvas" icon={<RiStackLine size={13} aria-hidden="true" />}>
                 {isZh ? '画布素材' : 'Canvas'}
               </TabsTrigger>
-              <TabsTrigger value="assets" icon={<RiFolderOpenLine size={13} aria-hidden="true" />}>
+              <TabsTrigger value="assets" icon={<RiMultiImageLine size={13} aria-hidden="true" />}>
                 {isZh ? '资产库' : 'Assets'}
               </TabsTrigger>
               <TabsTrigger value="subtitles" icon={<RiClosedCaptioningLine size={13} aria-hidden="true" />}>
@@ -1182,7 +1191,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <div className="otv-ve-bin-scroll">
                 {libraryMediaAssets.length === 0 ? (
                   <div className="otv-ve-bin-empty">
-                    <RiFolderOpenLine size={22} aria-hidden="true" />
+                    <RiMultiImageLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
                         ? '暂无匹配素材，点击上方按钮上传'

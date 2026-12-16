@@ -1,12 +1,11 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
-import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
-import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
+import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { useAppStore } from '@/store/useAppStore';
 import {
@@ -96,17 +95,14 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const quickTryItems: Array<{
     mode: 'image-to-image' | 'upscale';
     label: string;
-    icon: React.ReactNode;
   }> = [
     {
       mode: 'image-to-image',
       label: isZh ? '图生图' : 'Image-to-Image',
-      icon: getMaterialCategoryIcon('style', 13),
     },
     {
       mode: 'upscale',
       label: isZh ? '图片高清放大' : 'HD Image Upscale',
-      icon: <RiExpandDiagonalLine size={13} aria-hidden="true" />,
     },
   ];
   const activeImageMode = nodeData.mode ? normalizeImageMode(nodeData.mode) : '';
@@ -166,7 +162,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     applyQuickMode(item.mode);
                   }}
                 >
-                  {item.icon}
+                  <GenerationModeIcon mode={item.mode} />
                   <span className="otv-empty-try-label">{item.label}</span>
                   <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>

@@ -527,6 +527,25 @@ test('detected cuts bound evenly subdivided long takes', async () => {
   assert.ok(shots.every(s => s.durationSec <= 5.5));
 });
 
+test('a session poll during the final canvas commit sees the completed remake job', async t => {
+  const f = await fixture(t);
+  const { projectId } = await f.create({ endSec: '2' });
+  let duringCommit: Promise<RemakeSession> | undefined;
+  t.after(eventBus.subscribe(event => {
+    if (event.type === 'canvas:updated' && event.projectId === projectId) {
+      duringCommit ??= f.service.getSession(projectId);
+    }
+  }));
+
+  const { job } = await f.request('sessions/' + projectId + '/keyframes', {}, 202);
+  const final = await f.wait(projectId, 'completed');
+  assert.ok(duringCommit);
+  const polled = await duringCommit;
+  assert.equal(polled.job?.id, job.id);
+  assert.equal(polled.job?.status, 'completed');
+  assert.equal(polled.revision, final.revision);
+});
+
 test('unchanged edits and reruns reuse paid media, audio edits only replace speech', async t => {
   const f = await fixture(t);
   const actorPrompt = 'A detective in a trench coat';

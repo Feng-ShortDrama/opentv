@@ -985,6 +985,9 @@ async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
+  await page.waitForSelector('.otv-tool-list .otv-menu-item-title');
+  const tools = await page.$$eval('.otv-tool-list .otv-menu-item-title', titles => titles.map(el => el.textContent?.trim()));
+  assert.equal(tools.filter(title => title === '视频续写').length, 1, 'Show one Extend action in All Tools');
   await Promise.all([
     page.waitForResponse(response => response.request().method() === 'PUT' &&
       response.request().postData()?.includes('"mode":"video-extend"') === true),

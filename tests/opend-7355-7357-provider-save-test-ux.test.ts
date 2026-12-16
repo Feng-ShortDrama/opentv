@@ -261,7 +261,7 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
           activeTimers.delete(timer);
           if (res.destroyed || res.writableEnded) return;
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ data: [{ id: 'slow-model-1' }, { id: 'slow-model-2' }] }));
+          res.end(JSON.stringify({ data: Array.from({ length: 205 }, (_, i) => ({ id: `slow-model-${i + 1}` })) }));
         }, 3000);
         timer.unref();
         activeTimers.add(timer);
@@ -491,6 +491,26 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       // Background refresh must still populate the remote models after ~3s with 0 page errors
       await page.waitForFunction(() => document.body.innerText.includes('slow-model-1'), { timeout: 8_000 });
 
+      // Search must reach models outside the first batch, even without expanding it.
+      const rows = '.otv-sc-model-row';
+      const more = '.otv-sc-model-more button';
+      const modelSearch = '[data-testid="settings-model-search-input"]';
+      assert.equal((await page.$$(rows)).length, 100);
+      await page.type(modelSearch, 'slow-model-205');
+      await page.waitForSelector('[data-model-id="slow-model-205"]', { timeout: 3000 });
+      await page.keyboard.press('Escape');
+      await page.click(more);
+      await page.click(more);
+      assert.equal((await page.$$(rows)).length, 205);
+      assert.equal(await page.$(more), null);
+      const providerSearch = '[data-testid="settings-provider-search-input"]';
+      await page.type(providerSearch, 'AtlasCloud');
+      assert.equal(await page.$eval('.otv-sc-detail-title', el => el.textContent), 'AtlasCloud');
+      assert.equal(await page.$eval('.otv-sc-detail-col', el => el.scrollTop), 0);
+      await page.type(providerSearch, '-unmatched');
+      assert.equal(await page.$('.otv-sc-detail-header'), null);
+      await page.click('[data-testid="settings-provider-search-clear"]');
+
       // 3. OPEND-7357: Also verify error Toast in Settings has ZERO overlap with header/topBar
       page.off('request', onRequest);
       await page.setRequestInterception(false);
@@ -565,6 +585,25 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
         editSaveElapsedMs < 1500,
         `${theme}: existing provider save took ${editSaveElapsedMs}ms, must NOT wait for 3000ms remote /models fetch`,
       );
+
+      // Only change the temporary provider created by this test.
+      const toggle = '.otv-sc-detail-col [role="switch"]';
+      await page.click(toggle);
+      await page.waitForSelector(`${toggle}[aria-checked="false"]:enabled`);
+      await page.click('.otv-sc-detail-header button:last-child');
+      await page.waitForSelector('.otv-sc-detail-inner .otv-go-success');
+      const gateway = async () => (await handle.providers.listProviders()).find(p => p.name === `Slow Gateway ${theme}`);
+      assert.equal((await gateway())?.enabled, false);
+      const remove = '[data-testid="settings-provider-delete"]';
+      await page.click(remove);
+      await page.waitForSelector('[data-testid="delete-provider-dialog-cancel"]:focus', { timeout: 3000 });
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="delete-provider-dialog"]', { hidden: true });
+      assert.ok(await gateway());
+      await page.click(remove);
+      await page.click('[data-testid="delete-provider-dialog-confirm"]');
+      await page.waitForSelector('[data-testid="delete-provider-dialog"]', { hidden: true });
+      assert.equal(await gateway(), undefined);
 
       assert.deepEqual(pageErrors, [], `${theme}: expected zero page/unhandled errors`);
       await page.close();

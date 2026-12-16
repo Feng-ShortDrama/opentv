@@ -8,17 +8,16 @@ import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
+import RiAtLine from 'open-design-ui/icons/at-line';
 import RiAttachment2 from 'open-design-ui/icons/attachment-2';
+import RiBrainLine from 'open-design-ui/icons/brain-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
 import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiFileUploadLine from 'open-design-ui/icons/file-upload-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
 import RiFlowChart from 'open-design-ui/icons/flow-chart';
 import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiFolderUploadLine from 'open-design-ui/icons/folder-upload-line';
@@ -29,12 +28,14 @@ import RiMagicLine from 'open-design-ui/icons/magic-line';
 import RiPictureInPicture2Line from 'open-design-ui/icons/picture-in-picture-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiSlashCommands2 from 'open-design-ui/icons/slash-commands-2';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiStopFill from 'open-design-ui/icons/stop-fill';
 import RiSubtractLine from 'open-design-ui/icons/subtract-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
+import { CompactContextIcon } from '@/components/common/ToolIcons';
 import type {
   AgentChoiceCardResponse,
   AgentFollowUpMode,
@@ -587,7 +588,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       },
       {
         cmd: '/compact',
-        icon: <RiCollapseDiagonalLine size={13} aria-hidden="true" />,
+        icon: <CompactContextIcon size={13} aria-hidden="true" />,
         label: isZh ? '压缩当前会话上下文' : 'Summarize & compact context',
         action: 'compact',
       },
@@ -1391,7 +1392,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           <Button
             variant="plain"
             type="button"
-            className="otv-session-trigger-btn"
+            className="otv-session-trigger-btn otv-editor-toggle"
+            aria-expanded={drawerOpen}
             data-testid="agent-session-trigger"
             onClick={() => {
               if (!drawerOpen) {
@@ -1453,7 +1455,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   }}
                   title={isZh ? '压缩上下文' : 'Compact context'}
                   aria-label={isZh ? '压缩上下文' : 'Compact context'}
-                  icon={<RiCollapseDiagonalLine size={13} />}
+                  icon={<CompactContextIcon size={13} />}
                 />
                 <a
                   className="otv-icon-action"
@@ -1756,7 +1758,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 [
                   { id: 'node', icon: <RiFlowChart size={12} aria-hidden="true" />, label: isZh ? '节点' : 'Nodes' },
                   { id: 'entity', icon: <RiGroupLine size={12} aria-hidden="true" />, label: isZh ? '人物/场景' : 'Characters' },
-                  { id: 'model', icon: <RiCpuLine size={12} aria-hidden="true" />, label: isZh ? '生成模型' : 'Generation models' },
+                  { id: 'model', icon: <RiBrainLine size={12} aria-hidden="true" />, label: isZh ? '生成模型' : 'Generation models' },
                   { id: 'file', icon: <RiFolderOpenLine size={12} aria-hidden="true" />, label: isZh ? '文件' : 'Files' },
                 ] as const
               ).map((tab) => (
@@ -2208,7 +2210,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 ) : m.kind === 'entity' ? (
                   <RiUserLine size={10} aria-hidden="true" />
                 ) : m.kind === 'model' ? (
-                  <RiCpuLine size={10} aria-hidden="true" />
+                  <RiBrainLine size={10} aria-hidden="true" />
                 ) : m.kind === 'skill' ? (
                   <RiMagicLine size={10} aria-hidden="true" />
                 ) : (
@@ -2352,7 +2354,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             <div className="otv-agent-composer-left">
               <IconButton
                 variant="plain"
-                className={`otv-icon-action ${attachOpen ? 'is-open' : ''}`}
+                className="otv-icon-action otv-editor-toggle"
                 disabled={hasPendingApproval || uploadingFiles}
                 data-testid="agent-attach-btn"
                 onClick={() => {
@@ -2377,7 +2379,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
               />
               <IconButton
                 variant="plain"
-                className={`otv-icon-action ${mentionOpen ? 'is-open' : ''}`}
+                className="otv-icon-action otv-editor-toggle"
                 disabled={hasPendingApproval}
                 data-testid="agent-context-btn"
                 onClick={() => {
@@ -2392,11 +2394,11 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 title={isZh ? '引用画布节点、角色或生成模型' : 'Reference nodes, characters, or generation models'}
                 aria-label={isZh ? '引用画布节点、角色或生成模型' : 'Reference nodes, characters, or generation models'}
                 aria-expanded={mentionOpen}
-                icon={<RiFlowChart size={14} />}
+                icon={<RiAtLine size={14} />}
               />
               <IconButton
                 variant="plain"
-                className={`otv-icon-action ${slashOpen ? 'is-open' : ''}`}
+                className="otv-icon-action otv-editor-toggle"
                 disabled={hasPendingApproval}
                 data-testid="agent-commands-btn"
                 onClick={() => {
@@ -2412,7 +2414,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 title={isZh ? '快捷指令' : 'Quick commands'}
                 aria-label={isZh ? '快捷指令' : 'Quick commands'}
                 aria-expanded={slashOpen}
-                icon={<RiFlashlightLine size={14} />}
+                icon={<RiSlashCommands2 size={14} />}
               />
               <AgentModelPicker
                 agentId={currentAgentId}

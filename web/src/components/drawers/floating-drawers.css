@@ -90,11 +90,6 @@
   flex-shrink: 0;
 }
 
-.otv-drawer-pin-btn.active {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
-}
-
 /* ==================== Shared Drawer Helpers ==================== */
 .otv-drawer-hint {
   font-size: var(--od-text-xs);

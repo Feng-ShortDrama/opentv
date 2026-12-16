@@ -153,9 +153,12 @@
   background: var(--otv-surface-1);
 }
 
-.otv-row2-left .otv-canvas-action:hover,
+.otv-row2-left .otv-canvas-action:hover {
+  background: var(--otv-nav-hover);
+}
+
 .otv-row2-left .otv-canvas-action[aria-expanded='true'] {
-  background: var(--otv-hover);
+  background: var(--otv-nav-selected);
 }
 
 /* Overflow Menu */
@@ -252,6 +255,10 @@
 }
 
 /* ==================== Canvas Switcher & Delete Confirm ==================== */
+.otv-od-positioner .otv-canvas-switcher-popover {
+  background: var(--otv-surface-1);
+}
+
 .otv-canvas-switcher-popover {
   width: min(220px, calc(100vw - var(--od-space-24)));
   max-height: min(400px, var(--available-height, 70vh));
@@ -277,11 +284,11 @@
 }
 
 .otv-canvas-switcher-row:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-canvas-switcher-row.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
 }
 
 .otv-canvas-switcher-row .otv-canvas-switcher-item {

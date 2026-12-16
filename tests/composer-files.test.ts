@@ -163,7 +163,7 @@ describe('Composer file handling & icon hygiene', () => {
     assert.ok(resolved.localImagePaths[0].endsWith('.png'));
   });
 
-  it('uses real icons instead of text monograms or @ / glyphs in composers and pickers', async () => {
+  it('uses avatars in pickers and consistent reference, command and attachment icons in both composers', async () => {
     const [pickerTsx, agentPanelTsx, homeViewTsx] = await Promise.all([
       readFile(path.join(REPO_ROOT, 'web/src/components/agent/AgentModelPicker.tsx'), 'utf8'),
       readFile(path.join(REPO_ROOT, 'web/src/components/agent/AgentPanel.tsx'), 'utf8'),
@@ -173,21 +173,17 @@ describe('Composer file handling & icon hygiene', () => {
     assert.doesNotMatch(pickerTsx, /\bagentMonogram\b/);
     assert.match(pickerTsx, /<AgentAvatar\b/);
 
-    assert.doesNotMatch(agentPanelTsx, /\b(AtSign|RiAtLine)\b/);
-    assert.doesNotMatch(agentPanelTsx, /\bSlash\b/);
-    assert.match(agentPanelTsx, /<RiAttachment2\b/);
     assert.match(agentPanelTsx, /<RiFlowChart\b/);
-    assert.match(agentPanelTsx, /<RiFlashlightLine\b/);
-    assert.match(agentPanelTsx, /<ComposerAttachmentTray\b/);
-    assert.match(agentPanelTsx, /\bcollectDroppedFiles\b/);
-    assert.match(agentPanelTsx, /\bextractClipboardFiles\b/);
+    assert.match(agentPanelTsx, /aria-expanded=\{mentionOpen\}\s+icon=\{<RiAtLine\b/);
+    assert.match(agentPanelTsx, /aria-expanded=\{slashOpen\}\s+icon=\{<RiSlashCommands2\b/);
+    assert.match(homeViewTsx, /data-testid="home-mention-btn"\s+icon=\{<RiAtLine\b/);
+    assert.match(homeViewTsx, /data-testid="home-slash-btn"\s+icon=\{<RiSlashCommands2\b/);
 
-    assert.doesNotMatch(homeViewTsx, /<(AtSign|RiAtLine)\b/);
-    assert.doesNotMatch(homeViewTsx, /<Slash\b/);
-    assert.match(homeViewTsx, /<RiFlowChart\b/);
-    assert.match(homeViewTsx, /<RiFlashlightLine\b/);
-    assert.match(homeViewTsx, /<ComposerAttachmentTray\b/);
-    assert.match(homeViewTsx, /\bcollectDroppedFiles\b/);
-    assert.match(homeViewTsx, /\bextractClipboardFiles\b/);
+    for (const composer of [agentPanelTsx, homeViewTsx]) {
+      assert.match(composer, /<RiAttachment2\b/);
+      assert.match(composer, /<ComposerAttachmentTray\b/);
+      assert.match(composer, /\bcollectDroppedFiles\b/);
+      assert.match(composer, /\bextractClipboardFiles\b/);
+    }
   });
 });
