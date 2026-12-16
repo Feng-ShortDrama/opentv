@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { FileText, Sparkles, Users } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import type { AssetRef, CanvasNode, CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
@@ -142,7 +142,6 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           onClick={() => void runNode(id, { autoCreateWorkflow: nodeData.autoCreateWorkflow !== false })}
           style={{ flex: '1 1 0', height: 32, fontSize: 'var(--od-text-sm)' }}
         >
-          {!isRunning && <Sparkles size={13} aria-hidden="true" />}
           <span>{isZh ? '拆解分镜工作流' : 'Build Workflow'}</span>
         </Button>
 
@@ -156,7 +155,6 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           onClick={() => void handleExtract()}
           title={isZh ? '提取角色三视图与场景设定' : 'Extract characters & scenes'}
         >
-          {!extracting && <Users size={12} aria-hidden="true" />}
           <span>{isZh ? '提取角色' : 'Characters'}</span>
         </Button>
       </div>

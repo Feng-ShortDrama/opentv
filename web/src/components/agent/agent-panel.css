@@ -3308,6 +3308,7 @@
 
 .otv-mention-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--od-space-4);
   padding: var(--od-space-4) var(--od-space-6);
@@ -3333,10 +3334,32 @@
   color: var(--otv-accent-text);
 }
 
+@container agent-panel (max-width: 360px) {
+  .otv-mention-tabs {
+    gap: var(--od-space-2);
+    padding-inline: var(--od-space-4);
+  }
+
+  .otv-mention-tab {
+    gap: var(--od-space-2);
+    padding-inline: var(--od-space-4);
+  }
+}
+
 .otv-mention-list {
   max-height: 200px;
   overflow-y: auto;
   padding: var(--od-space-4);
+}
+
+.otv-mention-types {
+  margin-bottom: var(--od-space-4);
+}
+
+.otv-mention-models {
+  max-height: 154px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .otv-mention-empty {
