@@ -59,6 +59,7 @@ export type EditorSelection =
 
 export interface EditorTimelineProps {
   timeline: EditorTimelineState;
+  missingClipIds: ReadonlySet<string>;
   playheadSec: number;
   selection: EditorSelection;
   canUndo: boolean;
@@ -96,6 +97,7 @@ const TRANSITION_LABELS_ZH: Record<string, string> = {
 
 export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   timeline,
+  missingClipIds,
   playheadSec,
   selection,
   canUndo,
@@ -116,6 +118,12 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   const subtitleTrackHidden = timeline.burnSubtitles === false;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  useEffect(() => {
+    if (selection?.kind === 'clip' && missingClipIds.has(selection.id)) {
+      scrollContainerRef.current?.querySelector('.otv-ve-clip.is-selected.is-missing')
+        ?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    }
+  }, [selection, missingClipIds]);
   const rulerLaneRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
@@ -678,6 +686,10 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
 
   const playheadLeftPx = Math.round(playheadSec * pxPerSec);
 
+  const clipLabel = (clip: EditorTimelineClip) => missingClipIds.has(clip.id)
+    ? `${isZh ? '缺少素材' : 'Missing media'} · ${clip.label} (${clip.assetPath})`
+    : clip.label;
+
   const renderAudioClip = (clip: EditorTimelineClip) => {
     const isSelected = selection?.kind === 'clip' && selection.id === clip.id;
     const widthPx = Math.max(28, Math.round(clip.durationSec * pxPerSec));
@@ -694,6 +706,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
         className={cn(
           'otv-ve-clip',
           'otv-ve-clip-audio',
+          missingClipIds.has(clip.id) && 'is-missing',
           clip.track === 'audio-bgm' && 'is-bgm',
           clip.track === 'audio-sfx' && 'is-sfx',
           clip.muted && 'is-muted',
@@ -712,7 +725,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             onSelect({ kind: 'clip', id: clip.id });
           }
         }}
-        title={`${clip.label} (${clip.durationSec.toFixed(1)}s)`}
+        title={`${clipLabel(clip)} (${clip.durationSec.toFixed(1)}s)`}
       >
         <div
           className="otv-ve-trim-handle is-left"
@@ -723,7 +736,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
         <div className="otv-ve-clip-body">
           <div className="otv-ve-audio-head">
             <span className="otv-ve-clip-tag">{roleLabel}</span>
-            <span className="otv-ve-clip-title">{clip.label}</span>
+            <span className="otv-ve-clip-title">{clipLabel(clip)}</span>
             <span className="otv-ve-clip-meta">
               {clip.muted ? (isZh ? '静音' : 'Muted') : `${volPct}%`}
             </span>
@@ -1020,6 +1033,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                     className={cn(
                       'otv-ve-clip',
                       'otv-ve-clip-video',
+                      missingClipIds.has(clip.id) && 'is-missing',
                       clip.muted && 'is-muted',
                       widthPx < 72 && 'is-compact',
                       isSelected && 'is-selected',
@@ -1036,7 +1050,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                         onSelect({ kind: 'clip', id: clip.id });
                       }
                     }}
-                    title={`${clip.label} · ${clip.durationSec.toFixed(1)}s`}
+                    title={`${clipLabel(clip)} · ${clip.durationSec.toFixed(1)}s`}
                   >
                     <div
                       className="otv-ve-trim-handle is-left"
@@ -1055,7 +1069,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                         {(() => {
                           const thumbSrc = api.getAssetFileUrl(activeProjectId, {
                             relativePath: clip.assetPath,
-                            url: clip.thumbnailUrl,
+                            url: clip.sourceProjectId ? undefined : clip.thumbnailUrl,
                             sourceProjectId: clip.sourceProjectId,
                           });
                           if (thumbSrc && clip.kind === 'image') {
@@ -1072,7 +1086,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                         })()}
                       </div>
                       <div className="otv-ve-clip-info">
-                        <span className="otv-ve-clip-title">{clip.label}</span>
+                        <span className="otv-ve-clip-title">{clipLabel(clip)}</span>
                         <div className="otv-ve-clip-badges">
                           <span className="otv-ve-clip-badge">{clip.durationSec.toFixed(1)}s</span>
                           {clip.speed && clip.speed !== 1 && (

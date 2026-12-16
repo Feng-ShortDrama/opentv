@@ -807,24 +807,12 @@ export function resolveTimelineClipMediaCandidates(
         ...(clip.sourceProjectId ? { sourceProjectId: clip.sourceProjectId } : {}),
       })
     : '';
-  const localFallbackUrl =
-    clip.assetPath && clip.sourceProjectId && clip.sourceProjectId !== projectId
-      ? resolveUrl(projectId, clip.assetPath)
-      : '';
+  // An explicit owner is authoritative, even if a stale thumbnail points elsewhere.
+  if (clip.sourceProjectId) return assetUrl ? [assetUrl] : [];
   const thumbUrl = clip.thumbnailUrl ? resolveUrl(projectId, clip.thumbnailUrl) : '';
-  const preferThumb = Boolean(
-    thumbUrl &&
-      clip.thumbnailUrl &&
-      (isExternalAssetUrl(clip.thumbnailUrl) ||
-        (!clip.sourceProjectId &&
-          (() => {
-            const loc = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl });
-            return Boolean(loc.sourceProjectId && loc.sourceProjectId !== projectId);
-          })())),
-  );
-  const ordered = preferThumb
-    ? [thumbUrl, assetUrl, localFallbackUrl]
-    : [assetUrl, thumbUrl, localFallbackUrl];
+  const thumbOwner = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl }).sourceProjectId;
+  const preferThumb = isExternalAssetUrl(clip.thumbnailUrl) || (thumbOwner && thumbOwner !== projectId);
+  const ordered = preferThumb ? [thumbUrl, assetUrl] : [assetUrl, thumbUrl];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const url of ordered) {

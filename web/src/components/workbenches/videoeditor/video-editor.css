@@ -1276,6 +1276,15 @@
   opacity: 0.45;
 }
 
+.otv-ve-clip.is-missing {
+  background: var(--otv-danger-soft);
+  border-color: var(--otv-danger);
+}
+
+.otv-ve-clip.is-missing .otv-ve-clip-title {
+  color: var(--otv-danger);
+}
+
 .otv-ve-clip.is-selected {
   border-color: var(--otv-focus);
   box-shadow: inset 0 0 0 1px var(--otv-focus);

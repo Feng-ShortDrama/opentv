@@ -95,6 +95,7 @@ function computeExportSignature(t: EditorTimelineState): string {
       track: c.track,
       kind: c.kind,
       assetPath: c.assetPath,
+      sourceProjectId: c.sourceProjectId,
       startSec: c.startSec,
       durationSec: c.durationSec,
       trimStartSec: c.trimStartSec,
@@ -191,6 +192,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const [mediaTarget, setMediaTarget] = useState<MediaTarget | null>(null);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [uploading, setUploading] = useState(false);
+  const [checkingSources, setCheckingSources] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [latestRender, setLatestRender] = useState<AssetItem | null>(null);
@@ -237,6 +239,40 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   const sourceKey = useCallback((clip: EditorTimelineClip) =>
     JSON.stringify([clip.sourceProjectId || activeProjectId, clip.assetPath]), [activeProjectId]);
+
+  const [missingSources, setMissingSources] = useState<ReadonlySet<string>>(() => new Set());
+  const sourceSignature = useMemo(() => JSON.stringify([...new Set(timeline.clips.map(sourceKey))].sort()),
+    [timeline.clips, sourceKey]);
+  const sourceCheck = useRef<AbortController | null>(null);
+  const checkSources = useCallback(async () => {
+    sourceCheck.current?.abort();
+    const controller = new AbortController();
+    sourceCheck.current = controller;
+    const missing = new Set<string>();
+    const sources = [...new Map(timelineRef.current.clips.map(clip => [sourceKey(clip), clip]))];
+    // Bound simultaneous HEAD requests even on long timelines.
+    for (let i = 0; i < sources.length; i += 8) {
+      await Promise.all(sources.slice(i, i + 8).map(async ([key, clip]) => {
+        const owner = clip.sourceProjectId || activeProjectId;
+        if (!owner || !await api.assetFileExists(owner, clip.assetPath, controller.signal)) missing.add(key);
+      }));
+    }
+    controller.signal.throwIfAborted();
+    setMissingSources(missing);
+    return missing;
+  }, [activeProjectId, sourceKey]);
+
+  // Check unique files on open and when sources change, not on every trim or drag.
+  useEffect(() => {
+    void checkSources().catch(() => {
+      // Export retries the check and reports connectivity errors.
+    });
+    return () => sourceCheck.current?.abort();
+  }, [checkSources, sourceSignature]);
+
+  const missingClipIds = useMemo(() => new Set(timeline.clips
+    .filter(clip => missingSources.has(sourceKey(clip))).map(clip => clip.id)),
+  [timeline.clips, missingSources, sourceKey]);
 
   // Match the original candidates again after awaiting probes. Preview metadata can
   // arrive in between, and a user may trim, replace or remove a clip.
@@ -778,16 +814,39 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       has_subtitles: timeline.burnSubtitles !== false && timeline.subtitles.length > 0,
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
     });
+    setPlaying(false);
+    setCheckingSources(true);
+    let missing: ReadonlySet<string>;
+    try {
+      missing = await checkSources();
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        pushToast(isZh ? '无法检查素材文件，请重试' : 'Could not check source files. Please retry.', 'error');
+      }
+      return;
+    } finally {
+      setCheckingSources(false);
+    }
+    const affected = timeline.clips
+      .filter(c => (c.track === 'video' || !c.muted) && missing.has(sourceKey(c)))
+      .sort((a, b) => a.startSec - b.startSec);
+    if (affected.length) {
+      const first = affected[0];
+      setSelection({ kind: 'clip', id: first.id });
+      setPlayheadSec(first.startSec);
+      pushToast(isZh
+        ? `${affected.length} 个片段缺少素材，已定位到「${first.label}」（${first.assetPath}）`
+        : `Missing media for ${affected.length} ${affected.length === 1 ? 'clip' : 'clips'}. Selected “${first.label}” (${first.assetPath}).`, 'error');
+      return;
+    }
     if (lastRenderedSignatureRef.current === currentSignature && latestDownloadUrl && latestAssetRef) {
       triggerFileDownload(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
       pushToast(isZh ? '已开始下载成片' : 'Download started', 'success');
       return;
     }
 
-    setPlaying(false);
     setRendering(true);
     setRenderProgress(10);
-
     try {
       const exportTimeline = buildExportTimeline(timeline);
       const asset = await stitchCanvas({
@@ -941,8 +1000,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             type="button"
             variant="primary"
             size="sm"
-            loading={rendering}
-            disabled={rendering}
+            loading={checkingSources || rendering}
+            disabled={checkingSources || rendering}
             icon={rendering ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
             onClick={() => void handleRenderExport()}
             data-testid="render-export-btn"
@@ -1341,6 +1400,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           onPointerDown={handleStartTimelineResize}
         />
         <EditorTimeline
+          missingClipIds={missingClipIds}
           timeline={timeline}
           playheadSec={playheadSec}
           selection={selection}

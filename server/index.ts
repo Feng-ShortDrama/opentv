@@ -1555,8 +1555,10 @@ export async function createServer(
       });
     }
 
-    const nodeStream = createReadStream(absPath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
+    const webStream = c.req.method === 'HEAD'
+      ? null
+      : Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>;
     return new Response(webStream, {
       status: 200,
       headers: {

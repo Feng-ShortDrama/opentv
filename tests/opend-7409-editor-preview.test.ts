@@ -92,8 +92,12 @@ test('OPEND-7409: paused editor paints the current frame on entry and across pro
   await expectFrame('00:02.09', [0, 255, 0]);
   await dragTo(6);
   await expectFrame('00:06.00', [0, 0, 255]);
+  await dragTo(8);
+  await expectFrame('00:08.00', [255, 255, 0]);
   await dragTo(13);
-  await expectFrame('00:13.00', [255, 255, 0]);
+  // The source has no local.mp4. Never paint Cut's yellow frame in its place.
+  await page.waitForFunction(() => document.querySelector('.otv-ve-stage-empty')?.textContent?.includes('Shot 2'));
+  assert.equal(await page.$('.otv-ve-stage-layer video'), null);
   await dragTo(16);
   await expectFrame('00:16.00', [255, 0, 0]);
   // A single pixel of movement can cross a frame boundary while paused.
@@ -102,4 +106,18 @@ test('OPEND-7409: paused editor paints the current frame on entry and across pro
   await dragTo(2);
   await page.mouse.up();
   await expectFrame('00:02.00', [0, 255, 0]);
+
+  const missing = '.otv-ve-clip-video.is-missing';
+  await page.waitForSelector(missing);
+  const titles = await page.$$eval(missing, clips => clips.map(c => c.getAttribute('title')));
+  assert.equal(titles.length, 1);
+  assert.match(titles[0]!, /Shot 2.*local\.mp4/);
+  const stitches: string[] = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname.endsWith('/stitch')) stitches.push(req.url());
+  });
+  await page.click('[data-testid="render-export-btn"]');
+  await page.waitForSelector(missing + '.is-selected');
+  await page.waitForFunction(() => document.querySelector('.otv-ve-timecode-now')?.textContent === '00:10.00');
+  assert.deepEqual(stitches, []);
 });

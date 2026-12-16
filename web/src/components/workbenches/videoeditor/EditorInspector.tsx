@@ -821,7 +821,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                         {(() => {
                           const thumbSrc = api.getAssetFileUrl(activeProjectId, {
                             relativePath: selectedClip.assetPath,
-                            url: selectedClip.thumbnailUrl,
+                            url: selectedClip.sourceProjectId ? undefined : selectedClip.thumbnailUrl,
                             sourceProjectId: selectedClip.sourceProjectId,
                           });
                           return thumbSrc && selectedClip.kind === 'image' ? (
