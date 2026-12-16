@@ -1672,7 +1672,10 @@ function createAppStore(
           if (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt)) return state;
         }
       }
-      return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
+      const combined = [job, ...state.jobs.filter(j => j.id !== job.id)];
+      const active = combined.filter(j => !j.finishedAt);
+      const finished = combined.filter(j => Boolean(j.finishedAt)).slice(0, 30);
+      return { jobs: [...active, ...finished] };
     });
   }
 
@@ -3415,12 +3418,18 @@ function createAppStore(
   },
 
   runNode: async (nodeId, overrides) => {
+    const { activeProjectId, activeCanvasId } = get();
+    if (!activeProjectId || !activeCanvasId) return;
     const { runNode } = await import('./workflowActions');
+    if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
     return runNode(workflowContext, nodeId, overrides);
   },
 
   runWorkflow: async (target) => {
+    const { activeProjectId, activeCanvasId } = get();
+    if (!activeProjectId || !activeCanvasId) return;
     const { runWorkflow } = await import('./workflowActions');
+    if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
     return runWorkflow(workflowContext, target);
   },
 

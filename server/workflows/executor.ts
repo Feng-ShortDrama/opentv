@@ -2438,7 +2438,6 @@ export class WorkflowExecutor {
     };
     let claimed = false;
     let dispatched = false;
-    let priorBatchTakeDispatched = false;
     let started = preRegisteredOwned;
     let currentNodeVisualStatus: NodeStatus = preRegisteredOwned
       ? 'queued'
@@ -2881,7 +2880,9 @@ export class WorkflowExecutor {
                   ...job,
                   status: 'queued',
                   progress: 0,
+                  runningStartedAt: undefined,
                   videoDispatch: undefined,
+                  videoTask: undefined,
                   queueAhead: ahead,
                   queueReason: qState.queueReason ?? 'video_slot',
                   message:
@@ -2987,7 +2988,6 @@ export class WorkflowExecutor {
             },
             signal: controller.signal,
           });
-          priorBatchTakeDispatched = true;
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
           if (typeof res.costUsd === 'number') {
@@ -3017,6 +3017,12 @@ export class WorkflowExecutor {
             }, jobId, revision);
             await this.recordVideoOrder(project.id, { ...videoOrder, status: 'saved' });
             videoOrder = undefined;
+            job = this.upsertJob({
+              ...job,
+              videoDispatch: undefined,
+              videoTask: undefined,
+              runningStartedAt: undefined,
+            });
           } else if (batchIdx < batchCount - 1 && batchRefs.length > 0) {
             extraTakes.push({
               id: `take-${randomUUID().slice(0, 6)}`,
@@ -3425,7 +3431,7 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (claimed && ((!dispatched && !priorBatchTakeDispatched) || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (claimed && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {

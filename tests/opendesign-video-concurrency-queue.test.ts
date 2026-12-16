@@ -1113,3 +1113,106 @@ test('OPEND-7395: cancelling a queued child and manually re-running it alongside
   const activeRes = await activeRun;
   assert.equal(activeRes.job.status, 'completed');
 });
+
+test('OPEND-7395 review: batchCount > 1 clears videoTask/runningStartedAt when queueing take 2 and releases guarded receipt if cancelled before dispatch', async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Batch Queue Receipt' });
+
+  const batchNode = {
+    ...createVideoNode('v-batch', '批量镜头', 'batch-shot'),
+    data: { ...createVideoNode('v-batch', '批量镜头', 'batch-shot').data, batchCount: 2 },
+  };
+  const siblingNode = createVideoNode('v-sibling', '并发占用镜头', 'sibling-shot');
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [batchNode, siblingNode] });
+
+  // Run batchNode under guard; release take 1 quickly, then hold the sibling task on quota=1
+  // so take 2 of batchNode is forced to wait in the shared queue before dispatch.
+  const holdTake1 = Promise.withResolvers<void>();
+  const holdTake2QueueBlocker = Promise.withResolvers<void>();
+  const take1Started = Promise.withResolvers<void>();
+  const take2QueuedObserved = Promise.withResolvers<WorkflowJob>();
+  let take1Completed = false;
+  let siblingAccepted = false;
+
+  state.holdVideoCompletion = holdTake1.promise;
+  state.onVideoAccepted = (_id, prompt) => {
+    if (prompt === 'batch-shot' && !take1Completed) {
+      take1Started.resolve();
+    } else if (prompt === 'sibling-shot') {
+      siblingAccepted = true;
+      state.holdVideoCompletion = holdTake2QueueBlocker.promise;
+    }
+  };
+
+  const batchJobId = 'job-' + randomUUID();
+  const batchPromise = studio.executor.runNode(project.id, canvas.id, 'v-batch', {
+    guarded: true,
+    idempotencyKey: 'batch-guarded-1',
+    jobId: batchJobId,
+  });
+
+  await take1Started.promise;
+  await t.waitFor(() => {
+    const take1RunningJob = studio.executor.getJob(batchJobId)!;
+    assert.ok(take1RunningJob.videoTask?.taskId, 'take 1 should attach videoTask while running');
+    assert.ok(take1RunningJob.runningStartedAt, 'take 1 should have runningStartedAt');
+  }, { timeout: 10_000 });
+
+  // Start sibling so it probes 429 against take 1 and queues behind the quota=1 slot.
+  const siblingPromise = studio.executor.runNode(project.id, canvas.id, 'v-sibling');
+  await t.waitFor(() => {
+    const siblingJob = studio.executor.listJobs(project.id).find((j) => j.nodeId === 'v-sibling');
+    assert.equal(siblingJob?.status, 'queued');
+  }, { timeout: 10_000 });
+
+  const unsub = eventBus.subscribe((ev) => {
+    if (ev.type !== 'job:progress') return;
+    const job = ev.payload?.job as WorkflowJob | undefined;
+    if (job && job.id === batchJobId && take1Completed && job.status === 'queued') {
+      take2QueuedObserved.resolve(job);
+    }
+  });
+  t.after(unsub);
+
+  take1Completed = true;
+  state.holdVideoCompletion = undefined;
+  holdTake1.resolve();
+
+  // Wait until sibling holds the single cloud slot and take 2 of v-batch re-enters queued.
+  await t.waitFor(() => {
+    assert.equal(siblingAccepted, true);
+  }, { timeout: 10_000 });
+  const take2QueuedJob = await take2QueuedObserved.promise;
+  assert.equal(take2QueuedJob.status, 'queued');
+  assert.equal(take2QueuedJob.videoTask, undefined, 'take 2 queued state must clear prior take videoTask');
+  assert.equal(take2QueuedJob.runningStartedAt, undefined, 'take 2 queued state must reset runningStartedAt');
+
+  // Cancel batchNode while take 2 is queued before dispatch.
+  assert.equal(studio.executor.cancelJob(batchJobId), true);
+  await assert.rejects(batchPromise, /cancelled|取消/i);
+
+  const cancelled = studio.executor.getJob(batchJobId)!;
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.videoTask, undefined, 'queued take 2 cancel must stay zero-charge with no videoTask');
+  assert.equal(cancelled.message, '已取消');
+
+  // Guarded .pending receipt must be released because take 1 already saved its VideoOrder and take 2 never dispatched!
+  assert.equal(
+    await new ExecutionReceipt(project.rootDir, canvas.id, 'v-batch', 'batch-guarded-1').pendingJob(),
+    undefined,
+  );
+  // Take 1's committed output remains preserved in takeHistory.
+  const afterCancelCanvas = await studio.store.getCanvas(project.id, canvas.id);
+  assert.equal(afterCancelCanvas.nodes.find((n) => n.id === 'v-batch')?.data.takeHistory?.length, 1);
+
+  // Release sibling and verify a follow-up guarded run on v-batch succeeds without "result is unknown".
+  state.holdVideoCompletion = undefined;
+  holdTake2QueueBlocker.resolve();
+  await siblingPromise;
+
+  const followUp = await studio.executor.runNode(project.id, canvas.id, 'v-batch', {
+    guarded: true,
+    idempotencyKey: 'batch-guarded-2',
+  });
+  assert.equal(followUp.job.status, 'completed');
+});
