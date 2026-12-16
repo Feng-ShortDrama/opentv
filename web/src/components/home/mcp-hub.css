@@ -88,15 +88,14 @@
 }
 
 .otv-mcp-host-row:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-mcp-host-row[data-active='true'] {
-  background: var(--otv-elevated);
-  border-color: var(--otv-border);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
-  box-shadow: var(--otv-shadow-sm);
+  font-weight: var(--od-weight-semibold);
 }
 
 .otv-mcp-host-ident {

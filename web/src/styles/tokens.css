@@ -14,6 +14,9 @@
   --otv-inset: color-mix(in srgb, var(--od-bg) 25%, var(--od-inset));
   --otv-elevated: var(--od-card, var(--od-panel));
   --otv-hover: var(--od-hover);
+  /* Shared navigation fills stay distinct even on adjacent panels with different surfaces. */
+  --otv-nav-hover: color-mix(in srgb, var(--otv-text-2) 8%, var(--otv-shell-bg));
+  --otv-nav-selected: color-mix(in srgb, var(--otv-text-2) 15%, var(--otv-shell-bg));
   --otv-active: var(--od-chrome-active);
   --otv-dot-color: color-mix(in srgb, var(--od-border) 70%, transparent);
   --otv-overlay: var(--od-overlay);
@@ -269,6 +272,7 @@
 
 :root[data-theme='dark'] {
   --otv-shell-bg: var(--od-bg);
+  --otv-nav-selected: var(--otv-surface-2);
   --otv-canvas-bg: color-mix(in srgb, var(--od-bg) 72%, var(--od-card));
   --otv-surface-1: color-mix(in srgb, var(--od-bg) 56%, var(--od-card));
   --otv-surface-2: color-mix(in srgb, var(--od-card) 66%, var(--od-hover));

@@ -130,7 +130,8 @@ export const NodeListDrawer: React.FC = () => {
     <>
       <IconButton
         type="button"
-        variant={searchOpen ? 'secondary' : 'ghost'}
+        variant="ghost"
+        className="otv-editor-toggle"
         size="xs"
         aria-label={isZh ? '切换搜索栏' : 'Toggle search'}
         title={isZh ? '搜索节点' : 'Search nodes'}
@@ -140,7 +141,8 @@ export const NodeListDrawer: React.FC = () => {
       />
       <IconButton
         type="button"
-        variant={compact ? 'secondary' : 'ghost'}
+        variant="ghost"
+        className="otv-editor-toggle"
         size="xs"
         aria-label={compact ? (isZh ? '详细模式' : 'Detailed view') : isZh ? '紧凑模式' : 'Compact view'}
         title={compact ? (isZh ? '切换详细模式' : 'Switch to detail view') : isZh ? '切换紧凑模式' : 'Switch to compact view'}

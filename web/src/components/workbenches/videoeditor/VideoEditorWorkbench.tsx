@@ -197,6 +197,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const [subtitleStyles, setSubtitleStyles] = useState<Record<string, SubtitleStyleKind>>({});
   const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyleKind>('classic');
 
+  const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const persistTimerRef = useRef<number | null>(null);
   const lastRenderedSignatureRef = useRef<string | null>(null);
@@ -419,6 +420,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Focus may still be on the trigger while the portaled menu is opening.
+      if (editorRef.current?.querySelector('.otv-select-trigger[aria-expanded="true"]')) return;
+      if (e.composedPath().some(el => el instanceof Element && el.matches('[role="menu"], [role="listbox"]'))) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         if (!rendering) {
@@ -832,6 +836,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   return (
     <div
+      ref={editorRef}
       className="otv-ve-overlay"
       role="dialog"
       aria-modal="true"
@@ -873,7 +878,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 key={ar}
                 type="button"
                 size="xs"
-                variant={timeline.aspectRatio === ar ? 'primary' : 'ghost'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                aria-pressed={timeline.aspectRatio === ar}
                 onClick={() =>
                   handleChangeTimeline({ ...timeline, aspectRatio: ar }, true)
                 }
@@ -889,7 +896,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 key={res}
                 type="button"
                 size="xs"
-                variant={timeline.resolution === res ? 'primary' : 'ghost'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                aria-pressed={timeline.resolution === res}
                 onClick={() =>
                   handleChangeTimeline({ ...timeline, resolution: res }, true)
                 }

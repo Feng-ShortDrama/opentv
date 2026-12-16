@@ -1391,7 +1391,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           <Button
             variant="plain"
             type="button"
-            className="otv-session-trigger-btn"
+            className="otv-session-trigger-btn otv-editor-toggle"
+            aria-expanded={drawerOpen}
             data-testid="agent-session-trigger"
             onClick={() => {
               if (!drawerOpen) {
@@ -2352,7 +2353,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             <div className="otv-agent-composer-left">
               <IconButton
                 variant="plain"
-                className={`otv-icon-action ${attachOpen ? 'is-open' : ''}`}
+                className="otv-icon-action otv-editor-toggle"
                 disabled={hasPendingApproval || uploadingFiles}
                 data-testid="agent-attach-btn"
                 onClick={() => {
@@ -2377,7 +2378,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
               />
               <IconButton
                 variant="plain"
-                className={`otv-icon-action ${mentionOpen ? 'is-open' : ''}`}
+                className="otv-icon-action otv-editor-toggle"
                 disabled={hasPendingApproval}
                 data-testid="agent-context-btn"
                 onClick={() => {
@@ -2396,7 +2397,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
               />
               <IconButton
                 variant="plain"
-                className={`otv-icon-action ${slashOpen ? 'is-open' : ''}`}
+                className="otv-icon-action otv-editor-toggle"
                 disabled={hasPendingApproval}
                 data-testid="agent-commands-btn"
                 onClick={() => {

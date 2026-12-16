@@ -1109,7 +1109,8 @@ export function HomeView() {
                 />
                 <IconButton
                   variant="plain"
-                  className="otv-icon-action"
+                  className="otv-icon-action otv-editor-toggle"
+                  aria-expanded={mentionOpen}
                   disabled={busy}
                   onClick={() => {
                     if (!mentionOpen) trackUiClick('home_composer', 'open_mention');
@@ -1124,7 +1125,8 @@ export function HomeView() {
                 />
                 <IconButton
                   variant="plain"
-                  className="otv-icon-action"
+                  className="otv-icon-action otv-editor-toggle"
+                  aria-expanded={slashOpen}
                   disabled={busy}
                   onClick={() => {
                     if (!slashOpen) trackUiClick('home_composer', 'open_slash');

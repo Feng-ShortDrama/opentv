@@ -843,7 +843,8 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
         <div className="otv-ve-tl-tools">
           <Button
             type="button"
-            variant={snapEnabled ? 'secondary' : 'ghost'}
+            variant="ghost"
+            className="otv-editor-toggle"
             size="xs"
             icon={<RiAnchorLine size={13} aria-hidden="true" />}
             aria-pressed={snapEnabled}
@@ -965,7 +966,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               <div className="otv-ve-track-actions">
                 <IconButton
                   type="button"
-                  variant={isTrackMuted(['video']) ? 'secondary' : 'ghost'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={isTrackMuted(['video'])}
                   size="xs"
                   aria-label={isZh ? '视频轨静音开关' : 'Toggle video track mute'}
                   title={isZh ? '静音原片音频' : 'Mute video track audio'}
@@ -1106,7 +1109,8 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               <div className="otv-ve-track-actions">
                 <IconButton
                   type="button"
-                  variant={subtitleTrackHidden ? 'secondary' : 'ghost'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
                   size="xs"
                   aria-label={isZh ? '显示并导出字幕' : 'Show and export subtitles'}
                   aria-pressed={!subtitleTrackHidden}
@@ -1201,7 +1205,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               <div className="otv-ve-track-actions">
                 <IconButton
                   type="button"
-                  variant={isTrackMuted(['audio-vo']) ? 'secondary' : 'ghost'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={isTrackMuted(['audio-vo'])}
                   size="xs"
                   aria-label={isZh ? '配音轨静音开关' : 'Toggle voiceover track mute'}
                   title={isZh ? '静音配音轨' : 'Mute voiceover track'}
@@ -1245,7 +1251,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               <div className="otv-ve-track-actions">
                 <IconButton
                   type="button"
-                  variant={isTrackMuted(['audio-bgm', 'audio-sfx']) ? 'secondary' : 'ghost'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={isTrackMuted(['audio-bgm', 'audio-sfx'])}
                   size="xs"
                   aria-label={isZh ? '配乐音效轨静音开关' : 'Toggle BGM/SFX track mute'}
                   title={isZh ? '静音配乐/音效轨' : 'Mute BGM/SFX track'}

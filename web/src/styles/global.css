@@ -264,12 +264,12 @@ select option {
 }
 
 .otv-tab-pill:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-tab-pill.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
   flex-shrink: 0;
   min-width: 96px;
@@ -512,18 +512,33 @@ select option {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
+/* Editor toolbars, inspectors and preset pickers share the same selection states. */
+.otv-editor-toggle.otv-select-trigger {
+  background-color: var(--otv-inset);
+}
+
+.otv-editor-toggle:hover:enabled {
+  background-color: var(--otv-nav-hover);
+  color: var(--otv-text-1);
+}
+
+.otv-editor-toggle:is([aria-pressed='true'], [aria-expanded='true'], [data-active='true']):enabled {
+  background-color: var(--otv-nav-selected);
+  color: var(--otv-text-1);
+}
+
 .otv-icon-btn:not([data-odui-component]):hover:not(:disabled) {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-icon-btn.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
 .otv-icon-btn.active:hover:not(:disabled) {
-  background: var(--otv-hover);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
@@ -647,6 +662,24 @@ select optgroup {
   border: 1px solid var(--otv-border);
 }
 
+.otv-od-positioner [data-slot='dropdown'] {
+  background: var(--otv-surface-1);
+}
+
+.otv-od-positioner :is(
+  [data-slot='dropdown-item'][data-tone='default'],
+  [data-slot='dropdown-radio-item'],
+  [data-slot='dropdown-sub-trigger']
+):is(:hover, [data-highlighted]):not([data-disabled], [data-checked], [data-popup-open], [data-selected='true']) {
+  background-color: var(--otv-nav-hover);
+}
+
+.otv-od-positioner [data-slot='dropdown-item'][data-tone='default'][data-selected='true']:not([data-disabled]),
+.otv-od-positioner [data-slot='dropdown-radio-item'][data-checked]:not([data-disabled]),
+.otv-od-positioner [data-slot='dropdown-sub-trigger'][data-popup-open]:not([data-disabled]) {
+  background-color: var(--otv-nav-selected);
+}
+
 .otv-od-positioner [data-slot='dropdown'],
 .otv-od-positioner [data-slot='dropdown-item'],
 .otv-od-positioner [data-slot='dropdown-radio-item'],
@@ -661,6 +694,20 @@ select optgroup {
 
 .otv-od-positioner [data-slot='popover-arrow'] {
   background: var(--od-card);
+}
+
+/* Filled tabs use either a sliding indicator or a static active trigger. */
+[data-slot='tabs-list']:is([data-variant='pill'], [data-variant='capsule']) {
+  background-color: var(--otv-inset);
+}
+
+[data-slot='tabs-trigger']:is([data-variant='pill'], [data-variant='capsule']):hover:not([data-active], [data-disabled], :disabled) {
+  background-color: var(--otv-nav-hover);
+}
+
+[data-slot='tabs-indicator']:is([data-variant='pill'], [data-variant='capsule']),
+[data-slot='tabs-list']:is([data-variant='pill'], [data-variant='capsule']):not(:has([data-slot='tabs-indicator'])) [data-slot='tabs-trigger'][data-active] {
+  background-color: var(--otv-nav-selected);
 }
 
 .otv-od-tabs-wrap [data-slot='tabs-list'] {
@@ -722,7 +769,7 @@ select optgroup {
   max-height: min(416px, var(--available-height));
   padding: var(--od-space-8);
   gap: var(--od-space-6);
-  background: var(--otv-elevated);
+  background: var(--otv-surface-1);
   border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-md);
   box-shadow: var(--otv-shadow-lg);
@@ -808,7 +855,7 @@ select optgroup {
 }
 
 .otv-model-option[data-selected] {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   font-weight: 600;
 }
 
@@ -817,8 +864,8 @@ select optgroup {
   cursor: not-allowed;
 }
 
-.otv-model-option[data-highlighted]:not([data-disabled]) {
-  background: var(--otv-hover);
+.otv-model-option[data-highlighted]:not([data-disabled]):not([data-selected]) {
+  background: var(--otv-nav-hover);
 }
 
 .otv-select-menu {
@@ -1086,7 +1133,7 @@ select optgroup {
 }
 
 .otv-nav-item.otv-sidebar-user[aria-expanded='true'] {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
@@ -1151,13 +1198,13 @@ select optgroup {
 }
 
 .otv-nav-item:hover {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-nav-item.active,
 .otv-nav-item.active:hover {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
   font-weight: 600;
 }
@@ -1828,7 +1875,7 @@ button.otv-recent-project:disabled {
   padding: 0 var(--od-space-12);
   border: 0;
   border-radius: var(--otv-radius-pill);
-  background: var(--od-card);
+  background: var(--otv-surface-1);
   color: var(--otv-text-2);
   font-size: var(--od-text-xs);
   font-weight: 500;
@@ -1839,9 +1886,13 @@ button.otv-recent-project:disabled {
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-.otv-composer-query-pill:hover,
+.otv-composer-query-pill:hover {
+  background: var(--otv-nav-hover);
+  color: var(--otv-text-1);
+}
+
 .otv-composer-query-pill.active {
-  background: var(--otv-hover);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
@@ -1875,7 +1926,7 @@ button.otv-recent-project:disabled {
   height: var(--otv-control-h);
   padding: 0 var(--od-space-12);
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
+  background: var(--otv-surface-1);
   color: var(--otv-text-2);
   font-size: var(--od-text-sm);
   font-weight: 500;
@@ -1885,18 +1936,13 @@ button.otv-recent-project:disabled {
 }
 
 .otv-pill:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-pill.active {
-  background: var(--otv-cta-bg);
-  color: var(--otv-cta-text);
-}
-
-.otv-pill.active:hover {
-  background: var(--otv-cta-hover);
-  color: var(--otv-cta-text);
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
 }
 
 .otv-grid-4 {
@@ -2777,7 +2823,21 @@ svg.otv-subtle {
   min-width: 0;
 }
 
-/* Quiet Inline Link Action (Replaces Repetitive Bordered Buttons) */
+/* Secondary navigation shares typography without changing each control's shape. */
+.otv-link-action,
+.otv-template-link {
+  color: var(--otv-text-2);
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+}
+
+.otv-link-action:hover,
+.otv-link-action:focus-visible,
+.otv-template-link:hover,
+.otv-template-link:focus-visible {
+  color: var(--otv-text-1);
+}
+
 .otv-link-action {
   display: inline-flex;
   align-items: center;
@@ -2786,9 +2846,6 @@ svg.otv-subtle {
   padding: 0 var(--od-space-6);
   border-radius: var(--otv-radius-xs);
   background: transparent;
-  color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
-  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
@@ -2797,7 +2854,6 @@ svg.otv-subtle {
 
 .otv-link-action:hover {
   background: var(--otv-hover);
-  color: var(--otv-text-1);
 }
 
 /* Segmented Tabs (Unified MCP Client Switcher) */
@@ -2836,10 +2892,11 @@ svg.otv-subtle {
 
 .otv-seg-tab:hover {
   color: var(--otv-text-1);
+  background: var(--otv-nav-hover);
 }
 
 .otv-seg-tab.active {
-  background: var(--otv-elevated);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
   box-shadow: var(--otv-shadow-sm);
 }
@@ -3652,14 +3709,23 @@ svg.otv-subtle {
 .otv-featured-header h1,
 .otv-featured-header h2 {
   margin: 0;
-  font-size: var(--od-text-title);
-  font-weight: 700;
+  font-size: var(--od-text-body);
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
 
 .otv-featured-header > :last-child {
   margin-left: auto;
+}
+
+/* Keep the md hit areas as the labels get smaller. */
+.otv-featured-header .otv-template-link {
+  padding-inline: var(--od-space-24);
+}
+
+.otv-featured-more .otv-template-link {
+  padding-inline: var(--od-space-26);
 }
 
 .otv-featured-toolbar {
@@ -3703,18 +3769,12 @@ svg.otv-subtle {
 
 .otv-featured-mode-btn:hover {
   color: var(--otv-text-1);
+  background: var(--otv-nav-hover);
 }
 
 .otv-featured-mode-btn.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
-  font-weight: 600;
-}
-
-.otv-featured-header h1,
-.otv-featured-header h2 {
-  margin: 0;
-  font-size: var(--od-text-body);
   font-weight: 600;
 }
 
@@ -3737,14 +3797,15 @@ svg.otv-subtle {
   flex-shrink: 0;
 }
 
-.otv-featured-tab:hover,
-.otv-featured-tab[aria-pressed='true'] {
-  background: var(--otv-surface-2);
+.otv-featured-tab:hover {
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-featured-tab[aria-pressed='true'] {
   font-weight: 600;
+  color: var(--otv-text-1);
+  background: var(--otv-nav-selected);
 }
 
 .otv-featured-grid {
@@ -3939,6 +4000,8 @@ svg.otv-subtle {
 
 /* ==================== Bottom-Left User Popover Preferences ==================== */
 .otv-user-popover {
+  /* DarkMode measures the active button on mount, before the popover finishes fading in. */
+  scale: none;
   width: 248px;
   padding: var(--od-space-6);
   display: flex;
@@ -3972,8 +4035,12 @@ svg.otv-subtle {
 }
 
 .otv-user-pref-row [data-slot='dark-mode-indicator'] {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   box-shadow: none;
+}
+
+.otv-user-pref-row [data-slot='dark-mode-option']:hover:not([data-active]) {
+  background: var(--otv-nav-hover);
 }
 
 .otv-user-pref-row [data-slot='dark-mode-option'][data-active] {
@@ -4006,10 +4073,11 @@ svg.otv-subtle {
 
 .otv-locale-segment-btn:hover {
   color: var(--od-strong);
+  background: var(--otv-nav-hover);
 }
 
 .otv-locale-segment-btn.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--od-strong);
   font-weight: 600;
 }

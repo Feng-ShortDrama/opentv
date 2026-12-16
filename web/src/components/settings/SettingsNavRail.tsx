@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
 import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
 import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
+import { SettingsSearch } from './SettingsSearch';
 import RiComputerLine from 'open-design-ui/icons/computer-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
@@ -118,41 +118,13 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
         <span>{t.nav.goBack}</span>
       </Button>
 
-      <div
-        className={`otv-sc-search-wrap${navSearch.length > 0 ? ' otv-sc-search-wrap--has-value' : ''}`}
-      >
-        <RiSearchLine size={13} className="otv-sc-search-icon" aria-hidden="true" />
-        <input
-          ref={navSearchInputRef}
-          type="text"
-          className="otv-sc-search-input"
-          data-testid="settings-nav-search-input"
-          aria-label={t.searchPlaceholder}
-          value={navSearch}
-          onChange={(e) => setNavSearch(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && !e.nativeEvent.isComposing && navSearch.length > 0) {
-              e.preventDefault();
-              e.stopPropagation();
-              setNavSearch('');
-            }
-          }}
-          placeholder={t.searchPlaceholder}
-        />
-        {navSearch.length > 0 && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="otv-sc-search-clear"
-            data-testid="settings-nav-search-clear"
-            aria-label={t.clearSearch}
-            title={t.clearSearch}
-            icon={<RiCloseLine size={13} aria-hidden="true" />}
-            onClick={clearNavSearch}
-          />
-        )}
-      </div>
+      <SettingsSearch
+        inputRef={navSearchInputRef}
+        placeholder={t.searchPlaceholder}
+        value={navSearch}
+        onChange={setNavSearch}
+        testId="settings-nav-search"
+      />
 
       {filteredGroups.length > 0 ? (
         <Menu

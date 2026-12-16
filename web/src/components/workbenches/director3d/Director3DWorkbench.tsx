@@ -1283,7 +1283,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           <div className="otv-d3d-divider-v" />
           <IconButton
             type="button"
-            variant={leftOpen ? 'secondary' : 'ghost'}
+            variant="ghost"
+            className="otv-editor-toggle"
+            aria-expanded={leftOpen}
             size="sm"
             onClick={() => setLeftOpen((v) => !v)}
             aria-label={isZh ? '切换左侧资源栏' : 'Toggle left panel'}
@@ -1340,6 +1342,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           </div>
           {viewMode === 'camera' && (
             <SelectDropdown
+              variant="ghost"
+              className="otv-editor-toggle"
               size="xs"
               value={activeCamera?.id ?? ''}
               ariaLabel={isZh ? '切换当前机位' : 'Active camera'}
@@ -1833,6 +1837,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </div>
                 <div className="otv-d3d-ab-row">
                   <SelectDropdown
+                    variant="ghost"
+                    className="otv-editor-toggle"
                     size="xs"
                     style={{ flex: 1, minWidth: 0 }}
                     value={startCamera?.id ?? ''}
@@ -1842,6 +1848,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   />
                   <span>→</span>
                   <SelectDropdown
+                    variant="ghost"
+                    className="otv-editor-toggle"
                     size="xs"
                     style={{ flex: 1, minWidth: 0 }}
                     value={endCamera?.id ?? ''}
@@ -2052,7 +2060,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 <div className="otv-d3d-grid-2">
                   <Button
                     type="button"
-                    variant={stage.showGrid !== false ? 'secondary' : 'outline'}
+                    variant="ghost"
+                    className="otv-editor-toggle"
+                    data-active={stage.showGrid !== false}
                     size="xs"
                     icon={<RiGridLine size={12} aria-hidden="true" />}
                     onClick={() => patchStage({ showGrid: stage.showGrid === false })}
@@ -2063,7 +2073,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   </Button>
                   <Button
                     type="button"
-                    variant={showRuleOfThirds ? 'secondary' : 'outline'}
+                    variant="ghost"
+                    className="otv-editor-toggle"
+                    data-active={showRuleOfThirds}
                     size="xs"
                     onClick={() => setShowRuleOfThirds((v) => !v)}
                   >
@@ -2542,7 +2554,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                         <Button
                           key={poseKey}
                           type="button"
-                          variant={active ? 'primary' : 'secondary'}
+                          variant="ghost"
+                          className="otv-editor-toggle"
+                          aria-pressed={active}
                           size="xs"
                           onClick={() =>
                             handleUpdateActor(selectedActor.id, {
@@ -2643,11 +2657,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     <Button
                       key={opt.value}
                       type="button"
-                      variant={
-                        (selectedCamera.aspectRatio ?? '16:9') === opt.value
-                          ? 'primary'
-                          : 'secondary'
-                      }
+                      variant="ghost"
+                      className="otv-editor-toggle"
+                      aria-pressed={(selectedCamera.aspectRatio ?? '16:9') === opt.value}
                       size="xs"
                       onClick={() =>
                         handleUpdateCamera(selectedCamera.id, {
@@ -2763,7 +2775,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </Button>
                 <Button
                   type="button"
-                  variant={stage.startCameraId === selectedCamera.id ? 'secondary' : 'outline'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={stage.startCameraId === selectedCamera.id}
                   size="xs"
                   onClick={() => patchStage({ startCameraId: selectedCamera.id })}
                 >
@@ -2771,7 +2785,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </Button>
                 <Button
                   type="button"
-                  variant={stage.endCameraId === selectedCamera.id ? 'secondary' : 'outline'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={stage.endCameraId === selectedCamera.id}
                   size="xs"
                   onClick={() => patchStage({ endCameraId: selectedCamera.id })}
                 >

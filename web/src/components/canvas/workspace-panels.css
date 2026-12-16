@@ -70,12 +70,12 @@
 }
 
 .otv-rail-btn:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-rail-btn.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
@@ -152,15 +152,6 @@
   gap: 4px;
 }
 
-.otv-seg-tab:hover {
-  color: var(--otv-text-1);
-}
-
-.otv-seg-tab.active {
-  background: var(--otv-surface-2);
-  color: var(--otv-text-1);
-}
-
 .otv-chip-rail {
   display: flex;
   align-items: center;
@@ -182,7 +173,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
+  background: var(--otv-surface-1);
   color: var(--otv-text-2);
   font-size: 11.5px;
   font-weight: 500;
@@ -192,13 +183,13 @@
 }
 
 .otv-chip:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-chip.active {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
 }
 
 .otv-list-row {
@@ -217,11 +208,11 @@
 
 .otv-list-row:hover,
 .otv-menu-node-item:hover {
-  background: color-mix(in srgb, var(--otv-hover) 20%, transparent);
+  background: var(--otv-nav-hover);
 }
 
 .otv-list-row.active {
-  background: var(--otv-active);
+  background: var(--otv-nav-selected);
 }
 
 .otv-list-row-actions {
@@ -1127,7 +1118,7 @@
   container: prompt-dock / inline-size;
   max-height: var(--otv-dock-max-h, none);
   overflow-y: auto;
-  background: var(--otv-composer-bg);
+  background: var(--otv-surface-1);
   border: var(--od-space-4) solid var(--otv-elevated);
   border-radius: var(--od-radius-step-20);
   box-shadow: inset 0 0 0 1px var(--dock-outline), var(--otv-shadow-lg);
@@ -1235,15 +1226,22 @@
   padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-sm);
   border: 1px solid transparent;
-  background: var(--otv-surface-2);
+  background: var(--otv-inset);
   color: var(--otv-text-2);
   font-size: var(--od-text-sm);
   font-weight: 500;
 }
 
-.otv-dock-add-ref-btn:hover {
+.otv-dock-add-ref-btn:enabled:hover,
+.otv-dock-inline-btn:enabled:hover {
   color: var(--otv-text-1);
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
+}
+
+.otv-dock-add-ref-btn:enabled.active,
+.otv-dock-inline-btn:enabled[aria-expanded='true'] {
+  color: var(--otv-text-1);
+  background: var(--otv-nav-selected);
 }
 
 .otv-dock-mini-tools {
@@ -1266,9 +1264,13 @@
   font-weight: 500;
 }
 
-.otv-dock-ghost-pill:hover,
+.otv-dock-ghost-pill:hover {
+  background: var(--otv-nav-hover);
+  color: var(--otv-text-1);
+}
+
 .otv-dock-ghost-pill.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
@@ -1359,11 +1361,6 @@
   transition: background-color 140ms ease, color 140ms ease;
 }
 
-.otv-dock-inline-btn:hover {
-  background: var(--otv-hover);
-  color: var(--otv-text-1);
-}
-
 .otv-dock-inline-label {
   max-width: 118px;
   overflow: hidden;
@@ -1437,6 +1434,7 @@
 
 .otv-popover.otv-dock-popover:not([data-odui-component]) {
   position: fixed;
+  background: var(--otv-surface-1);
   z-index: 90;
   --otv-popover-max-width: calc(100vw - var(--od-space-24));
   min-width: min(220px, var(--otv-popover-max-width));
@@ -1603,6 +1601,10 @@
   background: transparent;
   border: 0;
   box-shadow: none;
+}
+
+.otv-canvas-bottom-bar .otv-od-positioner [data-slot='popover']:has(.otv-mention-item) {
+  background: var(--otv-surface-1);
 }
 
 .otv-canvas-bottom-bar-track {
@@ -2011,7 +2013,7 @@
 }
 
 .otv-agent-prompt-card:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
@@ -2106,7 +2108,7 @@
 
 .otv-agent-composer-box {
   border-radius: var(--otv-radius-md);
-  background: var(--otv-composer-bg);
+  background: var(--otv-inset);
   border: 1px solid var(--otv-border-subtle);
   padding: var(--od-space-8) var(--od-space-10) var(--od-space-6);
   display: flex;
@@ -2244,9 +2246,12 @@
   cursor: pointer;
 }
 
-.otv-mention-item:hover,
+.otv-mention-item:hover {
+  background: var(--otv-nav-hover);
+}
+
 .otv-mention-item.active {
-  background: var(--otv-hover);
+  background: var(--otv-nav-selected);
 }
 
 .otv-mention-item--disabled,

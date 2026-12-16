@@ -1568,7 +1568,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     ? resolveCanvasVideoMode(canvas, node)
     : undefined;
   const selectedMode = arkMode ?? node.data.mode;
-  const currentModeLabel = modeOptions.find((mode) => mode.id === selectedMode)?.label ?? modeOptions[0]?.label ?? '';
+  const displayedMode = modeOptions.find((mode) => mode.id === selectedMode) ?? modeOptions[0];
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
   const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
     canonicalizeVideoMode(selectedMode) === 'video-extend';
@@ -3543,8 +3543,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   setOpenPop((prev) => (prev?.kind === 'modes' ? null : { kind: 'modes' }))
                 }
               >
-                {modeOptions.find((m) => m.id === selectedMode)?.icon ?? modeOptions[0]?.icon}
-                <span>{currentModeLabel}</span>
+                {displayedMode?.icon}
+                <span>{displayedMode?.label}</span>
                 <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
               {openPop?.kind === 'modes' && (
@@ -3570,14 +3570,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         key={m.id}
                         type="button"
                         variant="plain"
-                        className={cn('otv-mention-item', selectedMode === m.id && 'active')}
+                        className={cn('otv-mention-item', displayedMode?.id === m.id && 'active')}
                         onClick={() => handleSelectMode(m.id)}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                           {m.icon}
                           <span>{m.label}</span>
                         </span>
-                        {selectedMode === m.id && <RiCheckLine size={13} aria-hidden="true" />}
+                        {displayedMode?.id === m.id && <RiCheckLine size={13} aria-hidden="true" />}
                       </Button>
                     ))
                   ) : (

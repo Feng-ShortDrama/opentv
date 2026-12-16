@@ -51,7 +51,7 @@ export function TemplateQuickEdit() {
       {groups.map(({ type, label, targets, Icon }) => {
         const active = targets.some(n => n.id === selected);
         const trigger = (
-          <Button type="button" variant={active ? 'secondary' : 'ghost'} size="xs"
+          <Button type="button" variant="ghost" size="xs" className="otv-editor-toggle" data-active={active}
             data-testid={`quick-edit-${type}`} icon={<Icon size={14} aria-hidden="true" />}
             onClick={targets.length === 1 ? () => edit(targets[0]) : undefined}>
             {label}

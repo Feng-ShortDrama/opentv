@@ -598,7 +598,9 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
         <div className="otv-ve-transport-group">
           <IconButton
             type="button"
-            variant={muted ? 'secondary' : 'ghost'}
+            variant="ghost"
+            className="otv-editor-toggle"
+            data-active={muted}
             size="xs"
             aria-label={muted ? (isZh ? '取消静音' : 'Unmute preview') : (isZh ? '预览静音' : 'Mute preview')}
             title={muted ? (isZh ? '取消静音' : 'Unmute preview') : (isZh ? '预览静音' : 'Mute preview')}

@@ -275,7 +275,7 @@
 }
 
 .otv-ve-media-card:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-ve-media-thumb {
@@ -341,12 +341,12 @@
 }
 
 .otv-ve-sub-cue-card:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-ve-sub-cue-card.is-selected {
   border-color: var(--otv-accent);
-  background: var(--otv-accent-soft);
+  background: var(--otv-nav-selected);
 }
 
 .otv-ve-sub-cue-head {
@@ -750,6 +750,10 @@
   border-color: var(--otv-focus);
 }
 
+.otv-ve-pill-grid .otv-editor-toggle {
+  background-color: var(--otv-inset);
+}
+
 .otv-ve-pill-grid {
   display: grid;
   gap: var(--od-space-4);
@@ -797,9 +801,13 @@
   height: auto;
 }
 
+.otv-ve-filter-tile:hover:not(:disabled, .is-active) {
+  background: var(--otv-nav-hover);
+}
+
 .otv-ve-filter-tile.is-active {
   border-color: var(--otv-accent);
-  background: var(--otv-accent-soft);
+  background: var(--otv-nav-selected);
 }
 
 .otv-ve-filter-swatch {
@@ -927,7 +935,7 @@
 }
 
 .otv-ve-disclosure-summary:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-ve-disclosure-title {
@@ -976,7 +984,7 @@
 }
 
 .otv-ve-disclosure .otv-ve-filter-tile.is-active {
-  background: var(--otv-accent-soft);
+  background: var(--otv-nav-selected);
 }
 
 .otv-ve-inspector-hint {
