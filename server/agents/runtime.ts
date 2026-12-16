@@ -1,3 +1,4 @@
+import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
@@ -128,6 +129,10 @@ export const NATIVE_AGENT_ID = 'opentv-native';
 // The composer persists explicit selections with PATCH. A turn must not
 // silently hand the saved conversation to another endpoint. Legacy bare IDs
 // carry no provider identity, so only an exact match is safe for those.
+function textProviderId(modelId: string) {
+  return modelId.startsWith('opendesign:') ? 'opendesign-account' : agentModelRequest(modelId).providerId;
+}
+
 function checkSessionProvider(session: AgentSession, input: SendAgentMessageInput) {
   const agent = input.agentId ? resolveAgentIdAlias(input.agentId) : session.agentId;
   if (session.agentId !== NATIVE_AGENT_ID && agent !== NATIVE_AGENT_ID) return input;
@@ -178,6 +183,8 @@ export interface AgentRuntimeDeps {
 }
 
 export interface CreateSessionInput {
+  textOnlyTarget?: string;
+  returnSessionId?: string;
   id?: string;
   title?: string;
   agentId?: string;
@@ -200,6 +207,7 @@ type TurnReporter = (result: {
 }) => void;
 
 export interface SendAgentMessageInput {
+  singleReference?: string;
   onTurnFinished?: TurnReporter;
   content: string;
   canvasId?: string;
@@ -222,6 +230,7 @@ export interface SendAgentMessageInput {
 }
 
 export interface UpdateAgentSessionPatch {
+  localDraft?: AgentSession['localDraft'] | null;
   title?: string;
   pinned?: boolean;
   agentId?: string;
@@ -305,6 +314,7 @@ function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
 }
 
 interface PreparedTurn {
+  authorizeText: (route: TextRoute) => Promise<void>;
   canvas: CanvasDocument;
   guard: TurnGuard;
   turn: string;
@@ -1561,6 +1571,16 @@ export class AgentRuntime {
       createdAt: now,
       updatedAt: now,
     };
+    const providerId = agentId === NATIVE_AGENT_ID && textProviderId(session.modelId);
+    if (providerId) session.textTarget = await currentTextTarget(this.providers, providerId).catch(() => null) ?? undefined;
+    if (input.textOnlyTarget !== undefined) {
+      if (!session.textTarget || input.textOnlyTarget !== session.textTarget.id) {
+        throw new SessionProviderMismatchError();
+      }
+      session.textOnly = true;
+      if (typeof input.returnSessionId === 'string') session.returnSessionId = input.returnSessionId;
+      session.mode = 'plan';
+    }
     return this.saveSession(session);
   }
 
@@ -1584,6 +1604,17 @@ export class AgentRuntime {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
+    if (session.textOnly && ((patch.agentId && patch.agentId !== NATIVE_AGENT_ID) ||
+        (patch.modelId && patch.modelId !== session.modelId))) throw new SessionProviderMismatchError();
+    if (session.textTarget && patch.modelId && (!patch.agentId || patch.agentId === NATIVE_AGENT_ID)) {
+      const provider = textProviderId(patch.modelId);
+      if (provider && provider !== session.textTarget.providerId) throw new SessionProviderMismatchError();
+    }
+    if (patch.localDraft !== undefined) {
+      const draft = patch.localDraft;
+      session.localDraft = draft && typeof draft.content === 'string'
+        ? { content: draft.content, mentions: draft.mentions, attachments: draft.attachments } : undefined;
+    }
     if (typeof patch.title === 'string' && patch.title.trim()) {
       session.title = patch.title.trim().slice(0, 120);
       session.titleCustomized = true;
@@ -3330,6 +3361,7 @@ ${choiceHint}
         conversationKey: conversationKey(session),
         ...request,
         requireExactProvider: true,
+        authorizeText: context.authorizeText,
         messages: [...history, ...continuation],
         tools,
         temperature: 0.4,
@@ -4017,6 +4049,8 @@ ${choiceHint}
 
   private async checkedInput(session: AgentSession, input: SendAgentMessageInput) {
     const checked = checkSessionProvider(session, input);
+    await this.checkTextBinding(session, checked);
+    if (session.textOnly) return checked;
     if (session.agentId === NATIVE_AGENT_ID && (/@model:/i.test(input.content) || input.mentions?.some(m => m.kind === 'model'))) {
       const { textModelOverride } = await this.resolveMentions(
         session.projectId, session.canvasId, input.content, input.mentions,
@@ -4024,6 +4058,32 @@ ${choiceHint}
       if (textModelOverride) checkSessionProvider(session, { ...checked, modelId: textModelOverride });
     }
     return checked;
+  }
+
+  private async checkTextBinding(session: AgentSession, input: SendAgentMessageInput) {
+    if (session.agentId !== NATIVE_AGENT_ID) return;
+    if (session.textOnly && (!session.textTarget || input.modelId !== session.modelId ||
+        input.mentions?.length || input.attachments?.length || input.selectedNodeIds?.length ||
+        input.choiceCardResponse || input.explicitSettings || !input.content.trim())) {
+      throw new SessionProviderMismatchError();
+    }
+    if (input.singleReference !== undefined && (!session.textOnly || typeof input.singleReference !== 'string' ||
+        input.singleReference.length > 8000)) throw new SessionProviderMismatchError();
+    if (!session.textTarget) return;
+    const current = await currentTextTarget(this.providers, session.textTarget.providerId).catch(() => null);
+    if (!current || current.id !== session.textTarget.id) throw new SessionProviderMismatchError();
+  }
+
+  // Check the actual dispatch, including model resolution, queued messages and tool continuations.
+  private async bindTextRoute(session: AgentSession, route: TextRoute, allowFirst: boolean) {
+    const target = await describeTextTarget(this.providers.configPath, route);
+    if (session.textTarget ? session.textTarget.id !== target.id : !allowFirst) throw new SessionProviderMismatchError();
+    const current = await currentTextTarget(this.providers, route.providerId).catch(() => null);
+    if (current?.id !== target.id) throw new SessionProviderMismatchError();
+    if (!session.textTarget) {
+      session.textTarget = target;
+      await this.saveSession(session);
+    }
   }
 
   private async assertAndBindSessionCanvas(
@@ -4074,6 +4134,7 @@ ${choiceHint}
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
     input = await this.checkedInput(session, input);
+    if (session.textOnly) throw new TurnInProgressError('Wait for the current text response.');
     const now = Date.now();
     const canvas = await this.turnCanvas(projectId, session.canvasId, input);
     const item: AgentQueuedMessage = {
@@ -4229,6 +4290,7 @@ ${choiceHint}
     }
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
     input = checkSessionProvider(session, input);
+    await this.checkTextBinding(session, input);
     const canvas = await this.turnCanvas(projectId, session.canvasId, input);
     const selected = input.selectedNodeIds ?? [];
     const previousCanvas = session.canvasId;
@@ -4252,7 +4314,7 @@ ${choiceHint}
       if (input.signal.aborted) abortController.abort();
       else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
     }
-    if (session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
+    if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
       input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
     }
     const effectiveContent =
@@ -4269,10 +4331,12 @@ ${choiceHint}
     };
     const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
       m.agentId === session.agentId && m.canvasId === canvas.id;
-    const { prior, decisions, requiredProviderIds } = resolveTurnDecisions(
+    const { prior, decisions, requiredProviderIds } = session.textOnly ? {
+      prior: history.filter(m => sameOrigin(m) && !m.omitFromContext), decisions: [], requiredProviderIds: {},
+    } : resolveTurnDecisions(
       history.filter(sameOrigin), userMsg, session, selected, session.compactedDecisions?.filter(sameOrigin),
     );
-    const resolved = await this.resolveMentions(projectId, canvas.id, input.content, input.mentions, [], canvas,
+    const resolved: ResolvedMentions = session.textOnly ? { contextLines: [], preferredMediaModels: [], localImagePaths: [] } : await this.resolveMentions(projectId, canvas.id, input.content, input.mentions, [], canvas,
       input.attachments, pi && !input.mentions?.some(m => m.kind === 'model') && !/@model:/i.test(input.content));
     const switchedModel = native ? undefined : await readSwitchedAgentModel(session.agentId);
     const chosenModel = input.explicitSettings?.modelId;
@@ -4302,7 +4366,7 @@ ${choiceHint}
     const firstUser = piHistory.findIndex(m => m.role === 'user');
     const leadingReplies = firstUser < 0 ? piHistory : piHistory.slice(0, firstUser);
     const project = await this.projectStore.getProject(projectId);
-    const turn = buildTurnContext({
+    const turn = session.textOnly ? userMsg.content : buildTurnContext({
       project, canvas, mode: session.mode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
       decisions, summary, choiceCardResponse: input.choiceCardResponse,
       previousMessages: stdinHistory && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
@@ -4359,7 +4423,9 @@ ${choiceHint}
     }
 
     if (queueId) session.queuedMessages = session.queuedMessages?.filter(q => q.id !== queueId);
+    const allowFirst = !session.messages.some(m => m.role === 'user' || m.role === 'assistant') && !session.compactedSummary;
     session.messages.push(userMsg);
+    session.localDraft = undefined;
 
     if (!session.titleCustomized && (session.title === '新导演对话' || session.title === 'New Session')) {
       session.title = effectiveContent.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
@@ -4396,7 +4462,9 @@ ${choiceHint}
     const turnPromise = this.executeTurn(
       session,
       input,
-      { turn, guard, prior: pi ? piHistory.slice(leadingReplies.length) : prior,
+      { turn, guard,
+        authorizeText: route => this.bindTextRoute(session, route, allowFirst),
+        prior: !session.textOnly && pi ? piHistory.slice(leadingReplies.length) : prior,
         canvas, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
       turnStartedAt,
       abortController,
@@ -4438,6 +4506,7 @@ ${choiceHint}
 
     const upsertMessage = async (msg: AgentMessage, immediate = true) => {
       if (abortController.signal.aborted) return;
+      if (session.textOnly && input.singleReference && msg.role === 'assistant') msg.omitFromContext = true;
       msg.canvasId = session.canvasId;
       const idx = session.messages.findIndex((m) => m.id === msg.id);
       if (idx >= 0) {
@@ -4560,7 +4629,7 @@ ${choiceHint}
         const existing = session.messages.find((m) => m.id === id);
         const approvalDeclined = declined();
         const effectiveRaw = approvalDeclined ? 'The action was not approved and did not run.' : finalRaw;
-        const extracted = extractChoiceCardFromText(effectiveRaw);
+        const extracted = session.textOnly ? null : extractChoiceCardFromText(effectiveRaw);
         const msg: AgentMessage = {
           ...(approvalDeclined ? { approvalDeclined } : {}),
           id,
@@ -4655,7 +4724,21 @@ ${choiceHint}
     try {
       abortController.signal.throwIfAborted();
       const { projectDir } = context;
-      if (pi) {
+      if (turn.textOnly) {
+        // No tools, host resources, project instructions, attachments, or automatic summaries on this path.
+        const messages: ChatMessage[] = [];
+        for (const msg of context.prior.slice(-16)) {
+          if (msg.role === 'user' || msg.role === 'assistant') messages.push({ role: msg.role, content: msg.content });
+        }
+        messages.push({ role: 'user', content: context.turn });
+        if (input.singleReference) messages.push({ role: 'user', content: input.singleReference });
+        const result = await this.providers.generateText({
+          ...agentModelRequest(turn.modelId), requireExactProvider: true, authorizeText: context.authorizeText,
+          messages, signal: abortController.signal, stream: true,
+          onDelta: delta => callbacks.onMessageDelta(messageId, delta),
+        });
+        await callbacks.onMessageComplete(messageId, result.content, 'final_answer');
+      } else if (pi) {
         const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true);
         const { runPiTurn } = await import('./pi-embedded.ts');
         const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
@@ -4712,6 +4795,7 @@ ${choiceHint}
           });
         }
         await runPiTurn({
+          authorizeText: context.authorizeText,
           session: turn, cwd: projectDir, systemPrompt, callbacks, requested: context.textModelOverride || (turn.modelId === 'default' ? '' : turn.modelId), extraTools,
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
@@ -4927,6 +5011,7 @@ ${choiceHint}
   }
 
   private async compactHistory(session: AgentSession): Promise<AgentSession> {
+    if (session.textOnly) return session;
     const history = historyWithOrigin(session);
     const sameOrigin = session.compactedAgentId === session.agentId && session.compactedCanvasId === session.canvasId;
     const existingDigest = sameOrigin && session.compactedSummary ? `${session.compactedSummary}\n` : '';
@@ -4939,6 +5024,7 @@ ${choiceHint}
         const summaryRes = await this.providers.generateText({
           conversationKey: conversationKey(session),
           ...agentModelRequest(targetModel),
+          ...(session.agentId === NATIVE_AGENT_ID ? { authorizeText: (route: TextRoute) => this.bindTextRoute(session, route, false) } : {}),
           requireExactProvider: true,
           temperature: 0.2,
           maxTokens: 900,

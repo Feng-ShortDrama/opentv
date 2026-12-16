@@ -21,6 +21,7 @@ import { modelKey } from '../../platform/models';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
+import { TextTargetLabel, useTextTarget } from '../agent/TextService';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 
@@ -87,6 +88,7 @@ export function ModelProvidersSection() {
 
   const activeProvider =
     providers.find((p) => p.id === selectedId) ?? filteredProviders[0] ?? providers[0] ?? null;
+  const textTarget = useTextTarget(activeProvider?.id);
 
   const providerModels = useMemo(() => {
     if (!activeProvider) return [];
@@ -472,8 +474,9 @@ export function ModelProvidersSection() {
                           : isZh
                             ? '登录 OpenDesign 账号后自动解锁全套文本、图片、视频与音频模型'
                             : 'Sign in with OpenDesign to use all text, image, video, and audio models automatically'
-                        : activeProvider.notes || activeProvider.baseUrl || activeProvider.id}
+                        : activeProvider.notes || activeProvider.id}
                     </p>
+                    {textTarget && <TextTargetLabel target={textTarget} isZh={isZh} />}
                   </div>
                 </div>
 

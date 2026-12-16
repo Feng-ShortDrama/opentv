@@ -49,6 +49,8 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
   if (!session || typeof session !== 'object' || Array.isArray(session)) return undefined;
   delete session.billing;
   delete session.turnError;
+  delete session.localDraft;
+  delete session.textTarget;
   for (const message of Array.isArray(session.messages) ? session.messages : []) {
     if (Array.isArray(message?.attachments)) {
       message.attachments = message.attachments.map((asset) => storedAsset(asset, session.projectId));

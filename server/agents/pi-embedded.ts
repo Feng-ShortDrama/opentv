@@ -24,6 +24,7 @@ import { classifyAgentTool, normalizeOpenTvToolName } from '../../shared/agent-u
 import { createOpenTvAgentTools } from './pi-tools.ts';
 
 interface PiTurn {
+  authorizeText: (route: import('./text-target.ts').TextRoute) => Promise<void>;
   session: AgentSession;
   assistantMsg: AgentMessage;
   prompt: string;
@@ -208,9 +209,10 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false,
     refreshOnCreate: false, signal,
   });
+  const workspaceId = await source.workspaceId?.();
   runtime.registerProvider(source.id, {
     baseUrl, api: 'openai-completions', authHeader: Boolean(key),
-    headers: buildOpenDesignWorkspaceHeaders(await source.workspaceId?.()),
+    headers: buildOpenDesignWorkspaceHeaders(workspaceId),
     models: [{
       id: info.id, name: info.name, reasoning: info.reasoning, input: info.input,
       contextWindow: info.contextWindow ?? 32768, maxTokens: info.maxTokens ?? 4096,
@@ -234,6 +236,9 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));
       applyOpenCodeSession(url, headers, deps.conversationKey);
+      // This hook runs again for every tool continuation, with the exact route and credential used by Pi.
+      await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
+      signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
       if (!response.ok) {
         failure = await responseError(response, source.id === 'opentv-vela');

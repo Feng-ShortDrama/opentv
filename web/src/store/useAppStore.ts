@@ -981,6 +981,8 @@ export interface AppState {
   createSession: (
     projectId: string,
     opts?: {
+      textOnlyTarget?: string;
+      returnSessionId?: string;
       canvasId?: string;
       title?: string;
       agentId?: string;
@@ -995,6 +997,7 @@ export interface AppState {
     projectId: string,
     sessionId: string,
     patch: {
+      localDraft?: AgentSession['localDraft'] | null;
       title?: string;
       pinned?: boolean;
       agentId?: string;
