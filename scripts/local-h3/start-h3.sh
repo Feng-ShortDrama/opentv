@@ -56,7 +56,7 @@ print_ready_banner() {
   local ep="$2"
   echo ""
   echo "============================================================"
-  echo "  Local MiniMax H3 is ready for OpenTV!"
+  echo "  Local MiniMax H3 is ready for OpenDesign TV!"
   echo "  Engine   : ${eng}"
   echo "  Endpoint : ${ep}"
   echo "  Models   : local/minimax-h3-fl2va, local/minimax-h3-ref2va"

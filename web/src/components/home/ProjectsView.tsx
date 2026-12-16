@@ -104,7 +104,7 @@ export function ProjectsView() {
         <div className="otv-bundle-drop-overlay" aria-hidden="true">
           <div className="otv-bundle-drop-pill">
             <RiUpload2Line size={16} aria-hidden="true" />
-            <span>{locale === 'zh-CN' ? '松开以导入 .opentv.zip 项目包' : 'Drop .opentv.zip bundle to import'}</span>
+            <span>{locale === 'zh-CN' ? '松开以导入 .opendesign-tv.zip 项目包' : 'Drop .opendesign-tv.zip bundle to import'}</span>
           </div>
         </div>
       )}
@@ -142,7 +142,7 @@ export function ProjectsView() {
           <input
             ref={fileRef}
             type="file"
-            accept=".zip,.opentv.zip"
+            accept=".zip,.opendesign-tv.zip,.opentv.zip"
             style={{ display: 'none' }}
             onChange={async (e) => {
               const f = e.target.files?.[0];

@@ -11,6 +11,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
+import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
@@ -192,7 +193,117 @@ async function waitForCondition(
   assert.ok(predicate(), `Condition not met within ${timeoutMs}ms`);
 }
 
-describe('OpenTV Tracert Tracking Integration Tests', () => {
+describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
+  it('sends only bounded desktop update facts and consumes an install marker once across launches', async t => {
+    const collector = await startMockCollector();
+    const dir = await makeTempDir('opentv-update-tracking-');
+    const configFilePath = path.join(dir, 'config.json');
+    const marker = path.join(dir, 'pending-update.json');
+    const tracker = new OpenTvTracker({
+      configFilePath, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+      env: {}, flushIntervalMs: 60_000,
+    });
+    t.after(async () => {
+      await tracker.shutdown();
+      await collector.close();
+    });
+    const launch = (version: string) => createUpdateTracking(dir, dir, version, tracker);
+    const target = '0.2.0';
+    const install = { type: 'install_started', mode: 'restart', target } as const;
+    const { report, flush } = launch('0.1.0');
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
+    report(install);
+    report({ type: 'check_started', trigger: 'manual', metadata_only: false });
+    await writeFile(configFilePath, '{');
+    report(install);
+    assert.equal(existsSync(marker), false);
+    assert.equal(existsSync(path.join(dir, 'tracking-identity.json')), false);
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
+
+    report({ type: 'check_started', trigger: 'scheduled', metadata_only: false });
+    report({ type: 'check_finished', trigger: 'scheduled', metadata_only: false, target, outcome: 'available' });
+    report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true });
+    report({ type: 'prompt_shown', target, prompt: 'restart' });
+    report({ type: 'prompt_choice', target, prompt: 'restart', choice: 'restart_install' });
+    report(install);
+    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), { target, mode: 'restart' });
+    report({ type: 'install_finished', mode: 'restart', target, outcome: 'failure', error_category: 'signature' });
+    assert.equal(existsSync(marker), false);
+    report(install);
+    launch('0.1.0');
+    assert.equal(existsSync(marker), false);
+    report({ ...install, mode: 'quit' });
+    launch(target);
+    launch(target);
+    assert.equal(existsSync(marker), false);
+    const unsafe = { type: 'prompt_failed', target: '0.2.0+alice', prompt: 'release', action: 'open',
+      outcome: 'failure', error_category: 'other', debug: '/Users/alice https://invalid.test?private' } as const;
+    report(unsafe);
+    report({ type: 'check_finished', trigger: 'manual', metadata_only: false, outcome: 'failure', error_category: 'network', target: unsafe.debug });
+    await flush();
+
+    const events = collector.events;
+    assert.deepEqual(events.map(e => e.event), [
+      'desktop_update_check_started', 'desktop_update_check_finished', 'desktop_update_download_finished',
+      'element_viewed', 'element_clicked', 'desktop_update_install_started', 'desktop_update_install_finished',
+      'desktop_update_install_started', 'desktop_update_install_started', 'desktop_update_install_finished',
+      'desktop_update_prompt_failed', 'desktop_update_check_finished',
+    ]);
+    const props = events.map(e => e.properties!);
+    for (const p of props) {
+      assert.equal(p.product, 'opentv');
+      assert.equal(p.surface, 'desktop');
+      assert.equal(p.platform, process.platform);
+      assert.equal(p.arch, process.arch);
+      assert.equal(p.update_source, 'stable');
+    }
+    assert.equal(props[0].metadata_only, false);
+    assert.equal(props[0].trigger, 'scheduled');
+    assert.equal(props[1].target_version, target);
+    assert.equal(props[2].duration_ms, 123);
+    assert.equal(props[2].differential, true);
+    for (const p of props.slice(3, 5)) {
+      assert.equal(p.area, 'desktop_update');
+      assert.equal(p.element, 'prompt');
+      assert.equal(p.ui_tier, 'utility');
+      assert.equal(p.prompt_kind, 'restart');
+    }
+    assert.equal(props[4].option_value, 'restart_install');
+    assert.equal(props[5].install_mode, 'restart');
+    assert.equal(props[6].error_category, 'signature');
+    assert.equal(props[9].outcome, 'success');
+    assert.equal(props[9].install_mode, 'quit');
+    assert.equal(props[9].current_version, target);
+    assert.equal(props[9].target_version, target);
+    assert.equal(props[10].target_version, 'unknown');
+    assert.equal(props[11].target_version, 'unknown');
+    assert.doesNotMatch(JSON.stringify(events), /alice|private|invalid\.test/);
+
+    collector.reset();
+    report({ ...install, mode: 'quit' });
+    report({ type: 'install_finished', mode: 'quit', target, outcome: 'failure', error_category: 'disk' });
+    await flush();
+    assert.deepEqual(events.map(e => e.event), ['desktop_update_install_started']);
+    launch('0.1.0');
+    launch('0.1.0');
+    await writeFile(marker, JSON.stringify({ target, mode: 'quit', error_category: '/Users/alice' }));
+    launch(target);
+    await flush();
+    assert.deepEqual(events.map(e => e.event), ['desktop_update_install_started', 'desktop_update_install_finished']);
+    assert.equal(events[1].properties?.error_category, 'disk');
+    assert.equal(events[1].properties?.install_mode, 'quit');
+
+    report(install);
+    await flush();
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
+    launch(target);
+    assert.equal(existsSync(marker), false);
+    await writeFile(configFilePath, '{}');
+    launch(target);
+    await flush();
+    assert.equal(events.length, 3);
+  });
+
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -309,7 +420,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(runtimeCfg?.tracert?.spmA, 9);
 
     const injected = injectTrackingRuntimeConfigIntoHtml(
-      '<!doctype html><html><head><title>OpenTV</title></head><body></body></html>',
+      '<!doctype html><html><head><title>OpenDesign TV</title></head><body></body></html>',
       runtimeCfg!,
     );
     assert.ok(injected.includes('id="opentv-tracking-config"'));
@@ -503,6 +614,25 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       telemetryEnabled: true,
     });
     assert.ok(Number.isFinite(Date.parse(invalidDateLink.entryAt)));
+  });
+
+  it('preserves the original pricing click event for each page entry', async () => {
+    const source = (file: string) => readFile(path.join(REPO_ROOT, 'web/src', file), 'utf8');
+    const store = await source('store/useAppStore.ts');
+    const action = store.slice(store.indexOf('openPricingPage: (hookId, viaLink'), store.indexOf('openModal: (kind, section'));
+    assert.equal(action.match(/trackUiClick\(/g)?.length, 1);
+    assert.ok(action.includes("trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' })"));
+    assert.equal(resolveTrackingPage('/pricing'), 'pricing');
+    for (const [file, hook] of [
+      ['home/HomeShell', 'sidebar_pricing'],
+      ['chrome/ProjectTabBar', 'home_banner_pricing'],
+      ['chrome/GlobalAccountMenu', 'canvas_header_pricing'],
+    ]) {
+      const component = await source(`components/${file}.tsx`);
+      assert.ok(component.includes(`openPricingPage('${hook}'`), file);
+      const props = { nav_target: 'pricing', hook_id: hook };
+      assert.deepEqual(sanitizeTrackingProperties(props), props);
+    }
   });
 
   it('enforces canonical GitHub referral UTM params on OpenDesign Go links in README and install.md', async () => {
@@ -1461,12 +1591,15 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
                 source: \`
                   export let lastWebLensConfig = null;
                   export const consentCalls = [];
+                  export const browserLocales = [];
                   export function createWebLens(config) {
                     lastWebLensConfig = config;
                     return {
                       identify() {},
                       reset() {},
-                      setContext() {},
+                      setContext(context, options) {
+                        if (options?.scope === 'browser' && context.locale) browserLocales.push(context.locale);
+                      },
                       setConsent(next) { consentCalls.push(next); },
                       track() {},
                       captureError() {},
@@ -1546,7 +1679,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
         // Simulate SPA navigation stripping query string before settings recover.
         globalThis.window.location.search = '';
-        await mod.initWebTracking({ telemetryEnabled: true });
+        await mod.initWebTracking({ telemetryEnabled: true, locale: 'ja-JP' });
 
         const afterRecovery = {
           firstTouch: JSON.parse(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY) || 'null'),
@@ -1560,6 +1693,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
         const lensMod = await import('@powerformer/lens/web');
         const syncMod = await import('@powerformer/lens/plugins/tracert/sync');
+        assert.equal(lensMod.browserLocales.at(-1), 'ja-JP');
+        for (const locale of ['ko-KR', 'zh-CN', 'en-US']) {
+          mod.syncTrackingLocale(locale);
+          assert.equal(lensMod.browserLocales.at(-1), locale);
+        }
         const cfg = lensMod.lastWebLensConfig;
         const pluginOpts = syncMod.lastSyncPluginOptions;
         const beforeSend = pluginOpts?.extraConfig?.beforeSend;
@@ -2279,6 +2417,36 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.deepEqual(blockedRuns.map((e) => e.properties?.option_value), ['image_t2i_missing_prompt']);
 
+      const runClicks = (workId: unknown) => collector.events.filter(e =>
+        e.event === 'element_clicked' && e.properties?.area === 'canvas_run' &&
+        e.properties.work_id === workId && ['run_all', 'run_selected'].includes(String(e.properties.element)),
+      ).map(e => [e.properties?.element, e.properties?.option_value]);
+      assert.deepEqual(runClicks(correlatedWork.properties?.work_id), [['run_all', undefined]]);
+
+      // The director shortcut and explicit Run All share the same bar but have different scopes.
+      const branches = await handle.store.createProject({
+        name: 'Director scopes',
+        initialNodes: [
+          { id: 'director', type: 'director', position: { x: 0, y: 0 }, data: {
+            nodeType: 'director', label: 'Director', status: 'completed',
+            scriptShots: [{ id: 'shot', index: 1, title: 'Shot', scene: '', visualPrompt: '', durationSec: 5, imageNodeId: 'current' }],
+          } },
+          ...['current', 'old'].map((id, i) => ({
+            id, type: 'image' as const, position: { x: 600, y: i * 500 },
+            data: { nodeType: 'image' as const, label: 'Image', status: 'idle' as const },
+          })),
+        ],
+        initialEdges: ['current', 'old'].map(target => ({ id: target, source: 'director', target })),
+      });
+      await page.goto(`${url}/projects/${branches.project.id}/canvas/${branches.canvas.id}`);
+      await page.locator('.otv-bar-run-btn').click();
+      await waitForCondition(() => runClicks(branches.project.id).length >= 1, 10_000);
+      assert.deepEqual(runClicks(branches.project.id), [['run_selected', 'current_shots']]);
+      await page.locator('[data-testid="director-run-options"]').click();
+      await page.locator('[data-testid="director-run-all"]').click();
+      await waitForCondition(() => runClicks(branches.project.id).length >= 2, 10_000);
+      assert.deepEqual(runClicks(branches.project.id), [['run_selected', 'current_shots'], ['run_all', undefined]]);
+
       // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
       const customProjectRawId = 'imported-client-drama';
       const expectedCustomWorkId = toTrackingWorkId(customProjectRawId);
@@ -2484,6 +2652,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
       }
     }
+    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.tier, 'core');
+    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.navTarget, 'none');
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
     for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
@@ -2521,7 +2691,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
   });
 
-  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async () => {
+  it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async (t) => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-exec-proj-');
     const cfgDir = await makeTempDir('opentv-track-exec-cfg-');
@@ -2801,6 +2971,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
       collector.reset();
+      // Simulate losing credentials after workflow preflight. The per-node checks still
+      // run so the image fails during execution alongside a successful text node.
+      t.mock.method(handle.providers, 'listProviders', async () => [
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+      ], { times: 1 });
       const mixedWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
         method: 'POST',
         headers,
@@ -2972,5 +3147,129 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(sanitized.file_count, 2);
     assert.equal('sourceDir' in sanitized, false);
     assert.equal('prompt' in sanitized, false);
+  });
+
+  it('tracks outbound placementId/recommendedPlan, Sculta provider route, pre-stitch failures, and remake/adapt sources', async () => {
+    // 1. Outbound link builder surfaces validated placementId and recommendedPlan for event attribution
+    const attributedLink = buildOpenDesignOutboundUrl({
+      target: 'billing_plan',
+      hookId: 'model_picker_upgrade',
+      placementId: 'tpl_short_drama_01',
+      recommendedPlan: 'plus',
+      telemetryEnabled: true,
+    });
+    assert.equal(attributedLink.attributed, true);
+    assert.equal(attributedLink.placementId, 'tpl_short_drama_01');
+    assert.equal(attributedLink.recommendedPlan, 'plus');
+    const parsedUrl = new URL(attributedLink.url);
+    assert.equal(parsedUrl.searchParams.get('od_placement_id'), 'tpl_short_drama_01');
+    assert.equal(parsedUrl.searchParams.get('plan'), 'plus');
+
+    const degradedLink = buildOpenDesignOutboundUrl({
+      target: 'billing_plan',
+      hookId: 'model_picker_upgrade',
+      placementId: 'tpl_short_drama_01',
+      recommendedPlan: 'plus',
+      telemetryEnabled: false,
+    });
+    assert.equal(degradedLink.attributed, false);
+    assert.equal(degradedLink.placementId, undefined);
+    assert.equal(degradedLink.recommendedPlan, undefined);
+
+    // 2. Sculta local 3D provider normalization and billing route
+    assert.equal(normalizeTrackingProvider('sculta'), 'sculta');
+    assert.equal(resolveTrackingBillingRoute('sculta'), 'local');
+
+    // 3. Server pre-stitch failure + remake/adapt work_created sources
+    const collector = await startMockCollector();
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-tracking-gaps-'));
+    const projectsDir = path.join(tmpDir, 'projects');
+    const configPath = path.join(tmpDir, 'config.json');
+    await writeFile(configPath, JSON.stringify({ providers: [], settings: { telemetryEnabled: true } }), 'utf8');
+
+    const handle = await createServer({
+      host: '127.0.0.1',
+      port: 0,
+      projectsDir,
+      configPath,
+      enableWatcher: false,
+      writeRuntimeState: false,
+      tracking: {
+        spmA: 9,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 50,
+        batchSize: 1,
+        initialTelemetryEnabled: true,
+        configDir: tmpDir,
+        configFilePath: configPath,
+      },
+    });
+
+    try {
+      const { url } = await handle.listen(0);
+      const created = await handle.store.createProject({ name: 'Stitch Fail Test', aspectRatio: '9:16' });
+      handle.tracker.trackWorkCreated({
+        workId: created.project.id,
+        source: 'remake',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+        caller: 'ui',
+        ctx: { surface: 'web' },
+      });
+      handle.tracker.trackWorkCreated({
+        workId: created.project.id,
+        source: 'adapt',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+        caller: 'external_mcp',
+        ctx: { surface: 'external_mcp' },
+      });
+
+      // Trigger pre-stitch validation failure (missing media file throws inside stitch job)
+      const stitchRes = await fetch(
+        `${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clipPaths: ['assets/videos/nonexistent-clip.mp4'] }),
+        },
+      );
+      assert.ok(stitchRes.status >= 400, 'Expected missing clip stitch request to fail');
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.source === 'remake') &&
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.source === 'adapt') &&
+          collector.events.some(
+            (e) =>
+              e.event === 'export_finished' &&
+              e.properties?.export_kind === 'video_stitch' &&
+              e.properties?.outcome === 'failure',
+          ),
+      );
+
+      const remakeWork = collector.events.find(
+        (e) => e.event === 'work_created' && e.properties?.source === 'remake',
+      );
+      assert.equal(remakeWork?.properties?.caller, 'ui');
+      const adaptWork = collector.events.find(
+        (e) => e.event === 'work_created' && e.properties?.source === 'adapt',
+      );
+      assert.equal(adaptWork?.properties?.caller, 'external_mcp');
+      const failedStitch = collector.events.find(
+        (e) =>
+          e.event === 'export_finished' &&
+          e.properties?.export_kind === 'video_stitch' &&
+          e.properties?.outcome === 'failure',
+      );
+      assert.ok(failedStitch, 'Pre-stitch validation failure must emit export_finished with failure outcome');
+    } finally {
+      await handle.close();
+      await collector.close();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,15 +1,15 @@
 ---
 name: opentv-director
-description: Use when a coding agent operates an OpenTV project folder or OpenTV MCP server to plan, build, wire, run, and stitch an infinite-canvas AI video workflow from natural language.
+description: Use when a coding agent operates an OpenDesign TV project folder or OpenDesign TV MCP server to plan, build, wire, run, and stitch an infinite-canvas AI video workflow from natural language.
 ---
 
-# OpenTV Director Skill
+# OpenDesign TV Director Skill
 
-Operate an OpenTV local-first video studio project from natural language using the OpenTV Headless MCP tools (Stdio `~/.opentv/run-mcp.mjs` / `npm run mcp` or Streamable HTTP `/mcp`) and/or direct local project folder inspection.
+Operate an OpenDesign TV local-first video studio project from natural language using the OpenDesign TV Headless MCP tools (Stdio `~/.opentv/run-mcp.mjs` / `npm run mcp` or Streamable HTTP `/mcp`) and/or direct local project folder inspection.
 
 ## 1. Local Project Structure
 
-Every OpenTV project lives in a self-contained directory (default `~/OpenTVProjects/<projectId>`, or any folder linked via "连接本地文件夹"):
+Every OpenDesign TV project lives in a self-contained directory (default `~/OpenTVProjects/<projectId>`, or any folder linked via "连接本地文件夹"):
 
 ```text
 <projectRoot>/
@@ -27,7 +27,7 @@ Every OpenTV project lives in a self-contained directory (default `~/OpenTVProje
     └── <sessionId>.json          # AgentSession history
 ```
 
-OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updated` / `assets:updated` events, so external edits or MCP calls sync live to the UI.
+OpenDesign TV watches the project directory with `fs.watch` and emits SSE `canvas:updated` / `assets:updated` events, so external edits or MCP calls sync live to the UI.
 
 ## 2. Headless MCP Tools
 
@@ -78,7 +78,7 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
 
 1. **Check Available Channel & Models First (Critical)**:
    - Call `opentv_list_models` before choosing any `model` ID and **only select models with `available: true`** (unconfigured BYOK models such as keyless AtlasCloud presets are marked `available: false` with `unavailableReason`).
-   - **OpenDesign account (no BYOK keys)**: prefer `opendesign:*` models listed as `available: true` (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`), or **omit `model`** in `opentv_add_node` / `opentv_batch_build_workflow` so OpenTV automatically binds the signed-in OpenDesign channel and best compatible model per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+   - **OpenDesign account (no BYOK keys)**: prefer `opendesign:*` models listed as `available: true` (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`), or **omit `model`** in `opentv_add_node` / `opentv_batch_build_workflow` so OpenDesign TV automatically binds the signed-in OpenDesign channel and best compatible model per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
    - **AtlasCloud / BYOK configured (`available: true`)**: you may explicitly pick `budget-10x` BYOK models (`minimax/h3-developer`, `alibaba/happywan`, `google/nano-banana-3`, etc.).
 2. **Bootstrap from Template or Scratch**: Call `opentv_list_templates` to check if a built-in workflow template fits (`opentv_instantiate_template`), or call `opentv_create_project`.
 3. **Extract Entities & Lock Consistency**: Call `opentv_extract_entities` on the story premise/script to register recurring `StoryEntity` records (`character`, `scene`, `prop`) and character reference nodes. Choose each character's `voiceId` from the selected speech model's `inputContract.capabilities.voices` in `opentv_list_models`, or omit it for the default. Recheck the ID when changing models. Gemini voices such as `Zephyr` are specific to Gemini. Set `canvas.consistencyLock` (`locked: true`, `characterIds`, `stylePrompt`) so every downstream `image`/`video` run automatically receives character identity prompts + reference images.

@@ -16,3 +16,13 @@ export function mediaLimitMessage(code: string | undefined, zh: boolean) {
         : 'The canvas just changed, so this action was not applied. Updated to the latest canvas — please try again.';
   }
 }
+
+const CANVAS_REVISION_CONFLICT_RE = /\bCanvas revision conflict\b/i;
+
+export function sanitizeUserErrorMessage(message: string | undefined, zh: boolean): string | undefined {
+  if (!message) return message;
+  if (CANVAS_REVISION_CONFLICT_RE.test(message)) {
+    return mediaLimitMessage('CANVAS_REVISION_CONFLICT', zh);
+  }
+  return message;
+}

@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV のオープンソース代替 —— AI 動画制作コストを 1/10 に削減し、100 万再生ヒットと 10 万ドル級ショートドラマを実現</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV のオープンソース代替 —— 💸 AI 動画制作コストを 1/10 に削減、🚀 100 万再生ヒットと 10 万ドル級ショートドラマを実現</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ja.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV のオープンソース代替。22 のローカル AI Agent と 1/10 コストのマルチモーダルモデルで、9:16 ショートドラマ・モーションコミック・AI 映像を制作。">
@@ -28,24 +28,30 @@
 
 </div>
 
-# OpenDesign TV とは
+# 📺 OpenDesign TV とは
 
-OpenDesign TV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
+✨ OpenDesign TV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **💸 1/10 コストで「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
 
-- 🚀 **ネイティブ BYOA：手元のコーディング Agent でドラマ全編を演出。** **41 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
-- 🎬 **ヒット作のワークフローをワンクリックでリミックス。** ショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
-- 💰 **1 本作って世界中で収益化：制作 → 多言語展開 → グローバル配信。** **MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
+- 🤖 **ネイティブ BYOA：手元のコーディング Agent でショートドラマ全編を演出。** **41 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
+- 🎬 **210+ ヒット作のワークフローをワンクリックでリミックス。** 210+ 種のショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
+- 🌍 **1 本作って世界中で収益化：** 🎨 制作 → 🗣️ 多言語展開 → 💰 グローバル配信。**MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
 - 💻 **ローカルファースト＆並列制限なし。** 透過的なローカルフォルダ管理＋ネイティブ Electron デスクトップアプリ。**ログイン不要の 100% BYOK**（631+ モデル）に対応し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** での一括利用も可能です。
 
 <a id="quick-start"></a>
 
 ## ⚡ クイックスタート
 
-動作要件：**Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
-
 ### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 
-ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases) で順次公開予定）：
+ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応。
+
+**最新の安定版をダウンロード**
+
+[macOS (Apple シリコン)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[すべてのバージョン、リリースノート、予備のダウンロード先](https://github.com/nexu-io/opendesign-tv/releases)
+
+ソースから実行するには **Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）が必要です。
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git
@@ -150,27 +156,6 @@ OpenDesign TV には **210+ 種の複製可能な動画テンプレート**（�
 </td>
 </tr>
 </table>
-
-### 実機完成作品
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — 9:16 サイバーパンク短編ドラマ"></picture><br>
-<strong>Neon Rain（ネオンレイン）</strong> · <code>9:16 ショートドラマ · $0.338 · 76% 削減</code><br>
-<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg。<br>
-<a href="examples/short-drama-neon-rain/final.mp4">final.mp4 を視聴</a> · <a href="examples/short-drama-neon-rain/cost-report.json">コスト明細 →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — 16:9 モーションコミック"></picture><br>
-<strong>Cyber Chang’an（サイバー長安）</strong> · <code>16:9 モーションコミック · $0.614 · Codex CLI</code><br>
-ローカル <strong>Codex CLI</strong> が自動演出：<code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg。<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 を視聴</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">コスト明細 →</a>
-</td>
-</tr>
-</table>
-
-> さらに **[Last Ferry](examples/last-ferry/README.md)**（そのまま読み込める 3D サスペンス `.opentv.zip`）、**[5 種の GPU 不要 Rust Sculta 3D セット](examples/sets/README.md)**、**[16 種の監督 Skills](skills/catalog.json)** も同梱。
 
 <a id="features"></a>
 

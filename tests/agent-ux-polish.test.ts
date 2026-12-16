@@ -40,7 +40,7 @@ describe('Agent UX polish: plain-language approvals & tool summaries', () => {
     assert.ok(display.technicalDetail?.includes('Execute a single canvas node'));
   });
 
-  it('recognizes internal OpenTV tool identifiers and never leaks them as approval target', () => {
+  it('recognizes internal OpenDesign TV tool identifiers and never leaks them as approval target', () => {
     assert.equal(isInternalAgentToolName('opentv_run_node'), true);
     assert.equal(isInternalAgentToolName('mcp_opentv_run_workflow'), true);
     assert.equal(isInternalAgentToolName('charSheet'), false);

@@ -938,7 +938,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const [preOptimizePrompt, setPreOptimizePrompt] = useState<string | null>(null);
 
   const uploadRef = useRef<HTMLInputElement>(null);
-  const [selectedPrompt, setSelectedPrompt] = useState('');
   const promptEditorRef = useRef<PromptMentionEditorHandle>(null);
   const atTriggerActiveRef = useRef(false);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -1905,6 +1904,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [filteredRefAssets, attachedAssetPaths],
   );
 
+  const mentionGroupCount = [filteredAttachedThumbs, filteredRefNodes, filteredUnattachedAssets]
+    .filter(group => group.length > 0).length;
+
   const promptValue = isAudioNode ? audioEditorPrompt(node.data) : (node.data.prompt ?? '');
 
   const cancelHoverClose = useCallback(() => {
@@ -2014,17 +2016,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [canvas?.edges, deleteEdges, isAudioNode, node.data.dialogueText, node.data.inputAssets, node.data.prompt, node.id, updateNode],
   );
   const promptLength = useMemo(
-    () => isAudioNode
-      ? Array.from(audioGenerationPrompt(node, canvas)).length
-      : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
-    [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
+    () => computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
+    [promptValue, promptMentionRefs, isZh],
   );
-  const selectionLength = isAudioNode
-    ? Array.from(selectedPrompt).length
-    : computeVisiblePromptLength(selectedPrompt, promptMentionRefs, isZh);
+  const maxTextLength = effectiveModel?.capabilities?.maxTextLength;
+  const hasPromptLimit = maxTextLength !== undefined && Number.isSafeInteger(maxTextLength) && maxTextLength > 0;
+  // The audio quote also includes upstream text that isn't in this editor.
+  const billableLength = useMemo(
+    () => isAudioNode ? Array.from(audioGenerationPrompt(node, canvas)).length : promptLength,
+    [isAudioNode, node, canvas, promptLength],
+  );
   const costId = React.useId();
   const costLabel = useDockCostLabel({
-    node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
+    node, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
     blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
@@ -2742,13 +2746,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 className={cn('otv-dock-add-ref-btn', openPop?.kind === 'add-ref' && 'active')}
                 aria-expanded={openPop?.kind === 'add-ref'}
                 data-testid="dock-add-ref-btn"
-                aria-label={isZh ? '从画布连接参考节点' : 'Link canvas reference'}
+                aria-label={isZh ? '添加参考素材，上传文件或连接画布节点' : 'Add reference by uploading a file or linking a canvas node'}
                 onClick={() =>
                   setOpenPop((prev) => (prev?.kind === 'add-ref' ? null : { kind: 'add-ref' }))
                 }
               >
                 <RiLink size={12} aria-hidden="true" />
-                <span>{isZh ? '画布参考' : 'Canvas Ref'}</span>
+                <span>{isZh ? '画布参考' : 'Canvas Reference'}</span>
               </Button>
 
               {openPop?.kind === 'add-ref' && (
@@ -3048,9 +3052,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       }}
                     />
                   </div>
-                  {filteredAttachedThumbs.length === 0 &&
-                  filteredRefNodes.length === 0 &&
-                  filteredUnattachedAssets.length === 0 ? (
+                  {mentionGroupCount === 0 ? (
                     <div className="otv-dock-popover-empty">
                       {isZh ? '暂无可引用的节点或资产' : 'No nodes or assets available to reference'}
                     </div>
@@ -3058,9 +3060,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     <div className="otv-dock-popover-scroll-tight">
                       {filteredAttachedThumbs.length > 0 && (
                         <>
-                          <div className="otv-mention-section-label">
-                            {isZh ? '当前参考素材' : 'Attached Refs'}
-                          </div>
+                          {mentionGroupCount > 1 && (
+                            <div className="otv-mention-section-label">
+                              {isZh ? '当前参考素材' : 'Attached References'}
+                            </div>
+                          )}
                           {filteredAttachedThumbs.map((item) => (
                             <Button
                               key={item.id}
@@ -3090,9 +3094,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       )}
                       {filteredRefNodes.length > 0 && (
                         <>
-                          <div className="otv-mention-section-label">
-                            {isZh ? '画布节点' : 'Canvas Nodes'}
-                          </div>
+                          {mentionGroupCount > 1 && (
+                            <div className="otv-mention-section-label">
+                              {isZh ? '画布节点' : 'Canvas Nodes'}
+                            </div>
+                          )}
                           {filteredRefNodes.map((n) => {
                             const out = n.data.outputAssets?.[0];
                             const thumbUrl =
@@ -3129,9 +3135,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       )}
                       {filteredUnattachedAssets.length > 0 && (
                         <>
-                          <div className="otv-mention-section-label">
-                            {isZh ? '项目素材库' : 'Project Assets'}
-                          </div>
+                          {mentionGroupCount > 1 && (
+                            <div className="otv-mention-section-label">
+                              {isZh ? '项目素材库' : 'Project Assets'}
+                            </div>
+                          )}
                           {filteredUnattachedAssets.map((a) => {
                             const thumbUrl =
                               a.kind === 'image'
@@ -3208,7 +3216,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             expanded={promptExpanded}
             ariaLabel={isAudioNode ? (isZh ? '音频脚本与描述' : 'Audio prompt') : isZh ? '节点提示词' : 'Node prompt'}
             onChange={handlePromptChange}
-            onSelectionChange={setSelectedPrompt}
             onAtTrigger={handleAtTrigger}
             onSubmit={handleRun}
             onLocateNode={handleLocateNode}
@@ -3249,21 +3256,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             : 'Describe frame, motion, or dialogue, type @ to reference nodes or assets (Cmd/Ctrl+Enter to run)…'
             }
           />
-          {(promptLength > 0 || isAudioNode) && (
-            <div className="otv-dock-prompt-meta">
-              {isAudioNode && !isRunBlocked && (
-                <span>{isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}</span>
-              )}
-              <span
-                className="otv-dock-char-count"
-                title={selectionLength
-                  ? (isZh ? '已选 / 总字数' : 'Selected / total characters')
-                  : (isZh ? '总字数' : 'Total characters')}
-              >
-                {selectionLength ? `${selectionLength}/${promptLength}` : promptLength}
-              </span>
-            </div>
-          )}
+          <div className="otv-dock-prompt-meta">
+            {isAudioNode && !isRunBlocked && (
+              <span>{isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}</span>
+            )}
+            <span
+              className="otv-dock-char-count"
+              title={hasPromptLimit
+                ? (isZh ? '已输入字数 / 字数上限' : 'Characters entered / limit')
+                : (isZh ? '已输入字数' : 'Characters entered')}
+            >
+              {hasPromptLimit ? `${promptLength}/${maxTextLength}` : promptLength}
+            </span>
+          </div>
         </div>
 
         {showNegative && (
@@ -3468,7 +3473,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   <DockModelPickerContent
                     isZh={isZh}
                     modelTab={modelTab}
-                    onModelTabChange={setModelTab}
+                    onModelTabChange={(tab) => {
+                      setModelTab(tab);
+                      trackUiClick('node_dock', 'switch_model_tab', {
+                        option_value: tab,
+                        node_type: node.type,
+                      });
+                    }}
                     modelSearch={modelSearch}
                     onModelSearchChange={setModelSearch}
                     filteredModels={filteredModels}

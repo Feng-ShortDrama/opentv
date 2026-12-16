@@ -10,7 +10,9 @@ import {
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
+import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -20,9 +22,10 @@ import {
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { type ExpectedVideoSpecs, parseWorkflowScope, type WorkflowScope } from '@shared/workflow-scope';
+import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
+declare const __OPENTV_MOUNTED__: boolean;
 import {
   readLastAgentSelection,
   writeLastAgentSelection,
@@ -32,6 +35,7 @@ import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
   findDownstreamNodeIds,
+  getDirectorBranches,
   getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
@@ -49,6 +53,7 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
+import { formatUserError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -96,7 +101,7 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
-import type { Locale } from '../i18n';
+import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { videoOrders } from '../i18n/video-orders';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -114,11 +119,9 @@ import type { ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
-import { classifyNodeError } from '../utils/monetization';
+import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import type { WorkflowErrors } from './runPreflight';
-
-declare const __OPENTV_MOUNTED__: boolean;
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -202,6 +205,15 @@ export type ModalState =
   | { kind: 'director-3d'; nodeId: string }
   | { kind: 'video-editor'; nodeId: string }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
+
+export interface RefreshTemplatesResult {
+  ok: boolean;
+  count: number;
+  syncError?: string;
+  error?: string;
+  stale?: boolean;
+  aborted?: boolean;
+}
 
 export interface ToastItem {
   id: string;
@@ -456,14 +468,15 @@ function readStoredTheme(preferences: Preferences): ThemeMode {
   return 'dark';
 }
 
-function readStoredLocale(preferences: Preferences): Locale {
+function readLanguagePreference(preferences: Preferences): LanguagePreference {
   try {
-    const v = preferences.get(STORAGE_LOCALE);
-    if (v === 'en-US' || v === 'zh-CN') return v;
+    const param = new URLSearchParams(window.location.search).get('lang');
+    const stored = preferences.get(STORAGE_LOCALE);
+    if (param === 'system') return 'system';
+    return matchLanguage(param) ?? (stored === 'system' ? 'system' : matchLanguage(stored) ?? 'zh-CN');
   } catch {
-    // ignore
+    return 'zh-CN';
   }
-  return 'zh-CN';
 }
 
 function readStoredPresets(preferences: Preferences): MaterialPreset[] {
@@ -502,14 +515,31 @@ function resolveTheme(theme: ThemeMode): 'dark' | 'light' {
 }
 
 function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
+  const applyResolved = (resolved: 'dark' | 'light') => {
+    const target = root ?? document.documentElement;
+    target.setAttribute('data-theme', resolved);
+    target.style.colorScheme = resolved;
+    if (!root && typeof document !== 'undefined') {
+      const meta = document.querySelector?.('meta[name="theme-color"]') as HTMLMetaElement | null;
+      if (meta) {
+        const nextColor = resolved === 'light'
+          ? meta.getAttribute('data-light') || '#f7f8fa'
+          : meta.getAttribute('data-dark') || '#0d0d10';
+        meta.setAttribute('content', nextColor);
+      }
+    }
+  };
   const resolved = resolveTheme(theme);
-  const target = root ?? document.documentElement;
-  target.setAttribute('data-theme', resolved);
-  target.style.colorScheme = resolved;
+  applyResolved(resolved);
   if (root) return;
   const host = getHost();
   if (host.available(nativeTheme)) {
-    void host.invoke(nativeTheme, 'setTheme', { theme: resolved });
+    void host.invoke(nativeTheme, 'setTheme', { theme: resolved, source: theme }).then(() => {
+      if (theme === 'system' && activeStore?.getState().theme === 'system') {
+        const updated = resolveTheme('system');
+        if (updated !== resolved) applyResolved(updated);
+      }
+    });
   }
 }
 
@@ -722,6 +752,7 @@ export interface AppState {
   preferences: Preferences;
   theme: ThemeMode;
   locale: Locale;
+  languagePreference: LanguagePreference;
   bootstrapped: boolean;
   projectsLoaded: boolean;
   health: HealthResponse | null;
@@ -805,9 +836,9 @@ export interface AppState {
 
   // Actions
   bootstrap: () => Promise<void>;
-  setTheme: (theme: ThemeMode) => void;
+  setTheme: (theme: ThemeMode, options?: { persist?: boolean }) => void;
   toggleTheme: () => void;
-  setLocale: (locale: Locale) => void;
+  setLocale: (locale: LanguagePreference, options?: { persist?: boolean }) => void;
   setDefaultAspectRatio: (ratio: AspectRatio) => void;
   setDefaultResolution: (res: '720p' | '1080p') => void;
   dismissAnnouncement: () => void;
@@ -938,7 +969,7 @@ export interface AppState {
     silentToast?: boolean;
   }) => Promise<AssetItem | undefined>;
 
-  refreshTemplates: () => Promise<void>;
+  refreshTemplates: () => Promise<RefreshTemplatesResult>;
   saveTemplate: (input: {
     name: string;
     description?: string;
@@ -1076,6 +1107,7 @@ export interface AppState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
+  openPricingPage: (hookId: 'sidebar_pricing' | 'home_banner_pricing' | 'canvas_header_pricing', viaLink?: boolean) => void;
   openModal: (
     kind: Exclude<NonNullable<ModalState>['kind'], 'missing-assets'>,
     section?: string,
@@ -1145,7 +1177,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
 }
 
 function productLocale(locale: string): Locale {
-  return /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en-US';
+  return matchLanguage(locale) ?? 'en-US';
 }
 
 // OpenTV has a single active router. Give each mount fresh actions so late API
@@ -1153,7 +1185,7 @@ function productLocale(locale: string): Locale {
 let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
-  if (!activeStore) throw new Error('OpenTV is not mounted');
+  if (!activeStore) throw new Error('OpenDesign TV is not mounted');
   return activeStore;
 }
 
@@ -1180,7 +1212,10 @@ export function initializeStore(preferences: Preferences, host?: StoreHost) {
   applyThemeToDom(store.getState().theme, host?.root);
   return {
     canvasSaves: saves,
-    setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
+    setLocale(locale: string) {
+      const language = productLocale(locale);
+      store.setState({ locale: language, languagePreference: language });
+    },
     setTheme(theme: 'dark' | 'light') {
       store.setState({ theme });
       applyThemeToDom(theme, host?.root);
@@ -1366,6 +1401,17 @@ function createAppStore(
     return outstanding ? videoOrders[state.locale].regenerate : undefined;
   }
 
+  // Refresh and Run From Here expand a selection implicitly. Keep deliberate
+  // node selections exact, but flag additional branches before these shortcuts.
+  function confirmOtherBranches(canvas: CanvasDocument, ids: string[]) {
+    const branches = getDirectorBranches(canvas.nodes, canvas.edges);
+    if (!branches) return true;
+    const count = ids.filter(id => branches.other.has(id)).length;
+    return !count || window.confirm(store.getState().locale === 'zh-CN'
+      ? `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`
+      : `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`);
+  }
+
   function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
     const warning = regenerationWarning(canvasId, targets);
     return !warning || window.confirm(warning);
@@ -1410,6 +1456,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
+  let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
   const mediaHealthSeq = new Map<string, number>();
   const hasCanvasMediaRef = (doc?: CanvasDocument) =>
@@ -1478,7 +1525,7 @@ function createAppStore(
       );
 
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error('Mounted OpenTV requires host capabilities');
+  if (!provided) throw new Error('Mounted OpenDesign TV requires host capabilities');
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
@@ -1551,6 +1598,31 @@ function createAppStore(
       ? { ...settings, permissionMode: state.userSettings.permissionMode }
       : settings;
   }
+
+  // Mounted builds delegate UI preferences to the host shell and omit local config persistence.
+  const uiPrefsSync =
+    typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+      ? undefined
+      : host
+        ? undefined
+        : createUiPreferencesSync({
+            preferences,
+            storageKeys: {
+              theme: STORAGE_THEME,
+              locale: STORAGE_LOCALE,
+              canvasInputMode: STORAGE_CANVAS_INPUT,
+              canvasScrollbarMode: STORAGE_CANVAS_SCROLLBARS,
+              canvasMinimapVisible: STORAGE_CANVAS_MINIMAP,
+              drawerPinned: STORAGE_DRAWER_PINNED,
+            },
+            signal,
+            onPersistedUiPrefs: (persisted) => {
+              // Merge only confirmed UI preference fields so concurrent non-UI setting updates are never clobbered.
+              store.setState((state) => ({
+                userSettings: { ...state.userSettings, ...persisted },
+              }));
+            },
+          });
 
   let pendingCheckout = false;
   let checkout: ReturnType<typeof planCheckout> | undefined;
@@ -1630,6 +1702,7 @@ function createAppStore(
     accountRequest++;
     billingVersion++;
     modelRequest++;
+    templatesRequest++;
     for (const off of unsubscribe.splice(0)) off();
     cancelCloudBalanceRefresh();
     cancelCheckout();
@@ -1638,14 +1711,20 @@ function createAppStore(
     for (const timer of toastTimers.values()) window.clearTimeout(timer);
   }, { once: true });
 
+  const initialLanguage = host
+    ? productLocale(host.locale)
+    : uiPrefsSync
+      ? uiPrefsSync.initial.languagePreference
+      : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
   confirmCanvasLeave,
   // Standalone also accepts existing browser integration events on window.
   preferences,
   uiEvents: host ? new EventTarget() : window,
-  theme: readStoredTheme(preferences),
-  locale: host ? productLocale(host.locale) : readStoredLocale(preferences),
+  theme: uiPrefsSync ? uiPrefsSync.initial.theme : readStoredTheme(preferences),
+  locale: initialLanguage === 'system' ? systemLocale() : initialLanguage,
+  languagePreference: initialLanguage,
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -1680,7 +1759,7 @@ function createAppStore(
   selectedNodeIds: [],
   selectedEdgeIds: [],
   clipboard: null,
-  minimapVisible: readStoredMinimapVisible(preferences),
+  minimapVisible: uiPrefsSync ? uiPrefsSync.initial.canvasMinimapVisible : readStoredMinimapVisible(preferences),
 
   projectAssets: {},
   canvasMediaHealth: {},
@@ -1721,13 +1800,13 @@ function createAppStore(
   canRedo: false,
 
   activeDrawer: null,
-  drawerPinned: readStoredDrawerPinned(preferences),
+  drawerPinned: uiPrefsSync ? uiPrefsSync.initial.drawerPinned : readStoredDrawerPinned(preferences),
   drawerExpanded: false,
   viewMode: 'canvas',
   agentDock: 'sidebar',
   canvasToolMode: 'select',
-  canvasInputMode: readStoredCanvasInputMode(preferences),
-  canvasScrollbarMode: readStoredCanvasScrollbarMode(preferences),
+  canvasInputMode: uiPrefsSync ? uiPrefsSync.initial.canvasInputMode : readStoredCanvasInputMode(preferences),
+  canvasScrollbarMode: uiPrefsSync ? uiPrefsSync.initial.canvasScrollbarMode : readStoredCanvasScrollbarMode(preferences),
   syncState: 'synced',
   modal: null,
   toasts: [],
@@ -1785,6 +1864,16 @@ function createAppStore(
           };
         });
         if (host) return;
+        if (uiPrefsSync && settingsR.status === 'fulfilled') {
+          uiPrefsSync.reconcileSettings(settingsR.value, {
+            applyPatch: (patch) => set(patch),
+            applyTheme: (mode) => applyThemeToDom(mode),
+            applyLocale: (loc) => {
+              if (typeof document !== 'undefined') document.documentElement.lang = loc;
+              syncTrackingLocale(loc);
+            },
+          });
+        }
         const currentState = get();
         if (accountAtStart === accountRequest && currentState.accountStatus?.loginPending) {
           startLoginPoll(currentState.accountStatus);
@@ -1801,6 +1890,7 @@ function createAppStore(
       });
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
+      const bootTemplatesSeq = templatesRequest === 0 ? ++templatesRequest : -1;
       void Promise.allSettled([
         get().refreshModels(),
         get().refreshAgents(),
@@ -1808,9 +1898,13 @@ function createAppStore(
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
-        api.listTemplates({ locale: get().locale }).then((templates) => {
-          set({ templates });
-        }).catch(() => undefined),
+        bootTemplatesSeq > 0
+          ? api.listTemplates({ locale: get().locale }).then((templates) => {
+              if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
+                set({ templates });
+              }
+            }).catch(() => undefined)
+          : Promise.resolve(),
       ]);
 
       await Promise.allSettled([projectsPromise, fastPromise]);
@@ -1825,12 +1919,17 @@ function createAppStore(
     return run;
   },
 
-  setTheme: (theme) => {
+  setTheme: (theme, options) => {
     applyThemeToDom(theme, host?.root);
-    try {
-      preferences.set(STORAGE_THEME, theme);
-    } catch {
-      // ignore
+    const persist = options?.persist !== false;
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('theme', STORAGE_THEME, theme, persist);
+    } else if (persist) {
+      try {
+        preferences.set(STORAGE_THEME, theme);
+      } catch {
+        // ignore
+      }
     }
     set({ theme });
   },
@@ -1840,18 +1939,24 @@ function createAppStore(
     get().setTheme(resolved === 'dark' ? 'light' : 'dark');
   },
 
-  setLocale: (locale) => {
+  setLocale: (languagePreference, options) => {
+    const locale = languagePreference === 'system' ? systemLocale() : languagePreference;
     if (host) {
       host.setLocale(locale);
       return;
     }
-    try {
-      preferences.set(STORAGE_LOCALE, locale);
-    } catch {
-      // ignore
+    const persist = options?.persist !== false;
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('locale', STORAGE_LOCALE, languagePreference, persist);
+    } else if (persist) {
+      try {
+        preferences.set(STORAGE_LOCALE, languagePreference);
+      } catch {
+        // ignore
+      }
     }
     document.documentElement.lang = locale;
-    set({ locale });
+    set({ locale, languagePreference });
     syncTrackingLocale(locale);
   },
 
@@ -2619,21 +2724,7 @@ function createAppStore(
       });
       const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
       const nowIso = new Date().toISOString();
-      nextNodes = nextNodes.map((n) =>
-        n.id === opts.connectToId && n.data.status === 'completed'
-          ? {
-              ...n,
-              data: {
-                ...n.data,
-                stale: true,
-                staleReason: reason,
-                staleSince: n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-              },
-            }
-          : n,
-      );
-      const marked = markDownstreamStale(nextNodes, nextEdges, [opts.connectToId], reason, nowIso);
-      nextNodes = marked.nodes;
+      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, nowIso);
     }
 
     const nextCanvasDoc: CanvasDocument = {
@@ -2698,7 +2789,7 @@ function createAppStore(
       existingNode.data.mode !== dataPatch.mode;
 
     const nowIso = new Date().toISOString();
-    const selfReason = locale === 'zh-CN' ? '参数已修改，需重新生成' : 'Parameters updated, refresh needed';
+    const selfReason = locale === 'zh-CN' ? '参数已修改' : 'Parameters changed';
     const shouldMarkSelfStale =
       persist &&
       isInputEdit &&
@@ -2733,7 +2824,8 @@ function createAppStore(
       removedIncompatible = reconciled.removedCount;
     }
 
-    if (persist && staleChanged) {
+    if (persist && staleChanged && (hasConnectionContent(existingNode.data) ||
+        hasConnectionContent({ ...existingNode.data, ...dataPatch }))) {
       const sourceLabel = existingNode.data.label || nodeId;
       const marked = markDownstreamStale(
         nextNodes,
@@ -2799,13 +2891,6 @@ function createAppStore(
     const survivingEdges = current.edges.filter(
       (e) => !removeEdgeSet.has(e.id) && !removeNodeSet.has(e.source) && !removeNodeSet.has(e.target),
     );
-    const affectedTargets = Array.from(
-      new Set(
-        removedEdges
-          .map((e) => e.target)
-          .filter((tid) => !removeNodeSet.has(tid)),
-      ),
-    );
     const reason =
       hasNodeHit && removedEdges.length > 0
         ? locale === 'zh-CN'
@@ -2815,26 +2900,9 @@ function createAppStore(
           ? '上游连线已断开'
           : 'Upstream connection removed';
 
-    let nextNodes = current.nodes
-      .filter((n) => !removeNodeSet.has(n.id))
-      .map((n) => {
-        if (affectedTargets.includes(n.id) && n.data.status === 'completed') {
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          };
-        }
-        return n;
-      });
-    if (affectedTargets.length > 0) {
-      nextNodes = markDownstreamStale(nextNodes, survivingEdges, affectedTargets, reason, nowIso).nodes;
-    }
+    const nextNodes = markConnectionChanges(
+      current, current.nodes.filter(n => !removeNodeSet.has(n.id)), survivingEdges, reason, nowIso,
+    );
 
     const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
     set((state) => {
@@ -3182,6 +3250,11 @@ function createAppStore(
     if (plan.status === 'duplicate') return;
 
     get().pushHistorySnapshot();
+    trackUiClick('canvas_create', 'connect_nodes', {
+      source_type: srcNode.type,
+      target_type: tgtNode.type,
+      work_id: activeProjectId,
+    });
     const newEdge: CanvasEdge = {
       id: `edge-${source}-${target}-${Date.now().toString(36)}`,
       source,
@@ -3201,21 +3274,7 @@ function createAppStore(
       ? `已接入上游「${srcNode.data.label}」`
       : `Connected upstream "${srcNode.data.label}"`;
     const nowIso = new Date().toISOString();
-    let nextNodes = nodesWorking.map((n) =>
-      n.id === target && n.data.status === 'completed'
-        ? {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          }
-        : n,
-    );
-    nextNodes = markDownstreamStale(nextNodes, nextEdges, [target], reason, nowIso).nodes;
+    const nextNodes = markConnectionChanges(current, nodesWorking, nextEdges, reason, nowIso);
 
     const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
@@ -3292,10 +3351,14 @@ function createAppStore(
 
   toggleMinimap: () => {
     const next = !get().minimapVisible;
-    try {
-      preferences.set(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('canvasMinimapVisible', STORAGE_CANVAS_MINIMAP, next);
+    } else {
+      try {
+        preferences.set(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ minimapVisible: next });
   },
@@ -3370,6 +3433,7 @@ function createAppStore(
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const {
       applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
+      classifyNodeError, unchangedOutput,
     } = await import('./runPreflight');
     if (!stillOnCanvas(currentCanvas)) return;
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -3549,6 +3613,11 @@ function createAppStore(
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        const result = res.canvas.nodes.find(node => node.id === nodeId);
+        if (onTarget() && targetNode && result && res.job?.status === 'completed' &&
+            unchangedOutput(targetNode.data, result.data)) {
+          get().pushToast(locale === 'zh-CN' ? '已重新生成，内容无变化' : 'Regenerated. The content is unchanged.', 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       void get().refreshProjectAssets(activeProjectId);
@@ -3556,8 +3625,7 @@ function createAppStore(
     } catch (err) {
       const errorCode = classifyNodeError(err);
       const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-      const limit = limitCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
+      const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
@@ -3631,6 +3699,12 @@ function createAppStore(
     const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     get().dismissWorkflowErrors();
+    const canvas = get().getActiveCanvas();
+    const {
+      parseWorkflowScope, workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
+      classifyNodeError, unchangedOutput,
+    } = await import('./runPreflight');
+    if (!canvas || !stillOnCanvas(canvas)) return;
     let scope: WorkflowScope;
     try {
       scope = parseWorkflowScope(target);
@@ -3638,11 +3712,6 @@ function createAppStore(
       get().pushToast(get().locale === 'zh-CN' ? '请先选择要运行的节点。' : 'Select nodes to run.', 'warning');
       return;
     }
-    const canvas = get().getActiveCanvas();
-    const {
-      workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
-    } = await import('./runPreflight');
-    if (!canvas || !stillOnCanvas(canvas)) return;
     const activeNodes = canvas?.nodes ?? [];
     const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
     const activeEntities = get().getActiveProject()?.entities;
@@ -3832,6 +3901,17 @@ function createAppStore(
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        if (res.job?.status === 'completed' && get().activeProjectId === activeProjectId &&
+            get().activeCanvasId === activeCanvasId) {
+          const results = new Map(res.canvas.nodes.map(node => [node.id, node.data]));
+          const count = targetNodes.filter(node => {
+            const result = results.get(node.id);
+            return result && result.lastJobId !== node.data.lastJobId && unchangedOutput(node.data, result);
+          }).length;
+          if (count) get().pushToast(locale === 'zh-CN'
+            ? `重新生成后，${count} 个节点的内容无变化`
+            : `Regenerated. Content unchanged for ${count} ${count === 1 ? 'node' : 'nodes'}.`, 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       if (res.job?.status === 'error' && res.job.error) {
@@ -3847,8 +3927,7 @@ function createAppStore(
       if (err instanceof JobCancelledError) return;
       const errorCode = classifyNodeError(err);
       const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-      const limit = limitCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
+      const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
@@ -3912,19 +3991,19 @@ function createAppStore(
     const staleIds = getStaleNodeIds(canvas.nodes);
     if (staleIds.length === 0) {
       get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要刷新的过期节点' : 'No stale nodes to refresh',
+        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
         'info',
       );
       return;
     }
-    await get().runWorkflow({ nodeIds: staleIds });
+    if (confirmOtherBranches(canvas, staleIds)) await get().runWorkflow({ nodeIds: staleIds });
   },
 
   runFromNode: async (nodeId) => {
     const canvas = get().getActiveCanvas();
     if (!canvas) return;
     const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
+    if (confirmOtherBranches(canvas, downstream)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
   },
 
   stitchCanvas: async (opts) => {
@@ -4156,11 +4235,35 @@ function createAppStore(
   },
 
   refreshTemplates: async () => {
+    const seq = ++templatesRequest;
     try {
-      const templates = await api.listTemplates({ locale: get().locale, refresh: true });
+      const { templates, syncError } = await api.listTemplatesWithStatus({
+        locale: get().locale,
+        refresh: true,
+      });
+      if (signal.aborted) {
+        return { ok: false, count: get().templates.length, aborted: true };
+      }
+      if (seq !== templatesRequest) {
+        return { ok: false, count: get().templates.length, stale: true };
+      }
       set({ templates });
-    } catch {
-      // ignore if backend initializing
+      if (syncError) {
+        return { ok: false, count: templates.length, syncError };
+      }
+      return { ok: true, count: templates.length };
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return { ok: false, count: get().templates.length, aborted: true };
+      }
+      if (seq !== templatesRequest) {
+        return { ok: false, count: get().templates.length, stale: true };
+      }
+      return {
+        ok: false,
+        count: get().templates.length,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   },
 
@@ -4372,6 +4475,7 @@ function createAppStore(
   },
 
   deleteProvider: async (providerId) => {
+    trackUiClick('settings_providers', 'delete_provider', { provider_id: providerId });
     await api.deleteProvider(providerId);
     set((state) => ({
       providers: state.providers.filter((p) => p.id !== providerId),
@@ -5248,19 +5352,27 @@ function createAppStore(
       };
     }),
   setDrawerPinned: (pinned) => {
-    try {
-      preferences.set(STORAGE_DRAWER_PINNED, pinned ? '1' : '0');
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('drawerPinned', STORAGE_DRAWER_PINNED, pinned);
+    } else {
+      try {
+        preferences.set(STORAGE_DRAWER_PINNED, pinned ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ drawerPinned: pinned });
   },
   toggleDrawerPinned: () => {
     const next = !get().drawerPinned;
-    try {
-      preferences.set(STORAGE_DRAWER_PINNED, next ? '1' : '0');
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('drawerPinned', STORAGE_DRAWER_PINNED, next);
+    } else {
+      try {
+        preferences.set(STORAGE_DRAWER_PINNED, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ drawerPinned: next });
   },
@@ -5279,22 +5391,36 @@ function createAppStore(
   setAgentDock: (agentDock) => set({ agentDock }),
   setCanvasToolMode: (canvasToolMode) => set({ canvasToolMode }),
   setCanvasInputMode: (canvasInputMode) => {
-    try {
-      preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('canvasInputMode', STORAGE_CANVAS_INPUT, canvasInputMode);
+    } else {
+      try {
+        preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
+      } catch {
+        // ignore
+      }
     }
     set({ canvasInputMode });
   },
   setCanvasScrollbarMode: (canvasScrollbarMode) => {
-    try {
-      preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('canvasScrollbarMode', STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
+    } else {
+      try {
+        preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
+      } catch {
+        // ignore
+      }
     }
     set({ canvasScrollbarMode });
   },
 
+  openPricingPage: (hookId, viaLink = false) => {
+    const area = hookId === 'sidebar_pricing' ? 'sidebar' : hookId === 'home_banner_pricing' ? 'home_banner' : 'canvas_header';
+    trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' });
+    // NavLink owns link navigation, including modified clicks and new tabs.
+    if (!viaLink) navigateApp(homeTabToPath('pricing'));
+  },
   openModal: (kind, section, hookId) => {
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
@@ -5331,10 +5457,18 @@ function createAppStore(
 
   pushToast: (message, kind = 'info', billing) => {
     if (signal.aborted) return;
+    const sanitizedMessage = sanitizeUserErrorMessage(message, get().locale === 'zh-CN') ?? message;
+    const shouldFormat = (kind === 'error' || kind === 'warning') && !billing;
+    const displayMessage = shouldFormat
+      ? formatUserError(sanitizedMessage, get().locale, { context: 'toast' })
+      : sanitizedMessage;
+    if (shouldFormat && displayMessage !== message) {
+      console.warn('[OpenTV error]', message);
+    }
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const previous = get().toasts.find(t => !billing && !t.billing && t.kind === kind && t.message === message);
+    const previous = get().toasts.find(t => !billing && !t.billing && t.kind === kind && t.message === displayMessage);
     if (previous) get().dismissToast(previous.id);
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message, billing }] }));
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message: displayMessage, billing }] }));
     if (billing || kind === 'error') return;
     const duration = kind === 'success' ? 2600 : 4200;
     toastTimers.set(id, window.setTimeout(() => get().dismissToast(id), duration));
@@ -5393,6 +5527,9 @@ function createAppStore(
     if (event.type === 'node:updated' && event.projectId && event.canvasId && event.nodeId) {
       const updatedNode = event.payload?.node as CanvasNode | undefined;
       if (updatedNode) {
+        if (updatedNode.data?.errorCode === 'auth_expired' && state.accountStatus?.signedIn) {
+          set({ sessionExpired: true });
+        }
         const key = canvasKey(event.projectId, event.canvasId);
         const existing = state.canvases[key];
         if (hasUnsavedChanges(key)) return deferRefresh(event.projectId, event.canvasId);
@@ -5478,7 +5615,7 @@ function createAppStore(
             target.streaming = false;
           } else if (event.type === 'agent:error') {
             target.streaming = false;
-            if (errMsg) target.content = target.content || errMsg;
+            if (errMsg) target.content = target.content || formatUserError(errMsg, s.locale, { context: 'agent' });
           }
 
           msgs[lastIdx] = target;

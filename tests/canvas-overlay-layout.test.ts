@@ -4,10 +4,81 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import { AGENT_WIDTH_STORAGE_KEY } from '../web/src/utils/workspaceLayoutPrefs.ts';
+
+async function checkMinimapNavigation(page: Page, theme: string) {
+  await page.click('[aria-label="收起对话面板"]');
+  await page.waitForSelector('.otv-agent-sidebar', { hidden: true });
+  const launcher = '[data-testid="reopen-agent-btn"]';
+  await page.waitForSelector(launcher, { visible: true });
+  const map = await page.$eval('.react-flow__minimap-svg', (element) => {
+    const svg = element as SVGSVGElement;
+    const box = svg.getBoundingClientRect();
+    const point = new DOMPoint(Math.round(box.left + box.width * 0.65), Math.round(box.top + box.height * 0.55));
+    const target = point.matrixTransform(svg.getScreenCTM()!.inverse());
+    const background = getComputedStyle(svg.parentElement!).backgroundColor;
+    const node = getComputedStyle(svg.querySelector('.react-flow__minimap-node')!).fill;
+    const mask = getComputedStyle(svg.querySelector('.react-flow__minimap-mask')!);
+    const context = document.createElement('canvas').getContext('2d')!;
+    const luminance = (...layers: string[]) => {
+      for (const color of layers) {
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+      }
+      const channels = context.getImageData(0, 0, 1, 1).data.slice(0, 3);
+      return channels.reduce((sum, value, index) => {
+        const level = value / 255;
+        const linear = level <= 0.04045 ? level / 12.92 : ((level + 0.055) / 1.055) ** 2.4;
+        return sum + linear * [0.2126, 0.7152, 0.0722][index];
+      }, 0);
+    };
+    const contrast = (first: number, second: number) => (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+    const ratios = [[], [mask.fill]].flatMap(layers => {
+      const surface = luminance(background, ...layers);
+      return [
+        contrast(surface, luminance(background, node, ...layers)),
+        contrast(surface, luminance(background, ...layers, mask.stroke)),
+      ];
+    });
+    const bar = document.querySelector('.otv-canvas-bottom-bar')!.getBoundingClientRect();
+    const button = document.querySelector('[data-testid="reopen-agent-btn"]')!.getBoundingClientRect();
+    return {
+      x: point.x, y: point.y, targetX: target.x, targetY: target.y, ratios,
+      clear: box.bottom < Math.min(bar.top, button.top) && bar.right < button.left,
+      cursor: getComputedStyle(svg).cursor, label: svg.querySelector('title')?.textContent,
+    };
+  });
+  const viewport = () => page.$eval('.react-flow__viewport', element => {
+    const matrix = new DOMMatrix(getComputedStyle(element).transform);
+    const flow = element.closest('.react-flow')!.getBoundingClientRect();
+    return { x: matrix.e, y: matrix.f, zoom: matrix.a, centerX: flow.width / 2, centerY: flow.height / 2 };
+  });
+  const start = await viewport();
+  await page.mouse.click(map.x, map.y);
+  const jump = await viewport();
+  assert.equal(jump.zoom, start.zoom);
+  assert.ok(Math.abs(map.targetX * jump.zoom + jump.x - jump.centerX) < 1, `${theme} click centers horizontally`);
+  assert.ok(Math.abs(map.targetY * jump.zoom + jump.y - jump.centerY) < 1, `${theme} click centers vertically`);
+  await page.mouse.down();
+  await page.mouse.move(map.x - 12, map.y - 8, { steps: 4 });
+  const cursor = await page.$eval('.react-flow__minimap-svg', svg => getComputedStyle(svg).cursor);
+  const dragged = await viewport();
+  await page.mouse.up();
+  assert.ok(dragged.x > jump.x && dragged.y > jump.y && dragged.zoom === jump.zoom);
+  assert.deepEqual(await viewport(), dragged, 'releasing a drag must not jump again');
+  assert.equal(cursor, 'grabbing');
+  assert.equal(map.cursor, 'grab');
+  assert.match(map.label ?? '', /点击.*拖动/);
+  assert.ok(map.ratios.every(ratio => ratio >= 3), `${theme} node and viewport contrast: ${map.ratios}`);
+  assert.ok(map.clear, `${theme} minimap, toolbar and Agent are separate`);
+  assert.equal(await page.$eval(launcher, button => (button as HTMLElement).innerText), '展开 Agent');
+  await page.click(launcher);
+  await page.waitForSelector('.otv-agent-sidebar:not([inert])', { visible: true });
+  assert.equal(await page.$(launcher), null);
+}
 
 test('canvas errors, notifications and navigation leave adjacent controls clear', async (context) => {
   const executablePath = [
@@ -149,6 +220,7 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
     for (const [check, passed] of Object.entries({ ...layout, toastClear })) {
       if (!passed) failures.push(`${theme} ${check}`);
     }
+    await checkMinimapNavigation(page, theme);
     const blank = await server.store.createProject({ name: '小地图与图片参数' });
     const editor = await newPage();
     await editor.goto(`${url}/projects/${blank.project.id}/canvas/${blank.canvas.id}`, { waitUntil: 'domcontentloaded' });

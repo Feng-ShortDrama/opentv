@@ -7,7 +7,7 @@ import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import { Button } from 'open-design-ui/button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
@@ -91,7 +91,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     labelEn: 'AI Storyboard Director',
     descZh: 'LLM 一键拆解分镜并自动搭建节点流',
     descEn: 'Break script into shots & auto-wire DAG',
-    icon: <RiSparkling2Line size={16} aria-hidden="true" />,
+    icon: <RiMegaphoneLine size={16} aria-hidden="true" />,
   },
 ];
 

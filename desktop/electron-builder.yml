@@ -4,9 +4,11 @@ copyright: Copyright © OpenTV Contributors
 artifactName: OpenTV-${version}-${os}-${arch}.${ext}
 
 publish:
-  provider: github
-  owner: nexu-io
-  repo: opendesign-tv
+  provider: generic
+  url: https://releases.open-design.ai/opentv/desktop/stable/
+  channel: latest
+  # Download changed blocks using individual byte ranges on R2.
+  useMultipleRangeRequest: false
 
 directories:
   output: release
@@ -36,6 +38,13 @@ extraResources:
     to: app-server/scripts/local-h3
   - from: ../web/dist
     to: app-server/web/dist
+  - from: ../examples
+    to: app-server/examples
+    filter:
+      - short-drama-neon-rain/thumb-1.png
+      - short-drama-neon-rain/final.mp4
+      - comic-drama-cyber-changan/thumb-1.png
+      - comic-drama-cyber-changan/final.mp4
   - from: ../LICENSE
     to: app-server/LICENSE
   - from: ../NOTICE

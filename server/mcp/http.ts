@@ -479,7 +479,7 @@ export function getClientConfigs(
       nativePlugin: {
         pathHint: '~/.dsh/profiles/web/cordis.patch.yml (or integrations/dsh/)',
         startCommand: `node --experimental-strip-types ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh', 'start.ts'))}`,
-        configText: `# 1) Install the native OpenTV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
+        configText: `# 1) Install the native OpenDesign TV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
 # npm run pack --prefix ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh'))}
 # dsh plugin --profile web add ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh', 'dist', 'opentv-dsh-0.1.0.tgz'))}
 #
@@ -755,8 +755,8 @@ async function handleJsonRpcMessage(
           {
             uriTemplate: 'opentv://skills/{slug}',
             name: 'opentv-skills',
-            title: 'OpenTV Skill Playbooks',
-            description: 'Dynamic OpenTV skill playbooks (SKILL.md) enabled in the Skill Marketplace.',
+            title: 'OpenDesign TV Skill Playbooks',
+            description: 'Dynamic OpenDesign TV skill playbooks (SKILL.md) enabled in the Skill Marketplace.',
             mimeType: 'text/markdown',
           },
         ],
@@ -799,6 +799,7 @@ export async function handleMcpHttp(
   serverDeps: {
     eventsShutdown?: AbortSignal;
     store: ProjectStore;
+    canAccessProject?: McpDeps['canAccessProject'];
     executor: WorkflowExecutor;
     providers: ProviderService;
     templateStore?: TemplateStore;
@@ -981,6 +982,7 @@ export async function handleMcpHttp(
 
   const mcpDeps: McpDeps = {
     projectStore: serverDeps.store,
+    canAccessProject: serverDeps.canAccessProject,
     executor: serverDeps.executor,
     providers: serverDeps.providers,
     templateStore: serverDeps.templateStore,

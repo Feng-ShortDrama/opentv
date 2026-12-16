@@ -3,7 +3,7 @@
     background-color: color-mix(in srgb, var(--otv-text-2) 8%, transparent);
   }
 
-  .otv-home-view .otv-composer-card::before {
+  .otv-home-shell .otv-composer-card::before {
     content: '';
     position: absolute;
     inset: -1px;
@@ -13,7 +13,7 @@
     pointer-events: none;
   }
 
-  .otv-home-view .otv-composer-card:hover:not(:focus-within, [data-dragging])::before {
+  .otv-home-shell .otv-composer-card:hover:not(:focus-within, [data-dragging])::before {
     opacity: 0.55;
   }
 }
@@ -27,11 +27,11 @@
   transition-duration: 70ms;
 }
 
-.otv-home-view .otv-composer-card:focus-within {
+.otv-home-shell .otv-composer-card:focus-within {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-focus) 12%, transparent), var(--otv-shadow-sm);
 }
 
-.otv-home-view .otv-composer-query-pill.active {
+.otv-home-shell .otv-composer-query-pill.active {
   background: color-mix(in srgb, var(--otv-focus) 15%, var(--otv-surface-2));
   color: var(--otv-text-1);
 }
@@ -70,6 +70,7 @@
   /* Keep the composer above the covers if a menu opens during entry. */
   .otv-home-hero-grid,
   .otv-home-agent-band,
+  .adp-composer,
   .otv-home-templates > .otv-featured-header,
   .otv-home-templates > .otv-featured-toolbar {
     animation: otv-home-enter 250ms var(--home-ease) backwards;
@@ -78,6 +79,10 @@
   .otv-home-agent-band {
     position: relative;
     z-index: 1;
+  }
+
+  .otv-home-agent-band,
+  .adp-composer {
     animation-delay: 30ms;
   }
 
@@ -138,15 +143,18 @@
 
   .otv-hero-card:enabled:active .otv-hero-plus-tile > svg,
   .otv-hero-card:enabled:active .otv-hero-folder-icon,
-  .otv-home-view :is(.otv-composer-query-pill, .otv-featured-use, .otv-composer-settings-btn):enabled:active {
+  .adp-starters .otv-featured-poster:enabled:active .otv-featured-use,
+  .otv-home-shell .otv-composer-query-pill:enabled:active,
+  .otv-home-view :is(.otv-featured-use, .otv-composer-settings-btn):enabled:active {
     scale: 0.96;
   }
 
-  .otv-home-view .otv-composer-card {
+  .otv-home-shell .otv-composer-card {
     transition: border-color 140ms ease, background-color 140ms ease, box-shadow 200ms var(--home-ease);
   }
 
-  .otv-home-view :is(.otv-composer-query-pill, .otv-composer-settings-btn) {
+  .otv-home-shell .otv-composer-query-pill,
+  .otv-home-view .otv-composer-settings-btn {
     transition: scale 150ms var(--home-ease), color 140ms ease, background-color 140ms ease;
   }
 
@@ -159,25 +167,25 @@
     transition-duration: 70ms;
   }
 
-  .otv-home-view .otv-featured-card {
+  :is(.otv-home-view, .adp-starters) .otv-featured-card {
     animation: otv-section-enter 230ms var(--home-ease) backwards;
   }
 
-  .otv-home-view .otv-featured-card:nth-child(2) { animation-delay: 20ms; }
-  .otv-home-view .otv-featured-card:nth-child(n + 3) { animation-delay: 40ms; }
+  :is(.otv-home-view, .adp-starters) .otv-featured-card:nth-child(2) { animation-delay: 20ms; }
+  :is(.otv-home-view, .adp-starters) .otv-featured-card:nth-child(n + 3) { animation-delay: 40ms; }
 
-  .otv-home-view .otv-featured-use {
+  :is(.otv-home-view, .adp-starters) .otv-featured-use {
     transition: opacity 140ms ease, translate 220ms var(--home-ease), scale 150ms var(--home-ease);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
-  .otv-home-view .otv-composer-card::before {
+  .otv-home-shell .otv-composer-card::before {
     clip-path: inset(0 50%);
     transition: clip-path 200ms ease-out, opacity 140ms ease;
   }
 
-  .otv-home-view .otv-composer-card:is(:hover, :focus-within, [data-dragging])::before {
+  .otv-home-shell .otv-composer-card:is(:hover, :focus-within, [data-dragging])::before {
     clip-path: inset(0);
     transition: clip-path 380ms var(--home-ease), opacity 160ms ease;
   }
@@ -221,7 +229,7 @@
     scale: 1.035;
   }
 
-  .otv-home-view .otv-featured-card:not(:hover, :focus-within) .otv-featured-use {
+  :is(.otv-home-view, .adp-starters) .otv-featured-card:not(:hover, :focus-within) .otv-featured-use {
     translate: 0 6px;
     pointer-events: none;
   }

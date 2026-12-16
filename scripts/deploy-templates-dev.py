@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan or publish staged OpenTV templates into the preview catalog.
+"""Plan or publish staged OpenDesign TV templates into the preview catalog.
 
 Design goals:
 - Idempotent & editorial-safe: preserves manual Prism card order, `isVisible`,
@@ -74,7 +74,7 @@ def _build_git_card_for_locale(
     if raw.get("kind"):
         merged["kind"] = raw["kind"]
     merged["aspectRatio"] = raw.get("aspectRatio") or "9:16"
-    merged["author"] = raw.get("author") or "OpenTV"
+    merged["author"] = raw.get("author") or "OpenDesign TV"
     if raw.get("estCost"):
         merged["estCost"] = raw["estCost"]
     merged["nodeCount"] = int(raw.get("nodeCount") or len(nodes))
@@ -253,7 +253,7 @@ def verify_dev_channel_readback(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Plan or publish staged OpenTV templates to preview catalog")
+    parser = argparse.ArgumentParser(description="Plan or publish staged OpenDesign TV templates to preview catalog")
     parser.add_argument("--staged-dir", required=True, help="Directory produced by template-publication.ts --stage-prism")
     parser.add_argument("--mode", choices=("plan", "publish"), default="plan")
     parser.add_argument("--commit-message", default="", help="Optional Prism editorial commit message")
@@ -298,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         base_version_id=base_version_id,
         commit_message=commit_msg,
     )
-    print(f"Published OpenTV templates to preview catalog: {json.dumps(result, ensure_ascii=False)[:400]}")
+    print(f"Published OpenDesign TV templates to preview catalog: {json.dumps(result, ensure_ascii=False)[:400]}")
 
     expected_pub_id = result.get("publicationId") or (
         result.get("publication", {}).get("id") if isinstance(result.get("publication"), dict) else None

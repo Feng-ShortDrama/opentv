@@ -52,12 +52,15 @@ export function fingerprint(snapshot: Awaited<ReturnType<typeof captureRunInputs
   return digest([projectId, canvasId, nodeId, request, incoming, aspectRatio, entities, lock, files]);
 }
 
-export async function takeFingerprint(store: ProjectStore, projectId: string, inputs: string, assets: AssetRef[]) {
+export async function takeFingerprints(store: ProjectStore, projectId: string, inputs: string | undefined, assets: AssetRef[]) {
   const files = [];
   for (const ref of assets) {
     files.push([ref.id, ref.relativePath, await fileDigest(store, ref.sourceProjectId || projectId, ref.relativePath)]);
   }
-  return digest([inputs, files]);
+  return {
+    inputFingerprint: inputs ? digest([inputs, files]) : undefined,
+    outputDigest: digest(files.map((file, index) => [assets[index].kind, file[2]])),
+  };
 }
 
 export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
@@ -79,7 +82,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
         take.modelId !== node.data.model || (node.data.providerId && take.providerId !== node.data.providerId)) continue;
     try {
       const input = fingerprint(await captureRunInputs(store, project, canvas, node));
-      if (take.inputFingerprint !== await takeFingerprint(store, projectId, input, assets)) continue;
+      if (take.inputFingerprint !== (await takeFingerprints(store, projectId, input, assets)).inputFingerprint) continue;
       for (const ref of assets) {
         if (ref.kind !== 'image' && ref.kind !== 'video') throw new Error('Unexpected take output');
         await assertValidMediaInputs([{ kind: ref.kind, absPath: await store.resolveAssetAbsolutePath(ref.sourceProjectId || projectId, ref.relativePath) }]);

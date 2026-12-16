@@ -1053,10 +1053,11 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                     <div className="otv-ve-clip-body">
                       <div className="otv-ve-clip-thumb">
                         {(() => {
-                          const thumbSrc = api.getAssetFileUrl(
-                            activeProjectId,
-                            clip.thumbnailUrl || clip.assetPath,
-                          );
+                          const thumbSrc = api.getAssetFileUrl(activeProjectId, {
+                            relativePath: clip.assetPath,
+                            url: clip.thumbnailUrl,
+                            sourceProjectId: clip.sourceProjectId,
+                          });
                           if (thumbSrc && clip.kind === 'image') {
                             return <img src={thumbSrc} alt="" draggable={false} />;
                           }

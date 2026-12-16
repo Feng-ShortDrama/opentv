@@ -80,4 +80,11 @@ test('one video director can revisit the ending, and media rejection falls back 
   }, ['visual'], true);
   assert.equal(second.audioFallback, 'failed');
   assert.equal(second.audioSent, false);
+  const timeout = await analyzeTimeline(src, async (messages, models) => {
+    if (models[0] === 'gemini-4-neon') throw new Error('The operation timed out at private-url');
+    assert.doesNotMatch(JSON.stringify(messages), /data:video|private-url/);
+    return result(82);
+  }, ['visual'], true);
+  assert.equal(timeout.audioFallback, 'timeout');
+  assert.doesNotMatch(JSON.stringify(timeout), /private-url/);
 });

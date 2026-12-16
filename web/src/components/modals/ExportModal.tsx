@@ -160,7 +160,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const canvasCount = project.canvases?.length ?? (canvas ? 1 : 0);
   const assetCount = allAssets.length;
   const bundleStem = fileStem(project.name) || project.id;
-  const bundleFilename = `${bundleStem}.opentv.zip`;
+  const bundleFilename = `${bundleStem}.opendesign-tv.zip`;
 
   const handleExport = async () => {
     if (busy || blocked) return;
@@ -401,7 +401,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                     <RiBox2Line size={16} />
                   </span>
                   <strong className="otv-export-bundle-name" title={project.name}>{project.name}</strong>
-                  <span className="otv-badge">.opentv.zip</span>
+                  <span className="otv-badge">.opendesign-tv.zip</span>
                 </div>
 
                 <div className="otv-export-bundle-meta">
@@ -502,16 +502,16 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   <RiUpload2Line size={14} aria-hidden="true" />
                   <span>
                     {zh
-                      ? '接收方导入方式：创作 → + → 导入项目包 (.opentv.zip)，或前往 项目 → 导入项目包 (.opentv.zip)。'
-                      : 'How to open: Create → + → Import Bundle (.opentv.zip), or Projects → Import Bundle (.opentv.zip).'}
+                      ? '接收方导入方式：创作 → + → 导入项目包 (.opendesign-tv.zip)，或前往 项目 → 导入项目包 (.opendesign-tv.zip)。'
+                      : 'How to open: Create → + → Import Bundle (.opendesign-tv.zip), or Projects → Import Bundle (.opendesign-tv.zip).'}
                   </span>
                 </p>
                 <p className="otv-export-bundle-note">
                   <RiBox2Line size={14} aria-hidden="true" />
                   <span>
                     {zh
-                      ? '接收方也可直接将 .opentv.zip 文件拖入 OpenTV 窗口完成导入。'
-                      : 'Recipients can also drag and drop a .opentv.zip file anywhere into OpenTV to import.'}
+                      ? '接收方也可直接将 .opendesign-tv.zip 文件拖入 OpenDesign TV 窗口完成导入。'
+                      : 'Recipients can also drag and drop a .opendesign-tv.zip file anywhere into OpenDesign TV to import.'}
                   </span>
                 </p>
               </div>

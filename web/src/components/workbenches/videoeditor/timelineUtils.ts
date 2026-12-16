@@ -1,4 +1,4 @@
-import { buildAssetUrl } from '../../../../../shared/asset-urls.ts';
+import { buildAssetUrl, isExternalAssetUrl, localAssetLocation } from '../../../../../shared/asset-urls.ts';
 import type {
   AspectRatio,
   AssetRef,
@@ -167,6 +167,80 @@ export function importSubtitlesFromCanvas(
   return subtitles;
 }
 
+// A probe can finish after preview metadata or a manual edit. Only resize an
+// untouched placeholder, even if the preview has already filled in its length.
+export function applySourceDuration(
+  clip: EditorTimelineClip,
+  sourceDurationSec: number,
+  initial: EditorTimelineClip = clip,
+): EditorTimelineClip {
+  const speed = clampNum(clip.speed ?? 1, 0.5, 2);
+  const fallback = clip.kind === 'audio' ? DEFAULT_AUDIO_DURATION_SEC : DEFAULT_VIDEO_DURATION_SEC;
+  const untouched = (clip.trimStartSec ?? 0) === 0 &&
+    (clip.trimEndSec === undefined || Math.abs(clip.trimEndSec - clip.durationSec * speed) < 0.05) &&
+    initial.durationSec === fallback &&
+    (clip.sourceDurationSec === undefined
+      ? clip.durationSec === initial.durationSec
+      : clip.trimEndSec === clip.sourceDurationSec);
+  if (!untouched) return { ...clip, sourceDurationSec };
+  return {
+    ...clip, sourceDurationSec, trimEndSec: sourceDurationSec,
+    durationSec: roundSec(Math.max(MIN_CLIP_DURATION_SEC, sourceDurationSec / speed)),
+  };
+}
+
+// Keep this bookkeeping local to the open editor. A duration can change twice
+// (preview metadata, then probe), and edits may return to the exact default.
+export function createDurationReconciler(initial: EditorTimelineClip[]) {
+  const originals = new Map(initial.map(c => [c.id, c]));
+  const trimmed = new Set<string>();
+  const follows = new Map<string, string>();
+  const last = new Map<EditorTrackKind, EditorTimelineClip>();
+  for (const clip of [...initial].sort((a, b) => a.startSec - b.startSec)) {
+    const previous = last.get(clip.track);
+    if (previous?.sourceNodeId && clip.sourceNodeId &&
+        roundSec(previous.startSec + previous.durationSec) === clip.startSec) {
+      follows.set(clip.id, previous.id);
+    }
+    last.set(clip.track, clip);
+  }
+
+  function recordEdits(before: EditorTimelineClip[], after: EditorTimelineClip[]) {
+    if (before === after) return;
+    const beforeById = new Map(before.map(c => [c.id, c]));
+    for (const clip of after) {
+      const old = beforeById.get(clip.id);
+      if (!old) continue;
+      if (old.startSec !== clip.startSec || old.track !== clip.track) follows.delete(clip.id);
+      if (old.durationSec !== clip.durationSec || old.trimStartSec !== clip.trimStartSec ||
+          old.trimEndSec !== clip.trimEndSec || old.speed !== clip.speed) trimmed.add(clip.id);
+    }
+  }
+
+  function reconcile(clips: EditorTimelineClip[], durationFor: (clip: EditorTimelineClip) => number | undefined) {
+    const byId = new Map(clips.map((clip, index) => [clip.id, index]));
+    const updated = clips.map(clip => {
+      const sourceDurationSec = durationFor(clip);
+      if (!sourceDurationSec) return clip;
+      if (trimmed.has(clip.id)) return { ...clip, sourceDurationSec };
+      return applySourceDuration(clip, sourceDurationSec, originals.get(clip.id));
+    });
+    // Walk original links in time order so a correction propagates down a
+    // contiguous run, stopping at gaps, overlaps and manually positioned clips.
+    for (const [id, previousId] of follows) {
+      const i = byId.get(id);
+      const prev = byId.get(previousId);
+      if (i === undefined || prev === undefined || clips[i].track !== clips[prev].track ||
+          clips[i].startSec !== roundSec(clips[prev].startSec + clips[prev].durationSec)) continue;
+      const startSec = roundSec(updated[prev].startSec + updated[prev].durationSec);
+      if (startSec !== clips[i].startSec) updated[i] = { ...updated[i], startSec };
+    }
+    return updated;
+  }
+
+  return { recordEdits, reconcile };
+}
+
 export function buildInitialTimelineFromCanvas(
   editorNodeId: string,
   canvas: CanvasDocument | null | undefined,
@@ -232,7 +306,7 @@ export function buildInitialTimelineFromCanvas(
         kind: isVideo ? 'video' : 'image',
         startSec: roundSec(videoCursor),
         durationSec,
-        sourceDurationSec: isVideo ? durationSec : undefined,
+        sourceDurationSec: isVideo && asset.durationSec && asset.durationSec > 0 ? roundSec(asset.durationSec) : undefined,
         trimStartSec: 0,
         trimEndSec: durationSec,
         speed: 1,
@@ -245,6 +319,7 @@ export function buildInitialTimelineFromCanvas(
         transitionIn: 'none',
         transitionDurationSec: 0.5,
         sourceNodeId: node.id,
+        ...(asset.sourceProjectId ? { sourceProjectId: asset.sourceProjectId } : {}),
         ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
       });
       videoCursor = roundSec(videoCursor + durationSec);
@@ -282,13 +357,14 @@ export function buildInitialTimelineFromCanvas(
         kind: 'audio',
         startSec: roundSec(startSec),
         durationSec,
-        sourceDurationSec: durationSec,
+        sourceDurationSec: asset.durationSec && asset.durationSec > 0 ? roundSec(asset.durationSec) : undefined,
         trimStartSec: 0,
         trimEndSec: durationSec,
         speed: 1,
         volume: track === 'audio-bgm' ? 0.25 : track === 'audio-sfx' ? 0.8 : 1,
         muted: false,
         sourceNodeId: node.id,
+        ...(asset.sourceProjectId ? { sourceProjectId: asset.sourceProjectId } : {}),
       });
     }
   }
@@ -707,4 +783,68 @@ export function findSplittableClipAtTime(
       a.startSec - b.startSec,
   );
   return candidates[0];
+}
+
+export function parseAspectNumeric(aspectRatio: string): number {
+  const [wRaw, hRaw] = aspectRatio.split(':').map(Number);
+  if (Number.isFinite(wRaw) && Number.isFinite(hRaw) && wRaw > 0 && hRaw > 0) {
+    return wRaw / hRaw;
+  }
+  return 16 / 9;
+}
+
+export function resolveTimelineClipMediaCandidates(
+  projectId: string | null | undefined,
+  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl' | 'sourceProjectId'>,
+  resolveUrl: (
+    projectId: string | null | undefined,
+    ref: string | Pick<AssetRef, 'relativePath' | 'url' | 'sourceProjectId'>,
+  ) => string = (pid, ref) => buildAssetUrl(pid, ref),
+): string[] {
+  const assetUrl = clip.assetPath
+    ? resolveUrl(projectId, {
+        relativePath: clip.assetPath,
+        ...(clip.sourceProjectId ? { sourceProjectId: clip.sourceProjectId } : {}),
+      })
+    : '';
+  const localFallbackUrl =
+    clip.assetPath && clip.sourceProjectId && clip.sourceProjectId !== projectId
+      ? resolveUrl(projectId, clip.assetPath)
+      : '';
+  const thumbUrl = clip.thumbnailUrl ? resolveUrl(projectId, clip.thumbnailUrl) : '';
+  const preferThumb = Boolean(
+    thumbUrl &&
+      clip.thumbnailUrl &&
+      (isExternalAssetUrl(clip.thumbnailUrl) ||
+        (!clip.sourceProjectId &&
+          (() => {
+            const loc = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl });
+            return Boolean(loc.sourceProjectId && loc.sourceProjectId !== projectId);
+          })())),
+  );
+  const ordered = preferThumb
+    ? [thumbUrl, assetUrl, localFallbackUrl]
+    : [assetUrl, thumbUrl, localFallbackUrl];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const url of ordered) {
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
+  }
+  return out;
+}
+
+export function computeClipTargetTime(
+  clip: Pick<EditorTimelineClip, 'startSec' | 'trimStartSec' | 'speed'>,
+  playheadSec: number,
+  mediaDurationSec?: number,
+): number {
+  const speed = clampNum(clip.speed ?? 1, 0.5, 2.0);
+  const raw = Math.max(0, (clip.trimStartSec ?? 0) + (playheadSec - clip.startSec) * speed);
+  if (mediaDurationSec !== undefined && Number.isFinite(mediaDurationSec) && mediaDurationSec > 0.05) {
+    return Math.min(Math.max(0, mediaDurationSec - 0.02), raw);
+  }
+  return raw;
 }

@@ -5,6 +5,7 @@ import type { ShellSdk } from '@opendesignai/shell-sdk';
 
 export type ClientPlatform = 'darwin' | 'win32' | 'linux';
 type Theme = 'dark' | 'light';
+type ThemeSource = Theme | 'system';
 type SelectFolder = () => Promise<string | null>;
 type OpenResult = { ok: boolean; error?: string };
 
@@ -13,12 +14,14 @@ interface Preload {
   insetLeft?: number;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  checkForUpdates?: () => Promise<void>;
+  subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
   openPath?: (path: string) => Promise<OpenResult>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
   windowClose?: () => Promise<void>;
-  setTheme?: (theme: Theme) => Promise<void>;
+  setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
 }
@@ -37,6 +40,7 @@ export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const apiEnvironment = 'opentv.apiEnvironment@1';
+export const appUpdates = 'opentv.updates@1';
 export const appInfo = 'opentv.appInfo@1';
 export const localPath = 'opentv.path@1';
 export const windowControls = 'opentv.window@1';
@@ -97,14 +101,29 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
+  const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
+  if (typeof checkForUpdates === 'function') {
+    providers.push({
+      id: appUpdates,
+      methods: { checkForUpdates: async () => hostOk(await checkForUpdates()) },
+      events: subscribeUpdateChecking ? ['checking'] : [],
+    });
+  }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
   if (typeof setTheme === 'function') {
     providers.push({
       id: nativeTheme,
       methods: {
-        async setTheme({ theme }) {
+        async setTheme({ theme, source }) {
           if (theme !== 'dark' && theme !== 'light') return invalid;
-          await setTheme(theme);
+          if (source !== undefined && source !== 'dark' && source !== 'light' && source !== 'system') {
+            return invalid;
+          }
+          if (source !== undefined) {
+            await setTheme(theme, source);
+          } else {
+            await setTheme(theme);
+          }
           return hostOk(null);
         },
       },
@@ -160,9 +179,10 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       }
     },
     subscribe(id, event, callback) {
-      if (id !== menu || event !== 'action') return noop;
       try {
-        return subscribeMenuActions?.(callback) ?? noop;
+        if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
+        if (id === menu && event === 'action') return subscribeMenuActions?.(callback) ?? noop;
+        return noop;
       } catch {
         return noop;
       }
@@ -178,7 +198,7 @@ let current: ProductHost | undefined;
 export function getHost(): ProductHost {
   if (!current) {
     if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) {
-      throw new Error('OpenTV host is not bound');
+      throw new Error('OpenDesign TV host is not bound');
     }
     try {
       current = createStandaloneHost(typeof window === 'undefined' ? undefined : window as HostWindow);

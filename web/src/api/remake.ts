@@ -135,6 +135,7 @@ export interface AdaptLookupRequest {
 }
 
 export interface DraftAdaptScriptRequest {
+  videoModelMode?: 'auto' | 'fixed';
   analysisId: string;
   videoModel?: string;
   suggestionId?: string;
@@ -153,6 +154,7 @@ export interface RegenerateSuggestionsRequest {
 export type AdaptAudioSyncMode = 'native' | 'tts';
 
 export interface BuildAdaptWorkflowRequest {
+  videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;

@@ -1,4 +1,4 @@
-import { mediaLimitMessage } from '@shared/media-limit';
+import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -8,7 +8,6 @@ import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
 import RiKey2Line from 'open-design-ui/icons/key-2-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiTimeLine from 'open-design-ui/icons/time-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -24,6 +23,7 @@ import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
+import { formatUserError } from '@/utils/errorDisplay';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
@@ -96,7 +96,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
   const active = useAppStore((s) => s.selectedNodeIds.length === 1 && s.selectedNodeId === id);
   const runNode = useAppStore((s) => s.runNode);
-  const { activeConnect, pendingConnect, onPortQuickAdd } = useCanvasInteraction();
+  const { activeConnect, pendingConnect, directorBranches, onPortQuickAdd } = useCanvasInteraction();
   const updateNodeInternals = useUpdateNodeInternals();
   const nodeRootRef = useRef<HTMLDivElement | null>(null);
   const leftHandleRef = useRef<HTMLDivElement | null>(null);
@@ -106,6 +106,10 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const handleDownRef = useRef<{ x: number; y: number; dragged: boolean; side: 'left' | 'right' } | null>(null);
   const cleanupDragListenersRef = useRef<(() => void) | null>(null);
   const isZh = locale === 'zh-CN';
+  const branchLabel = directorBranches?.other.size && directorBranches.current.has(id)
+    ? (isZh ? '当前' : 'Current')
+    : directorBranches?.other.has(id) ? (isZh ? '其他分支' : 'Other branch') : undefined;
+  const title = branchLabel ? `${branchLabel} · ${displayLabel}` : displayLabel;
 
   useEffect(() => {
     return () => {
@@ -144,7 +148,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const tierFailure = data.errorCode === 'tier_limit_exceeded';
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
-  const errorMessage = tierFailure ? membership[locale].tierFailure : mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
+  const errorMessage = tierFailure
+    ? membership[locale].tierFailure
+    : mediaLimitMessage(data.errorCode, isZh) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
   const errorSummary = data.errorCode === 'auth_expired'
     ? isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)'
     : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.');
@@ -356,8 +362,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               getNodeTypeIcon(nodeType)
             )}
           </span>
-          <span className="otv-node-eyebrow-title" title={displayLabel}>
-            {errorNumber && `#${errorNumber} `}{displayLabel}
+          <span className="otv-node-eyebrow-title" title={title}>
+            {errorNumber && `#${errorNumber} `}{title}
           </span>
         </div>
 
@@ -368,23 +374,17 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               variant="plain"
               className="otv-badge otv-badge-stale otv-node-stale-pill nodrag"
               disabled={Boolean(runDisabledReason)}
-              title={
-                runDisabledReason
-                  ? runDisabledReason
-                  : data.staleReason
-                    ? `${data.staleReason}（${isZh ? '点击重新生成' : 'Click to refresh'}）`
-                    : isZh
-                      ? '上游已变更，点击刷新此节点'
-                      : 'Upstream changed, click to refresh'
-              }
+              title={runDisabledReason ?? t.workspace.regenerateNodeHint(data.staleReason)}
               onClick={(e) => {
                 e.stopPropagation();
                 if (runDisabledReason) return;
+                trackUiClick('canvas_run', 'run_stale', {
+                  ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                });
                 void runNode(id);
               }}
             >
-              <RiRefreshLine size={10} aria-hidden="true" />
-              <span>{isZh ? '上游已更新' : 'Stale'}</span>
+              <span>{t.workspace.regenerate}</span>
             </Button>
           )}
           {eyebrowRight && <span className="otv-node-eyebrow-meta">{eyebrowRight}</span>}
@@ -468,12 +468,26 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         )}
       </div>
 
-      {isError && (
+      {isError && (() => {
+        const isOtherWorkspaceTierFailure =
+          data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade && Boolean(errorMessage);
+        const mediaLimitErr = isOtherWorkspaceTierFailure ? undefined : mediaLimitMessage(data.errorCode, isZh);
+        const displayError =
+          data.errorCode === 'auth_expired'
+            ? errorSummary
+            : isOtherWorkspaceTierFailure
+              ? errorMessage
+              : mediaLimitErr ??
+                formatUserError(errorMessage || errorSummary, isZh ? 'zh-CN' : 'en-US', {
+                  errorCode: data.errorCode,
+                  context: 'node',
+                });
+        return (
         <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage || errorSummary}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span className="otv-node-error-summary">{errorSummary}</span>
+              <span className="otv-node-error-summary">{displayError}</span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||
               showTierUpgrade ||
@@ -553,7 +567,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {hasOutput && primaryOutput && (
         <>

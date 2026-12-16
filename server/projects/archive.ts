@@ -10,6 +10,7 @@ import type {
   AssetItem,
   AssetRef,
   CanvasDocument,
+  EditorTimelineClip,
   MissingArchiveAsset,
   ProjectArchiveMode,
   ProjectExportOptions,
@@ -20,6 +21,7 @@ import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './sess
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   ProjectStore,
+  isCanonicalProjectId,
   readJsonFile,
   sanitizeFilename,
   writeJsonAtomic,
@@ -154,7 +156,9 @@ function checkCanvasAssets(
     });
     stage?.snapshots?.forEach(snap => check(snap.assetPath));
     check(data.editorTimeline?.lastRenderedAssetPath);
-    data.editorTimeline?.clips?.forEach(clip => check(clip.assetPath));
+    data.editorTimeline?.clips?.forEach(clip => {
+      if (!clip.sourceProjectId) check(clip.assetPath);
+    });
 
     // Keep the reference and index so Locate original can restore the file.
     // A missing historical take alone does not invalidate the current result.
@@ -245,8 +249,9 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
   };
   for (const node of canvas.nodes) {
     const data = node.data;
-    for (const ref of data.inputAssets ?? []) addIfSafe(ref.relativePath);
-    for (const ref of data.outputAssets ?? []) addIfSafe(ref.relativePath);
+    for (const ref of [...(data.inputAssets ?? []), ...(data.outputAssets ?? [])]) {
+      if (!ref.sourceProjectId) addIfSafe(ref.relativePath);
+    }
     if (data.stage3d) {
       addIfSafe(data.stage3d.glbRelativePath);
       addIfSafe(data.stage3d.backdropImagePath);
@@ -256,7 +261,9 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
     }
     if (data.editorTimeline) {
       addIfSafe(data.editorTimeline.lastRenderedAssetPath);
-      for (const clip of data.editorTimeline.clips ?? []) addIfSafe(clip.assetPath);
+      for (const clip of data.editorTimeline.clips ?? []) {
+        if (!clip.sourceProjectId) addIfSafe(clip.assetPath);
+      }
     }
   }
 }
@@ -297,12 +304,26 @@ async function addWorkflowRecords(
   }
 }
 
+function missingPathAllocator() {
+  const missingPaths = new Map<string, string>();
+  return (owner: string, relativePath: string) => {
+    const key = JSON.stringify([owner, relativePath]);
+    let missing = missingPaths.get(key);
+    if (!missing) {
+      missing = `assets/missing/${randomUUID()}/${path.basename(relativePath)}`;
+      missingPaths.set(key, missing);
+    }
+    return missing;
+  };
+}
+
 export type ArchiveMode = 'share' | 'backup-with-sessions';
 
 async function projectArchive(
   store: ProjectStore,
   projectId: string,
   optsOrMode: ProjectExportOptions | ArchiveMode = {},
+  canAccessProject?: (id: string) => boolean,
 ) {
   const opts: ProjectExportOptions = typeof optsOrMode === 'string'
     ? { includeSessions: optsOrMode === 'backup-with-sessions' }
@@ -327,27 +348,23 @@ async function projectArchive(
   rootFolder.file('project.json', serialize(project));
 
   const inlinedAssets = new Map<string, { absPath: string; targetRelPath: string; ref: AssetRef }>();
-  const resolvedRoots = new Map<string, string | null>();
-  const inlineExternalRef = async (ref: AssetRef): Promise<AssetRef> => {
+  // An earlier import may already own the same shared path. Give this snapshot its own namespace.
+  const snapshotId = randomUUID();
+  const missingPath = missingPathAllocator();
+  const inlineExternalRef = async (ref: AssetRef, location: Omit<MissingArchiveAsset, 'relativePath'>): Promise<AssetRef> => {
     if (!ref.sourceProjectId || ref.sourceProjectId === project.id || !ref.relativePath || !isSafeRelativeAssetPath(ref.relativePath)) {
       return ref;
     }
-    let sourceRoot = resolvedRoots.get(ref.sourceProjectId);
-    if (sourceRoot === undefined) {
-      sourceRoot = await store.resolveProjectRoot(ref.sourceProjectId).catch(() => null);
-      resolvedRoots.set(ref.sourceProjectId, sourceRoot);
+    if (!isCanonicalProjectId(ref.sourceProjectId) || (canAccessProject && !canAccessProject(ref.sourceProjectId))) {
+      throw new MissingArchiveAssetsError([{ ...location, relativePath: ref.relativePath }]);
     }
-    if (!sourceRoot) return ref;
-    const sourceAbs = path.resolve(sourceRoot, ref.relativePath);
-    const relCheck = path.relative(sourceRoot, sourceAbs);
-    if (relCheck.startsWith('..') || path.isAbsolute(relCheck) || !existsSync(sourceAbs)) {
-      return ref;
-    }
+    const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, ref.relativePath).catch(() => null);
+    if (!sourceAbs) return ref;
     const info = await stat(sourceAbs).catch(() => null);
     if (!info?.isFile()) return ref;
 
     const stripped = ref.relativePath.replace(/^assets\//, '');
-    const targetRelPath = `assets/shared/${sanitizeFilename(ref.sourceProjectId) || 'external'}/${stripped}`;
+    const targetRelPath = `assets/shared/${ref.sourceProjectId}/${snapshotId}/${stripped}`;
     if (!isSafeArchiveRelativePath(targetRelPath)) return ref;
 
     const key = `${ref.sourceProjectId}:${ref.relativePath}`;
@@ -381,11 +398,32 @@ async function projectArchive(
     const updatedNodes = [];
     for (const node of normalized.nodes) {
       const data = { ...node.data };
+      const inline = (ref: AssetRef) => inlineExternalRef(ref, {
+        canvasId: normalized.id, canvasName: normalized.name, nodeId: node.id, nodeLabel: data.label,
+      });
       if (data.inputAssets) {
-        data.inputAssets = await Promise.all(data.inputAssets.map(inlineExternalRef));
+        data.inputAssets = await Promise.all(data.inputAssets.map(inline));
       }
       if (data.outputAssets) {
-        data.outputAssets = await Promise.all(data.outputAssets.map(inlineExternalRef));
+        data.outputAssets = await Promise.all(data.outputAssets.map(inline));
+      }
+      if (data.editorTimeline?.clips) {
+        const clips = await Promise.all(data.editorTimeline.clips.map(async (clip) => {
+          if (!clip.sourceProjectId || !clip.assetPath) return clip;
+          const ref = await inline({
+            id: clip.id, kind: clip.kind, name: path.basename(clip.assetPath),
+            sourceProjectId: clip.sourceProjectId, relativePath: clip.assetPath, createdAt: normalized.createdAt,
+          });
+          if (ref.sourceProjectId) {
+            // A full ZIP may also include an unreferenced file at the old shared path.
+            // Keep the unresolved link out of the legacy packaged-file lookup on import.
+            return { ...clip, assetPath: missingPath(ref.sourceProjectId, ref.relativePath) };
+          }
+          const local = { ...clip, assetPath: ref.relativePath };
+          delete local.sourceProjectId;
+          return local;
+        }));
+        data.editorTimeline = { ...data.editorTimeline, clips };
       }
       if (mode === 'lightweight') {
         delete data.takeHistory;
@@ -393,7 +431,7 @@ async function projectArchive(
         data.takeHistory = await Promise.all(
           data.takeHistory.map(async (take) =>
             take.outputAssets
-              ? { ...take, outputAssets: await Promise.all(take.outputAssets.map(inlineExternalRef)) }
+              ? { ...take, outputAssets: await Promise.all(take.outputAssets.map(inline)) }
               : take,
           ),
         );
@@ -447,14 +485,14 @@ async function projectArchive(
     rootFolder.file('assets-index.json', serialize(assetIndexDocument(mergedIndex)));
   }
 
+  // The directory walk skips child symlinks but still needs a trusted root.
+  await store.resolveAssetAbsolutePath(projectId, 'assets');
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize, {
     includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
   });
 
-  const writtenAssets = new Set<string>();
   for (const { absPath, targetRelPath } of inlinedAssets.values()) {
-    if (writtenAssets.has(targetRelPath) || rootFolder.file(targetRelPath)) continue;
-    writtenAssets.add(targetRelPath);
+    if (rootFolder.file(targetRelPath)) throw new Error('Conflicting shared asset path in archive');
     rootFolder.file(
       targetRelPath,
       Readable.from((async function* () {
@@ -493,7 +531,7 @@ async function projectArchive(
     await addWorkflowRecords(rootFolder, project, serialize);
   }
 
-  return { zip, filename: `${slug}.opentv.zip` };
+  return { zip, filename: `${slug}.opendesign-tv.zip` };
 }
 
 const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
@@ -502,8 +540,9 @@ export async function exportProjectZip(
   store: ProjectStore,
   projectId: string,
   optsOrMode?: ProjectExportOptions | ArchiveMode,
+  canAccessProject?: (id: string) => boolean,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, optsOrMode);
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject);
   return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
 }
 
@@ -512,8 +551,9 @@ export async function streamProjectZip(
   projectId: string,
   progress: (percent: number) => void,
   optsOrMode?: ProjectExportOptions | ArchiveMode,
+  canAccessProject?: (id: string) => boolean,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, optsOrMode);
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject);
   let last = 0;
   const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
     const step = Math.min(95, Math.floor(percent / 5) * 5);
@@ -547,7 +587,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
   });
 
   if (rawEntries.length === 0) {
-    throw new Error('Invalid OpenTV archive: no files found');
+    throw new Error('Invalid OpenDesign TV archive: no files found');
   }
 
   let prefix = '';
@@ -555,14 +595,14 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
   if (!hasRootProjectJson) {
     const firstDirs = new Set(rawEntries.map(([name]) => name.split('/')[0]));
     if (firstDirs.size !== 1) {
-      throw new Error('Invalid OpenTV archive: missing project.json');
+      throw new Error('Invalid OpenDesign TV archive: missing project.json');
     }
     const candidatePrefix = `${[...firstDirs][0]}/`;
     const hasNestedProjectJson = rawEntries.some(
       ([name]) => name === `${candidatePrefix}project.json`,
     );
     if (!hasNestedProjectJson) {
-      throw new Error('Invalid OpenTV archive: missing project.json');
+      throw new Error('Invalid OpenDesign TV archive: missing project.json');
     }
     prefix = candidatePrefix;
   }
@@ -585,7 +625,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
 
   const projectJsonBuf = fileMap.get('project.json');
   if (!projectJsonBuf) {
-    throw new Error('Invalid OpenTV archive: missing project.json');
+    throw new Error('Invalid OpenDesign TV archive: missing project.json');
   }
 
   // Validate the entire archive before creating or writing the destination.
@@ -598,20 +638,45 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
     : undefined;
   const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
   const canvases = new Map<string, CanvasDocument>();
+  const localPaths = new Set<string>();
+  for (const [name, data] of fileMap) {
+    if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
+      const canvas = storedCanvas(parseProjectFile('canvas', data.toString('utf8')));
+      collectCanvasReferencedPaths(canvas, localPaths);
+      canvases.set(name, canvas);
+    }
+  }
+  // An unbundled clip owner belongs to the exporting machine. Never reconnect it to
+  // a same-named project or local file on import. Keep a missing path for recovery.
+  const missingPath = missingPathAllocator();
   const clearPackagedSourceIds = (doc: CanvasDocument): CanvasDocument => ({
     ...doc,
     nodes: doc.nodes.map((node) => {
-      const clearRef = <T extends { relativePath?: string; sourceProjectId?: string }>(ref: T): T => {
-        if (ref.sourceProjectId && ref.relativePath && fileMap.has(ref.relativePath)) {
-          const copy = { ...ref };
-          delete copy.sourceProjectId;
-          return copy;
+      const clearRef = <T extends AssetRef | EditorTimelineClip>(ref: T): T => {
+        const relativePath = 'assetPath' in ref ? ref.assetPath : ref.relativePath;
+        if ('assetPath' in ref && relativePath && !isSafeRelativeAssetPath(relativePath)) {
+          throw new Error('Unsafe timeline asset path in archive');
         }
-        return ref;
+        const owner = ref.sourceProjectId;
+        if (!owner || !relativePath) return ref;
+        if (!('assetPath' in ref) && !fileMap.has(relativePath)) return ref;
+        const copy = { ...ref };
+        delete copy.sourceProjectId;
+        // Older bundles can retain the owner on an already inlined shared path.
+        const packaged = relativePath.startsWith(`assets/shared/${owner}/`) &&
+          fileMap.has(relativePath) && !localPaths.has(relativePath);
+        if (!packaged) {
+          if ('assetPath' in copy) copy.assetPath = missingPath(owner, relativePath);
+          else if (!isExternalAssetUrl(copy.url)) copy.relativePath = missingPath(owner, relativePath);
+        }
+        return copy;
       };
       const data = { ...node.data };
       if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
       if (data.outputAssets) data.outputAssets = data.outputAssets.map(clearRef);
+      if (data.editorTimeline?.clips) {
+        data.editorTimeline = { ...data.editorTimeline, clips: data.editorTimeline.clips.map(clearRef) };
+      }
       if (data.takeHistory) {
         data.takeHistory = data.takeHistory.map((take) =>
           take.outputAssets
@@ -622,11 +687,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
       return { ...node, data };
     }),
   });
-  for (const [name, data] of fileMap) {
-    if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
-      canvases.set(name, clearPackagedSourceIds(storedCanvas(parseProjectFile('canvas', data.toString('utf8')))));
-    }
-  }
+  for (const [name, doc] of canvases) canvases.set(name, clearPackagedSourceIds(doc));
   return { fileMap, parsedMeta, parsedIndex, canvases };
 }
 
@@ -762,7 +823,7 @@ export async function importCanvasFromZip(
     (activeRef ? canvases.get(activeRef.file) : undefined) ??
     [...canvases.values()][0];
   if (!sourceCanvas) {
-    throw new Error('Invalid OpenTV template archive: no canvas found');
+    throw new Error('Invalid OpenDesign TV template archive: no canvas found');
   }
 
   // Copy bundle assets into the target project directory without clobbering existing files.

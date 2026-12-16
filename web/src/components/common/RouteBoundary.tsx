@@ -8,6 +8,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { PortalContainer } from '../../productRoot';
 import { navigateApp } from '../../router/navigation';
 import { useAppStore } from '../../store/useAppStore';
+import { formatUserError } from '../../utils/errorDisplay';
 import {
   allocateLazyBoundaryEpoch,
   isChunkLoadError,
@@ -248,7 +249,11 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             ? this.context ? chunkHint : isZh
               ? '可能是前端资源已更新或网络连接中断，可先点击重试，或刷新页面获取最新资源。'
               : 'A lazy-loaded bundle could not be fetched. Try retrying or reload the page to fetch the latest assets.'
-            : error.message || (isZh ? '发生了未预期的界面错误。' : 'An unexpected rendering error occurred.')}
+            : error.message
+              ? formatUserError(error.message, isZh ? 'zh-CN' : 'en-US')
+              : isZh
+                ? '发生了未预期的界面错误。'
+                : 'An unexpected rendering error occurred.'}
         </p>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
           <Button

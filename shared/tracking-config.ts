@@ -56,6 +56,7 @@ export const OPENTV_TRACKING_PAGES = [
   'assets',
   'mcp',
   'plugins',
+  'pricing',
   'usage',
   'settings',
   'other',
@@ -155,6 +156,8 @@ export interface BuiltOutboundLink {
   readonly utmSource: typeof OPENTV_PRODUCT;
   readonly utmMedium: string;
   readonly utmCampaign: string;
+  readonly placementId?: string;
+  readonly recommendedPlan?: string;
 }
 
 export type TracertEnvironment = 'prod' | 'test';
@@ -190,13 +193,13 @@ const REFERRING_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const OPENTV_HOOK_ID_SET = /* @__PURE__ */ new Set<string>(OPENTV_HOOK_IDS);
-const OPENTV_TRACKING_PAGE_SET = new Set<string>(OPENTV_TRACKING_PAGES);
-const OPENTV_FEEDBACK_REASON_SET = new Set<string>(OPENTV_FEEDBACK_REASONS);
+const OPENTV_TRACKING_PAGE_SET = /* @__PURE__ */ new Set<string>(OPENTV_TRACKING_PAGES);
+const OPENTV_FEEDBACK_REASON_SET = /* @__PURE__ */ new Set<string>(OPENTV_FEEDBACK_REASONS);
 const STANDARD_WORK_ID_RE = /^(?:proj|linked)-[0-9a-f]{8}$/i;
 const HASHED_WORK_ID_RE = /^work_[0-9a-f]{16}$/i;
 const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9_.:/@-]{0,95}$/i;
 const SAFE_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_.:-]{0,95}$/i;
-const KNOWN_PROVIDER_IDS = new Set([
+const KNOWN_PROVIDER_IDS = /* @__PURE__ */ new Set([
   'opendesign-account',
   'opendesign',
   'atlascloud',
@@ -209,11 +212,12 @@ const KNOWN_PROVIDER_IDS = new Set([
   'deepseek',
   'comfyui',
   'local-minimax-h3',
+  'sculta',
   'openai-compatible',
   'volcengine-ark',
   'ark',
 ]);
-const KNOWN_MCP_HOST_IDS = new Set([
+const KNOWN_MCP_HOST_IDS = /* @__PURE__ */ new Set([
   'claude-code',
   'claude-desktop',
   'claude',
@@ -229,7 +233,7 @@ const KNOWN_MCP_HOST_IDS = new Set([
   'dsh',
   'hermes',
 ]);
-const KNOWN_AGENT_IDS = new Set([
+const KNOWN_AGENT_IDS = /* @__PURE__ */ new Set([
   'opentv-native',
   'builtin',
   'native',
@@ -301,7 +305,7 @@ const LEGACY_FEEDBACK_REASON_MAP: Readonly<Record<string, OpenTvFeedbackReason>>
   '其他': 'other',
   other: 'other',
 };
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const LOOPBACK_HOSTS = /* @__PURE__ */ new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_SPM_A_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
 const MAX_KEY_LENGTH = 128;
@@ -310,7 +314,7 @@ const MAX_OBJECT_KEYS = 128;
 const MAX_ARRAY_ITEMS = 50;
 const MAX_DEPTH = 4;
 
-const FORBIDDEN_PROPERTY_KEYS = new Set([
+const FORBIDDEN_PROPERTY_KEYS = /* @__PURE__ */ new Set([
   'prompt',
   'prompts',
   'systemprompt',
@@ -470,6 +474,7 @@ export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPag
       seg === 'skills' ||
       seg === 'assets' ||
       seg === 'plugins' ||
+      seg === 'pricing' ||
       seg === 'usage'
     ) {
       return seg;
@@ -566,6 +571,7 @@ export function resolveTrackingBillingRoute(
     pid === 'local-minimax-h3' ||
     pid === 'local-h3' ||
     pid === 'comfyui' ||
+    pid === 'sculta' ||
     kind === 'local-video'
   ) {
     return 'local';
@@ -1213,12 +1219,15 @@ export function buildOpenDesignOutboundUrl(
   parsed.searchParams.set('utm_campaign', utmCampaign);
   parsed.searchParams.set('utm_content', input.hookId);
   const safePlacement = (input.placementId ?? '').trim().slice(0, 128);
-  if (safePlacement && /^[A-Za-z0-9_.:-]{1,128}$/.test(safePlacement)) {
-    parsed.searchParams.set('od_placement_id', safePlacement);
+  const validPlacement =
+    safePlacement && /^[A-Za-z0-9_.:-]{1,128}$/.test(safePlacement) ? safePlacement : undefined;
+  if (validPlacement) {
+    parsed.searchParams.set('od_placement_id', validPlacement);
   }
   const safePlan = (input.recommendedPlan ?? '').trim().toLowerCase();
-  if (safePlan && /^(free|go|plus|pro|max|ultra)$/.test(safePlan)) {
-    parsed.searchParams.set('plan', safePlan);
+  const validPlan = safePlan && /^(free|go|plus|pro|max|ultra)$/.test(safePlan) ? safePlan : undefined;
+  if (validPlan) {
+    parsed.searchParams.set('plan', validPlan);
   }
 
   return Object.freeze({
@@ -1232,6 +1241,8 @@ export function buildOpenDesignOutboundUrl(
     utmSource: OPENTV_PRODUCT,
     utmMedium,
     utmCampaign,
+    ...(validPlacement ? { placementId: validPlacement } : {}),
+    ...(validPlan ? { recommendedPlan: validPlan } : {}),
   });
 }
 

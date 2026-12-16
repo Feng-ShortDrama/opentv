@@ -10,7 +10,7 @@
     />
     <meta
       name="keywords"
-      content="OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, Code to Everything, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code, AI分镜故事板, FFmpeg"
+      content="OpenDesign TV, OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, Code to Everything, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code, AI分镜故事板, FFmpeg"
     />
     <meta name="author" content="OpenDesign TV / OpenDesign" />
     <meta name="application-name" content="OpenDesign TV" />
@@ -72,7 +72,7 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "OpenDesign TV",
-        "alternateName": ["OpenDesign TV", "opendesign.tv"],
+        "alternateName": ["OpenTV", "opendesign.tv"],
         "url": "https://opendesign.tv/",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "macOS, Windows, Linux, Web",
@@ -95,11 +95,73 @@
     </script>
 
     <!-- Sync stored theme and browser chrome theme-color before first paint -->
-    <script>
+    <script data-otv-theme-boot>
       (function () {
         var theme = 'dark';
         try {
-          var saved = localStorage.getItem('__OPENTV_STORAGE_PREFIX__theme') ?? localStorage.getItem('opentv.theme');
+          var prefix = '__OPENTV_STORAGE_PREFIX__';
+          var serverTheme;
+          var serverSource;
+          try {
+            var bootEl = document.getElementById('opentv-ui-preferences');
+            var boot = bootEl && bootEl.textContent ? JSON.parse(bootEl.textContent) : null;
+            var values = boot && boot.values && typeof boot.values === 'object' ? boot.values : null;
+            var sources = boot && boot.sources && typeof boot.sources === 'object' ? boot.sources : null;
+            if (values && (values.theme === 'light' || values.theme === 'dark' || values.theme === 'system')) {
+              serverTheme = values.theme;
+            }
+            if (sources && (sources.theme === 'explicit' || sources.theme === 'migrated')) {
+              serverSource = sources.theme;
+            }
+          } catch (e) {}
+
+          var localTheme = null;
+          var syncedTheme;
+          try {
+            var keys = [
+              prefix + 'theme',
+              'opentv.theme',
+              'opentv_theme',
+              'opendesign.theme',
+              'opendesign_theme',
+              'opendesign-tv.theme',
+              'opendesign-tv_theme',
+              'od.opendesign.v1.theme',
+              'od.opendesign-tv.v1.theme',
+            ];
+            for (var i = 0; i < keys.length; i++) {
+              var candidate = localStorage.getItem(keys[i]);
+              if (candidate !== null) {
+                if (candidate === 'light' || candidate === 'dark' || candidate === 'system') {
+                  localTheme = candidate;
+                }
+                break;
+              }
+            }
+            var syncedRaw = localStorage.getItem(prefix + '__syncedUiPrefs');
+            var syncedObj = syncedRaw ? JSON.parse(syncedRaw) : null;
+            if (syncedObj && (syncedObj.theme === 'light' || syncedObj.theme === 'dark' || syncedObj.theme === 'system')) {
+              syncedTheme = syncedObj.theme;
+            }
+          } catch (e) {}
+
+          var saved = null;
+          if (serverTheme !== undefined) {
+            if (localTheme === null) {
+              saved = serverTheme;
+            } else if (syncedTheme !== undefined && localTheme === syncedTheme) {
+              saved = serverTheme;
+            } else if (syncedTheme !== undefined && localTheme !== syncedTheme) {
+              saved = localTheme;
+            } else if (serverSource !== 'migrated') {
+              saved = serverTheme;
+            } else {
+              saved = localTheme;
+            }
+          } else if (localTheme !== null) {
+            saved = localTheme;
+          }
+
           if (saved === 'light' || saved === 'dark') {
             theme = saved;
           } else if (saved === 'system' && window.matchMedia) {

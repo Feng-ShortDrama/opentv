@@ -12,6 +12,7 @@ import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { abortJobRequests } from '../api/job-poll';
 import { subscribeEvents } from '../api/sse';
+import { BillingProvider } from '../components/billing/Billing';
 import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
@@ -154,7 +155,7 @@ export function RootLayout() {
       !hosted && typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialTheme = initialParams?.get('theme');
     if (initialTheme === 'dark' || initialTheme === 'light') {
-      setTheme(initialTheme);
+      setTheme(initialTheme, { persist: false });
     }
 
     void bootstrap().then(async () => {
@@ -198,7 +199,7 @@ export function RootLayout() {
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
-        setTheme(data.theme);
+        setTheme(data.theme, { persist: false });
         return;
       }
       if (data.type === 'opentv:navigate') {
@@ -415,79 +416,81 @@ export function RootLayout() {
         <div className="otv-bundle-drop-overlay" aria-hidden="true">
           <div className="otv-bundle-drop-pill">
             <RiArchiveLine size={16} aria-hidden="true" />
-            <span>{locale === 'zh-CN' ? '松开以导入 .opentv.zip 项目包' : 'Drop .opentv.zip bundle to import'}</span>
+            <span>{locale === 'zh-CN' ? '松开以导入 .opendesign-tv.zip 项目包' : 'Drop .opendesign-tv.zip bundle to import'}</span>
           </div>
         </div>
       )}
       <ProjectActionsProvider>
-        {!hostChrome && <ProjectTabBar />}
+        <BillingProvider>
+          {!hostChrome && <ProjectTabBar />}
 
-        {sessionExpired && (
-          <div
-            role="status"
-            data-testid="session-expired-bar"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 'var(--od-space-12)',
-              padding: 'var(--od-space-8) var(--od-space-16)',
-              background: 'var(--otv-surface-2)',
-              borderBottom: '1px solid var(--otv-border-subtle)',
-              fontSize: 'var(--od-text-xs)',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-              <RiAlertLine size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
-              <span>
-                {locale === 'zh-CN'
-                  ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
-                  : 'Your OpenDesign session expired. Your canvas and prompts are safely preserved.'}
+          {sessionExpired && (
+            <div
+              role="status"
+              data-testid="session-expired-bar"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 'var(--od-space-12)',
+                padding: 'var(--od-space-8) var(--od-space-16)',
+                background: 'var(--otv-surface-2)',
+                borderBottom: '1px solid var(--otv-border-subtle)',
+                fontSize: 'var(--od-text-xs)',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+                <RiAlertLine size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
+                <span>
+                  {locale === 'zh-CN'
+                    ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
+                    : 'Your OpenDesign session expired. Your canvas and prompts are safely preserved.'}
+                </span>
               </span>
-            </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                disabled={!canLogin}
-                title={canLogin ? undefined : t.app.hostSignInUnavailable}
-                icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
-                onClick={() =>
-                  void loginOpenDesign({
-                    hookId: 'session_expired_401',
-                    ...(expiredEntryId ? { entryId: expiredEntryId } : {}),
-                  })
-                }
-              >
-                <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  trackUiClick('session_expired_bar', 'dismiss', {
-                    hook_id: 'session_expired_401',
-                    ...(expiredEntryId ? { entry_id: expiredEntryId } : {}),
-                  });
-                  clearSessionExpired();
-                }}
-              >
-                <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
-              </Button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={!canLogin}
+                  title={canLogin ? undefined : t.app.hostSignInUnavailable}
+                  icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
+                  onClick={() =>
+                    void loginOpenDesign({
+                      hookId: 'session_expired_401',
+                      ...(expiredEntryId ? { entryId: expiredEntryId } : {}),
+                    })
+                  }
+                >
+                  <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    trackUiClick('session_expired_bar', 'dismiss', {
+                      hook_id: 'session_expired_401',
+                      ...(expiredEntryId ? { entry_id: expiredEntryId } : {}),
+                    });
+                    clearSessionExpired();
+                  }}
+                >
+                  <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <LazyBoundary
-          variant={location.pathname.startsWith('/projects/') ? 'workspace' : 'page'}
-          stageMode={location.pathname.includes('/storyboard') ? 'storyboard' : 'canvas'}
-          resetKey={location.pathname}
-          onGoHome={() => void navigate('/')}
-        >
-          <Outlet />
-        </LazyBoundary>
+          <LazyBoundary
+            variant={location.pathname.startsWith('/projects/') ? 'workspace' : 'page'}
+            stageMode={location.pathname.includes('/storyboard') ? 'storyboard' : 'canvas'}
+            resetKey={location.pathname}
+            onGoHome={() => void navigate('/')}
+          >
+            <Outlet />
+          </LazyBoundary>
+        </BillingProvider>
       </ProjectActionsProvider>
 
       <LazyModalHost />

@@ -24,7 +24,7 @@ Options:
   --arch <arm64|x64>   Override detected macOS architecture
   --install-dir <dir>  Target Applications directory (default: /Applications)
   --latest-url <url>   Override latest.json URL
-  --no-launch          Install without launching OpenTV
+  --no-launch          Install without launching OpenDesign TV
   -h, --help           Show this help
 EOF
 }
@@ -147,13 +147,13 @@ DOWNLOAD_URL="$PRIMARY_URL"
 
 if [[ "$USE_MIRROR" == "1" ]]; then
   MIRROR_URL="$MIRROR_ORIGIN/$VERSION/$FILE_NAME"
-  echo "==> Downloading OpenTV v$VERSION ($ARCH) from internal mirror..."
+  echo "==> Downloading OpenDesign TV v$VERSION ($ARCH) from internal mirror..."
   if ! curl -fL --progress-bar "$MIRROR_URL" -o "$ARCHIVE_PATH"; then
     echo "Mirror download failed, falling back to $PRIMARY_URL..." >&2
     curl -fL --progress-bar "$PRIMARY_URL" -o "$ARCHIVE_PATH"
   fi
 else
-  echo "==> Downloading OpenTV v$VERSION ($ARCH) from $DOWNLOAD_URL..."
+  echo "==> Downloading OpenDesign TV v$VERSION ($ARCH) from $DOWNLOAD_URL..."
   curl -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE_PATH"
 fi
 
@@ -227,7 +227,7 @@ if [[ -n "$BACKUP_APP" && -d "$BACKUP_APP" ]]; then
   BACKUP_APP=""
 fi
 
-echo "==> OpenTV v$VERSION ($ARCH) installed to $TARGET_APP"
+echo "==> OpenDesign TV v$VERSION ($ARCH) installed to $TARGET_APP"
 if [[ "$NO_LAUNCH" != "1" ]]; then
   open "$TARGET_APP"
 fi

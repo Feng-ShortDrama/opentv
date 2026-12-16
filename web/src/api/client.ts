@@ -48,6 +48,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
+import type { UiPreferenceSource } from '@shared/ui-preferences';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -695,13 +696,33 @@ export const api = {
     });
   },
 
-  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+  async listTemplatesWithStatus(opts?: {
+    locale?: string;
+    refresh?: boolean;
+  }): Promise<{ templates: WorkflowTemplate[]; syncError?: string }> {
     const params = new URLSearchParams();
     if (opts?.locale) params.set('locale', opts.locale);
     if (opts?.refresh) params.set('refresh', '1');
     const qs = params.toString();
-    const data = await request<unknown>(qs ? `/templates?${qs}` : '/templates');
-    return unwrap<WorkflowTemplate[]>(data, 'templates');
+    const data = await request<unknown>(
+      qs ? `/templates?${qs}` : '/templates',
+      opts?.refresh ? { cache: 'no-store' } : undefined,
+    );
+    const templates = unwrap<WorkflowTemplate[]>(data, 'templates');
+    const syncError =
+      data &&
+      typeof data === 'object' &&
+      'syncError' in data &&
+      typeof data.syncError === 'string' &&
+      data.syncError.trim()
+        ? data.syncError.trim()
+        : undefined;
+    return { templates, syncError };
+  },
+
+  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+    const { templates } = await this.listTemplatesWithStatus(opts);
+    return templates;
   },
 
   async saveTemplate(input: {
@@ -936,10 +957,17 @@ export const api = {
     return unwrap<UserSettingsConfig>(data, 'settings');
   },
 
-  async updateSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
+  async updateSettings(
+    patch: Partial<UserSettingsConfig>,
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+  ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+      ...(options?.keepalive ? { keepalive: true } : {}),
+      ...(options?.uiPreferenceSource
+        ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }
+        : {}),
     });
     return unwrap<UserSettingsConfig>(data, 'settings');
   },

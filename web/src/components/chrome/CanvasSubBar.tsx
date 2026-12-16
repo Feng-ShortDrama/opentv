@@ -4,6 +4,7 @@ import { formatQueuedReason, queueCopy, videoOrders } from '../../i18n/video-ord
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
+import { formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
@@ -179,7 +180,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         return;
       }
       if (!result.ok) {
-        setDeleteError(result.error || cd.deleteErrorFallback);
+        setDeleteError(
+          result.error
+            ? formatUserError(result.error, useAppStore.getState().locale)
+            : cd.deleteErrorFallback,
+        );
         return;
       }
       trackUiClick('canvas_header', 'delete_canvas', { work_id: target.projectId });

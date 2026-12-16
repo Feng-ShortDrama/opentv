@@ -17,8 +17,15 @@ import type {
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
 import type { NodeStylePresets } from './node-presets.ts';
+import type {
+  UiCanvasInputMode,
+  UiCanvasScrollbarMode,
+  UiLocale,
+  UiThemeMode,
+} from './ui-preferences.ts';
 
 export * from './agent-types.ts';
+export * from './local-h3-types.ts';
 export type { NodeStylePresets };
 
 export type NodeType =
@@ -154,6 +161,8 @@ export interface NodeTake {
   providerId?: string;
   voiceId?: string;
   inputFingerprint?: string;
+  /** Ordered media content hashes, independent of generated file names and take IDs. */
+  outputDigest?: string;
   /** Submitted settings for this take, independent of the editable node. */
   mode?: string;
   outscale?: number;
@@ -359,6 +368,7 @@ export interface EditorTimelineClip {
   transitionIn?: EditorTransitionType;
   transitionDurationSec?: number;
   sourceNodeId?: string;
+  sourceProjectId?: string;
   thumbnailUrl?: string;
 }
 
@@ -381,6 +391,7 @@ export interface EditorTimelineState {
 }
 
 export interface AdaptProductionSettings {
+  videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;
@@ -853,6 +864,12 @@ export interface UserSettingsConfig {
   defaultAspectRatio?: AspectRatio;
   defaultResolution?: '720p' | '1080p';
   customAgentModels?: Record<string, string[]>;
+  theme?: UiThemeMode;
+  locale?: UiLocale;
+  canvasInputMode?: UiCanvasInputMode;
+  canvasScrollbarMode?: UiCanvasScrollbarMode;
+  canvasMinimapVisible?: boolean;
+  drawerPinned?: boolean;
 }
 
 export interface AgentToolCall {
@@ -1125,47 +1142,6 @@ export interface ScultaBuildResult {
   durationMs: number;
   lintSummary?: string;
   stdout?: string;
-}
-
-export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'cloud-fallback';
-
-export interface LocalH3HardwareInfo {
-  platform: 'darwin' | 'win32' | 'linux';
-  arch: string;
-  cpuModel?: string;
-  totalRamGb: number;
-  freeDiskGb: number;
-  gpuVendor: 'nvidia' | 'apple' | 'amd' | 'intel' | 'unknown';
-  gpuName?: string;
-  vramGb?: number;
-  appleSilicon: boolean;
-  computeCapability?: string;
-}
-
-export interface LocalH3ServiceInfo {
-  engine: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
-  running: boolean;
-  installed: boolean;
-  weightsReady?: boolean;
-  cachedGb?: number;
-  lowDisk?: boolean;
-  endpoint?: string;
-  binaryPath?: string;
-  detail?: string;
-}
-
-export interface LocalH3DoctorReport {
-  checkedAt: string;
-  hardware: LocalH3HardwareInfo;
-  services: LocalH3ServiceInfo[];
-  recommendedEngine: LocalH3EngineKind;
-  canRunLocally: boolean;
-  summary: string;
-  setupCommand: string;
-  startCommand: string;
-  cnSetupCommand: string;
-  activeEndpoint?: string;
-  activeEngine?: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
 }
 
 export type ProjectArchiveMode = 'full' | 'lightweight';

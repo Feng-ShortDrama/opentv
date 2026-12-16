@@ -16,33 +16,7 @@ export function formatQueuedReason(
   return isZh ? '排队等待中…' : 'Waiting in queue…';
 }
 
-export const queueCopy: Record<
-  Locale,
-  {
-    queued: string;
-    queuedEllipsis: string;
-    queuedWaiting: string;
-    running: string;
-    generating: string;
-    generatingShort: string;
-    done: string;
-    cancelled: string;
-    failed: string;
-    cancelQueue: string;
-    cancelQueueShort: string;
-    cancelQueueNoCharge: string;
-    cancelGeneration: string;
-    cancelShort: string;
-    stopAll: string;
-    workflowRunning: string;
-    runningCount: (n: number) => string;
-    queuedCount: (n: number) => string;
-    videoQueued: string;
-    imageQueued: string;
-    audioQueued: string;
-    jobKind: Record<WorkflowJob['kind'], string>;
-  }
-> = {
+const queueTranslations = {
   'zh-CN': {
     queued: '排队中',
     queuedEllipsis: '排队中…',
@@ -60,8 +34,8 @@ export const queueCopy: Record<
     cancelShort: '取消',
     stopAll: '停止全部',
     workflowRunning: '运行中',
-    runningCount: (n) => `${n} 生成中`,
-    queuedCount: (n) => `${n} 排队中`,
+    runningCount: (n: number) => `${n} 生成中`,
+    queuedCount: (n: number) => `${n} 排队中`,
     videoQueued: '视频正在排队等待生成…',
     imageQueued: '图片正在排队等待生成…',
     audioQueued: '音频排队中…',
@@ -100,8 +74,8 @@ export const queueCopy: Record<
     cancelShort: 'Cancel',
     stopAll: 'Stop all',
     workflowRunning: 'Running',
-    runningCount: (n) => `${n} running`,
-    queuedCount: (n) => `${n} queued`,
+    runningCount: (n: number) => `${n} running`,
+    queuedCount: (n: number) => `${n} queued`,
     videoQueued: 'Video clip queued…',
     imageQueued: 'Image queued…',
     audioQueued: 'Audio queued…',
@@ -125,11 +99,17 @@ export const queueCopy: Record<
   },
 };
 
+export const queueCopy: Record<Locale, typeof queueTranslations['zh-CN']> = {
+  ...queueTranslations,
+  'ja-JP': queueTranslations['en-US'],
+  'ko-KR': queueTranslations['en-US'],
+};
+
 export function getQueueCopy(isZh: boolean) {
   return queueCopy[isZh ? 'zh-CN' : 'en-US'];
 }
 
-export const videoOrders = {
+const translations = {
   'zh-CN': {
     original: '原工作区',
     pending: '平台已接单，仍可能扣费',
@@ -177,3 +157,5 @@ export const videoOrders = {
     recoveryError: 'Recovery failed',
   },
 };
+
+export const videoOrders = { ...translations, 'ja-JP': translations['en-US'], 'ko-KR': translations['en-US'] };

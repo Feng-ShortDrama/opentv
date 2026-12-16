@@ -383,7 +383,7 @@ export function OpenTvStudioPane({
       <header className="opentv-dsh-pane-strip">
         <div className="opentv-dsh-pane-meta">
           <span className="opentv-dsh-status-dot" data-status={snapshot.status} />
-          <span className="opentv-dsh-pane-brand">OpenTV</span>
+          <span className="opentv-dsh-pane-brand">OpenDesign TV</span>
           <span className="opentv-dsh-pane-context" title={contextLabel}>
             {contextLabel}
           </span>
@@ -393,7 +393,7 @@ export function OpenTvStudioPane({
             type="button"
             className="opentv-dsh-strip-btn"
             onClick={() => setLocalReloadNonce((n) => n + 1)}
-            title="刷新 OpenTV 画布"
+            title="刷新 OpenDesign TV 画布"
           >
             刷新
           </button>
@@ -402,7 +402,7 @@ export function OpenTvStudioPane({
             href={standaloneUrl}
             target="_blank"
             rel="noreferrer"
-            title="在独立浏览器标签页打开 OpenTV Studio"
+            title="在独立浏览器标签页打开 OpenDesign TV Studio"
           >
             独立打开 ↗
           </a>
@@ -413,7 +413,7 @@ export function OpenTvStudioPane({
         ref={iframeRef}
         className="opentv-dsh-pane-iframe"
         src={iframeSrc}
-        title="OpenTV Studio"
+        title="OpenDesign TV Studio"
         allow="clipboard-read; clipboard-write"
         onLoad={() => {
           postThemeToStudioFrame(iframeRef.current, theme, safeOrigin);
@@ -443,12 +443,12 @@ export function registerEditingWorkspace(
         tabsService.register!({
           id: OPENTV_RIGHT_TAB_ID,
           kind: OPENTV_RIGHT_TAB_KIND,
-          title: () => 'OpenTV',
+          title: () => 'OpenDesign TV',
           guide: [
             {
               id: 'studio',
               order: -20,
-              title: () => 'OpenTV',
+              title: () => 'OpenDesign TV',
               description: () => 'Infinite-canvas AI video, 3D stage & short-drama studio',
             },
           ],

@@ -1502,6 +1502,10 @@
   padding: var(--od-space-10);
 }
 
+.otv-dock-popover-more input[type="checkbox"] {
+  margin-inline: 0;
+}
+
 .otv-popover.otv-dock-popover.otv-dock-popover-models:not([data-odui-component]) {
   width: min(432px, calc(100vw - var(--od-space-24)));
   padding: var(--od-space-10);

@@ -193,7 +193,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     aspectRatio: '9:16',
     estimatedCost: '$0.30 · Local H3 Free',
     promptStarter:
-      '使用 OpenTV 9:16 都市悬疑短剧模板：雨夜便利店里失忆外卖员收到一封来自明天自己的语音，拆解 3 幕高能反转分镜并在画布生成关键帧、视频与配音成片。',
+      '使用 OpenDesign TV 9:16 都市悬疑短剧模板：雨夜便利店里失忆外卖员收到一封来自明天自己的语音，拆解 3 幕高能反转分镜并在画布生成关键帧、视频与配音成片。',
     tags: ['短剧', 'AI导演', '1/10成本'],
     nodeCount: 6,
     pipeline: ['剧情梗概', 'AI 导演台', '关键帧', 'H3 视频', 'TTS 配音', '竖屏成片'],
@@ -207,7 +207,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     aspectRatio: '16:9',
     estimatedCost: '$0.35 · MiniMax H3',
     promptStarter:
-      '使用 OpenTV 16:9 赛博漫剧模板：霓虹雨城中的机甲少女唤醒沉睡的地下都市，建立角色一致性锁定并批量生成 4 镜头预告片分镜与混音成片。',
+      '使用 OpenDesign TV 16:9 赛博漫剧模板：霓虹雨城中的机甲少女唤醒沉睡的地下都市，建立角色一致性锁定并批量生成 4 镜头预告片分镜与混音成片。',
     tags: ['漫剧', '角色锁定', '横屏成片'],
     nodeCount: 6,
     pipeline: ['脚本拆解', '角色一致性', '分镜关键帧', '批量视频', '旁白配音', '成片剪辑'],
@@ -221,7 +221,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     aspectRatio: '16:9',
     estimatedCost: '$0.18 · 3D Stage + H3',
     promptStarter:
-      '使用 OpenTV 3D Blocking Stage 模板：在雨夜天台搭建双人对峙 3D 机位调度（推轨+过肩反打），导出 3D 深度参考帧并生成电影感实拍视频。',
+      '使用 OpenDesign TV 3D Blocking Stage 模板：在雨夜天台搭建双人对峙 3D 机位调度（推轨+过肩反打），导出 3D 深度参考帧并生成电影感实拍视频。',
     tags: ['3D Stage', '机位运镜', '电影预演'],
     nodeCount: 5,
     pipeline: ['3D 场景摆拍', '多机位渲染', '风格转绘', '图生视频', '成片剪辑'],
@@ -235,7 +235,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     aspectRatio: '9:16',
     estimatedCost: '$0.22 · Game+TV Combo',
     promptStarter:
-      '使用 OpenTV Game+TV 9:16 买量广告模板：结合我刚做的 OpenGame 实机演示和主角立绘，制作 15 秒高转化竖屏买量广告（3 秒强钩子 + 卖点演示 + 口播 CTA）。',
+      '使用 OpenDesign TV Game+TV 9:16 买量广告模板：结合我刚做的 OpenGame 实机演示和主角立绘，制作 15 秒高转化竖屏买量广告（3 秒强钩子 + 卖点演示 + 口播 CTA）。',
     tags: ['Game+TV', '买量广告', '竖屏'],
     nodeCount: 5,
     pipeline: ['卖点脚本', '实机/角色参考', '钩子分镜', '口播 TTS', '买量成片'],
@@ -354,7 +354,7 @@ async function waitForHealth(
       if (exitInfo) {
         const stderrTail = getStderr().trim();
         throw new Error(
-          `OpenTV server exited before becoming healthy (${exitInfo})${stderrTail ? `: ${stderrTail}` : ''}`,
+          `OpenDesign TV server exited before becoming healthy (${exitInfo})${stderrTail ? `: ${stderrTail}` : ''}`,
         );
       }
       const probe = await probeHealth(origin, 1200);
@@ -365,7 +365,7 @@ async function waitForHealth(
     }
     const stderrTail = getStderr().trim();
     throw new Error(
-      `Timed out after ${timeoutMs}ms waiting for OpenTV server at ${origin}/api/health${
+      `Timed out after ${timeoutMs}ms waiting for OpenDesign TV server at ${origin}/api/health${
         stderrTail ? `: ${stderrTail}` : ''
       }`,
     );
@@ -463,7 +463,7 @@ async function fetchTemplateRecommendations(
             );
             return {
               id: String(item.id || 'tpl-custom'),
-              name: String(item.name || 'OpenTV Workflow Template'),
+              name: String(item.name || 'OpenDesign TV Workflow Template'),
               description: String(item.description || ''),
               category,
               aspectRatio: String(item.aspectRatio || '9:16'),
@@ -475,7 +475,7 @@ async function fetchTemplateRecommendations(
                 typeof item.promptStarter === 'string' && item.promptStarter.trim()
                   ? item.promptStarter.trim()
                   : fallbackMatch?.promptStarter ??
-                    `基于 OpenTV 模板「${String(item.name || 'OpenTV Workflow')}」新建项目，自动拆解分镜并在画布生成关键帧与成片。`,
+                    `基于 OpenDesign TV 模板「${String(item.name || 'OpenDesign TV Workflow')}」新建项目，自动拆解分镜并在画布生成关键帧与成片。`,
               tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
               nodeCount: nodes.length,
               pipeline,
@@ -578,7 +578,7 @@ async function fetchStudioProjects(
     return {
       ok: false,
       projects: [],
-      error: err instanceof Error ? err.message : 'Failed to reach OpenTV server',
+      error: err instanceof Error ? err.message : 'Failed to reach OpenDesign TV server',
     };
   } finally {
     clearTimeout(timer);
@@ -606,7 +606,7 @@ function stopChildGracefully(child: ChildProcess): void {
 
 export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Promise<void> {
   if (!config || typeof config.root !== 'string' || !config.root.trim()) {
-    throw new Error('opentv-dsh plugin requires a non-empty `config.root` pointing to the OpenTV repository.');
+    throw new Error('opentv-dsh plugin requires a non-empty `config.root` pointing to the OpenDesign TV repository.');
   }
 
   const root = path.resolve(config.root);
@@ -614,10 +614,10 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
   const mcpEntry = path.join(root, 'mcp', 'index.ts');
 
   if (!existsSync(serverEntry)) {
-    throw new Error(`opentv-dsh: OpenTV server entry not found at ${serverEntry}`);
+    throw new Error(`opentv-dsh: OpenDesign TV server entry not found at ${serverEntry}`);
   }
   if (!existsSync(mcpEntry)) {
-    throw new Error(`opentv-dsh: OpenTV MCP entry not found at ${mcpEntry}`);
+    throw new Error(`opentv-dsh: OpenDesign TV MCP entry not found at ${mcpEntry}`);
   }
 
   const host = config.host?.trim() || '127.0.0.1';
@@ -774,22 +774,22 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
           defineTool({
             name: 'opentv_dsh_open_panel',
             description:
-              'Open, focus, or close the built-in OpenTV Studio split-screen panel inside DeepSeek Harness. Call this after creating or generating an OpenTV project/video so the user can view the live canvas immediately in the right pane, or whenever the user asks to open a specific OpenTV project, assets/3D library, plugins, billing, or settings page. Controls only the embedded DSH panel and never opens an external OS browser.',
+              'Open, focus, or close the built-in OpenDesign TV Studio split-screen panel inside DeepSeek Harness. Call this after creating or generating an OpenDesign TV project/video so the user can view the live canvas immediately in the right pane, or whenever the user asks to open a specific OpenDesign TV project, assets/3D library, plugins, billing, or settings page. Controls only the embedded DSH panel and never opens an external OS browser.',
             parameters: {
               action: {
                 type: 'string',
                 enum: ['open', 'close'],
-                description: 'Whether to open/focus or close the built-in OpenTV panel (default: "open").',
+                description: 'Whether to open/focus or close the built-in OpenDesign TV panel (default: "open").',
               },
               view: {
                 type: 'string',
                 enum: ['canvas', 'projects', 'assets', 'plugins', 'featured', 'usage', 'settings', 'home'],
                 description:
-                  'Which OpenTV view to show (defaults to "canvas" when projectId is provided).',
+                  'Which OpenDesign TV view to show (defaults to "canvas" when projectId is provided).',
               },
               projectId: {
                 type: 'string',
-                description: 'Optional OpenTV project ID (e.g. "proj-3782c741") to open directly on the canvas.',
+                description: 'Optional OpenDesign TV project ID (e.g. "proj-3782c741") to open directly on the canvas.',
               },
               canvasId: {
                 type: 'string',
@@ -815,8 +815,8 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
                   type: 'text',
                   text:
                     value.action === 'close'
-                      ? `Closed built-in OpenTV Studio panel (notified ${value.notifiedClients} DSH window(s)).`
-                      : `Opened built-in OpenTV Studio panel (${value.projectId ? `project ${value.projectId}` : value.view || 'canvas'}) -> ${value.studioUrl} (notified ${value.notifiedClients} DSH window(s)).`,
+                      ? `Closed built-in OpenDesign TV Studio panel (notified ${value.notifiedClients} DSH window(s)).`
+                      : `Opened built-in OpenDesign TV Studio panel (${value.projectId ? `project ${value.projectId}` : value.view || 'canvas'}) -> ${value.studioUrl} (notified ${value.notifiedClients} DSH window(s)).`,
                 },
               ],
             },
@@ -845,10 +845,10 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
               card: 'generic',
               title:
                 args.action === 'close'
-                  ? '收起 OpenTV 侧栏面板'
+                  ? '收起 OpenDesign TV 侧栏面板'
                   : args.projectId
-                    ? `在右屏打开 OpenTV 项目 (${args.projectId})`
-                    : `在右屏打开 OpenTV (${args.view || 'canvas'})`,
+                    ? `在右屏打开 OpenDesign TV 项目 (${args.projectId})`
+                    : `在右屏打开 OpenDesign TV (${args.view || 'canvas'})`,
               kind: 'other',
               rawInput: args,
             }),
@@ -1084,7 +1084,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
           },
           projectId: {
             type: 'string',
-            description: 'OpenTV project ID so the user can jump straight to the right split canvas.',
+            description: 'OpenDesign TV project ID so the user can jump straight to the right split canvas.',
           },
           canvasId: {
             type: 'string',
@@ -1283,12 +1283,12 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
         name: 'ui:opentv-dsh-studio-cards',
         order: 195,
         text: [
-          'OpenTV Studio is embedded directly in DeepSeek Harness with interactive chat cards and a right-hand split canvas:',
+          'OpenDesign TV Studio is embedded directly in DeepSeek Harness with interactive chat cards and a right-hand split canvas:',
           '- For open-ended video/short-drama requests missing ratio/style/compute preferences, call `opentv_dsh_quick_brief` once instead of asking multi-turn text questions.',
           '- Before running expensive multi-shot video generations, call `opentv_dsh_storyboard_review` with the planned shots so the user can approve them visually.',
           '- When the user requests a 3D build with a canvas link, resolve the project, canvas and target node from /projects/{projectId}/canvas/{canvasId}#node={nodeId}. Use opentv_build_3d_sculta for the GLB and opentv_stage_update for the model and Three.js Y-up cameras.',
           '- When comparing multiple takes, character designs, or 3D camera angles (e.g. after `opentv_render_3d_views`), call `opentv_dsh_pick_take`.',
-          '- After creating or generating an OpenTV project/video, call `opentv_dsh_open_panel` with `projectId` to open the built-in right split panel (never open an external browser).',
+          '- After creating or generating an OpenDesign TV project/video, call `opentv_dsh_open_panel` with `projectId` to open the built-in right split panel (never open an external browser).',
         ].join('\n'),
       });
       if (typeof unreg === 'function') disposers.push(unreg);
@@ -1411,8 +1411,8 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
           );
           return {
             kind: 'opentv-template-recommendation',
-            title: 'OpenTV 工业化视频模板推荐',
-            subtitle: '一键复刻到 OpenTV 无限画布，立即生成关键帧、视频、配音与成片',
+            title: 'OpenDesign TV 工业化视频模板推荐',
+            subtitle: '一键复刻到 OpenDesign TV 无限画布，立即生成关键帧、视频、配音与成片',
             studioOrigin: origin,
             templates,
           };

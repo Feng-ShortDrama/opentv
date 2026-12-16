@@ -125,7 +125,10 @@ export async function reviewScript(input: ReviewInput) {
   ];
   let data: unknown;
   try {
-    ({ data } = await generate(messages, models, 8192));
+    // Leave space for complete replacement fields on long, timed scenes
+    // without adding a second paid review when the first response truncates.
+    const budget = staged && shots.length >= 3 ? 16384 : 8192;
+    ({ data } = await generate(messages, models, budget));
   } catch (error) {
     return { status: 'unavailable' as const, reason: reviewFailure(error) };
   }

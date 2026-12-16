@@ -25,6 +25,7 @@ import {
   PROP_CATALOG,
 } from '../web/src/components/workbenches/director3d/sceneBuilder.ts';
 import {
+  applySourceDuration,
   buildExportTimeline,
   buildInitialTimelineFromCanvas,
   computeActualContentEndSec,
@@ -32,6 +33,7 @@ import {
   computeRulerTickStep,
   computeTimelineDuration,
   computeZoomedPxPerSec,
+  createDurationReconciler,
   findActiveClipsAtTime,
   findSplittableClipAtTime,
   formatRulerTime,
@@ -96,6 +98,72 @@ describe('Workbenches, Timeline & 3D Scene Builder Tests', () => {
       assert.equal(buildExportTimeline(state).burnSubtitles, false);
     }
     assert.deepEqual(timeline.subtitles, [line, blank]);
+  });
+
+  it('keeps unknown video and audio durations probeable when building a timeline', () => {
+    const nodes = (['video', 'audio'] as const).map((kind, i) => makeCanvasNode(kind, kind, i * 100, {
+      outputAssets: [{
+        id: kind, name: kind, kind, relativePath: 'assets/' + kind, sourceProjectId: 'other',
+        createdAt: '2026-01-01T00:00:00Z',
+      }],
+    }));
+    const canvas = {
+      id: 'main', projectId: 'current', name: 'Main', nodes, edges: [], createdAt: '', updatedAt: '',
+    };
+    const build = () => buildInitialTimelineFromCanvas('editor', canvas, 'current').clips;
+    assert.deepEqual(build().map(c => [c.durationSec, c.sourceDurationSec]), [[5, undefined], [4, undefined]]);
+    nodes[0].data.durationSec = 8;
+    nodes[1].data.outputAssets![0].durationSec = 2;
+    assert.deepEqual(build().map(c => [c.durationSec, c.sourceDurationSec]), [[8, undefined], [2, 2]]);
+  });
+
+  it('lets probes correct preview metadata without undoing a trim during the request', () => {
+    const initial = {
+      id: 'video', label: 'Video', track: 'video', kind: 'video', assetPath: 'assets/shot.mp4',
+      startSec: 0, durationSec: 5, trimEndSec: 5,
+    } as const;
+    const temporary = applySourceDuration(initial, 6);
+    assert.equal(applySourceDuration(temporary, 3, initial).durationSec, 3);
+    const trimmed = { ...temporary, durationSec: 2, trimEndSec: 2 };
+    assert.deepEqual(applySourceDuration(trimmed, 3, initial), { ...trimmed, sourceDurationSec: 3 });
+    const preview = applySourceDuration(initial, 8);
+    const backToFive = { ...preview, durationSec: 5, trimEndSec: 5 };
+    assert.deepEqual(applySourceDuration(backToFive, 8, initial), backToFive);
+    const short = { ...initial, durationSec: 2, trimEndSec: undefined };
+    assert.deepEqual(applySourceDuration(short, 3, initial), { ...short, sourceDurationSec: 3 });
+  });
+
+  it('propagates duration corrections only along automatic contiguous runs on the same track', () => {
+    const video = (id: string, startSec: number) => ({
+      id, label: id, sourceNodeId: 'shots', track: 'video', kind: 'video', assetPath: id,
+      startSec, durationSec: 5,
+    } as const);
+    const audio = { ...video('audio', 0), track: 'audio-vo', kind: 'audio', durationSec: 4 } as const;
+    const clips = [
+      video('a', 0), audio, video('b', 5), video('c', 10), video('gap', 16),
+      video('overlap', 20), { ...video('manual', 25), sourceNodeId: undefined },
+      { ...audio, id: 'audio-2', startSec: 4 },
+    ];
+    const durations = createDurationReconciler(clips);
+    const preview = durations.reconcile(clips, c => c.id === 'a' ? 6 : undefined);
+    assert.deepEqual(preview.map(c => c.startSec), [0, 0, 6, 11, 16, 20, 25, 4]);
+    const probed = durations.reconcile(preview, c => c.id === 'a' ? 2 : c.id === 'audio' ? 3 : undefined);
+    assert.deepEqual(probed.map(c => c.startSec), [0, 0, 2, 7, 16, 20, 25, 3]);
+  });
+
+  it('remembers manual trims and moves even when values return to their original defaults', () => {
+    const first = {
+      id: 'first', sourceNodeId: 'shots', label: 'Video', track: 'video', kind: 'video',
+      assetPath: 'assets/shot.mp4', startSec: 0, durationSec: 5, trimEndSec: 5,
+    } as const;
+    const clips = [first, { ...first, id: 'second', startSec: 5 }, { ...first, id: 'third', startSec: 10 }];
+    const durations = createDurationReconciler(clips);
+    const edited = [{ ...first, durationSec: 2, trimEndSec: 2 }, clips[1], { ...clips[2], startSec: 12 }];
+    durations.recordEdits(clips, edited);
+    durations.recordEdits(edited, clips);
+    const resolved = durations.reconcile(clips, () => 8);
+    assert.deepEqual(resolved.map(c => [c.startSec, c.durationSec, c.sourceDurationSec]),
+      [[0, 5, 8], [5, 8, 8], [10, 8, 8]]);
   });
 
   it('builds initial multi-track timeline from wired canvas nodes and falls back when unwired', () => {

@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-  OpenTV Local MiniMax H3 Launcher (Windows)
+  OpenDesign TV Local MiniMax H3 Launcher (Windows)
 
 .DESCRIPTION
   Starts installed FreeVideo.exe or ComfyUI, waits up to 45s for port readiness,
-  and auto-registers the local-minimax-h3 provider in OpenTV.
+  and auto-registers the local-minimax-h3 provider in OpenDesign TV.
 
   Upstream license notes:
   - FlashML-org/FreeVideo: Apache-2.0 (https://github.com/FlashML-org/FreeVideo)
@@ -43,7 +43,7 @@ function Test-HttpEndpoint([string]$Url) {
 function Show-ReadyBanner([string]$Eng, [string]$Endpoint) {
   Write-Host ''
   Write-Host '============================================================' -ForegroundColor Green
-  Write-Host '  Local MiniMax H3 is ready for OpenTV!' -ForegroundColor Green
+  Write-Host '  Local MiniMax H3 is ready for OpenDesign TV!' -ForegroundColor Green
   Write-Host "  Engine   : $Eng"
   Write-Host "  Endpoint : $Endpoint"
   Write-Host '  Models   : local/minimax-h3-fl2va, local/minimax-h3-ref2va'
