@@ -4,7 +4,8 @@ import type { CanvasDocument, CanvasNode } from '@shared/types';
 import { videoSettingChanges } from '../components/canvas/nodeModelAvailability';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { AppState } from './useAppStore';
-import type { api } from '../api/client';
+import { ApiError, type api } from '../api/client';
+import { videoOrders } from '../i18n/video-orders';
 
 // Load the checks together on the first run, before validating the active canvas.
 export { applyNodeOverrides, validateCanvasNodeInputs, workflowInputIssues } from '@shared/node-validation';
@@ -13,6 +14,42 @@ export { unchangedOutput } from './unchangedOutput';
 export { classifyNodeError } from '../utils/monetization';
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
+
+export function videoOrderChecks(
+  store: StoreApi<AppState>,
+  refreshRemoteCanvas: (projectId: string, canvasId: string) => void,
+) {
+  function handlePendingVideo(err: unknown, projectId: string, canvasId: string) {
+    if (!(err instanceof ApiError)) return false;
+    const detail = err.body as { code?: string; taskId?: string; timedOut?: boolean } | undefined;
+    if (detail?.code !== 'video_pending') return false;
+    const state = store.getState();
+    const copy = videoOrders[state.locale];
+    refreshRemoteCanvas(projectId, canvasId);
+    void state.refreshProjects();
+    state.pushToast(`${detail.timedOut ? copy.timedOut : copy.pending} ${detail.taskId}`, 'warning');
+    return true;
+  }
+
+  function regenerationWarning(canvasId: string, targets: CanvasNode[]) {
+    const state = store.getState();
+    const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
+      order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
+      targets.some(node => node.type === 'video' && node.id === order.nodeId));
+    return outstanding ? videoOrders[state.locale].regenerate : undefined;
+  }
+
+  function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
+    const warning = regenerationWarning(canvasId, targets);
+    return !warning || window.confirm(warning);
+  }
+
+  function confirmNewOrder(taskId: string, saved: boolean) {
+    return window.confirm(videoOrders[store.getState().locale].confirmNew(taskId, saved));
+  }
+
+  return { handlePendingVideo, regenerationWarning, confirmVideoRegeneration, confirmNewOrder };
+}
 
 export interface WorkflowErrors {
   canvas: CanvasDocument;
