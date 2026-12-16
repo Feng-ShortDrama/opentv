@@ -7,6 +7,9 @@ export const exportSizes = {
   '1:1': '1080 × 1080',
   '4:3': '1440 × 1080',
   '3:4': '1080 × 1440',
+  '3:2': '1620 × 1080',
+  '2:3': '1080 × 1620',
+  '21:9': '1680 × 720',
 } satisfies Record<Exclude<AspectRatio, 'auto'>, string>;
 
 export function exportPlan(nodes: CanvasNode[]) {

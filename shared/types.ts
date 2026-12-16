@@ -35,7 +35,7 @@ export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
 export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
-export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
+export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
@@ -352,6 +352,9 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
+  batchCount?: number;
+  imageBackground?: 'auto' | 'opaque' | 'transparent';
+  imageScenarioId?: string;
   voiceId?: string;
   seed?: number;
   fps?: number;
@@ -598,6 +601,8 @@ export interface ModelDescriptor {
   paramSpecs?: ModelParamSpec[];
   capabilities?: ModelCapabilities;
   aliases?: string[];
+  estimatedSeconds?: number;
+  powerCost?: number;
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
@@ -973,4 +978,18 @@ export interface LocalH3DoctorReport {
   cnSetupCommand: string;
   activeEndpoint?: string;
   activeEngine?: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
+}
+
+export type ProjectArchiveMode = 'full' | 'lightweight';
+
+export interface ProjectExportOptions {
+  mode?: ProjectArchiveMode;
+  includeSessions?: boolean;
+}
+
+export interface ImportedBlockedNode {
+  nodeId: string;
+  label: string;
+  modality: ModelModality;
+  reason: string;
 }

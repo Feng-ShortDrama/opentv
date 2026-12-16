@@ -3,29 +3,96 @@ import type { NodeProps } from '@xyflow/react';
 import { ChevronRight, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { normalizeVideoMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
+import { useMediaScrubber } from '@/components/common/useMediaScrubber';
+import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { useAppStore } from '@/store/useAppStore';
-import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
+import { formatMediaTime } from '@/utils/mediaPlayback';
+import {
+  formatShortModelName,
+  getEmptyMediaNodeLayout,
+  openMediaLightbox,
+  resolveMediaStageLayout,
+} from '@/utils/nodeVisuals';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
-function fmtSec(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '0:00';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${s < 10 ? '0' : ''}${s}`;
+interface VideoTransportHudProps {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  videoUrl: string;
+  duration: number;
+  muted: boolean;
+  isZh: boolean;
+  onTogglePlay: (e: React.MouseEvent) => void;
+  onToggleMute: (e: React.MouseEvent) => void;
 }
+
+const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
+  videoRef,
+  videoUrl,
+  duration,
+  muted,
+  isZh,
+  onTogglePlay,
+  onToggleMute,
+}) => {
+  const { playing, currentTime, scrubberStep, onSeekPreview, onSeekCommit, onSeekEnd } =
+    useMediaScrubber({
+      mediaRef: videoRef,
+      mediaKey: videoUrl,
+      duration,
+    });
+  const maxDuration = duration > 0 ? duration : 1;
+
+  return (
+    <div className="otv-video-hud nodrag" onClick={(e) => e.stopPropagation()}>
+      <Button
+        type="button"
+        variant="plain"
+        className="otv-video-hud-btn"
+        onClick={onTogglePlay}
+        aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
+      >
+        {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+      </Button>
+      <span className="otv-video-hud-time">{formatMediaTime(currentTime, duration)}</span>
+      <Slider
+        label="Seek video"
+        className="otv-video-hud-scrubber"
+        min={0}
+        max={maxDuration}
+        step={scrubberStep}
+        value={Math.min(currentTime, maxDuration)}
+        onPreview={onSeekPreview}
+        onCommit={onSeekCommit}
+        onTrack={onSeekEnd}
+      />
+      <span className="otv-video-hud-time">{formatMediaTime(duration, duration)}</span>
+      <Button
+        type="button"
+        variant="plain"
+        className="otv-video-hud-btn"
+        onClick={onToggleMute}
+        aria-label={muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
+      >
+        {muted ? <VolumeX size={12} aria-hidden="true" /> : <Volume2 size={12} aria-hidden="true" />}
+      </Button>
+    </div>
+  );
+};
 
 export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
@@ -40,9 +107,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const fallbackDurationRef = useRef(output?.durationSec ?? nodeData.durationSec ?? 0);
   fallbackDurationRef.current = output?.durationSec ?? nodeData.durationSec ?? 0;
 
-  const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(output?.durationSec ?? nodeData.durationSec ?? 0);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
@@ -50,7 +115,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     output?.width && output?.height
       ? `${output.width} × ${output.height}`
       : duration > 0
-        ? fmtSec(duration)
+        ? formatMediaTime(duration, duration)
         : undefined;
 
   const syncNaturalDimensions = useCallback((el: HTMLVideoElement | null, url: string) => {
@@ -67,8 +132,6 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   }, []);
 
   useLayoutEffect(() => {
-    setPlaying(false);
-    setCurrentTime(0);
     setDuration(fallbackDurationRef.current);
     const el = videoRef.current;
     if (el && videoUrl && el.readyState >= 1) {
@@ -78,11 +141,14 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   }, [videoUrl, syncNaturalDimensions]);
 
   const activeNatural = naturalDims?.url === videoUrl ? naturalDims : null;
-  const { width, cssAspect, mediaWidth, mediaHeight } = resolveMediaStageLayout({
-    aspectRatio: nodeData.aspectRatio,
-    asset: videoUrl ? output : null,
-    natural: activeNatural,
-  });
+  const { width, cssAspect, mediaWidth, mediaHeight } = videoUrl
+    ? resolveMediaStageLayout({
+        aspectRatio: nodeData.aspectRatio,
+        asset: output,
+        natural: activeNatural,
+      })
+    : getEmptyMediaNodeLayout('video');
+  const displayPrompt = (nodeData.prompt ?? '').replace(/@\[([^\]\r\n]+)\]/g, '@$1');
   const modelShort = formatShortModelName(nodeData.model, models);
   const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
   const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
@@ -108,14 +174,6 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     setMuted(vid.muted);
   };
 
-  const handleSeek = (next: number) => {
-    const vid = videoRef.current;
-    if (vid && Number.isFinite(next)) {
-      vid.currentTime = next;
-      setCurrentTime(next);
-    }
-  };
-
   const preview = () => {
     videoRef.current?.pause();
     openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
@@ -123,14 +181,16 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const applyQuickMode = (
     mode: 'image-to-video' | 'first-last-frame' | 'reference-to-video',
-    fallbackModel: string,
   ) => {
-    const currentModel = models.find((m) => m.id === nodeData.model);
-    const supported = (currentModel?.supportedModes ?? []).map((m) => normalizeVideoMode(m));
-    const patch: Partial<CanvasNodeData> = { mode };
-    if (!supported.includes(mode)) {
-      patch.model = fallbackModel;
-    }
+    const patch = resolveNodeModeSwitchPatch({
+      nodeType: 'video',
+      nodeData,
+      modeId: mode,
+      models,
+      providers,
+      accountStatus,
+      defaultModels,
+    });
     updateNode(id, patch);
     selectNode(id);
   };
@@ -138,28 +198,25 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const quickTryItems: Array<{
     mode: 'image-to-video' | 'first-last-frame' | 'reference-to-video';
     label: string;
-    model: string;
     icon: React.ReactNode;
   }> = [
     {
-      mode: 'image-to-video',
-      label: isZh ? '首帧生视频' : 'First Frame to Video',
-      model: DEFAULT_MODEL_BY_MODALITY.video,
-      icon: getMaterialCategoryIcon('composition', 13),
+      mode: 'first-last-frame',
+      label: isZh ? '首尾帧生成视频' : 'First & Last Frame',
+      icon: getMaterialCategoryIcon('camera', 13),
     },
     {
-      mode: 'first-last-frame',
-      label: isZh ? '首尾帧运镜' : 'First & Last Frame',
-      model: 'black-forest-labs/flux-3/first-last-frame-to-video',
-      icon: getMaterialCategoryIcon('camera', 13),
+      mode: 'image-to-video',
+      label: isZh ? '首帧生成视频' : 'First Frame to Video',
+      icon: getMaterialCategoryIcon('composition', 13),
     },
     {
       mode: 'reference-to-video',
       label: isZh ? '参考图生视频' : 'Reference to Video',
-      model: 'minimax/h3-fast/reference-to-video',
       icon: getMaterialCategoryIcon('rhythm', 13),
     },
   ];
+  const activeVideoMode = nodeData.mode ? normalizeVideoMode(nodeData.mode) : '';
 
   return (
     <NodeFrame
@@ -190,50 +247,24 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             playsInline
             loop
             preload="metadata"
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
             onLoadedMetadata={(e) => {
               syncNaturalDimensions(e.currentTarget, videoUrl);
               const d = e.currentTarget.duration;
               if (Number.isFinite(d) && d > 0) setDuration(d);
             }}
-            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onClick={togglePlay}
           />
 
           {/* LibTV-style overlaid minimal transport bar */}
-          <div className="otv-video-hud nodrag" onClick={(e) => e.stopPropagation()}>
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-video-hud-btn"
-              onClick={togglePlay}
-              aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
-            >
-              {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
-            </Button>
-            <span className="otv-video-hud-time">{fmtSec(currentTime)}</span>
-            <Slider
-              label="Seek video"
-              className="otv-video-hud-scrubber"
-              min={0}
-              max={duration || 1}
-              step={0.05}
-              value={Math.min(currentTime, duration || 1)}
-              onPreview={handleSeek}
-              onCommit={handleSeek}
-            />
-            <span className="otv-video-hud-time">{fmtSec(duration)}</span>
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-video-hud-btn"
-              onClick={toggleMute}
-              aria-label={muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
-            >
-              {muted ? <VolumeX size={12} aria-hidden="true" /> : <Volume2 size={12} aria-hidden="true" />}
-            </Button>
-          </div>
+          <VideoTransportHud
+            videoRef={videoRef}
+            videoUrl={videoUrl}
+            duration={duration}
+            muted={muted}
+            isZh={isZh}
+            onTogglePlay={togglePlay}
+            onToggleMute={toggleMute}
+          />
         </div>
       ) : (
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
@@ -241,9 +272,9 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <span className="otv-empty-stage-glyph" aria-hidden="true">
               <Play size={46} strokeWidth={1.35} fill="currentColor" />
             </span>
-            {nodeData.prompt && (
+            {displayPrompt && (
               <div className="otv-media-empty-prompt" data-has-prompt="true">
-                {nodeData.prompt}
+                {displayPrompt}
               </div>
             )}
           </div>
@@ -258,10 +289,10 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   variant="plain"
                   size="xs"
                   className="otv-empty-try-row"
-                  data-active={nodeData.mode === item.mode ? 'true' : 'false'}
+                  data-active={activeVideoMode === item.mode ? 'true' : 'false'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    applyQuickMode(item.mode, item.model);
+                    applyQuickMode(item.mode);
                   }}
                 >
                   {item.icon}

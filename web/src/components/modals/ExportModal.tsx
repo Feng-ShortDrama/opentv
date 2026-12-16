@@ -14,7 +14,7 @@ import {
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import type { AssetItem, AssetRef } from '@shared/types';
+import type { AssetItem, AssetRef, ProjectArchiveMode } from '@shared/types';
 import { api } from '../../api/client';
 import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -58,6 +58,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [result, setResult] = useState<AssetItem>();
+  const [bundleMode, setBundleMode] = useState<ProjectArchiveMode>('full');
+  const [includeSessions, setIncludeSessions] = useState(false);
   const [upgradeDismissed, setUpgradeDismissed] = useState(() => {
     try {
       return localStorage.getItem('opentv.firstExportUpgradeDismissed') === '1';
@@ -353,6 +355,71 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 </div>
               </div>
 
+              <div className="otv-export-bundle-options">
+                <div
+                  className="otv-export-bundle-modes"
+                  role="radiogroup"
+                  aria-label={zh ? '打包范围' : 'Bundle contents'}
+                >
+                  {(
+                    [
+                      {
+                        id: 'full' as const,
+                        title: zh ? '完整项目包' : 'Full project',
+                        desc: zh ? '包含全部画布与媒体素材' : 'All canvases and media files',
+                      },
+                      {
+                        id: 'lightweight' as const,
+                        title: zh ? '轻量分享包' : 'Lightweight share',
+                        desc: zh
+                          ? '仅含当前在用素材，剔除未用文件与历史版本'
+                          : 'Active media only, skips unused files & draft takes',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = bundleMode === opt.id;
+                    return (
+                      <Button
+                        key={opt.id}
+                        type="button"
+                        variant="plain"
+                        role="radio"
+                        aria-checked={selected}
+                        data-testid={`export-bundle-mode-${opt.id}`}
+                        className={`otv-export-bundle-mode${selected ? ' is-selected' : ''}`}
+                        onClick={() => setBundleMode(opt.id)}
+                      >
+                        <strong className="otv-export-bundle-mode-title">{opt.title}</strong>
+                        <span className="otv-export-bundle-mode-desc">{opt.desc}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                <div className="otv-export-bundle-switch-row">
+                  <div className="otv-export-bundle-switch-copy">
+                    <strong>{zh ? '包含对话记录' : 'Include chat history'}</strong>
+                    <span>
+                      {zh
+                        ? '默认关闭，分享时不包含历史对话内容。'
+                        : 'Off by default so chat history stays out of shared files.'}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    role="switch"
+                    aria-checked={includeSessions}
+                    aria-label={zh ? '包含对话记录' : 'Include chat history'}
+                    data-testid="export-bundle-include-sessions"
+                    className="otv-export-switch"
+                    onClick={() => setIncludeSessions((prev) => !prev)}
+                  >
+                    <span className="otv-export-switch-thumb" />
+                  </Button>
+                </div>
+              </div>
+
               <div className="otv-export-bundle-notes">
                 <p className="otv-export-bundle-note">
                   <ShieldCheck size={14} aria-hidden="true" />
@@ -368,6 +435,14 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                     {zh
                       ? '接收方导入方式：创作 → + → 导入项目包 (.opentv.zip)，或前往 项目 → 导入项目包 (.opentv.zip)。'
                       : 'How to open: Create → + → Import Bundle (.opentv.zip), or Projects → Import Bundle (.opentv.zip).'}
+                  </span>
+                </p>
+                <p className="otv-export-bundle-note">
+                  <Package size={14} aria-hidden="true" />
+                  <span>
+                    {zh
+                      ? '接收方也可直接将 .opentv.zip 文件拖入 OpenTV 窗口完成导入。'
+                      : 'Recipients can also drag and drop a .opentv.zip file anywhere into OpenTV to import.'}
                   </span>
                 </p>
               </div>
@@ -411,7 +486,11 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <Button type="button" variant="secondary" size="sm" onClick={close}>
                 {t.app.close}
               </Button>
-              <ProjectDownload projectId={project.id} disabled={sync !== 'synced'} />
+              <ProjectDownload
+                projectId={project.id}
+                disabled={sync !== 'synced'}
+                exportOptions={{ mode: bundleMode, includeSessions }}
+              />
             </>
           )}
         </div>

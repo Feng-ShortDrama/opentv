@@ -15,6 +15,7 @@ import type { PortChannel } from '@shared/canvas-ports';
 export interface SemanticEdgeData extends Record<string, unknown> {
   channel?: PortChannel;
   semanticLabel?: string;
+  flowing?: boolean;
   onDelete?: (edgeId: string) => void;
 }
 
@@ -214,6 +215,7 @@ export const SemanticEdge: React.FC<EdgeProps> = ({
   style,
   markerEnd,
   selected,
+  animated,
   label,
   data,
 }) => {
@@ -221,6 +223,7 @@ export const SemanticEdge: React.FC<EdgeProps> = ({
 
   const edgeData = data as SemanticEdgeData | undefined;
   const channel: PortChannel = edgeData?.channel ?? 'text';
+  const showFlow = Boolean(edgeData?.flowing || selected || animated);
   const semanticLabel =
     edgeData?.semanticLabel ??
     (typeof label === 'string' && label.trim().length > 0 ? label.trim() : undefined);
@@ -266,6 +269,14 @@ export const SemanticEdge: React.FC<EdgeProps> = ({
           interactionWidth={24}
           className={cn('otv-semantic-edge-path', `otv-edge-ch-${channel}`)}
         />
+        {showFlow && (
+          <path
+            d={edgePath}
+            fill="none"
+            className={cn('otv-edge-flow-overlay', `otv-edge-ch-${channel}`)}
+            aria-hidden="true"
+          />
+        )}
       </g>
 
       <EdgeLabelRenderer>

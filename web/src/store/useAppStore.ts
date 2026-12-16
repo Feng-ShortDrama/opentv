@@ -34,7 +34,9 @@ import {
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canNodesConnect,
   canvasPortMode,
+  defaultTargetHandleForChannel,
   getNodeInputPorts,
   getNodeOutputPorts,
   reconcileEdgesForNodeMode,
@@ -43,6 +45,7 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
+import { resolveNodeModeSwitchPatch } from '../components/canvas/nodeModeSelection';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -2026,9 +2029,20 @@ function createAppStore(
   },
 
   importProjectZip: async (file) => {
-    const { project } = await api.importProjectZip(file);
+    const { project, blockedNodes } = await api.importProjectZip(file);
     await get().refreshProjects();
     await get().openProject(project.id);
+    const isZh = get().locale === 'zh-CN';
+    if (blockedNodes && blockedNodes.length > 0) {
+      get().pushToast(
+        isZh
+          ? `项目包已导入，其中 ${blockedNodes.length} 个节点需先登录或切换可用模型后运行`
+          : `Project imported. ${blockedNodes.length} node(s) need sign-in or an available model before running.`,
+        'warning',
+      );
+    } else {
+      get().pushToast(isZh ? '项目包导入成功' : 'Project imported', 'success');
+    }
     return project;
   },
 
@@ -2853,6 +2867,23 @@ function createAppStore(
       return;
     }
 
+    const normalizedSourceHandle =
+      sourceHandle && sourceHandle.trim() && sourceHandle.trim() !== 'out'
+        ? sourceHandle.trim()
+        : undefined;
+    const normalizedTargetHandle =
+      targetHandle && targetHandle.trim() && targetHandle.trim() !== 'in'
+        ? targetHandle.trim()
+        : undefined;
+
+    if (!normalizedTargetHandle && !canNodesConnect(srcNode.type, tgtNode.type)) {
+      get().pushToast(
+        isZh ? '暂不支持将此类节点直接相连' : 'These nodes cannot be connected directly',
+        'warning',
+      );
+      return;
+    }
+
     let nodesWorking = current.nodes;
     let edgesWorking = current.edges;
     let nodesById = new Map(nodesWorking.map((n) => [n.id, n]));
@@ -2860,13 +2891,12 @@ function createAppStore(
       edgesWorking,
       srcNode,
       tgtNode,
-      sourceHandle,
-      targetHandle,
+      normalizedSourceHandle,
+      normalizedTargetHandle,
       nodesById,
     );
 
-    let switchedModeMessage: string | null = null;
-    if (plan.status === 'invalid' && tgtNode.type === 'video' && !targetHandle?.trim()) {
+    if (plan.status === 'invalid' && tgtNode.type === 'video' && !normalizedTargetHandle) {
       const srcChannel = getNodeOutputPorts(srcNode.type)[0]?.channel;
       const hasFrameEdges = edgesWorking.some((e) => {
         if (e.target !== tgtNode!.id) return false;
@@ -2885,10 +2915,20 @@ function createAppStore(
             ? 'lipsync'
             : null;
       if (autoMode) {
+        const modePatch = resolveNodeModeSwitchPatch({
+          nodeType: tgtNode.type,
+          nodeData: tgtNode.data,
+          modeId: autoMode,
+          models: get().models,
+          providers: get().providers,
+          accountStatus: get().accountStatus,
+          defaultModels: get().userSettings.defaultModels,
+        });
         const updatedTarget: CanvasNode = {
           ...tgtNode,
           data: {
             ...tgtNode.data,
+            ...modePatch,
             mode: autoMode,
           },
         };
@@ -2900,25 +2940,31 @@ function createAppStore(
           edgesWorking,
           srcNode,
           tgtNode,
-          sourceHandle,
+          normalizedSourceHandle,
           srcChannel === 'video' ? 'video' : 'audio',
           nodesById,
         );
-        switchedModeMessage =
-          autoMode === 'video-to-video'
-            ? isZh
-              ? '已自动切换为「视频重绘 (V2V)」模式并连线'
-              : 'Switched video node to Video-to-Video (V2V) and connected'
-            : isZh
-              ? '已自动切换为「唇形同步」模式并连线'
-              : 'Switched video node to Lip-Sync and connected';
       }
+    }
+
+    if (plan.status === 'invalid' && !normalizedTargetHandle && canNodesConnect(srcNode.type, tgtNode.type)) {
+      const alreadyLinked = edgesWorking.some(
+        (e) => e.source === srcNode!.id && e.target === tgtNode!.id,
+      );
+      if (alreadyLinked) return;
+      const srcPort = getNodeOutputPorts(srcNode.type)[0];
+      const fallbackChannel = srcPort?.channel ?? 'text';
+      plan = {
+        status: 'connect',
+        resolvedSourceHandle: srcPort?.id ?? null,
+        resolvedTargetHandle: defaultTargetHandleForChannel(fallbackChannel),
+        replaceEdgeIds: [],
+      };
     }
 
     if (plan.status === 'invalid') {
       get().pushToast(
-        (isZh ? plan.check.reasonZh : plan.check.reasonEn) ??
-          (isZh ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
+        isZh ? '暂不支持将此类节点直接相连' : 'These nodes cannot be connected directly',
         'warning',
       );
       return;
@@ -2974,9 +3020,6 @@ function createAppStore(
       },
       selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
     }));
-    if (switchedModeMessage) {
-      get().pushToast(switchedModeMessage, 'info');
-    }
     void get().saveActiveCanvas();
   },
 

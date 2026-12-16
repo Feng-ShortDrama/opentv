@@ -1,0 +1,399 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import JSZip from 'jszip';
+import { createServer } from '../server/index.ts';
+import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
+import type { CanvasNode, ImportedBlockedNode, ProjectMetadata } from '../shared/types.ts';
+
+async function serverFixture(t: TestContext) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-share-bundle-'));
+  const server = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+    tracking: { spmA: null },
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  return { root, server };
+}
+
+test('includeSessions: false omits both portable and runtime sessions while default keeps them', async (t) => {
+  const { server } = await serverFixture(t);
+  const { store, agentRuntime } = server;
+  const { project } = await store.createProject({ name: 'Privacy Test' });
+
+  const session = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
+  session.messages.push({
+    id: 'msg-1',
+    role: 'user',
+    content: 'Private prompt content',
+    createdAt: session.createdAt,
+  });
+  await agentRuntime.saveSession(session);
+  await writeFile(
+    path.join(project.rootDir, 'sessions', 'portable-only.json'),
+    JSON.stringify({ id: 'portable-only', projectId: project.id, messages: [] }),
+  );
+
+  const defaultExport = await exportProjectZip(store, project.id);
+  const defaultZip = await JSZip.loadAsync(defaultExport.buffer);
+  const defaultSessionEntries = Object.keys(defaultZip.files).filter((f) => f.includes('/sessions/'));
+  assert.ok(defaultSessionEntries.length >= 2, 'Default export should keep sessions for backup compatibility');
+
+  const shareExport = await exportProjectZip(store, project.id, { includeSessions: false });
+  const shareZip = await JSZip.loadAsync(shareExport.buffer);
+  const shareSessionEntries = Object.keys(shareZip.files).filter((f) => f.includes('/sessions/'));
+  assert.deepEqual(shareSessionEntries, []);
+});
+
+test('lightweight mode packs only active referenced assets, strips takeHistory, and trims assets-index', async (t) => {
+  const { server } = await serverFixture(t);
+  const { store } = server;
+  const { project, canvas } = await store.createProject({ name: 'Lightweight Share' });
+
+  const activeImg = await store.saveAssetBuffer(project.id, {
+    filename: 'active.png',
+    buffer: Buffer.from('active-image-bytes'),
+    kind: 'image',
+    category: 'image',
+  });
+  const stageBackdrop = await store.saveAssetBuffer(project.id, {
+    filename: 'backdrop.png',
+    buffer: Buffer.from('backdrop-bytes'),
+    kind: 'image',
+    category: 'image',
+  });
+  const editorClip = await store.saveAssetBuffer(project.id, {
+    filename: 'clip.mp4',
+    buffer: Buffer.from('clip-bytes'),
+    kind: 'video',
+    category: 'video',
+  });
+  const entityRef = await store.saveAssetBuffer(project.id, {
+    filename: 'character-ref.png',
+    buffer: Buffer.from('entity-bytes'),
+    kind: 'image',
+    category: 'image',
+  });
+  const draftTakeAsset = await store.saveAssetBuffer(project.id, {
+    filename: 'draft-take.png',
+    buffer: Buffer.from('draft-take-bytes'),
+    kind: 'image',
+    category: 'image',
+  });
+  const orphanAsset = await store.saveAssetBuffer(project.id, {
+    filename: 'orphan.png',
+    buffer: Buffer.from('orphan-bytes'),
+    kind: 'image',
+    category: 'image',
+  });
+
+  await store.updateProject(project.id, {
+    coverAssetPath: activeImg.relativePath,
+    entities: [
+      {
+        id: 'ent-1',
+        name: 'Hero',
+        kind: 'character',
+        description: 'Main hero',
+        visualPrompt: 'Hero portrait',
+        refAssetPath: entityRef.relativePath,
+      },
+    ],
+  });
+
+  const nodes: CanvasNode[] = [
+    {
+      id: 'n-img',
+      type: 'image',
+      position: { x: 0, y: 0 },
+      data: {
+        label: 'Key Shot',
+        nodeType: 'image',
+        status: 'completed',
+        outputAssets: [activeImg],
+        takeHistory: [
+          {
+            id: 'take-old',
+            createdAt: new Date().toISOString(),
+            prompt: 'old take',
+            outputAssets: [draftTakeAsset],
+          },
+        ],
+      },
+    },
+    {
+      id: 'n-stage',
+      type: 'stage3d',
+      position: { x: 300, y: 0 },
+      data: {
+        label: 'Stage',
+        nodeType: 'stage3d',
+        status: 'completed',
+        stage3d: {
+          backdropImagePath: stageBackdrop.relativePath,
+          actors: [],
+          cameras: [],
+        },
+      },
+    },
+    {
+      id: 'n-editor',
+      type: 'editor',
+      position: { x: 600, y: 0 },
+      data: {
+        label: 'Editor',
+        nodeType: 'editor',
+        status: 'completed',
+        editorTimeline: {
+          aspectRatio: '9:16',
+          fps: 24,
+          resolution: '1080p',
+          clips: [
+            {
+              id: 'clip-1',
+              label: 'Clip 1',
+              track: 'video',
+              assetPath: editorClip.relativePath,
+              kind: 'video',
+              startSec: 0,
+              durationSec: 4,
+              thumbnailUrl: `/api/projects/${project.id}/assets/file?path=${encodeURIComponent(editorClip.relativePath)}`,
+            },
+          ],
+          subtitles: [],
+        },
+      },
+    },
+  ];
+  await store.updateCanvas(project.id, canvas.id, { nodes });
+
+  const { buffer } = await exportProjectZip(store, project.id, {
+    mode: 'lightweight',
+    includeSessions: false,
+  });
+  const zip = await JSZip.loadAsync(buffer);
+  const entryNames = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+
+  assert.ok(entryNames.some((n) => n.endsWith(activeImg.relativePath)));
+  assert.ok(entryNames.some((n) => n.endsWith(stageBackdrop.relativePath)));
+  assert.ok(entryNames.some((n) => n.endsWith(editorClip.relativePath)));
+  assert.ok(entryNames.some((n) => n.endsWith(entityRef.relativePath)));
+  assert.equal(entryNames.some((n) => n.endsWith(draftTakeAsset.relativePath)), false);
+  assert.equal(entryNames.some((n) => n.endsWith(orphanAsset.relativePath)), false);
+
+  const canvasJsonEntry = entryNames.find((n) => n.endsWith('.canvas.json'))!;
+  const archivedCanvas = JSON.parse(await zip.file(canvasJsonEntry)!.async('string')) as { nodes: CanvasNode[] };
+  assert.equal(archivedCanvas.nodes[0].data.takeHistory, undefined);
+  assert.equal(archivedCanvas.nodes[2].data.editorTimeline?.clips[0].thumbnailUrl, undefined);
+  assert.equal(archivedCanvas.nodes[2].data.editorTimeline?.clips[0].assetPath, editorClip.relativePath);
+
+  const indexEntry = entryNames.find((n) => n.endsWith('assets-index.json'))!;
+  const archivedIndex = JSON.parse(await zip.file(indexEntry)!.async('string')) as Record<string, unknown>;
+  assert.ok(activeImg.relativePath in archivedIndex);
+  assert.equal(draftTakeAsset.relativePath in archivedIndex, false);
+  assert.equal(orphanAsset.relativePath in archivedIndex, false);
+
+  const imported = await importProjectZip(store, buffer);
+  assert.equal(imported.canvas.nodes[0].data.outputAssets?.[0].relativePath, activeImg.relativePath);
+  assert.equal(imported.canvas.nodes[2].data.editorTimeline?.clips[0].assetPath, editorClip.relativePath);
+});
+
+test('cross-project asset references are inlined into ZIP and served cleanly on import', async (t) => {
+  const { root, server: serverA } = await serverFixture(t);
+  const serverB = await createServer({
+    projectsDir: path.join(root, 'projects-b'),
+    configPath: path.join(root, 'config-b.json'),
+    templatesPath: path.join(root, 'templates-b.json'),
+    enableWatcher: false,
+    tracking: { spmA: null },
+  });
+  t.after(async () => {
+    await serverB.close();
+  });
+
+  const { project: sourceProj } = await serverA.store.createProject({ name: 'Source Proj' });
+  const sharedAsset = await serverA.store.saveAssetBuffer(sourceProj.id, {
+    filename: 'shared-ref.png',
+    buffer: Buffer.from('cross-project-png'),
+    kind: 'image',
+    category: 'image',
+  });
+
+  const { project: targetProj, canvas } = await serverA.store.createProject({
+    name: 'Consumer Proj',
+    initialNodes: [
+      {
+        id: 'n-consumer',
+        type: 'image',
+        position: { x: 0, y: 0 },
+        data: {
+          label: 'Shared Ref',
+          nodeType: 'image',
+          status: 'completed',
+          inputAssets: [{ ...sharedAsset, sourceProjectId: sourceProj.id }],
+        },
+      },
+    ],
+  });
+
+  const { buffer } = await exportProjectZip(serverA.store, targetProj.id, { includeSessions: false });
+  const form = new FormData();
+  form.set('file', new File([new Uint8Array(buffer)], 'consumer.opentv.zip', { type: 'application/zip' }));
+  const importRes = await serverB.app.request('/api/projects/import?wait=1', {
+    method: 'POST',
+    body: form,
+  });
+  assert.equal(importRes.status, 201);
+  const { project: importedProj } = (await importRes.json()) as { project: ProjectMetadata };
+
+  const importedCanvas = await serverB.store.getCanvas(importedProj.id, canvas.id);
+  const importedRef = importedCanvas.nodes[0].data.inputAssets?.[0];
+  assert.ok(importedRef);
+  assert.equal(importedRef.sourceProjectId, undefined);
+  assert.ok(importedRef.relativePath.startsWith('assets/shared/'));
+
+  const assetRes = await serverB.app.request(
+    `/api/projects/${importedProj.id}/assets/file?path=${encodeURIComponent(importedRef.relativePath)}`,
+  );
+  assert.equal(assetRes.status, 200);
+  assert.equal(await assetRes.text(), 'cross-project-png');
+});
+
+test('importProjectZip resets transient running/queued/failed node states and clears job metadata', async (t) => {
+  const { server } = await serverFixture(t);
+  const { store } = server;
+  const img = await store.saveAssetBuffer(
+    (await store.createProject({ name: 'Transient Seed' })).project.id,
+    { filename: 'done.png', buffer: Buffer.from('done') },
+  );
+  const { project, canvas } = await store.createProject({
+    name: 'Transient Source',
+    initialNodes: [
+      {
+        id: 'n-running-empty',
+        type: 'image',
+        position: { x: 0, y: 0 },
+        data: {
+          label: 'Running Empty',
+          nodeType: 'image',
+          status: 'running',
+          lastJobId: 'job-123',
+          errorMessage: 'stale error',
+          uploadState: 'uploading',
+        },
+      },
+      {
+        id: 'n-failed-with-output',
+        type: 'image',
+        position: { x: 250, y: 0 },
+        data: {
+          label: 'Failed With Output',
+          nodeType: 'image',
+          status: 'error',
+          lastJobId: 'job-456',
+          errorMessage: 'network error',
+          outputAssets: [img],
+        },
+      },
+      {
+        id: 'n-queued-text',
+        type: 'text',
+        position: { x: 500, y: 0 },
+        data: {
+          label: 'Queued Text',
+          nodeType: 'text',
+          status: 'queued',
+          outputText: 'Some generated script',
+        },
+      },
+    ],
+  });
+
+  const { buffer } = await exportProjectZip(store, project.id);
+  const imported = await importProjectZip(store, buffer);
+  const byId = new Map(imported.canvas.nodes.map((n) => [n.id, n.data]));
+
+  assert.equal(byId.get('n-running-empty')?.status, 'idle');
+  assert.equal(byId.get('n-running-empty')?.lastJobId, undefined);
+  assert.equal(byId.get('n-running-empty')?.errorMessage, undefined);
+  assert.equal(byId.get('n-running-empty')?.uploadState, undefined);
+
+  assert.equal(byId.get('n-failed-with-output')?.status, 'completed');
+  assert.equal(byId.get('n-failed-with-output')?.lastJobId, undefined);
+  assert.equal(byId.get('n-failed-with-output')?.errorMessage, undefined);
+
+  assert.equal(byId.get('n-queued-text')?.status, 'completed');
+  assert.ok(canvas.id);
+});
+
+test('POST /api/projects/:id/export honors JSON options and POST /api/projects/import reports blockedNodes', async (t) => {
+  const { server } = await serverFixture(t);
+  const { store, app } = server;
+  const { project, canvas } = await store.createProject({ name: 'HTTP Options & Readiness' });
+  const activeAsset = await store.saveAssetBuffer(project.id, {
+    filename: 'keep.png',
+    buffer: Buffer.from('keep'),
+  });
+  const unusedAsset = await store.saveAssetBuffer(project.id, {
+    filename: 'unused.png',
+    buffer: Buffer.from('unused'),
+  });
+  await store.updateCanvas(project.id, canvas.id, {
+    nodes: [
+      {
+        id: 'n-ark-img',
+        type: 'image',
+        position: { x: 0, y: 0 },
+        data: {
+          label: 'Ark Image',
+          nodeType: 'image',
+          status: 'completed',
+          providerId: 'volcengine-ark',
+          model: 'doubao-seedream-5-0-260128',
+          outputAssets: [activeAsset],
+        },
+      },
+    ],
+  });
+  await writeFile(
+    path.join(project.rootDir, 'sessions', 's1.json'),
+    JSON.stringify({ id: 's1', projectId: project.id, messages: [] }),
+  );
+
+  const exportRes = await app.request(`/api/projects/${project.id}/export?wait=1`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'lightweight', includeSessions: false }),
+  });
+  assert.equal(exportRes.status, 200);
+
+  const zipBytes = Buffer.from(await exportRes.arrayBuffer());
+  const zip = await JSZip.loadAsync(zipBytes);
+  const files = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+  assert.equal(files.some((n) => n.includes('/sessions/')), false);
+  assert.ok(files.some((n) => n.endsWith(activeAsset.relativePath)));
+  assert.equal(files.some((n) => n.endsWith(unusedAsset.relativePath)), false);
+
+  const form = new FormData();
+  form.set('file', new File([zipBytes], 'share.opentv.zip', { type: 'application/zip' }));
+  const importRes = await app.request('/api/projects/import?wait=1', {
+    method: 'POST',
+    body: form,
+  });
+  assert.equal(importRes.status, 201);
+  const body = (await importRes.json()) as {
+    project: ProjectMetadata;
+    blockedNodes?: ImportedBlockedNode[];
+  };
+  assert.ok(body.project.id);
+  assert.ok(Array.isArray(body.blockedNodes) && body.blockedNodes.length === 1);
+  assert.equal(body.blockedNodes[0].nodeId, 'n-ark-img');
+});

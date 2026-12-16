@@ -134,6 +134,12 @@ export default defineConfig({
             return 'vendor-three';
           }
           if (
+            normalized.includes('/node_modules/lexical/') ||
+            normalized.includes('/node_modules/@lexical/')
+          ) {
+            return 'vendor-lexical';
+          }
+          if (
             normalized.includes('/node_modules/@powerformer/lens/') ||
             normalized.includes('/node_modules/@powerformer/tracert/') ||
             normalized.includes('/node_modules/web-vitals/')

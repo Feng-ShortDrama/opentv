@@ -21,12 +21,14 @@ import type {
   CanvasEdge,
   CanvasNode,
   EditorTimelineState,
+  ImportedBlockedNode,
   LocalAgentInfo,
   LocalH3DoctorReport,
   MentionItem,
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
+  ProjectExportOptions,
   ProjectMetadata,
   ProviderConfig,
   ScultaBuildResult,
@@ -374,18 +376,30 @@ export const api = {
     return { project, canvas };
   },
 
-  async importProjectZip(file: File): Promise<{ project: ProjectMetadata }> {
+  async importProjectZip(file: File): Promise<{ project: ProjectMetadata; blockedNodes?: ImportedBlockedNode[] }> {
     const form = new FormData();
     form.append('file', file);
     const data = await requestJob<Record<string, unknown>>('/projects/import', {
       method: 'POST',
       body: form,
     });
-    return { project: unwrap<ProjectMetadata>(data, 'project') };
+    const blockedNodes = Array.isArray(data.blockedNodes)
+      ? (data.blockedNodes as ImportedBlockedNode[])
+      : undefined;
+    return { project: unwrap<ProjectMetadata>(data, 'project'), blockedNodes };
   },
 
-  async exportProject(projectId: string, signal?: AbortSignal): Promise<{ downloadUrl: string; filename: string }> {
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, { signal, method: 'POST', cache: 'no-store' });
+  async exportProject(
+    projectId: string,
+    signal?: AbortSignal,
+    options?: ProjectExportOptions,
+  ): Promise<{ downloadUrl: string; filename: string }> {
+    const init: RequestInit = { signal, method: 'POST', cache: 'no-store' };
+    if (options) {
+      init.headers = { 'Content-Type': 'application/json' };
+      init.body = JSON.stringify(options);
+    }
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, init);
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -583,6 +597,22 @@ export const api = {
     styleHints?: string[];
   }): Promise<{ optimizedPrompt: string; source: 'llm' | 'local'; model?: string }> {
     return request('/prompt/optimize', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async translatePrompt(input: {
+    prompt: string;
+    nodeType?: CanvasNode['type'];
+    targetLang?: 'zh' | 'en';
+  }): Promise<{
+    translatedPrompt: string;
+    source: 'llm' | 'unavailable';
+    targetLang: 'zh' | 'en';
+    model?: string;
+  }> {
+    return request('/prompt/translate', {
       method: 'POST',
       body: JSON.stringify(input),
     });

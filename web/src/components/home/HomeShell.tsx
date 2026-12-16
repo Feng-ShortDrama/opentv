@@ -226,12 +226,14 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     data-testid="sidebar-user-btn"
                   >
                     <Avatar size={28} variant="accent" fallback={avatarInitial} alt="" />
-                    <span className="otv-sidebar-name" title={userLabel}>
-                      {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
+                    <span className="otv-sidebar-user-head">
+                      <span className="otv-sidebar-name" title={userLabel}>
+                        {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
+                      </span>
+                      {accountStatus?.signedIn && plan && (
+                        <span className="otv-member-micro-pill">{plan.toUpperCase()}</span>
+                      )}
                     </span>
-                    {accountStatus?.signedIn && plan && (
-                      <span className="otv-member-micro-pill">{plan.toUpperCase()}</span>
-                    )}
                   </Button>
                 }
               />

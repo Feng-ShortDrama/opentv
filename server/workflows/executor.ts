@@ -11,6 +11,7 @@ import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import {
   computeEstimatedCostUsd,
 } from '../../shared/model-presets.ts';
+import { applyImageScenarioToPrompt } from '../../shared/image-scenarios.ts';
 import {
   applyNodeOverrides,
   audioGenerationPrompt,
@@ -129,6 +130,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     negativePrompt?: string;
     aspectRatio?: AspectRatio;
     resolution?: string;
+    background?: 'auto' | 'opaque' | 'transparent';
     outscale?: number;
     imagePaths?: string[];
     seed?: number;
@@ -1496,63 +1498,108 @@ export class WorkflowExecutor {
         usedModel = requestedModel;
         const aspectRatio = validationContext.aspectRatio;
         resolvedTakeAspectRatio = aspectRatio;
-        const imagePrompt =
+        const baseImagePrompt =
           imageMode === 'image-to-image'
             ? combinedPrompt ||
               'refine and enhance the input image while preserving subject and composition'
             : combinedPrompt;
+        const imagePrompt = applyImageScenarioToPrompt(
+          baseImagePrompt,
+          effectiveNode.data.imageScenarioId,
+          effectiveNode.data.imageBackground,
+        );
         const imagePaths =
           imageMode === 'upscale'
             ? upstream.directImagePaths
             : upstream.referenceImagePaths;
-        dispatched = !this.providers.checksDispatch;
-        const res = await this.providers.generateImage({
-          beforeDispatch,
-          model: requestedModel,
-          ...mediaRoute,
-          prompt: imagePrompt,
-          negativePrompt: effectiveNode.data.negativePrompt,
-          aspectRatio,
-          resolution: effectiveNode.data.resolution,
-          outscale: effectiveNode.data.outscale,
-          imagePaths,
-          seed: effectiveNode.data.seed,
-          mode: effectiveNode.data.mode || imageMode,
-          idempotencyKey: executionIdempotencyKey,
-          signal: controller.signal,
-        });
-        usedModel = res.model || requestedModel;
-        usedProviderId = res.providerId || usedProviderId;
-
+        const batchCount = Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const savedRefs: AssetRef[] = [];
-        for (let i = 0; i < res.outputs.length; i++) {
-          const out = res.outputs[i];
-          const ext = extFromMime(out.mimeType, '.png');
-          const saved = await this.store.saveAssetBuffer(project.id, {
-            buffer: out.buffer,
-            filename: out.filename || `${effectiveNode.id}-${i + 1}${ext}`,
-            kind: 'image',
-            category: 'image',
-            role: i === 0 ? 'first_frame' : 'reference',
-            mimeType: out.mimeType,
-            canvasId: canvas.id,
-            nodeId: effectiveNode.id,
-            model: usedModel,
-            prompt: combinedPrompt,
-            source: 'generated',
+        let totalImageCost = 0;
+        let hasProviderCost = false;
+        let anyResultOutputs = 0;
+        const extraTakes: NodeTake[] = [];
+
+        for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
+          dispatched = !this.providers.checksDispatch;
+          const batchSeed =
+            effectiveNode.data.seed !== undefined
+              ? effectiveNode.data.seed + batchIdx
+              : undefined;
+          const res = await this.providers.generateImage({
+            beforeDispatch: batchIdx === 0 ? beforeDispatch : undefined,
+            model: requestedModel,
+            ...mediaRoute,
+            prompt: imagePrompt,
+            negativePrompt: effectiveNode.data.negativePrompt,
+            aspectRatio,
+            resolution: effectiveNode.data.resolution,
+            background: effectiveNode.data.imageBackground,
+            outscale: effectiveNode.data.outscale,
+            imagePaths,
+            seed: batchSeed,
+            mode: effectiveNode.data.mode || imageMode,
+            idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
+            signal: controller.signal,
           });
-          savedRefs.push(toAssetRef(saved));
-          emitEvent({
-            type: 'assets:updated',
-            projectId: project.id,
-            canvasId: canvas.id,
-            payload: { asset: saved },
-          });
+          usedModel = res.model || requestedModel;
+          usedProviderId = res.providerId || usedProviderId;
+          if (typeof res.costUsd === 'number') {
+            totalImageCost += res.costUsd;
+            hasProviderCost = true;
+          }
+
+          const batchRefs: AssetRef[] = [];
+          for (let i = 0; i < res.outputs.length; i++) {
+            const out = res.outputs[i];
+            const ext = extFromMime(out.mimeType, '.png');
+            const outIdx = anyResultOutputs + i + 1;
+            const saved = await this.store.saveAssetBuffer(project.id, {
+              buffer: out.buffer,
+              filename: out.filename || `${effectiveNode.id}-${outIdx}${ext}`,
+              kind: 'image',
+              category: 'image',
+              role: savedRefs.length === 0 && i === 0 ? 'first_frame' : 'reference',
+              mimeType: out.mimeType,
+              canvasId: canvas.id,
+              nodeId: effectiveNode.id,
+              model: usedModel,
+              prompt: combinedPrompt,
+              source: 'generated',
+            });
+            const ref = toAssetRef(saved);
+            savedRefs.push(ref);
+            batchRefs.push(ref);
+            emitEvent({
+              type: 'assets:updated',
+              projectId: project.id,
+              canvasId: canvas.id,
+              payload: { asset: saved },
+            });
+          }
+          anyResultOutputs += res.outputs.length;
+          if (batchIdx < batchCount - 1 && batchRefs.length > 0) {
+            extraTakes.push({
+              id: `take-${randomUUID().slice(0, 6)}`,
+              createdAt: new Date().toISOString(),
+              modelId: usedModel,
+              providerId: usedProviderId,
+              ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+              ...(effectiveNode.data.resolution !== undefined ? { resolution: effectiveNode.data.resolution } : {}),
+              prompt: combinedPrompt,
+              costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
+              outputAssets: batchRefs,
+            });
+          }
         }
         updatePatch.outputAssets = savedRefs;
-        costUsd =
-          res.costUsd ??
-          (usedModel ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, savedRefs.length) }) : 0);
+        if (extraTakes.length > 0) {
+          (updatePatch as Record<string, unknown>).__extraTakes = extraTakes;
+        }
+        costUsd = hasProviderCost
+          ? totalImageCost
+          : usedModel
+            ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, savedRefs.length) })
+            : 0;
       } else if (effectiveNode.type === 'video') {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
@@ -1576,84 +1623,126 @@ export class WorkflowExecutor {
 
         const usesVideoInput =
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
-        dispatched = !this.providers.checksDispatch;
-        const res = await this.providers.generateVideo({
-          beforeDispatch,
-          model: requestedModel,
-          ...mediaRoute,
-          prompt: videoPrompt,
-          negativePrompt: effectiveNode.data.negativePrompt,
-          aspectRatio,
-          resolution: effectiveNode.data.resolution ?? (atlasUpscalerId('video', effectiveNode.data) ? undefined : '720p'),
-          durationSec,
-          generateAudio: effectiveNode.data.generateAudio ?? false,
-          firstFramePath,
-          lastFramePath,
-          referenceImagePaths:
-            isTextToVideo || isLipsync || isUpscale || isExtend
-              ? []
-              : upstream.referenceImagePaths,
-          videoPath: usesVideoInput ? upstreamVideoPath : undefined,
-          audioPath: isLipsync ? upstreamAudioPath : undefined,
-          mode: validationContext.mode,
-          nodeMode: modeLower,
-          seed: effectiveNode.data.seed,
-          idempotencyKey: executionIdempotencyKey,
-          signal: controller.signal,
-        });
-        usedModel = res.model || requestedModel;
-        usedProviderId = res.providerId || usedProviderId;
-
+        const batchCount = Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const savedRefs: AssetRef[] = [];
-        for (let i = 0; i < res.outputs.length; i++) {
-          const out = res.outputs[i];
-          const ext = extFromMime(out.mimeType, '.mp4');
-          const saved = await this.store.saveAssetBuffer(project.id, {
-            buffer: out.buffer,
-            filename: out.filename || `${effectiveNode.id}-${i + 1}${ext}`,
-            kind: 'video',
-            category: 'video',
-            role: 'clip',
-            mimeType: out.mimeType,
-            canvasId: canvas.id,
-            nodeId: effectiveNode.id,
-            model: usedModel,
-            prompt: combinedPrompt,
-            source: 'generated',
+        let totalVideoCost = 0;
+        let hasVideoProviderCost = false;
+        let totalVideoOutputs = 0;
+        const extraTakes: NodeTake[] = [];
+
+        for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
+          dispatched = !this.providers.checksDispatch;
+          const batchSeed =
+            effectiveNode.data.seed !== undefined
+              ? effectiveNode.data.seed + batchIdx
+              : undefined;
+          const res = await this.providers.generateVideo({
+            beforeDispatch: batchIdx === 0 ? beforeDispatch : undefined,
+            model: requestedModel,
+            ...mediaRoute,
+            prompt: videoPrompt,
+            negativePrompt: effectiveNode.data.negativePrompt,
+            aspectRatio,
+            resolution: effectiveNode.data.resolution ?? (atlasUpscalerId('video', effectiveNode.data) ? undefined : '720p'),
             durationSec,
+            generateAudio: effectiveNode.data.generateAudio ?? false,
+            firstFramePath,
+            lastFramePath,
+            referenceImagePaths:
+              isTextToVideo || isLipsync || isUpscale || isExtend
+                ? []
+                : upstream.referenceImagePaths,
+            videoPath: usesVideoInput ? upstreamVideoPath : undefined,
+            audioPath: isLipsync ? upstreamAudioPath : undefined,
+            mode: validationContext.mode,
+            nodeMode: modeLower,
+            seed: batchSeed,
+            idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
+            signal: controller.signal,
           });
-          let emittedAsset = saved;
-          try {
-            const abs = await this.store.resolveAssetAbsolutePath(
-              project.id,
-              saved.relativePath,
-            );
-            const probe = await ffmpegMedia.probeMedia(abs);
-            const enriched = await this.store.registerExistingAsset(
-              project.id,
-              saved.relativePath,
-              {
-                ...saved,
-                durationSec: probe.durationSec || durationSec,
-                width: probe.width || undefined,
-                height: probe.height || undefined,
-              },
-            );
-            emittedAsset = enriched;
-            savedRefs.push(toAssetRef(enriched));
-          } catch {
-            savedRefs.push(toAssetRef(saved));
+          usedModel = res.model || requestedModel;
+          usedProviderId = res.providerId || usedProviderId;
+          if (typeof res.costUsd === 'number') {
+            totalVideoCost += res.costUsd;
+            hasVideoProviderCost = true;
           }
-          emitEvent({
-            type: 'assets:updated',
-            projectId: project.id,
-            canvasId: canvas.id,
-            payload: { asset: emittedAsset },
-          });
+
+          const batchRefs: AssetRef[] = [];
+          for (let i = 0; i < res.outputs.length; i++) {
+            const out = res.outputs[i];
+            const ext = extFromMime(out.mimeType, '.mp4');
+            const outIdx = totalVideoOutputs + i + 1;
+            const saved = await this.store.saveAssetBuffer(project.id, {
+              buffer: out.buffer,
+              filename: out.filename || `${effectiveNode.id}-${outIdx}${ext}`,
+              kind: 'video',
+              category: 'video',
+              role: 'clip',
+              mimeType: out.mimeType,
+              canvasId: canvas.id,
+              nodeId: effectiveNode.id,
+              model: usedModel,
+              prompt: combinedPrompt,
+              source: 'generated',
+              durationSec,
+            });
+            let emittedAsset = saved;
+            let ref: AssetRef;
+            try {
+              const abs = await this.store.resolveAssetAbsolutePath(
+                project.id,
+                saved.relativePath,
+              );
+              const probe = await ffmpegMedia.probeMedia(abs);
+              const enriched = await this.store.registerExistingAsset(
+                project.id,
+                saved.relativePath,
+                {
+                  ...saved,
+                  durationSec: probe.durationSec || durationSec,
+                  width: probe.width || undefined,
+                  height: probe.height || undefined,
+                },
+              );
+              emittedAsset = enriched;
+              ref = toAssetRef(enriched);
+            } catch {
+              ref = toAssetRef(saved);
+            }
+            savedRefs.push(ref);
+            batchRefs.push(ref);
+            emitEvent({
+              type: 'assets:updated',
+              projectId: project.id,
+              canvasId: canvas.id,
+              payload: { asset: emittedAsset },
+            });
+          }
+          totalVideoOutputs += res.outputs.length;
+          if (batchIdx < batchCount - 1 && batchRefs.length > 0) {
+            extraTakes.push({
+              id: `take-${randomUUID().slice(0, 6)}`,
+              createdAt: new Date().toISOString(),
+              modelId: usedModel,
+              providerId: usedProviderId,
+              ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+              ...(effectiveNode.data.resolution !== undefined ? { resolution: effectiveNode.data.resolution } : {}),
+              ...(durationSec !== undefined ? { durationSec } : {}),
+              prompt: combinedPrompt,
+              costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0),
+              outputAssets: batchRefs,
+            });
+          }
         }
         updatePatch.outputAssets = savedRefs;
-        costUsd =
-          res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
+        if (extraTakes.length > 0) {
+          (updatePatch as Record<string, unknown>).__extraTakes = extraTakes;
+        }
+        costUsd = hasVideoProviderCost
+          ? totalVideoCost
+          : usedModel
+            ? computeEstimatedCostUsd(usedModel, { durationSec }) * batchCount
+            : 0;
       } else if (effectiveNode.type === 'audio') {
         const audioMode = normalizeAudioMode(
           effectiveNode.data.mode,
@@ -1827,6 +1916,8 @@ export class WorkflowExecutor {
         effectiveNode.type === 'image' ||
         effectiveNode.type === 'video' ||
         effectiveNode.type === 'editor';
+      const extraTakes = ((updatePatch as Record<string, unknown>).__extraTakes as NodeTake[] | undefined) ?? [];
+      delete (updatePatch as Record<string, unknown>).__extraTakes;
       const take: NodeTake = {
         id: `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
@@ -1846,7 +1937,9 @@ export class WorkflowExecutor {
           ? { durationSec: resolvedTakeDurationSec }
           : {}),
         prompt: combinedPrompt,
-        costUsd,
+        costUsd: extraTakes.length > 0 && costUsd !== undefined
+          ? Math.max(0, costUsd - extraTakes.reduce((sum, t) => sum + (t.costUsd ?? 0), 0))
+          : costUsd,
         durationMs,
         ...(updatePatch.outputText !== undefined
           ? { textContent: updatePatch.outputText }
@@ -1855,7 +1948,7 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
-      const nextTakes = [...(latestNode.data.takeHistory ?? []), take];
+      const nextTakes = [...(latestNode.data.takeHistory ?? []), ...extraTakes, take];
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
       if (!latestNode.data.model && !options.overrides?.model && usedModel) {

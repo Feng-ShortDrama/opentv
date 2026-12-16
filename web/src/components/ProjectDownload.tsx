@@ -2,14 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import type { ProjectExportOptions } from '@shared/types';
 import { api, JobCancelledError } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../store/useI18n';
 
-export function ProjectDownload({ projectId, projectLabel, disabled }: {
+export function ProjectDownload({ projectId, projectLabel, disabled, exportOptions }: {
   projectId: string;
   projectLabel?: string;
   disabled?: boolean;
+  exportOptions?: ProjectExportOptions;
 }) {
   const t = useI18n();
   const [busy, setBusy] = useState(false);
@@ -25,7 +27,7 @@ export function ProjectDownload({ projectId, projectLabel, disabled }: {
     request.current = controller;
     setBusy(true);
     try {
-      const { downloadUrl, filename } = await api.exportProject(projectId, controller.signal);
+      const { downloadUrl, filename } = await api.exportProject(projectId, controller.signal, exportOptions);
       if (controller.signal.aborted) return;
       const link = document.createElement('a');
       link.href = downloadUrl;

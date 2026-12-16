@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { ChevronRight, Clapperboard, Plus, Sparkles, Users } from 'lucide-react';
+import { AlignLeft, ChevronRight, Film, Plus, Sparkles, User, Users } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, ScriptShot } from '@shared/types';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
@@ -12,6 +12,14 @@ const STARTER_SCRIPT_ZH =
   '雨夜霓虹街头，侦探林夜撑伞回头看向暗巷深处，女黑客苏晚手握全息终端低声警告：“只有三分钟，数据马上销毁。”';
 const STARTER_SCRIPT_EN =
   'On a neon-lit rainy street, Detective Lin Ye turns toward a dark alley as hacker Su Wan holds a glowing holo-pad: "Three minutes before the data wipes."';
+const STARTER_CHAR_SCRIPT_ZH =
+  '围绕冷峻侦探林夜与叛逆黑客苏晚的双人对手戏，设计 4 个连续分镜：建立环境、特写对视、道具交接与危机转折。';
+const STARTER_CHAR_SCRIPT_EN =
+  'Design 4 continuous shots around Detective Lin Ye and hacker Su Wan: establishing rain street, close-up eye contact, holo-drive handoff, and alarm reveal.';
+const STARTER_DRAMA_SCRIPT_ZH =
+  '短剧开篇强钩子：暴雨夜豪门客厅，林晚把离婚协议拍在桌上，推门而出的男主眼神震惊，3 个快节奏反转镜头。';
+const STARTER_DRAMA_SCRIPT_EN =
+  'Short-drama cold open: inside a storm-lit mansion, Lin Wan slams divorce papers onto the table as the stunned lead walks in—3 punchy reverse shots.';
 
 export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
@@ -26,6 +34,9 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const shots = nodeData.scriptShots ?? [];
   const entities = project?.entities ?? [];
+  const promptTrim = (nodeData.prompt ?? '').trim();
+  const outputTrim = (nodeData.outputText ?? '').trim();
+  const showEmptyTry = shots.length === 0 && !promptTrim && !outputTrim;
 
   const handleExtract = async (overrideText?: string) => {
     const sourceText =
@@ -85,7 +96,10 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       nodeType="script"
       data={nodeData}
       selected={selected}
-      wide
+      wide={!showEmptyTry}
+      mediaFrameless={showEmptyTry}
+      widthOverride={showEmptyTry ? 292 : undefined}
+      layoutSignature={showEmptyTry ? 'empty' : shots.length > 0 ? `shots-${shots.length}` : 'text'}
       eyebrowRight={shots.length > 0 ? (isZh ? `${shots.length} 镜` : `${shots.length} shots`) : undefined}
     >
       {shots.length > 0 ? (
@@ -120,29 +134,90 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             </div>
           ))}
         </div>
-      ) : (
-        <>
-          <div className="otv-script-empty-header">
-            <span className="otv-empty-icon-badge otv-empty-icon-badge--script" aria-hidden="true">
-              <Clapperboard size={16} strokeWidth={1.7} />
+      ) : showEmptyTry ? (
+        <div className="otv-media-empty otv-media-empty-rich otv-script-empty-rich" style={{ minHeight: 236 }}>
+          <div className="otv-empty-stage-center">
+            <span className="otv-empty-stage-glyph" aria-hidden="true">
+              <AlignLeft size={44} strokeWidth={1.35} />
             </span>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-              <span className="otv-empty-title">
-                {isZh ? '剧本与分镜拆解' : 'Script & Shotlist'}
-              </span>
-              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                {isZh ? '输入故事梗概或点击下方快速开始' : 'Write premise or choose an action below'}
-              </span>
-            </div>
           </div>
 
+          <div className="otv-empty-try-section nodrag">
+            <span className="otv-empty-try-kicker">{isZh ? '尝试：' : 'Try:'}</span>
+            <div className="otv-empty-try-list">
+              <Button
+                type="button"
+                variant="plain"
+                size="xs"
+                className="otv-empty-try-row"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateNode(id, { prompt: isZh ? STARTER_SCRIPT_ZH : STARTER_SCRIPT_EN });
+                  selectNode(id);
+                }}
+              >
+                <Sparkles size={13} aria-hidden="true" />
+                <span className="otv-empty-try-label">
+                  {isZh ? '剧本生成分镜脚本' : 'Script to Storyboard'}
+                </span>
+                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                size="xs"
+                className="otv-empty-try-row"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateNode(id, { prompt: isZh ? STARTER_CHAR_SCRIPT_ZH : STARTER_CHAR_SCRIPT_EN });
+                  selectNode(id);
+                }}
+              >
+                <User size={13} aria-hidden="true" />
+                <span className="otv-empty-try-label">
+                  {isZh ? '角色生成分镜脚本' : 'Character to Storyboard'}
+                </span>
+                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                size="xs"
+                className="otv-empty-try-row"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateNode(id, { prompt: isZh ? STARTER_DRAMA_SCRIPT_ZH : STARTER_DRAMA_SCRIPT_EN });
+                  selectNode(id);
+                }}
+              >
+                <Film size={13} aria-hidden="true" />
+                <span className="otv-empty-try-label">
+                  {isZh ? '构思微剧分镜脚本' : 'Micro-Drama Storyboard'}
+                </span>
+                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
           <textarea
             className="otv-node-clean-textarea nodrag nowheel"
-            rows={3}
+            rows={4}
             value={nodeData.prompt ?? ''}
             onChange={(e) => updateNode(id, { prompt: e.target.value })}
-            placeholder={isZh ? '输入剧本台词或分镜描述…' : 'Enter script or shotlist description…'}
+            placeholder={
+              isZh
+                ? '描述剧情片段、故事，为你生成分镜脚本…'
+                : 'Describe a story beat or plot to generate a storyboard script…'
+            }
           />
+
+          {outputTrim && outputTrim !== promptTrim && (
+            <div className="otv-node-output-note nodrag nowheel">
+              {nodeData.outputText}
+            </div>
+          )}
 
           <div className="otv-empty-try-list nodrag">
             <Button
@@ -157,7 +232,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             >
               <Sparkles size={13} aria-hidden="true" />
               <span className="otv-empty-try-label">
-                {isZh ? '剧本生成分镜' : 'Generate Shots from Script'}
+                {isZh ? '生成分镜脚本文本' : 'Generate Script Text'}
               </span>
               <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>

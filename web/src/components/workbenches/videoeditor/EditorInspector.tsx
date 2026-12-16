@@ -25,6 +25,8 @@ import type {
   EditorTransitionType,
 } from '@shared/types';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
+import { api } from '@/api/client';
+import { useAppStore } from '@/store/useAppStore';
 import type { EditorSelection } from './EditorTimeline';
 import {
   clampNum,
@@ -99,6 +101,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
   onChangeDefaultSubtitleStyle,
   onSelect,
 }) => {
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
   const selectedClip =
     selection?.kind === 'clip'
       ? timeline.clips.find((c) => c.id === selection.id) ?? null
@@ -815,11 +818,17 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                         className="otv-ve-filter-swatch"
                         style={{ filter: filterStr }}
                       >
-                        {selectedClip.thumbnailUrl && selectedClip.kind === 'image' ? (
-                          <img src={selectedClip.thumbnailUrl} alt="" />
-                        ) : (
-                          <span className="otv-ve-filter-grad" />
-                        )}
+                        {(() => {
+                          const thumbSrc = api.getAssetFileUrl(
+                            activeProjectId,
+                            selectedClip.thumbnailUrl || selectedClip.assetPath,
+                          );
+                          return thumbSrc && selectedClip.kind === 'image' ? (
+                            <img src={thumbSrc} alt="" />
+                          ) : (
+                            <span className="otv-ve-filter-grad" />
+                          );
+                        })()}
                       </span>
                       <span className="otv-ve-filter-name">{isZh ? f.zh : f.en}</span>
                     </Button>

@@ -288,18 +288,40 @@ select option {
 }
 
 .otv-github-stars {
-  gap: var(--od-space-4);
-  padding-inline: var(--od-space-10);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: var(--od-space-6);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--od-space-10);
+  border: 0;
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-1);
+  background: color-mix(in srgb, var(--otv-text-1) 8%, transparent);
   color: var(--otv-text-2);
-  font-weight: 600;
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.otv-github-stars:hover {
-  background: var(--otv-surface-2);
+.otv-github-stars:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--otv-text-1) 14%, transparent);
   color: var(--otv-text-1);
+  text-decoration: none;
+}
+
+.otv-github-stars svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.otv-github-stars-count {
+  font-variant-numeric: tabular-nums;
 }
 
 .otv-row1-right {
@@ -1005,26 +1027,55 @@ select optgroup {
 .otv-sidebar-account {
   display: grid;
   grid-template-columns: var(--od-space-28) minmax(0, 1fr);
-  grid-template-rows: var(--od-space-26) var(--od-space-24);
+  grid-template-rows: auto auto;
   column-gap: var(--od-space-10);
-  padding-inline: var(--od-space-10);
+  row-gap: var(--od-space-2);
+  padding: var(--od-space-6) var(--od-space-10);
+  border-radius: var(--otv-radius-sm);
+  transition: background 120ms ease;
+}
+
+.otv-sidebar-account:hover {
+  background: var(--otv-surface-2);
 }
 
 .otv-nav-item.otv-sidebar-user {
   grid-area: 1 / 1 / -1 / -1;
   display: grid;
   grid-template-columns: subgrid;
-  height: 100%;
-  margin-inline: calc(-1 * var(--od-space-10));
-  padding-inline: var(--od-space-10);
+  grid-template-rows: subgrid;
+  align-items: center;
+  height: auto;
+  padding: 0;
+  background: transparent;
+}
+
+.otv-nav-item.otv-sidebar-user:hover {
+  background: transparent;
+}
+
+.otv-sidebar-user > [data-odui-component='avatar'] {
+  grid-area: 1 / 1 / -1 / 2;
+  align-self: center;
+}
+
+.otv-sidebar-user-head {
+  grid-area: 1 / 2 / 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  min-width: 0;
 }
 
 .otv-sidebar-name {
-  margin-bottom: var(--od-space-18);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--otv-text-1);
   font-size: var(--od-text-sm);
   font-weight: 600;
+  line-height: 1.3;
 }
 
 .otv-sidebar-usage {
@@ -1035,6 +1086,7 @@ select optgroup {
   white-space: nowrap;
   color: var(--otv-text-3);
   font-size: var(--od-text-xs);
+  line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3788,4 +3840,35 @@ svg.otv-subtle {
   flex-wrap: wrap;
   gap: var(--od-space-8);
   padding-top: var(--od-space-4);
+}
+
+.otv-projects-drop-wrap {
+  position: relative;
+}
+
+.otv-bundle-drop-overlay {
+  position: fixed;
+  inset: var(--od-space-14);
+  z-index: 90;
+  border-radius: var(--otv-radius-lg);
+  border: 2px dashed var(--otv-accent);
+  background: color-mix(in srgb, var(--otv-accent) 8%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.otv-bundle-drop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  padding: var(--od-space-8) var(--od-space-14);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-accent);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-sm);
+  font-weight: 600;
+  box-shadow: var(--otv-shadow-md);
 }

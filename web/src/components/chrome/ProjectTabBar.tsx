@@ -10,7 +10,7 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -19,58 +19,58 @@ import { Link, useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import {
+  OPENTV_GITHUB_REPOSITORY,
+  peekRepositoryStars,
+  readRepositoryStars,
+  STARS_REFRESH_MS,
+} from '../../utils/githubRepository';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { useProjectActions } from './ProjectActions';
 
-// Private builds can provide a count without exposing a GitHub token.
-const starSnapshot = import.meta.env.VITE_OPENTV_GITHUB_STARS;
 const compactStars = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
-let starRequest: { expires: number; count: Promise<number | undefined> } | undefined;
-
-function getGitHubStars() {
-  if (starRequest && starRequest.expires > Date.now()) return starRequest.count;
-  const count = fetch('https://api.github.com/repos/nexu-io/opentv', {
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    signal: AbortSignal.timeout(5000),
-  }).then(async (res) => {
-    if (!res.ok) return;
-    const { stargazers_count: stars } = await res.json();
-    return Number.isSafeInteger(stars) && stars >= 0 ? Number(stars) : undefined;
-  }).catch(() => undefined);
-  starRequest = { expires: Date.now() + 10 * 60_000, count };
-  return count;
-}
 
 function GitHubStarLink() {
   const mounted = use(PortalContainer) !== undefined;
   const locale = useAppStore((s) => s.locale);
-  const [stars, setStars] = useState<number | undefined>(
-    /^\d+$/.test(starSnapshot) ? Number(starSnapshot) : undefined,
-  );
+  const [stars, setStars] = useState<number>(peekRepositoryStars);
+
   useEffect(() => {
     if (mounted) return;
-    let active = true;
-    void getGitHubStars().then(count => {
-      if (active && count !== undefined) setStars(count);
-    });
-    return () => { active = false; };
+    let cancelled = false;
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void readRepositoryStars().then((value) => {
+        if (!cancelled) setStars(value);
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, STARS_REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [mounted]);
 
   const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenTV 点 Star' : 'Star OpenTV on GitHub';
-  const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
+  const label = `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
-      className={buttonClasses('ghost', buttonSizes.xs, 'otv-github-stars')}
+      className="otv-github-stars"
       data-odui-component="link-button"
-      href="https://github.com/nexu-io/opentv"
+      data-testid="github-stars-link"
+      href={OPENTV_GITHUB_REPOSITORY}
       target="_blank"
       rel="noopener noreferrer"
       title={label}
       aria-label={label}
     >
-      <GitHubIcon size={18} aria-hidden="true" />
-      {stars !== undefined && compactStars.format(stars)}
+      <GitHubIcon size={15} aria-hidden="true" />
+      <span className="otv-github-stars-count" aria-hidden="true">
+        {compactStars.format(stars)}
+      </span>
     </a>
   );
 }

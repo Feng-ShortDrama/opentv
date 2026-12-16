@@ -77,10 +77,12 @@ export function useDockCostLabel({
   if (audio && (!promptLength || !model || !canQuoteAudioModel(node.data, model, models))) return pending;
   if (media && !atlasHasApiKey && (!model || model.providerKind === 'atlascloud')) return pending;
   if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return pending;
-  const { durationSec, resolution } = node.data;
-  const cost = model
+  const { durationSec, resolution, batchCount } = node.data;
+  const count = Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
+  const unitCost = model
     ? online ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
+  const cost = unitCost ? unitCost * count : 0;
   if (cost) return ` ~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
   return audio || (media && (cloud || lite)) ? pending : '';
 }

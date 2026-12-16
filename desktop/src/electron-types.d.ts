@@ -81,6 +81,8 @@ declare module 'electron' {
     exit(exitCode?: number): void;
     hide(): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
+    on(event: 'open-file', listener: (event: { preventDefault(): void }, path: string) => void): void;
+    on(event: 'second-instance', listener: (event: unknown, argv: string[]) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 
