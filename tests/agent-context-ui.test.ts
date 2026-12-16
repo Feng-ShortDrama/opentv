@@ -1055,6 +1055,96 @@ test('OPEND-7137: canvas task previews belong to the receiving conversation and 
   assert.equal(key, canvasTaskKey(session, { ...account, accountScope: 'reauthorized' }));
 });
 
+test('empty upstream connections do not mark completed nodes until they supply content', async t => {
+  const { store } = await loadUi(t);
+  const text = (id: string, prompt: string) => ({
+    id, type: 'text', position: { x: 0, y: 0 },
+    data: { nodeType: 'text', label: id, prompt, status: prompt.trim() ? 'completed' : 'idle' },
+  });
+  const canvas = {
+    ...canvasFixture(), nodes: [text('empty', '  '), text('target', 'A story'), text('child', 'A shot')],
+    edges: [{ id: 'down', source: 'target', target: 'child' }],
+  };
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    saveActiveCanvas: async () => {},
+  });
+  const { connectNodes, addNode, deleteElements, getActiveCanvas, updateNode } = store.getState();
+  const staleIds = () => getActiveCanvas().nodes.filter((n: CanvasDocument['nodes'][number]) => n.data.stale)
+    .map((n: CanvasDocument['nodes'][number]) => n.id);
+  connectNodes('empty', 'target');
+  assert.equal(getActiveCanvas().edges.length, 2);
+  assert.deepEqual(staleIds(), []);
+  deleteElements([], [getActiveCanvas().edges[1].id]);
+  assert.deepEqual(staleIds(), []);
+  const source = addNode('text', { connectToId: 'target' });
+  assert.equal(getActiveCanvas().edges[1].source, source.id);
+  updateNode(source.id, { prompt: '   ' });
+  assert.deepEqual(staleIds(), []);
+  updateNode(source.id, { prompt: 'New opening' });
+  assert.deepEqual(staleIds(), ['target', 'child']);
+  store.setState({ canvases: { 'p:a': canvas } });
+  addNode('text', { connectToId: 'target', data: { prompt: 'A storm' } });
+  assert.deepEqual(staleIds(), ['target', 'child']);
+});
+
+test('empty upstream replacing a populated frame still changes the target input', async t => {
+  const { store } = await loadUi(t);
+  const image = (id: string, hasFrame: boolean) => ({
+    id, type: 'image', position: { x: 0, y: 0 }, data: {
+      nodeType: 'image', label: id, status: 'idle',
+      inputAssets: hasFrame ? [{ id, kind: 'image', relativePath: 'frame.png' }] : [],
+    },
+  });
+  const video = { id: 'video', type: 'video', position: { x: 0, y: 0 },
+    data: { nodeType: 'video', label: 'video', mode: 'image-to-video', status: 'completed' } };
+  const canvas = {
+    ...canvasFixture(), nodes: [image('empty', false), image('old', true), video],
+    edges: [{ id: 'edge', source: 'old', target: 'video', sourceHandle: 'out_image', targetHandle: 'first_frame' }],
+  };
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas }, saveActiveCanvas: async () => {} });
+  store.getState().connectNodes('empty', 'video', 'out_image', 'first_frame');
+  const updated = store.getState().getActiveCanvas();
+  assert.equal(updated.edges.length, 1);
+  assert.equal(updated.edges[0].source, 'empty');
+  assert.equal(updated.nodes[2].data.stale, true);
+});
+
+test('unchanged regeneration reports identical output only after a successful rerun', async t => {
+  const { store, api } = await loadUi(t);
+  const messages: string[] = [];
+  const node = (outputText?: string) => ({
+    id: 'story', type: 'text', position: { x: 0, y: 0 },
+    data: { nodeType: 'text', label: 'Story', prompt: 'Rain', status: outputText ? 'completed' : 'idle',
+      outputText, stale: Boolean(outputText), lastJobId: 'before' },
+  });
+  const result = { ...node('Rain'), data: { ...node('Rain').data, stale: false, lastJobId: 'after' } };
+  api.runNode = api.runWorkflow = async () => ({
+    canvas: { ...canvasFixture('a', 'r1'), nodes: [result] }, job: { status: 'completed', id: 'after' },
+  });
+  const reset = (output?: string, locale = 'zh-CN') => store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', locale,
+    canvases: { 'p:a': { ...canvasFixture(), nodes: [node(output)] } },
+    refreshProjectAssets: async () => {}, refreshProjects: async () => {}, saveActiveCanvas: async () => {},
+    pushToast: (message: string) => messages.push(message),
+  });
+  reset('Rain');
+  await store.getState().runNode('story');
+  assert.deepEqual(messages.splice(0), ['已重新生成，内容无变化']);
+  reset('Sun');
+  await store.getState().runNode('story');
+  reset();
+  await store.getState().runNode('story');
+  assert.deepEqual(messages, []);
+  reset('Rain', 'en-US');
+  await store.getState().runStaleNodes();
+  assert.match(messages.pop() ?? '', /unchanged for 1 node/);
+  reset('Rain');
+  api.runNode = async () => { throw new Error('Generation failed'); };
+  await store.getState().runNode('story');
+  assert.deepEqual(messages, ['Generation failed']);
+});
+
 test('OPEND-7199: expanding a run into other director branches requires confirmation, explicit selections stay exact', async t => {
   const { store, api } = await loadUi(t);
   const canvas = {

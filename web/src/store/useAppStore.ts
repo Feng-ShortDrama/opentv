@@ -11,6 +11,7 @@ import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { hasConnectionContent, markConnectionChanges, unchangedOutput } from './canvasRegeneration';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -2640,21 +2641,7 @@ function createAppStore(
       });
       const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
       const nowIso = new Date().toISOString();
-      nextNodes = nextNodes.map((n) =>
-        n.id === opts.connectToId && n.data.status === 'completed'
-          ? {
-              ...n,
-              data: {
-                ...n.data,
-                stale: true,
-                staleReason: reason,
-                staleSince: n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-              },
-            }
-          : n,
-      );
-      const marked = markDownstreamStale(nextNodes, nextEdges, [opts.connectToId], reason, nowIso);
-      nextNodes = marked.nodes;
+      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, nowIso);
     }
 
     const nextCanvasDoc: CanvasDocument = {
@@ -2719,7 +2706,7 @@ function createAppStore(
       existingNode.data.mode !== dataPatch.mode;
 
     const nowIso = new Date().toISOString();
-    const selfReason = locale === 'zh-CN' ? '参数已修改，需重新生成' : 'Parameters updated, refresh needed';
+    const selfReason = locale === 'zh-CN' ? '参数已修改' : 'Parameters changed';
     const shouldMarkSelfStale =
       persist &&
       isInputEdit &&
@@ -2754,7 +2741,8 @@ function createAppStore(
       removedIncompatible = reconciled.removedCount;
     }
 
-    if (persist && staleChanged) {
+    if (persist && staleChanged && (hasConnectionContent(existingNode.data) ||
+        hasConnectionContent({ ...existingNode.data, ...dataPatch }))) {
       const sourceLabel = existingNode.data.label || nodeId;
       const marked = markDownstreamStale(
         nextNodes,
@@ -2820,13 +2808,6 @@ function createAppStore(
     const survivingEdges = current.edges.filter(
       (e) => !removeEdgeSet.has(e.id) && !removeNodeSet.has(e.source) && !removeNodeSet.has(e.target),
     );
-    const affectedTargets = Array.from(
-      new Set(
-        removedEdges
-          .map((e) => e.target)
-          .filter((tid) => !removeNodeSet.has(tid)),
-      ),
-    );
     const reason =
       hasNodeHit && removedEdges.length > 0
         ? locale === 'zh-CN'
@@ -2836,26 +2817,9 @@ function createAppStore(
           ? '上游连线已断开'
           : 'Upstream connection removed';
 
-    let nextNodes = current.nodes
-      .filter((n) => !removeNodeSet.has(n.id))
-      .map((n) => {
-        if (affectedTargets.includes(n.id) && n.data.status === 'completed') {
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          };
-        }
-        return n;
-      });
-    if (affectedTargets.length > 0) {
-      nextNodes = markDownstreamStale(nextNodes, survivingEdges, affectedTargets, reason, nowIso).nodes;
-    }
+    const nextNodes = markConnectionChanges(
+      current, current.nodes.filter(n => !removeNodeSet.has(n.id)), survivingEdges, reason, nowIso,
+    );
 
     const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
     set((state) => {
@@ -3227,21 +3191,7 @@ function createAppStore(
       ? `已接入上游「${srcNode.data.label}」`
       : `Connected upstream "${srcNode.data.label}"`;
     const nowIso = new Date().toISOString();
-    let nextNodes = nodesWorking.map((n) =>
-      n.id === target && n.data.status === 'completed'
-        ? {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          }
-        : n,
-    );
-    nextNodes = markDownstreamStale(nextNodes, nextEdges, [target], reason, nowIso).nodes;
+    const nextNodes = markConnectionChanges(current, nodesWorking, nextEdges, reason, nowIso);
 
     const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
@@ -3534,6 +3484,11 @@ function createAppStore(
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        const result = res.canvas.nodes.find(node => node.id === nodeId);
+        if (onTarget() && targetNode && result && res.job?.status === 'completed' &&
+            unchangedOutput(targetNode.data, result.data)) {
+          get().pushToast(locale === 'zh-CN' ? '已重新生成，内容无变化' : 'Regenerated. The content is unchanged.', 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       void get().refreshProjectAssets(activeProjectId);
@@ -3728,6 +3683,17 @@ function createAppStore(
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        if (res.job?.status === 'completed' && get().activeProjectId === activeProjectId &&
+            get().activeCanvasId === activeCanvasId) {
+          const results = new Map(res.canvas.nodes.map(node => [node.id, node.data]));
+          const count = targetNodes.filter(node => {
+            const result = results.get(node.id);
+            return result && result.lastJobId !== node.data.lastJobId && unchangedOutput(node.data, result);
+          }).length;
+          if (count) get().pushToast(locale === 'zh-CN'
+            ? `重新生成后，${count} 个节点的内容无变化`
+            : `Regenerated. Content unchanged for ${count} ${count === 1 ? 'node' : 'nodes'}.`, 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       if (res.job?.status === 'error' && res.job.error) get().pushToast(res.job.error, 'error');
@@ -3794,7 +3760,7 @@ function createAppStore(
     const staleIds = getStaleNodeIds(canvas.nodes);
     if (staleIds.length === 0) {
       get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要刷新的过期节点' : 'No stale nodes to refresh',
+        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
         'info',
       );
       return;

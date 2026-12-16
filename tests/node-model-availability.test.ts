@@ -1620,7 +1620,8 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
           data: {
             label: '旧图节点',
             nodeType: 'image',
-            status: 'idle',
+            status: 'completed',
+            stale: true,
             model: 'opendesign:nano-banana-3',
             providerId: 'opendesign-account',
             mode: 'text-to-image',
@@ -1771,21 +1772,27 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     assert.equal(actionRunDisabled, true);
 
-    // Bottom bar Run DAG / Refresh Stale triggers must be disabled with the same reason.
-    const bottomBarTriggers = await page.evaluate(() => {
+    // Regenerate belongs on the affected node. Run All stays in the bottom bar.
+    const runTriggers = await page.evaluate(() => {
       const runBtn = document.querySelector<HTMLButtonElement>('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
-      const staleBtn = document.querySelector<HTMLButtonElement>('.otv-canvas-bottom-bar button.otv-badge-stale');
+      const staleBtn = document.querySelector<HTMLButtonElement>('[data-id="node-audio-od"] .otv-node-stale-pill');
       return {
         runDisabled: runBtn?.disabled ?? false,
         runTitle: runBtn?.getAttribute('title') ?? '',
+        hasBottomRegenerate: Boolean(document.querySelector('.otv-canvas-bottom-bar .otv-badge-stale')),
+        staleLabel: staleBtn?.textContent?.trim(),
+        staleIcon: Boolean(staleBtn?.querySelector('svg')),
         staleDisabled: staleBtn?.disabled ?? false,
         staleTitle: staleBtn?.getAttribute('title') ?? '',
       };
     });
-    assert.equal(bottomBarTriggers.runDisabled, true, 'Run DAG must be disabled for blocked nodes');
-    assert.ok(bottomBarTriggers.runTitle.length > 0);
-    assert.equal(bottomBarTriggers.staleDisabled, true, 'Refresh Stale must be disabled for blocked stale nodes');
-    assert.ok(bottomBarTriggers.staleTitle.length > 0);
+    assert.equal(runTriggers.runDisabled, true, 'Run DAG must be disabled for blocked nodes');
+    assert.ok(runTriggers.runTitle.length > 0);
+    assert.equal(runTriggers.hasBottomRegenerate, false);
+    assert.equal(runTriggers.staleLabel, '重新生成');
+    assert.equal(runTriggers.staleIcon, false);
+    assert.equal(runTriggers.staleDisabled, true, 'Regenerate must be disabled for blocked nodes');
+    assert.ok(runTriggers.staleTitle.length > 0);
 
     // Right-click node context menu: Run Node & Downstream disabled with reason.
     await page.evaluate(() => {
@@ -1812,12 +1819,12 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     assert.ok(runDownstreamItem, 'expected Run Node & Downstream menu item');
     assert.equal(runDownstreamItem.disabled, true);
     assert.ok(runDownstreamItem.title.length > 0);
-    const runNodeMenuItem = nodeMenuItems.find((item) => /运行此节点|Run This Node/.test(item.text));
-    assert.ok(runNodeMenuItem?.disabled, 'Run This Node must be disabled');
+    const runNodeMenuItem = nodeMenuItems.find((item) => /^(重新生成|Regenerate)$/.test(item.text.trim()));
+    assert.ok(runNodeMenuItem?.disabled, 'Regenerate must be disabled');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('.otv-ctx-menu'));
 
-    // Right-click pane context menu: Refresh Stale disabled with reason.
+    // Right-click pane context menu: batch regeneration disabled with reason.
     await page.evaluate(() => {
       const pane = document.querySelector<HTMLElement>('.react-flow__pane');
       if (!pane) throw new Error('missing pane');
@@ -1837,10 +1844,10 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         title: el.getAttribute('title') ?? '',
       })),
     );
-    const refreshStaleItem = paneMenuItems.find((item) => /刷新过期节点|Refresh Stale/.test(item.text));
-    assert.ok(refreshStaleItem, 'expected Refresh Stale pane menu item');
-    assert.equal(refreshStaleItem.disabled, true);
-    assert.ok(refreshStaleItem.title.length > 0);
+    const regenerateItem = paneMenuItems.find((item) => /重新生成 2 个节点|Regenerate 2 Nodes/.test(item.text));
+    assert.ok(regenerateItem, 'expected batch Regenerate pane menu item');
+    assert.equal(regenerateItem.disabled, true);
+    assert.ok(regenerateItem.title.length > 0);
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('.otv-ctx-menu'));
 

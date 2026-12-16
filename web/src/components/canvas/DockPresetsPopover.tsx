@@ -1,12 +1,11 @@
 import React, { useMemo } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { MATERIAL_CATEGORY_TABS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import type { MaterialCategory, MaterialPreset } from '@shared/types';
 import { useI18n } from '@/store/useI18n';
-import { getMaterialCategoryIcon, MaterialVisualPreview } from '../common/MaterialVisualPreview';
+import { MaterialVisualPreview } from '../common/MaterialVisualPreview';
 
 export type PresetsPopoverTab = MaterialCategory | 'quick';
 
@@ -75,7 +74,6 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
               data-has-selection={tabCount > 0 ? 'true' : 'false'}
               onClick={() => onSelectTab(tab.id)}
             >
-              {getMaterialCategoryIcon(tab.id, 11)}
               <span>{pickLocalizedText(locale, tab.label, tab.labelEn)}</span>
               {tabCount > 0 && (
                 <span className="otv-dock-preset-tab-count" data-testid={`dock-preset-count-${tab.id}`}>
@@ -93,7 +91,6 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
           data-has-selection={matchedQuickPromptId ? 'true' : 'false'}
           onClick={() => onSelectTab('quick')}
         >
-          <RiSparkling2Line size={11} aria-hidden="true" />
           <span>{translations.workspace.quickPromptsTab}</span>
           {matchedQuickPromptId && (
             <span

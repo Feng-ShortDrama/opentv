@@ -13,6 +13,8 @@ interface Preload {
   insetLeft?: number;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  checkForUpdates?: () => Promise<void>;
+  subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
   openPath?: (path: string) => Promise<OpenResult>;
   windowMinimize?: () => Promise<void>;
@@ -37,6 +39,7 @@ export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const apiEnvironment = 'opentv.apiEnvironment@1';
+export const appUpdates = 'opentv.updates@1';
 export const appInfo = 'opentv.appInfo@1';
 export const localPath = 'opentv.path@1';
 export const windowControls = 'opentv.window@1';
@@ -95,6 +98,14 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
           return hostOk(null);
         },
       },
+    });
+  }
+  const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
+  if (typeof checkForUpdates === 'function') {
+    providers.push({
+      id: appUpdates,
+      methods: { checkForUpdates: async () => hostOk(await checkForUpdates()) },
+      events: subscribeUpdateChecking ? ['checking'] : [],
     });
   }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
@@ -160,9 +171,10 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       }
     },
     subscribe(id, event, callback) {
-      if (id !== menu || event !== 'action') return noop;
       try {
-        return subscribeMenuActions?.(callback) ?? noop;
+        if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
+        if (id === menu && event === 'action') return subscribeMenuActions?.(callback) ?? noop;
+        return noop;
       } catch {
         return noop;
       }

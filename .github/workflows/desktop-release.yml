@@ -1,4 +1,4 @@
-name: Draft desktop release
+name: Draft or replace desktop release
 
 on:
   workflow_dispatch:
@@ -18,8 +18,12 @@ on:
       notes_path:
         description: Optional release notes file in the workflow revision
         type: string
+      replace_existing:
+        description: Replace the published Latest release in place (force-moves the tag and deletes old assets)
+        type: boolean
+        default: false
       dry_run:
-        description: Only prepare and verify assets, without creating a draft
+        description: Validate and preview without changing tags or releases
         type: boolean
         default: true
 
@@ -30,7 +34,7 @@ permissions:
 concurrency: desktop-release-${{ inputs.tag }}
 
 jobs:
-  draft:
+  release:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -55,8 +59,16 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: node scripts/release/prepare-draft.ts
 
+      - name: Preview or replace the published Latest release
+        if: inputs.replace_existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node scripts/release/replace.ts
+
       - name: Create draft with all assets for manual publication
-        if: inputs.dry_run == false
+        if: inputs.dry_run == false && inputs.replace_existing == false
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}

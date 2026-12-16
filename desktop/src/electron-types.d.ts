@@ -92,10 +92,13 @@ declare module 'electron' {
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 
+  export interface MessageBoxOptions {
+    title?: string;
+    type: 'info'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
+  }
   export const dialog: {
-    showMessageBox(window: BrowserWindow, options: {
-      type: 'info'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
-    }): Promise<{ response: number }>;
+    showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>;
+    showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
     showErrorBox(title: string, content: string): void;
     showOpenDialog(
       window: BrowserWindow,
@@ -132,6 +135,11 @@ declare module 'electron' {
 
   export const contextBridge: {
     exposeInMainWorld(apiKey: string, api: unknown): void;
+  };
+
+  export const powerMonitor: {
+    on(event: 'resume', listener: () => void): void;
+    removeListener(event: 'resume', listener: () => void): void;
   };
 
   export const nativeTheme: {

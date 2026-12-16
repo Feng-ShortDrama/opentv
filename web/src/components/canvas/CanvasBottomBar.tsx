@@ -14,8 +14,6 @@ import RiMacbookLine from 'open-design-ui/icons/macbook-line';
 import RiMap2Line from 'open-design-ui/icons/map-2-line';
 import RiMouseLine from 'open-design-ui/icons/mouse-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import { getStaleNodeIds } from '@shared/canvas-graph';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -32,7 +30,6 @@ import { useCanvasInteraction } from './CanvasInteractionContext';
 
 interface CanvasBottomBarProps {
   workflowDisabledReasonFor: (nodeIds?: string[]) => string | undefined;
-  staleDisabledReason?: string;
   activeTool: CanvasToolMode;
   zoomPercent: number;
   onSetZoom: (zoom: number, immediate?: boolean) => void;
@@ -42,7 +39,6 @@ interface CanvasBottomBarProps {
 
 export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   workflowDisabledReasonFor,
-  staleDisabledReason,
   activeTool,
   zoomPercent,
   onSetZoom,
@@ -63,7 +59,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
-  const runStaleNodes = useAppStore((s) => s.runStaleNodes);
   const { directorBranches } = useCanvasInteraction();
   const [runMenuOpen, setRunMenuOpen] = useState(false);
 
@@ -85,7 +80,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
-  const staleCount = canvas ? getStaleNodeIds(canvas.nodes).length : 0;
   const currentIds = directorBranches ? [...directorBranches.current] : undefined;
   const workflowDisabledReason = currentIds?.length === 0
     ? (isZh ? '未找到当前分镜，请重新拆解或手动选择节点' : 'Rebuild the shots or select nodes manually')
@@ -424,24 +418,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       {nodeCount > 0 && (
         <>
           <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
-          {staleCount > 0 && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              className="otv-badge-stale"
-              icon={<RiRefreshLine size={12} aria-hidden="true" />}
-              disabled={Boolean(staleDisabledReason)}
-              onClick={() => {
-                const pid = useAppStore.getState().activeProjectId;
-                trackUiClick('canvas_run', 'run_stale', { ...(pid ? { work_id: pid } : {}) });
-                void runStaleNodes();
-              }}
-              title={staleDisabledReason ?? (isZh ? '仅重新运行上游已变更的节点' : 'Refresh outdated downstream nodes')}
-            >
-              <span>{isZh ? `更新 (${staleCount})` : `Refresh (${staleCount})`}</span>
-            </Button>
-          )}
           <Button
             type="button"
             variant="secondary"

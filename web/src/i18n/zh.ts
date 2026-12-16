@@ -251,6 +251,10 @@ export const zh = {
     autoLayoutTooltip: '自动整理节点布局 (Shift+L)',
     autoLayoutDesc: '自动整理节点布局',
     runAll: '运行工作流',
+    regenerate: '重新生成',
+    regenerateNodes: (count: number) => `重新生成 ${count} 个节点`,
+    regenerateNodeHint: (reason?: string) =>
+      `${reason || '输入已变更'}。仅重新生成此节点。`,
     presetsSelectedSingle: '已选 1 项预设',
     presetsSelectedPlural: '已选 {count} 项预设',
     clearPresetCategory: '清除本类',

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
@@ -26,7 +26,7 @@ function resolveChromeBinary(): string | null {
 }
 
 describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
-  it('fits cleanly across 1440px–375px viewports with uniform heights and reachable overflow actions', async (t) => {
+  async function setup(t: TestContext) {
     const chromePath = resolveChromeBinary();
     if (!chromePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       t.skip('Requires built web/dist and local Chrome binary');
@@ -60,6 +60,107 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
     });
 
     const { url } = await server.listen(0, '127.0.0.1');
+    return { server, browser, url };
+  }
+
+  it('OPEND-7373 keeps the team, balance and canvas actions reachable at 1280×800 and below', async (t) => {
+    const fixture = await setup(t);
+    if (!fixture) return;
+    const { server, browser, url } = fixture;
+    const { project, canvas } = await server.store.createProject({
+      name: '16:9 国风赛博漫剧模板 · International Director’s Cut',
+      kind: 'comic-drama',
+      aspectRatio: '16:9',
+    });
+    for (const [locale, theme] of [['zh-CN', 'dark'], ['en-US', 'light']]) {
+      const account = {
+        signedIn: true, displayName: 'Tester', workspaceId: 'test-team', workspaceType: 'team',
+        workspaceName: locale === 'zh-CN' ? 'nexu' : 'nexu International Production Studio'.repeat(4),
+        billing: { balanceUsd: 371.60 },
+      };
+      const context = await browser.createBrowserContext();
+      const page = await context.newPage();
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/account/status')) {
+          void request.respond({ contentType: 'application/json', body: JSON.stringify({ account }) });
+        } else {
+          void request.continue();
+        }
+      });
+      await page.setViewport({ width: 1280, height: 800 });
+      await page.evaluateOnNewDocument((language, color) => {
+        localStorage.setItem('opentv.locale', language);
+        localStorage.setItem('opentv.theme', color);
+      }, locale, theme);
+      await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
+      await page.waitForFunction(() => document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent?.includes('$371.60'));
+      assert.equal(await page.$eval('html', element => element.dataset.theme), theme);
+      assert.equal(await page.$eval('[data-testid="export-settings-btn"]', element => element.textContent),
+        locale === 'zh-CN' ? '导出成片' : 'Export video');
+      for (const width of [1280, 1005, 581, 580, 375]) {
+        await page.setViewport({ width, height: 800 });
+        const problems = await page.evaluate(async () => {
+          await document.fonts.ready;
+          const failures: string[] = [];
+          const pill = document.querySelector<HTMLElement>('.otv-row1 [data-testid="canvas-cost-pill"]');
+          if (!pill?.innerText.includes('nexu') || !pill.innerText.includes('$371.60')) failures.push('team or balance hidden');
+          for (const row of document.querySelectorAll<HTMLElement>('.otv-row1, .otv-row2')) {
+            if (row.scrollWidth > row.clientWidth || row.getBoundingClientRect().right > innerWidth) failures.push(row.className);
+          }
+          const groups = [
+            ['[data-testid="project-title-input"]', '[data-testid="tab-switcher-btn"]', '[data-testid="canvas-cost-pill"]'],
+            ['.otv-row1-account-pill [data-odui-component="avatar"]', '.otv-row1-team-name', '.otv-row1-cost-amount'],
+            ['[data-testid="canvas-switcher-btn"]', ...(innerWidth > 580 ? ['[data-testid="share-bundle-btn"]'] : []),
+              '[data-testid="export-settings-btn"]', '[data-testid="canvas-subbar-more-btn"]'],
+          ];
+          for (const selectors of groups) {
+            let previousRight = 0;
+            for (const selector of selectors) {
+              const element = document.querySelector<HTMLElement>(selector);
+              if (!element) {
+                failures.push(`missing ${selector}`);
+                continue;
+              }
+              const box = element.getBoundingClientRect();
+              const target = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+              const mayEllipsize = element.matches('input') ||
+                (element.matches('.otv-row1-team-name') && element.textContent !== 'nexu');
+              if (!box.width || box.left < previousRight || box.right > innerWidth ||
+                  !(element.closest('button') ?? element).contains(target) ||
+                  (!mayEllipsize && element.scrollWidth > element.clientWidth)) failures.push(selector);
+              previousRight = box.right;
+            }
+          }
+          return failures;
+        });
+        assert.deepEqual(problems, [], `${locale} ${theme} ${width}×800: ${problems.join(', ')}`);
+        if (width === 1280) {
+          await page.click('[data-testid="canvas-cost-pill"]');
+          const balance = '[data-testid="canvas-popover-cloud-balance"]';
+          await page.waitForSelector(balance, { visible: true });
+          assert.ok(await page.$eval(balance, element => {
+            const panel = element.closest('[data-testid="canvas-billing-popover"]')!;
+            return element.getBoundingClientRect().right <= panel.getBoundingClientRect().right;
+          }), 'Team name must not push the balance out of the popover');
+          await page.keyboard.press('Escape');
+          await page.waitForSelector(balance, { hidden: true });
+          await page.click('[data-testid="canvas-subbar-more-btn"]');
+          await page.locator('[data-testid="more-menu-save-template"]').click();
+          await page.waitForSelector('.otv-popover input', { visible: true });
+          await page.keyboard.press('Escape');
+          await page.waitForSelector('.otv-popover input', { hidden: true });
+        }
+      }
+      await context.close();
+    }
+  });
+
+  it('fits cleanly across 1440px–375px viewports with uniform heights and reachable overflow actions', async (t) => {
+    const fixture = await setup(t);
+    if (!fixture) return;
+    const { server, browser, url } = fixture;
     const { project, canvas } = await server.store.createProject({
       name: '新建项目 10 · 无限画布工作台',
       kind: 'short-drama',

@@ -41,6 +41,7 @@ switch (process.argv[2]) {
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `latest_release=${latestRelease}\n`);
     if (latestRelease) {
       const { copies, feeds } = channelObjects(manifest, files);
+      summary(`If R2 already lists ${manifest.version} as current, changed versioned objects will be replaced using their ETags.`);
       summary(`### After public HEAD checks, unless R2 has a newer version\n\n- ${latestKey(manifest)}\n` +
         copies.map(c => `- Copy ${c.source} → ${c.key} (${c.headers.cacheControl}, ${c.headers.contentDisposition})`).join('\n'));
       for (const feed of feeds) {

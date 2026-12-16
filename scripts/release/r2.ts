@@ -64,25 +64,31 @@ export function installScriptKey(manifest: Manifest) {
 
 export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true) {
   const previous = join(dir, 'previous');
-  for (const file of manifest.files) {
-    const key = new URL(file.url).pathname.slice(1);
-    // Multipart ETags are not file hashes. Compare the existing bytes on retries.
-    if (store.get(key, previous)) {
-      if (await sha256(previous) !== file.sha256) throw new Error(`Refusing to overwrite ${key}`);
-    } else {
-      store.put(key, join(dir, 'files', file.name));
-    }
-    await store.check(file.url, file.size);
-  }
-  if (!latestRelease) return 'Kept newer GitHub release pointers';
   const key = latestKey(manifest);
-  const etag = store.get(key, previous);
+  const etag = latestRelease ? store.get(key, previous) : undefined;
+  let currentVersion: string | undefined;
   if (etag) {
     const current = JSON.parse(readFileSync(previous, 'utf8'));
     if (typeof current.version !== 'string' || current.channel !== manifest.channel ||
         !Number.isFinite(Date.parse(current.publishedAt))) throw new Error('Invalid existing latest.json');
-    if (compareVersions(current.version, manifest.version) > 0) return 'Kept newer latest.json';
+    currentVersion = current.version;
   }
+  const newerVersion = currentVersion !== undefined && compareVersions(currentVersion, manifest.version) > 0;
+  const sameVersion = latestRelease && currentVersion === manifest.version;
+  let replaced = 0;
+  for (const file of manifest.files) {
+    const fileKey = new URL(file.url).pathname.slice(1);
+    const fileEtag = store.get(fileKey, previous);
+    // Multipart ETags guard against concurrent writes but do not identify the bytes.
+    if (!fileEtag || await sha256(previous) !== file.sha256) {
+      if (fileEtag && !sameVersion) throw new Error(`Refusing to overwrite ${fileKey}`);
+      store.put(fileKey, join(dir, 'files', file.name), fileEtag);
+      if (fileEtag) replaced++;
+    }
+    await store.check(file.url, file.size);
+  }
+  if (!latestRelease) return 'Kept newer GitHub release pointers';
+  if (newerVersion) return 'Kept newer latest.json';
   const { copies, feeds } = channelObjects(manifest, join(dir, 'files'));
   // Claim the version conditionally before changing any aliases. A partial
   // failure can be repaired by replaying this tag, never by an older tag.
@@ -100,5 +106,5 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     writeFileSync(path, feed.body);
     store.put(feed.key, path, store.get(feed.key, previous), feed.headers);
   }
-  return `Updated ${key}, ${copies.length} downloads and ${feeds.length} updater feeds`;
+  return `Replaced ${replaced} versioned objects. Updated ${key}, ${copies.length} downloads and ${feeds.length} updater feeds`;
 }
