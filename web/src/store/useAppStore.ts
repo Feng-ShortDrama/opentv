@@ -89,6 +89,7 @@ import type {
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
 import type { Locale } from '../i18n';
+import { videoOrders } from '../i18n/video-orders';
 import { pricingUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -904,6 +905,7 @@ export interface AppState {
   runWorkflow: (scope: WorkflowScope) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
+  recoverVideoOrder: (orderId: string) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
@@ -1341,6 +1343,14 @@ function createAppStore(
     if (signal.aborted || !doc) return false;
     const current = store.getState().getActiveCanvas();
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
+  }
+
+  function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
+    const state = store.getState();
+    const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
+      order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
+      targets.some(node => node.type === 'video' && node.id === order.nodeId));
+    return !outstanding || window.confirm(videoOrders[state.locale].regenerate);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -3328,7 +3338,7 @@ function createAppStore(
     if (!stillOnCanvas(currentCanvas)) return;
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision) return;
+    if (!revision || (targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
     if (onTarget()) get().updateNode(
       nodeId,
@@ -3351,6 +3361,9 @@ function createAppStore(
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
+      const errorCode = classifyNodeError(err);
+      const limit = errorCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
@@ -3382,7 +3395,7 @@ function createAppStore(
             locale === 'zh-CN',
             detail?.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
           )
-        : err instanceof Error ? err.message : 'Node execution failed';
+        : limit ?? (err instanceof Error ? err.message : 'Node execution failed');
       if (detail?.code === 'account_changed') void get().refreshAccount(true);
       const isValidationError =
         detail?.code === 'node_validation_error' ||
@@ -3407,7 +3420,6 @@ function createAppStore(
         get().pushToast(msg, 'warning');
         return;
       }
-      const errorCode = classifyNodeError(err);
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
@@ -3506,7 +3518,7 @@ function createAppStore(
     }
     if (!stillOnCanvas(canvas)) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision) return;
+    if (!revision || !confirmVideoRegeneration(activeCanvasId, targetNodes)) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope);
       if (res.canvas) {
@@ -3517,7 +3529,10 @@ function createAppStore(
       void get().refreshProjects();
     } catch (err) {
       if (err instanceof JobCancelledError) return;
-      const msg = err instanceof Error ? err.message : 'Workflow failed';
+      const errorCode = classifyNodeError(err);
+      const limit = errorCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
+      const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as {
@@ -3614,6 +3629,31 @@ function createAppStore(
     }
   },
 
+  recoverVideoOrder: async (orderId) => {
+    const project = get().getActiveProject();
+    const order = project?.videoOrders?.find(o => o.id === orderId);
+    if (!project || !order || !await flushBeforeMutation(project.id, order.canvasId)) return;
+    const copy = videoOrders[get().locale];
+    try {
+      const result = await api.recoverVideoOrder(project.id, orderId);
+      if (result.canvas) {
+        applyRemoteCanvas(project.id, order.canvasId, result.canvas);
+        void get().refreshProjectAssets(project.id);
+      }
+      if (result.status === 'pending') {
+        get().pushToast(copy.processing, 'info');
+      } else if (result.status === 'failed') {
+        get().pushToast(copy.failed, 'warning');
+      } else {
+        get().pushToast(copy.recovered, 'success');
+      }
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : copy.recoveryError, 'error');
+    } finally {
+      void get().refreshProjects();
+    }
+  },
+
   cancelJob: async (jobId) => {
     try {
       const job = get().jobs.find(j => j.id === jobId);
@@ -3625,7 +3665,16 @@ function createAppStore(
         }));
       }
       if (!res.ok) return;
-      get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
+      const copy = videoOrders[get().locale];
+      const task = res.job?.videoTask;
+      if (res.job?.videoDispatch?.status === 'stopped') {
+        get().pushToast(copy.stoppedDuringSubmit(res.job.videoDispatch.workspaceId || copy.original), 'warning');
+      } else if (task) {
+        get().pushToast(copy.stoppedToast(task.workspaceId || copy.original), 'warning');
+        void get().refreshProjects();
+      } else {
+        get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
+      }
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
     }

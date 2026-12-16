@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/store.ts';
+import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { LinkError } from '../server/providers/link.ts';
 import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
@@ -141,6 +143,67 @@ test('explicit OpenDesign billing and auth rejections preserve CTA codes and per
   providers.generateImage = async () => { throw new OpenDesignMediaError('image', 503, 'mock'); };
   await assert.rejects(executor.runNode(...ids, 'b', { guarded: true }), OpenDesignMediaError);
   await assert.rejects(executor.runNode(...ids, 'b', { guarded: true }), /unknown/);
+});
+
+test('a rejected workflow reports its last sibling commit for a guarded retry', async t => {
+  const { ids, revision, store, providers, executor } = await setup(t);
+  const generate = providers.generateImage;
+  providers.generateImage = async input => {
+    if (input.prompt === 'a') throw new OpenDesignMediaError('image', 429, 'busy');
+    return generate(input);
+  };
+  let committed: string | undefined;
+  await assert.rejects(executor.runWorkflow(...ids, {
+    nodeIds: ['a', 'b'], guarded: true, expectedRevision: revision, concurrency: 2, idempotencyKey: 'turn',
+    onRejected: value => { committed = value; },
+  }), OpenDesignMediaError);
+  const canvas = await store.getCanvas(...ids);
+  assert.equal(canvas.nodes.find(n => n.id === 'b')?.data.status, 'completed');
+  assert.equal(committed, canvas.revision);
+  providers.generateImage = generate;
+  await executor.runNode(...ids, 'a', { guarded: true, expectedRevision: committed, idempotencyKey: 'turn:a' });
+});
+
+test('guarded text retries definite Link rejections and keeps ambiguous dispatches pending', async t => {
+  const { ids, store, providers, executor } = await setup(t);
+  await store.addNode(...ids, { id: 'text', type: 'text', data: { mode: 'llm', model: 'text', prompt: 'hello' } });
+  const run = () => executor.runNode(...ids, 'text', { guarded: true, idempotencyKey: 'turn:text' });
+  for (const [status, code] of [[400, undefined], [401, 'auth_expired'], [402, 'insufficient_balance'],
+    [403, 'tier_limit_exceeded'], [429, 'rate_limited'], [503, undefined]] as const) {
+    providers.generateText = async () => {
+      throw new LinkError(status, status === 403 ? { error: { code } } : undefined);
+    };
+    await assert.rejects(run(), LinkError);
+    assert.equal((await store.getCanvas(...ids)).nodes.find(n => n.id === 'text')?.data.errorCode, code);
+  }
+  await assert.rejects(run(), /unknown/);
+});
+
+test('OPEND-7249: Studio turns reuse an unchanged video after unrelated edits and reordered overrides', async t => {
+  const { ids, store, providers, executor, calls } = await setup(t);
+  const { canvas } = await store.addNode(...ids, {
+    id: 'clip', type: 'video', data: { prompt: 'red ball', mode: 'text-to-video' },
+  });
+  const turn = new TurnGuard({
+    projectId: ids[0], canvasId: ids[1], revision: canvas.revision!, mode: 'auto',
+    initialNodeIds: canvas.nodes.map(n => n.id), selectedNodeIds: ['clip'], requiredProviderIds: {},
+  }, 'run one clip');
+  providers.generateVideo = async input => {
+    calls.push(input.prompt);
+    return { model: 'video', outputs: [] };
+  };
+  const run = (overrides: { prompt: string; durationSec: number }) =>
+    turn.invoke(store, 'run_node', { nodeId: 'clip', overrides }, () =>
+      executor.runNode(...ids, 'clip', { ...turn.executionOptions('clip'), overrides }));
+  const first = await run({ prompt: 'blue ball', durationSec: 4 });
+  const edited = await turn.invoke(store, 'update_node', { nodeId: 'a' }, () =>
+    store.updateNode(...ids, 'a', { data: { prompt: 'unrelated' } }));
+  const repeated = await run({ durationSec: 4, prompt: 'blue ball' });
+  assert.equal(repeated.job.id, first.job.id);
+  assert.equal(repeated.canvas.revision, edited.canvas.revision);
+  assert.equal(turn.binding.revision, edited.canvas.revision);
+  await assert.rejects(run({ durationSec: 4, prompt: 'changed' }), /already completed/);
+  assert.deepEqual(calls, ['blue ball']);
 });
 
 test('a concurrent call and a later workflow replay cannot resubmit a completed paid operation', async t => {

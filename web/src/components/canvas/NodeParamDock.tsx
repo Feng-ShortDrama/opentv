@@ -46,7 +46,18 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
+import { OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
+import {
+  appendPresetPromptSnippet,
+  clearNodeStylePresets,
+  countSelectedPresets,
+  getAllSelectedPresetIds,
+  getCategoryPresetCounts,
+  getCategoryPresetIds,
+  isPresetSelectedInNode,
+  removePresetPromptSnippet,
+  toggleNodeStylePreset,
+} from '@shared/node-presets';
 import {
   atlasUpscalerForNode,
   DEFAULT_MODEL_BY_MODALITY,
@@ -93,7 +104,6 @@ import type {
   MaterialPreset,
   ModelDescriptor,
   ModelModality,
-  NodeStylePresets,
   Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
@@ -105,7 +115,8 @@ import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetiz
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
-import { getMaterialCategoryIcon, MaterialVisualPreview } from '../common/MaterialVisualPreview';
+import { MaterialVisualPreview } from '../common/MaterialVisualPreview';
+import { DockPresetsPopoverContent } from './DockPresetsPopover';
 import { SelectDropdown } from '../common/SelectDropdown';
 import './dock-semantics.css';
 import { useDockCostLabel } from './useDockCostLabel';
@@ -1068,52 +1079,90 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     setOpenPop(null);
   };
 
-  const activePresetCount = useMemo(() => {
-    const p = node.data.presets;
-    if (!p) return 0;
-    return [p.styleId, p.paletteId, p.compositionId, p.rhythmId, p.cameraId].filter(Boolean).length +
-      (p.characterIds?.length ?? 0);
-  }, [node.data.presets]);
+  const categoryPresetCounts = useMemo(
+    () => getCategoryPresetCounts(node.data.presets),
+    [node.data.presets],
+  );
 
-  const isPresetSelected = (preset: MaterialPreset): boolean => {
-    const p = node.data.presets;
-    if (!p) return false;
-    if (preset.category === 'style') return p.styleId === preset.id;
-    if (preset.category === 'palette') return p.paletteId === preset.id;
-    if (preset.category === 'composition') return p.compositionId === preset.id;
-    if (preset.category === 'rhythm') return p.rhythmId === preset.id;
-    if (preset.category === 'camera') return p.cameraId === preset.id;
-    if (preset.category === 'character') return Boolean(p.characterIds?.includes(preset.id));
-    return false;
-  };
+  const activePresetCount = useMemo(
+    () => countSelectedPresets(node.data.presets),
+    [node.data.presets],
+  );
+
+  const isPresetSelected = (preset: MaterialPreset): boolean =>
+    isPresetSelectedInNode(node.data.presets, preset.category, preset.id);
 
   const applyMaterialPreset = (preset: MaterialPreset) => {
-    const nextPresets: NodeStylePresets = { ...(node.data.presets ?? {}) };
-    if (preset.category === 'style') nextPresets.styleId = preset.id;
-    if (preset.category === 'palette') nextPresets.paletteId = preset.id;
-    if (preset.category === 'composition') nextPresets.compositionId = preset.id;
-    if (preset.category === 'rhythm') nextPresets.rhythmId = preset.id;
-    if (preset.category === 'camera') nextPresets.cameraId = preset.id;
-    if (preset.category === 'character') {
-      const prev = nextPresets.characterIds ?? [];
-      nextPresets.characterIds = prev.includes(preset.id)
-        ? prev.filter((id) => id !== preset.id)
-        : [...prev, preset.id];
+    const { presets: nextPresets, selected } = toggleNodeStylePreset(
+      node.data.presets,
+      preset.category,
+      preset.id,
+    );
+    const presetById = new Map(allPresets.map((p) => [p.id, p]));
+    const targetSnippet = preset.promptSnippet.trim();
+    const selectedSnippets = (presets: typeof node.data.presets) =>
+      getAllSelectedPresetIds(presets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter((s): s is string => typeof s === 'string' && s.length > 0 && s !== targetSnippet);
+    let nextPrompt = node.data.prompt ?? '';
+    if (selected) {
+      nextPrompt = appendPresetPromptSnippet(nextPrompt, preset.promptSnippet, selectedSnippets(node.data.presets));
+    } else {
+      const stillReferenced = getAllSelectedPresetIds(nextPresets).some(
+        (id) => presetById.get(id)?.promptSnippet.trim() === targetSnippet,
+      );
+      if (!stillReferenced) {
+        nextPrompt = removePresetPromptSnippet(nextPrompt, preset.promptSnippet, selectedSnippets(nextPresets));
+      }
     }
 
-    const prevPrompt = (node.data.prompt ?? '').trim();
-    const nextPrompt = prevPrompt.includes(preset.promptSnippet)
-      ? prevPrompt
-      : prevPrompt
-        ? `${prevPrompt}, ${preset.promptSnippet}`
-        : preset.promptSnippet;
-
-    updateNode(node.id, {
-      presets: nextPresets,
-      prompt: nextPrompt,
-      ...(preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
-    }, true, true);
+    updateNode(
+      node.id,
+      {
+        presets: nextPresets,
+        prompt: nextPrompt,
+        ...(selected && preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
+      },
+      true,
+      true,
+    );
     setOpenPop(null);
+  };
+
+  const clearMaterialPresets = (category?: MaterialCategory) => {
+    const removedIds = category
+      ? getCategoryPresetIds(node.data.presets, category)
+      : getAllSelectedPresetIds(node.data.presets);
+    if (removedIds.length === 0) return;
+
+    const nextPresets = clearNodeStylePresets(node.data.presets, category);
+    const presetById = new Map(allPresets.map((p) => [p.id, p]));
+    const remainingSnippets = new Set(
+      getAllSelectedPresetIds(nextPresets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter((s): s is string => Boolean(s)),
+    );
+    const snippetsToRemove = Array.from(
+      new Set(
+        removedIds
+          .map((id) => presetById.get(id)?.promptSnippet.trim())
+          .filter((s): s is string => typeof s === 'string' && s.length > 0 && !remainingSnippets.has(s)),
+      ),
+    ).sort((a, b) => b.length - a.length);
+
+    const protectedSnippets = Array.from(remainingSnippets);
+    let nextPrompt = node.data.prompt ?? '';
+    for (const snippet of snippetsToRemove) nextPrompt = removePresetPromptSnippet(nextPrompt, snippet, protectedSnippets);
+
+    updateNode(
+      node.id,
+      {
+        presets: nextPresets,
+        prompt: nextPrompt,
+      },
+      true,
+      true,
+    );
   };
 
   const handleUploadToNode = async (files: FileList | null) => {
@@ -1552,24 +1601,33 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
-  const selectedStylePreset = useMemo(
-    () => allPresets.find((p) => p.category === 'style' && p.id === node.data.presets?.styleId),
-    [allPresets, node.data.presets?.styleId],
-  );
-  const selectedPalettePreset = useMemo(
-    () => allPresets.find((p) => p.category === 'palette' && p.id === node.data.presets?.paletteId),
-    [allPresets, node.data.presets?.paletteId],
-  );
-  const thirdPresetCategory: MaterialCategory = node.type === 'video' ? 'camera' : 'composition';
-  const selectedThirdPreset = useMemo(
+  const selectedStylePresets = useMemo(
     () =>
-      allPresets.find(
-        (p) =>
-          p.category === thirdPresetCategory &&
-          p.id === (node.type === 'video' ? node.data.presets?.cameraId : node.data.presets?.compositionId),
-      ),
-    [allPresets, thirdPresetCategory, node.type, node.data.presets?.cameraId, node.data.presets?.compositionId],
+      getCategoryPresetIds(node.data.presets, 'style')
+        .map((id) => allPresets.find((p) => p.category === 'style' && p.id === id))
+        .filter((p): p is MaterialPreset => Boolean(p)),
+    [allPresets, node.data.presets],
   );
+  const selectedStylePreset = selectedStylePresets[selectedStylePresets.length - 1];
+
+  const selectedPalettePresets = useMemo(
+    () =>
+      getCategoryPresetIds(node.data.presets, 'palette')
+        .map((id) => allPresets.find((p) => p.category === 'palette' && p.id === id))
+        .filter((p): p is MaterialPreset => Boolean(p)),
+    [allPresets, node.data.presets],
+  );
+  const selectedPalettePreset = selectedPalettePresets[selectedPalettePresets.length - 1];
+
+  const thirdPresetCategory: MaterialCategory = node.type === 'video' ? 'camera' : 'composition';
+  const selectedThirdPresets = useMemo(
+    () =>
+      getCategoryPresetIds(node.data.presets, thirdPresetCategory)
+        .map((id) => allPresets.find((p) => p.category === thirdPresetCategory && p.id === id))
+        .filter((p): p is MaterialPreset => Boolean(p)),
+    [allPresets, thirdPresetCategory, node.data.presets],
+  );
+  const selectedThirdPreset = selectedThirdPresets[selectedThirdPresets.length - 1];
 
   const togglePresetsTab = (tab: MaterialCategory) => {
     setOpenPop((prev) =>
@@ -1592,7 +1650,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (optimizing) return;
     setOptimizing(true);
     try {
-      const styleHints = [selectedStylePreset, selectedPalettePreset, selectedThirdPreset]
+      const presetById = new Map(allPresets.map((p) => [p.id, p]));
+      const styleHints = getAllSelectedPresetIds(node.data.presets)
+        .map((id) => presetById.get(id))
         .filter((p): p is MaterialPreset => Boolean(p))
         .map((p) => (isZh ? p.name : p.nameEn));
       const res = await api.optimizePrompt({
@@ -1866,7 +1926,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               className="otv-dock-visual-card"
               data-dock-presets-trigger="true"
               data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'style') || Boolean(selectedStylePreset)
+                (openPop?.kind === 'presets' && openPop.tab === 'style') || categoryPresetCounts.style > 0
                   ? 'true'
                   : 'false'
               }
@@ -1879,6 +1939,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
                     <span className="otv-dock-visual-card-value">
                       {isZh ? selectedStylePreset.name : selectedStylePreset.nameEn}
+                      {selectedStylePresets.length > 1 ? ` +${selectedStylePresets.length - 1}` : ''}
                     </span>
                   </>
                 ) : (
@@ -1893,7 +1954,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               className="otv-dock-visual-card"
               data-dock-presets-trigger="true"
               data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'palette') || Boolean(selectedPalettePreset)
+                (openPop?.kind === 'presets' && openPop.tab === 'palette') || categoryPresetCounts.palette > 0
                   ? 'true'
                   : 'false'
               }
@@ -1906,6 +1967,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
                     <span className="otv-dock-visual-card-value">
                       {isZh ? selectedPalettePreset.name : selectedPalettePreset.nameEn}
+                      {selectedPalettePresets.length > 1 ? ` +${selectedPalettePresets.length - 1}` : ''}
                     </span>
                   </>
                 ) : (
@@ -1921,7 +1983,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               data-dock-presets-trigger="true"
               data-active={
                 (openPop?.kind === 'presets' && openPop.tab === thirdPresetCategory) ||
-                Boolean(selectedThirdPreset)
+                categoryPresetCounts[thirdPresetCategory] > 0
                   ? 'true'
                   : 'false'
               }
@@ -1940,6 +2002,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     </span>
                     <span className="otv-dock-visual-card-value">
                       {isZh ? selectedThirdPreset.name : selectedThirdPreset.nameEn}
+                      {selectedThirdPresets.length > 1 ? ` +${selectedThirdPresets.length - 1}` : ''}
                     </span>
                   </>
                 ) : (
@@ -2180,93 +2243,26 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     dockRef={dockRef}
                     popoverRef={popoverRef}
                     anchorStyle={anchorStyle}
-                    repositionKey={openPop.tab}
+                    repositionKey={`${openPop.tab}:${activePresetCount}`}
                     className="otv-dock-popover-presets"
                     dataTestId="dock-presets-popover"
                   >
-                    <div className="otv-dock-preset-tabs">
-                      {MATERIAL_CATEGORY_TABS.map((tab) => (
-                        <Button
-                          key={tab.id}
-                          type="button"
-                          variant="plain"
-                          className={cn('otv-chip otv-dock-popover-preset-chip', openPop.tab === tab.id && 'active')}
-                          data-testid={`dock-preset-tab-${tab.id}`}
-                          onClick={() => setOpenPop({ kind: 'presets', tab: tab.id })}
-                        >
-                          {getMaterialCategoryIcon(tab.id, 11)}
-                          <span>{isZh ? tab.label : tab.labelEn}</span>
-                        </Button>
-                      ))}
-                      <Button
-                        type="button"
-                        variant="plain"
-                        className={cn('otv-chip otv-dock-popover-preset-chip', openPop.tab === 'quick' && 'active')}
-                        data-testid="dock-preset-tab-quick"
-                        onClick={() => setOpenPop({ kind: 'presets', tab: 'quick' })}
-                      >
-                        <Sparkles size={11} aria-hidden="true" />
-                        <span>{isZh ? '提示词' : 'Prompts'}</span>
-                      </Button>
-                    </div>
-
-                    <div className="otv-dock-popover-scroll">
-                      {openPop.tab === 'quick' ? (
-                        QUICK_PROMPT_TEMPLATES.length > 0 ? (
-                          QUICK_PROMPT_TEMPLATES.map((tpl) => (
-                            <Button
-                              key={tpl.id}
-                              type="button"
-                              variant="plain"
-                              className="otv-mention-item"
-                              onClick={() => {
-                                updateNode(node.id, { prompt: tpl.prompt });
-                                setOpenPop(null);
-                              }}
-                            >
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                <span style={{ fontWeight: 600 }}>{tpl.label}</span>
-                                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{tpl.prompt.slice(0, 56)}…</span>
-                              </div>
-                            </Button>
-                          ))
-                        ) : (
-                          <div className="otv-dock-popover-empty">
-                            {isZh ? '暂无可用预设提示词' : 'No prompt templates available'}
-                          </div>
-                        )
-                      ) : (() => {
-                        const tabPresets = allPresets.filter((p) => p.category === openPop.tab);
-                        if (tabPresets.length === 0) {
-                          return (
-                            <div className="otv-dock-popover-empty">
-                              {isZh ? '该分类暂无可用预设' : 'No presets available in this category'}
-                            </div>
-                          );
-                        }
-                        return tabPresets.map((preset) => {
-                          const selected = isPresetSelected(preset);
-                          return (
-                            <Button
-                              key={preset.id}
-                              type="button"
-                              variant="plain"
-                              className={cn('otv-mention-item', selected && 'active')}
-                              onClick={() => applyMaterialPreset(preset)}
-                            >
-                              <div className="otv-dock-preset-item-body">
-                                <MaterialVisualPreview preset={preset} category={preset.category} size="sm" />
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                  <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
-                                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
-                                </div>
-                              </div>
-                              {selected && <Check size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
-                            </Button>
-                          );
-                        });
-                      })()}
-                    </div>
+                    <DockPresetsPopoverContent
+                      activeTab={openPop.tab}
+                      locale={locale}
+                      allPresets={allPresets}
+                      categoryCounts={categoryPresetCounts}
+                      activePresetCount={activePresetCount}
+                      promptValue={promptValue}
+                      isPresetSelected={isPresetSelected}
+                      onSelectTab={(tab) => setOpenPop({ kind: 'presets', tab })}
+                      onSelectPreset={applyMaterialPreset}
+                      onSelectQuickPrompt={(prompt) => {
+                        updateNode(node.id, { prompt }, true, true);
+                        setOpenPop(null);
+                      }}
+                      onClearPresets={clearMaterialPresets}
+                    />
                   </DockPopoverPortal>
                 )}
               </div>

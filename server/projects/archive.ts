@@ -106,7 +106,7 @@ export async function createLocalPathRedactor(projectRoot: string) {
 async function archiveSerializer(projectRoot: string) {
   const redactPath = await createLocalPathRedactor(projectRoot);
   function redact(this: { kind?: string }, key: string, field: unknown) {
-    if (key === 'rootDir') return undefined;
+    if (key === 'rootDir' || key === 'videoOrders') return undefined;
     if (typeof field !== 'string') return field;
     return redactPath(field, pathField.test(key) || this.kind === 'file');
   }
@@ -289,6 +289,8 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
 
   // Validate the entire archive before creating or writing the destination.
   const parsedMeta = parseProjectFile('project', projectJsonBuf.toString('utf8'));
+  // Legacy bundles may carry tasks belonging to the exporting account.
+  delete parsedMeta.videoOrders;
   const assetsIndexBuf = fileMap.get('assets-index.json');
   const parsedIndex = assetsIndexBuf
     ? storedAssetIndex(parseProjectFile('assets', assetsIndexBuf.toString('utf8')))

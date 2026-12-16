@@ -24,13 +24,13 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   });
   delete process.env.OPENTV_PI_AGENT;
   let missing = false;
-  const received: string[] = [];
+  const received: { model: string; messages: unknown[]; tools?: unknown }[] = [];
   const link = httpServer(async (req, res) => {
     if (req.url === '/mini/models') return res.end(JSON.stringify({ data: [{ id: 'gpt-4o' }] }));
     if (req.url === '/mini/chat/completions') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      received.push(JSON.parse(raw).model);
+      received.push(JSON.parse(raw));
       const choices = [{ index: 0, delta: { role: 'assistant', content: 'Mini received' }, finish_reason: 'stop' }];
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
@@ -131,8 +131,13 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   };
   const visible = (text: string) => page.waitForFunction((s) => document.body.innerText.includes(s), {}, text);
   await visible('Delete Canvas Node');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true });
+  await page.click('[aria-label="Collapse panel"]');
+  await page.waitForSelector('[data-testid="reopen-agent-btn"][aria-label="Awaiting approval"]');
+  await page.click('[data-testid="reopen-agent-btn"]');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true });
   await click('Deny', 'approve');
-  await visible('The action was not approved and did not run.');
+  await visible('You declined this action. It did not run.');
   assert.equal(await page.evaluate(() => document.body.innerText.includes('Tool result received')), false);
   await page.type('.otv-agent-composer textarea', 'hold');
   await page.keyboard.press('Enter');
@@ -172,14 +177,35 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const unchanged = (await (await fetch(sessionUrl)).json()).session;
   assert.equal(unchanged.modelId, saved.modelId);
   assert.deepEqual(unchanged.messages, saved.messages);
-  assert.deepEqual(received, []);
+  assert.equal(received.length, 0);
   await page.click('.otv-agent-composer .otv-picker-trigger');
   await page.locator('.otv-picker-model-select[data-model="' + modelId + '"]').click();
-  await page.focus(composer);
-  await page.keyboard.press('Enter');
+  const originalUrl = sessionUrl;
+  const action = (name: string) => page.locator('::-p-aria([name="' + name + '"][role="button"])').click();
+  await visible('Switch services in a blank chat');
+  await action('Open blank chat');
+  await page.waitForSelector('.otv-text-service textarea', { visible: true });
+  assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
+  const original = (await (await fetch(originalUrl)).json()).session;
+  assert.equal(original.modelId, saved.modelId);
+  assert.deepEqual(original.messages, saved.messages);
+  assert.equal(original.localDraft.content, 'Continue');
+  await page.type(composer, 'New message');
+  await action('Review');
+  await visible('Review message');
+  assert.equal(received.length, 0);
+  assert.deepEqual(changes, ['patch']); // Save the draft on the original session only.
+  await action('Send message');
   await visible('Mini received');
+  assert.notEqual(sessionUrl, originalUrl);
+  const fresh = (await (await fetch(sessionUrl)).json()).session;
+  assert.equal(fresh.textOnly, true);
+  assert.equal(fresh.returnSessionId, original.id);
   assert.deepEqual(changes, ['patch', 'turn']);
-  assert.deepEqual(received, ['gpt-4o']);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].model, 'gpt-4o');
+  assert.deepEqual(received[0].messages, [{ role: 'user', content: 'New message' }]);
+  assert.equal(received[0].tools, undefined);
   assert.equal((await sendDirect('byok:Mini-B:gpt-4o')).status, 409);
   assert.equal((await sendDirect('opendesign:director')).status, 409);
   missing = false;
@@ -192,7 +218,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await visible('运行画布节点');
   await visible('本次操作可能扣费');
   await click('拒绝', 'approve');
-  await visible('此操作未获批准，已跳过。');
+  await visible('你已拒绝本次可能产生的扣费，操作未执行。');
   await page.type('.otv-agent-composer textarea', 'login');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('.otv-recovery-header')?.textContent?.includes('请先登录'));
@@ -405,6 +431,13 @@ test('first stage messages and setup replay persist the actual session destinati
         if (panel) {
           await page.locator('.react-flow__node[data-id="stage"]').click();
           await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes'));
+          await page.click('[data-testid="agent-scope"]');
+          await page.locator('[data-testid="agent-scope-option-selected"]').click();
+          await page.click('.otv-composer-settings-btn');
+          await page.locator('[data-composer-mode="plan"]').click();
+          await page.waitForSelector('[data-testid="agent-scope"][data-value=""]');
+          await page.locator('[data-composer-mode="auto"]').click();
+          await page.keyboard.press('Escape');
           await page.click('[data-testid="agent-scope"]');
           await page.locator('[data-testid="agent-scope-option-selected"]').click();
           await page.type(input, '@');

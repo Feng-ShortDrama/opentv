@@ -16,8 +16,10 @@ import type {
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
+import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export type { NodeStylePresets };
 
 export type NodeType =
   | 'text'
@@ -82,7 +84,21 @@ export interface TakeUsage {
   durationSec?: number;
 }
 
+export interface VideoOrder {
+  id: string;
+  taskId: string;
+  workspaceId?: string;
+  accountHash: string;
+  completionDigest?: string;
+  canvasId: string;
+  nodeId: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'saved';
+  actualCostUsd?: number;
+  take: NodeTake;
+}
+
 export interface ProjectMetadata {
+  videoOrders?: VideoOrder[];
   schemaVersion?: number;
   id: string;
   name: string;
@@ -173,15 +189,6 @@ export interface AssetRef {
   durationSec?: number;
   sizeBytes?: number;
   createdAt: string;
-}
-
-export interface NodeStylePresets {
-  styleId?: string;
-  paletteId?: string;
-  compositionId?: string;
-  rhythmId?: string;
-  cameraId?: string;
-  characterIds?: string[];
 }
 
 export interface Stage3DCameraPin {
@@ -376,7 +383,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
-  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
@@ -767,6 +774,7 @@ export interface AgentMessage {
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   approvalDeclined?: boolean;
+  actionBlockReason?: import('./agent-action.ts').ActionBlockReason;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -859,6 +867,9 @@ export interface AgentSession {
 }
 
 export interface WorkflowJob {
+  workflowJobId?: string;
+  videoDispatch?: { status: 'submitting' | 'stopped'; workspaceId?: string };
+  videoTask?: Pick<VideoOrder, 'taskId' | 'workspaceId' | 'status' | 'actualCostUsd'>;
   id: string;
   projectId: string;
   canvasId: string;

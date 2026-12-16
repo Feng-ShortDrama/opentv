@@ -91,6 +91,7 @@ import {
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
   ProjectStore,
+  clientProject,
 } from './projects/store.ts';
 import { normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
@@ -112,6 +113,7 @@ import {
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { currentTextTarget } from './agents/text-target.ts';
+import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
@@ -370,6 +372,9 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof VideoRecoveryAccessError) {
+      return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
+    }
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
@@ -468,7 +473,11 @@ export async function createServer(
             || (evt.type === 'agent:error' && evt.payload?.billing);
           if (!globalNotice && evt.projectId && scope !== evt.projectId) return;
           try {
-            sendEvent(evt as unknown as { type: string; [key: string]: unknown });
+            if (evt.type === 'project:updated' && evt.payload?.project) {
+              sendEvent({ ...evt, payload: { ...evt.payload, project: clientProject(evt.payload.project as ProjectMetadata) } });
+            } else {
+              sendEvent(evt as unknown as { type: string; [key: string]: unknown });
+            }
           } catch {
             cleanup();
           }
@@ -503,7 +512,7 @@ export async function createServer(
   api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
-    return c.json({ projects, warnings: warnings.size ? [...warnings] : undefined });
+    return c.json({ projects: projects.map(clientProject), warnings: warnings.size ? [...warnings] : undefined });
   });
 
   api.post('/projects', async (c) => {
@@ -563,7 +572,7 @@ export async function createServer(
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
-    return c.json(result, 201);
+    return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
   api.post('/projects/link', async (c) => {
@@ -595,7 +604,7 @@ export async function createServer(
       aspectRatio: result.project.aspectRatio,
       ctx: extractRequestTrackingContext(c.req.raw),
     });
-    return c.json(result, 201);
+    return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
   api.post('/projects/import', (c, next) => bodyLimit({
@@ -664,7 +673,7 @@ export async function createServer(
     }
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
-    return c.json({ project, canvases, activeCanvas });
+    return c.json({ project: clientProject(project), canvases, activeCanvas });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {
@@ -681,7 +690,7 @@ export async function createServer(
       projectId: project.id,
       payload: { project },
     });
-    return c.json({ project });
+    return c.json({ project: clientProject(project) });
   };
 
   api.patch('/projects/:id', handleProjectUpdate);
@@ -740,7 +749,7 @@ export async function createServer(
       model?: string;
     };
     return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: '正在提取实体' }, async ({ signal, progress }) => {
-      return extractProjectEntities(
+      const result = await extractProjectEntities(
         store,
         createWorkflowProviderAdapter(providers),
         projectId,
@@ -754,6 +763,7 @@ export async function createServer(
           model: body.model,
         },
       );
+      return { ...result, project: clientProject(result.project) };
     });
   });
 
@@ -983,7 +993,7 @@ export async function createServer(
       projectId,
       payload: { project },
     });
-    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project });
+    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project: clientProject(project) });
   });
 
   // ==================== ASSETS ====================
@@ -1317,7 +1327,7 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
-  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run',
+  api.on('POST', [
     '/projects/:id/agent/sessions', '/projects/:id/agent/sessions/:sid/turn', '/projects/:id/agent/sessions/:sid/messages',
   ], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
@@ -1334,6 +1344,28 @@ export async function createServer(
       }
     }
     await next();
+  });
+
+  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+    const expected = c.req.header('X-OpenTV-Account-Scope');
+    if (expected) {
+      const accountChanged = () =>
+        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      try {
+        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+          return accountChanged();
+        }
+      } catch (err) {
+        if (err instanceof MissingProviderCredentialsError) return accountChanged();
+        throw err;
+      }
+    }
+    await next();
+  });
+
+  api.post('/projects/:id/video-orders/:orderId/recover', async c => {
+    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'));
+    return assetResponse(c, result);
   });
 
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
@@ -2136,7 +2168,8 @@ export async function createServer(
   });
 
   api.post('/account/logout', async (c) => {
-    agentRuntime.invalidateAgentAccount();
+    // Stop dispatch synchronously, even while the account CLI is still logging out.
+    agentRuntime.invalidateAccountTurns();
     const account = await providers.logoutAccount();
     return c.json({ account });
   });
@@ -2147,7 +2180,7 @@ export async function createServer(
     if (!workspaceId) {
       return c.json({ error: 'workspaceId is required.' }, 400);
     }
-    agentRuntime.invalidateAgentAccount();
+    agentRuntime.invalidateAccountTurns();
     const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
     return c.json({ account });
   });

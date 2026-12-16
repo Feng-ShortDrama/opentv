@@ -1,6 +1,8 @@
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
+import { hasTextHistory } from '../../shared/agent-session-utils.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
-import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
+import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
+import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { execFile, spawn } from 'node:child_process';
@@ -9,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
@@ -103,6 +106,7 @@ import {
   type ProviderAdapterCallbacks,
 } from './adapters.ts';
 import {
+  agentInvocation,
   discoverLocalAgents,
   getBuiltinAgentDef,
   resolveAgentIdAlias,
@@ -332,6 +336,8 @@ interface NativeToolOutput {
   plan?: AgentPlanEntry[];
 }
 
+const APPROVAL_TIMEOUT_MS = 120_000;
+
 interface ActiveRunEntry {
   sessionId: string;
   projectId: string;
@@ -343,7 +349,6 @@ interface ActiveRunEntry {
   stopped: boolean;
   guard: TurnGuard;
   pendingStageCleanup?: Promise<void>;
-  declined?: boolean;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -817,7 +822,7 @@ function historyWithOrigin(session: AgentSession): AgentMessage[] {
 
 function summarizeConversationDigest(messages: AgentMessage[], maxItems = 12): string {
   const relevant = messages
-    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+    .filter((m) => !m.omitFromContext && (m.role === 'user' || m.role === 'assistant') && m.content.trim())
     .slice(-maxItems);
   return relevant
     .map((m) => {
@@ -965,6 +970,13 @@ export async function readSwitchedAgentModel(
   return model;
 }
 
+async function oneShotInvocation(bin: string, args: string[]) {
+  // One-shot prompts are multiline user input. Resolve known Windows shims
+  // directly and never fall back to passing the prompt through cmd.exe.
+  if (process.platform === 'win32') return agentInvocation(bin, args);
+  return { bin, args };
+}
+
 function missingDshProvider() {
   return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
 }
@@ -989,7 +1001,8 @@ async function writeDshModelPatch(
     if (!rest.length && provider == null) {
       // Cordis replaces the whole config. Ask DSH to compose bundle, profile
       // and home layers without booting the agent or passing the user prompt.
-      const { stdout } = await promisify(execFile)(bin, ['--profile', args[1], '--dump-config'], {
+      const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
+      const { stdout } = await promisify(execFile)(command.bin, command.args, {
         cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
@@ -1256,6 +1269,7 @@ export class AgentRuntime {
   private defaultMcpUrl: string;
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
+  private grantLogin?: string;
   private readonly selecting = new Set<string>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
@@ -1610,10 +1624,15 @@ export class AgentRuntime {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
-    if (session.textOnly && ((patch.agentId && patch.agentId !== NATIVE_AGENT_ID) ||
-        (patch.modelId && patch.modelId !== session.modelId))) throw new SessionProviderMismatchError();
-    if (session.textTarget && patch.modelId && (!patch.agentId || patch.agentId === NATIVE_AGENT_ID)) {
-      const provider = textProviderId(patch.modelId);
+    const modelId = typeof patch.modelId === 'string' ? patch.modelId.trim() : '';
+    const agentId = typeof patch.agentId === 'string' ? patch.agentId.trim() : '';
+    const nextAgent = agentId ? resolveAgentIdAlias(agentId) : session.agentId;
+    const nextModel = modelId || session.modelId;
+    if (session.textOnly && (nextAgent !== NATIVE_AGENT_ID || nextModel !== session.modelId)) {
+      throw new SessionProviderMismatchError();
+    }
+    if (session.textTarget && nextAgent === NATIVE_AGENT_ID && (modelId || agentId)) {
+      const provider = textProviderId(nextModel);
       if (provider && provider !== session.textTarget.providerId) throw new SessionProviderMismatchError();
     }
     if (patch.localDraft !== undefined) {
@@ -1637,22 +1656,17 @@ export class AgentRuntime {
     if (typeof patch.reasoning === 'string') {
       session.reasoning = patch.reasoning || undefined;
     }
-    if (typeof patch.modelId === 'string' && patch.modelId.trim()) {
-      session.modelId = patch.modelId.trim();
-    }
-    if (typeof patch.agentId === 'string' && patch.agentId.trim()) {
-      const nextAgent = resolveAgentIdAlias(patch.agentId.trim());
-      if (nextAgent !== session.agentId) {
-        historyWithOrigin(session);
-        if (session.messages.length > 0) {
-          const digest = summarizeConversationDigest(session.messages);
-          session.engineSwitchHistory = digest
-            ? `此前由 ${session.agentId} 执行的对话摘要：\n${digest}`
-            : session.engineSwitchHistory;
-          session.threadId = undefined;
-        }
-        session.agentId = nextAgent;
+    session.modelId = nextModel;
+    if (nextAgent !== session.agentId) {
+      historyWithOrigin(session);
+      if (session.messages.length > 0) {
+        const digest = summarizeConversationDigest(session.messages);
+        session.engineSwitchHistory = digest
+          ? `此前由 ${session.agentId} 执行的对话摘要：\n${digest}`
+          : session.engineSwitchHistory;
+        session.threadId = undefined;
       }
+      session.agentId = nextAgent;
     }
 
     session.updatedAt = new Date().toISOString();
@@ -2022,6 +2036,7 @@ ${choiceHint}
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped || active.abortController.signal.aborted) return false;
 
+    await active.guard.checkLogin?.();
     const session = active.session;
     const approvalMeta = typeof meta === 'string' ? { target: meta, tool: meta } : meta;
     const toolName = typeof meta === 'string' ? meta : meta?.target ?? meta?.tool;
@@ -2034,6 +2049,7 @@ ${choiceHint}
     const now = Date.now();
     const approval: AgentApproval = {
       id: approvalId,
+      expiresAt: now + APPROVAL_TIMEOUT_MS,
       kind,
       title,
       detail,
@@ -2058,8 +2074,8 @@ ${choiceHint}
     const signal = active.abortController.signal;
     signal.addEventListener('abort', deny, { once: true });
     const timeout = setTimeout(() => {
-      void this.approveAction(projectId, sessionId, approvalId, 'deny').catch(deny);
-    }, 120_000).unref();
+      void this.resolveApproval(projectId, sessionId, approvalId, 'expired').catch(deny);
+    }, APPROVAL_TIMEOUT_MS).unref();
     try {
       await this.saveSession(session);
       if (signal.aborted) return false;
@@ -2069,7 +2085,7 @@ ${choiceHint}
         payload: { projectId, sessionId, requestId: approvalId, toolName, title, detail },
       });
       const approved = await answer.promise;
-      if (!approved && !signal.aborted && toolName) active.declined = true;
+      if (!approved && !signal.aborted && toolName) active.guard.blockReason ??= 'unverified';
       return approved;
     } finally {
       clearTimeout(timeout);
@@ -2078,11 +2094,21 @@ ${choiceHint}
     }
   }
 
-  // Do not wait for a remote stream to finish before invalidating pending
-  // confirmations. A late stream must neither write a reply nor drain the queue.
-  invalidateAgentAccount() {
+  private async currentIdentity() {
+    const identity = await this.providers.getAgentSessionIdentity();
+    // A CLI login or workspace switch can bypass the Studio logout route.
+    if (identity?.login !== this.grantLogin) {
+      this.grants.clear();
+      this.grantLogin = identity?.login;
+    }
+    return identity;
+  }
+
+  // Revocation cannot wait for an upstream model that ignores cancellation.
+  invalidateAccountTurns() {
     this.accountGeneration++;
     this.grants.clear();
+    this.grantLogin = undefined;
     for (const run of this.activeRuns.values()) {
       if (run.session.agentId !== NATIVE_AGENT_ID) continue;
       run.stopped = true;
@@ -2093,8 +2119,7 @@ ${choiceHint}
   }
 
   async refreshAgentAccount() {
-    const active = [...this.activeRuns.values()].filter(run => run.guard.binding.checkAccount);
-    await Promise.allSettled(active.map(run => run.guard.binding.checkAccount!()));
+    await Promise.allSettled([...this.activeRuns.values()].map(run => run.guard.checkLogin?.()));
   }
 
   async approveAction(
@@ -2104,16 +2129,32 @@ ${choiceHint}
     decision: 'approve' | 'deny' | 'session',
     alwaysAllow = false,
   ): Promise<AgentSession | null> {
+    return this.resolveApproval(projectId, sessionId, approvalId, decision, alwaysAllow);
+  }
+
+  private async resolveApproval(
+    projectId: string, sessionId: string, approvalId: string,
+    decision: 'approve' | 'deny' | 'session' | 'expired', alwaysAllow = false,
+  ): Promise<AgentSession | null> {
     const key = runKey(projectId, sessionId);
     const active = this.activeRuns.get(key);
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
 
-    await active.guard.binding.checkAccount?.();
-    if (active.stopped || !active.pendingApprovals.has(approvalId)) return null;
+    try {
+      await active.guard.checkLogin?.();
+    } catch {
+      active.abortController.abort();
+      return null;
+    }
+    if (active.abortController.signal.aborted || !active.pendingApprovals.has(approvalId)) return null;
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
+    if (!approved && tool) {
+      const paid = mayUseCredits(tool);
+      active.guard.blockReason = decision === 'expired' ? 'expired' : paid ? 'chargeDenied' : 'denied';
+    }
     const resolversToRun: Array<{ resolve: (approved: boolean) => void; value: boolean }> = [];
 
     if (approved && alwaysAllow) {
@@ -2140,13 +2181,15 @@ ${choiceHint}
           ? alwaysAllow
             ? '已设为自动执行，继续推进'
             : '已确认，正在执行该步骤'
-          : '已跳过此步骤，继续调整',
+          : decision === 'expired' ? '等待确认超时' : '已拒绝此步骤',
       };
     }
     session.updatedAt = new Date().toISOString();
     try {
       await this.saveSession(session);
       if (decision === 'session' && tool && !active.stopped) {
+        // Saving an approval may have overlapped another session's account switch.
+        await active.guard.checkLogin?.();
         const grants = this.grants.get(key) ?? new Set<string>();
         grants.add(tool);
         this.grants.set(key, grants);
@@ -3315,7 +3358,7 @@ ${choiceHint}
     callbacks: ProviderAdapterCallbacks,
   ): Promise<void> {
     const { projectDir, canvas } = context;
-    const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id);
+    const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id, context.guard.binding.executionScope);
     const progress = new TurnSummary();
     const maxRounds = 10;
     const { guard, prior, turn, textModelOverride } = context;
@@ -3382,9 +3425,10 @@ ${choiceHint}
       };
 
       const request = agentModelRequest(modelId);
+      await guard.checkLogin?.();
       const response = await this.providers.generateText({
+        beforeDispatch: guard.checkLogin,
         conversationKey: conversationKey(session),
-        beforeDispatch: guard.binding.checkAccount,
         ...request,
         requireExactProvider: true,
         authorizeText: context.authorizeText,
@@ -3503,6 +3547,14 @@ ${choiceHint}
             }
 
             const name = 'opentv_' + normName;
+            if (normName === 'run_workflow') {
+              const issue = workflowPreflight(guard, content, parsedArgs);
+              if (typeof issue === 'object') throw new Error(issue.retry);
+              if (issue) {
+                guard.blockReason = issue;
+                throw new Error(actionBlockMessage(issue));
+              }
+            }
             const needsPolicyApproval =
               (requiresConfirmation(name, parsedArgs) ||
                 (session.permissionMode === 'on-request' &&
@@ -3541,7 +3593,7 @@ ${choiceHint}
               );
               await callbacks.onToolUpdated({ ...toolEv, waitingApproval: false });
               if (!allowed) {
-                throw new Error('用户取消了该操作');
+                throw new Error(actionBlockMessage(guard.blockReason ?? 'unverified'));
               }
             }
             abortSignal.throwIfAborted();
@@ -3601,7 +3653,7 @@ ${choiceHint}
             toolResult,
             parsedArgs,
           );
-          if (this.activeRuns.get(runKey(session.projectId, session.id))?.declined) {
+          if (guard.blockReason) {
             await callbacks.onMessageComplete(finalMsgId, '', 'final_answer');
             return;
           }
@@ -3791,6 +3843,7 @@ ${choiceHint}
           const patch = path.join(patchDir, 'model.patch.yml');
           await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal);
         }
+        const command = await oneShotInvocation(bin, args);
         abortSignal.throwIfAborted();
         const msgId = randomUUID();
         let fullText = '';
@@ -3801,7 +3854,7 @@ ${choiceHint}
               : new Error(cliFailureSummary(canonicalAgentId, diagnostic));
           let child;
           try {
-            child = spawn(bin, args, {
+            child = spawn(command.bin, command.args, {
               cwd: projectDir,
               env,
               stdio: ['ignore', 'pipe', 'pipe'],
@@ -4095,9 +4148,14 @@ ${choiceHint}
     }
     if (input.singleReference !== undefined && (!session.textOnly || typeof input.singleReference !== 'string' ||
         input.singleReference.length > 8000)) throw new SessionProviderMismatchError();
-    // Legacy bare model IDs resolve later. bindTextRoute rejects any saved transcript
-    // without a matching binding, including when no provider can be checked here.
-    if (!session.textTarget) return;
+    // Do not migrate a legacy transcript by appending a rejected turn. Newer
+    // sessions with bare IDs resolve later and are checked again at dispatch.
+    if (!session.textTarget) {
+      if (session.messages.some(m => m.role === 'assistant' && (!m.agentId || !m.canvasId))) {
+        throw new SessionProviderMismatchError();
+      }
+      return;
+    }
     const current = await currentTextTarget(this.providers, session.textTarget.providerId).catch(() => null);
     if (!current || current.id !== session.textTarget.id) throw new SessionProviderMismatchError();
   }
@@ -4385,7 +4443,7 @@ ${choiceHint}
     const selected = input.selectedNodeIds ?? [];
     const previousCanvas = session.canvasId;
     const previousAgent = session.agentId;
-    const history = historyWithOrigin(session);
+    const history = historyWithOrigin(session).filter(m => !m.omitFromContext);
     session.canvasId = canvas.id;
     if (input.mode) session.mode = input.mode;
     if (input.permissionMode) session.permissionMode = input.permissionMode;
@@ -4422,7 +4480,7 @@ ${choiceHint}
     const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
       m.agentId === session.agentId && m.canvasId === canvas.id;
     const { prior, decisions, requiredProviderIds } = session.textOnly ? {
-      prior: history.filter(m => sameOrigin(m) && !m.omitFromContext), decisions: [], requiredProviderIds: {},
+      prior: history.filter(sameOrigin), decisions: [], requiredProviderIds: {},
     } : resolveTurnDecisions(
       history.filter(sameOrigin), userMsg, session, selected, session.compactedDecisions?.filter(sameOrigin),
     );
@@ -4465,27 +4523,26 @@ ${choiceHint}
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
-    const identity = native ? await this.providers.getAgentSessionIdentity() : undefined;
+    const identity = native ? await this.currentIdentity() : undefined;
     if (native && (generation !== this.accountGeneration || (session.accountOwner && session.accountOwner !== identity?.owner))) {
       throw new SessionProviderMismatchError();
     }
     if (identity) session.accountOwner = identity.owner;
-    const checkAccount = native ? async () => {
+    const guard = new TurnGuard({
+      projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
+      executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
+      initialNodeIds: canvas.nodes.map(n => n.id),
+      videoVersions: requestedVideoVersions(input.content, selected),
+    }, turn, native ? async () => {
       abortController.signal.throwIfAborted();
-      const current = await this.providers.getAgentSessionIdentity();
+      const current = await this.currentIdentity();
       if (generation !== this.accountGeneration || current?.owner !== identity?.owner || current?.login !== identity?.login) {
         abortController.abort();
       }
       abortController.signal.throwIfAborted();
-    } : undefined;
-    const guard = new TurnGuard({
-      checkAccount,
-      projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
-      executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
-      initialNodeIds: canvas.nodes.map(n => n.id),
-    }, turn);
+    } : undefined);
     if (existingRun) {
-      await existingRun.guard.binding.checkAccount?.();
+      await existingRun.guard.checkLogin?.();
       const live = existingRun.session;
       const binding = existingRun.guard.binding;
       const targets = new Set(selected);
@@ -4529,7 +4586,7 @@ ${choiceHint}
     }
 
     if (queueId) session.queuedMessages = session.queuedMessages?.filter(q => q.id !== queueId);
-    const allowFirst = !session.messages.some(m => m.role === 'user' || m.role === 'assistant') && !session.compactedSummary;
+    const allowFirst = !hasTextHistory(session);
     session.messages.push(userMsg);
     session.localDraft = undefined;
 
@@ -4605,7 +4662,7 @@ ${choiceHint}
     const messageId = input.receiptId || 'msg-' + randomUUID();
     const sessionId = session.id;
     const projectId = session.projectId;
-    const declined = () => native && this.activeRuns.get(runKey(projectId, sessionId))?.declined;
+    const blocked = () => native ? context.guard.blockReason : undefined;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
     const rawMessageTexts = new Map<string, string>();
@@ -4616,7 +4673,7 @@ ${choiceHint}
     const upsertMessage = async (msg: AgentMessage, immediate = true) => {
       if (abortController.signal.aborted) return;
       if (session.textOnly && input.singleReference && msg.role === 'assistant') msg.omitFromContext = true;
-      if (immediate && msg.role === 'assistant') await context.guard.binding.checkAccount?.();
+      if (immediate && msg.role === 'assistant') await context.guard.checkLogin?.();
       msg.canvasId = session.canvasId;
       const idx = session.messages.findIndex((m) => m.id === msg.id);
       if (idx >= 0) {
@@ -4709,7 +4766,7 @@ ${choiceHint}
         );
       },
       onMessageDelta: async (id, delta, phase) => {
-        if (declined()) return;
+        if (blocked()) return;
         const existing = session.messages.find((m) => m.id === id);
         const rawText = `${rawMessageTexts.get(id) ?? existing?.content ?? ''}${delta}`;
         rawMessageTexts.set(id, rawText);
@@ -4737,11 +4794,13 @@ ${choiceHint}
         rawMessageTexts.delete(id);
         const finalRaw = text || fallbackRaw || '';
         const existing = session.messages.find((m) => m.id === id);
-        const approvalDeclined = declined();
-        const effectiveRaw = approvalDeclined ? 'The action was not approved and did not run.' : finalRaw;
+        const actionBlockReason = blocked();
+        const approvalDeclined = actionBlockReason === 'denied' || actionBlockReason === 'chargeDenied';
+        const effectiveRaw = actionBlockReason ? actionBlockMessage(actionBlockReason) : finalRaw;
         const extracted = session.textOnly ? null : extractChoiceCardFromText(effectiveRaw);
         const msg: AgentMessage = {
           ...(approvalDeclined ? { approvalDeclined } : {}),
+          ...(actionBlockReason ? { actionBlockReason } : {}),
           id,
           role: 'assistant',
           content: extracted ? extracted.text : effectiveRaw,
@@ -4788,6 +4847,8 @@ ${choiceHint}
         );
       },
       onToolFinished: async (ev, _rawResult, toolArgs) => {
+        const label = generationLabel(ev, blocked());
+        if (label) ev = { ...ev, label };
         const existing = session.messages.find((m) => m.id === `tool:${ev.callId}`);
         if (ev.files?.length) {
           for (const f of ev.files) {
@@ -4809,6 +4870,7 @@ ${choiceHint}
             content: `${ev.tool}: ${ev.summary || ev.label}`,
             createdAt: existing?.createdAt ?? new Date(ev.startedAt).toISOString(),
             toolEvent: ev,
+            ...(ev.status === 'failed' && blocked() ? { actionBlockReason: blocked() } : {}),
           },
           true,
         );
@@ -4844,13 +4906,16 @@ ${choiceHint}
         if (input.singleReference) messages.push({ role: 'user', content: input.singleReference });
         const result = await this.providers.generateText({
           ...agentModelRequest(turn.modelId), requireExactProvider: true, authorizeText: context.authorizeText,
-          beforeDispatch: context.guard.binding.checkAccount,
+          beforeDispatch: context.guard.checkLogin,
           messages, signal: abortController.signal, stream: true,
           onDelta: delta => callbacks.onMessageDelta(messageId, delta),
         });
         await callbacks.onMessageComplete(messageId, result.content, 'final_answer');
       } else if (pi) {
         const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true);
+        // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
+        await yieldToEventLoop();
+        abortController.signal.throwIfAborted();
         const { runPiTurn } = await import('./pi-embedded.ts');
         const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
         const approvedScripts = new Map<string, string>();
@@ -4860,7 +4925,7 @@ ${choiceHint}
         const { canvas } = context;
         if (session.canvasId === turn.canvasId) session.canvasId = canvas.id;
         turn.canvasId = canvas.id;
-        const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id);
+        const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id, context.guard.binding.executionScope);
         const signal = abortController.signal;
         const extraTools: OpenTvAgentTool[] = [];
         for (const { function: spec } of NATIVE_AGENT_TOOLS) {
@@ -4918,6 +4983,13 @@ ${choiceHint}
           context: {
             projectId, canvasId: canvas.id, mode: turn.mode, signal,
             askBeforeExecution: turn.permissionMode === 'on-request',
+            workflowIssue: args => {
+              const issue = workflowPreflight(context.guard, input.content, args);
+              if (typeof issue === 'object') return issue;
+              if (issue) context.guard.blockReason = issue;
+              return issue && actionBlockMessage(issue);
+            },
+            blockMessage: () => context.guard.blockReason && actionBlockMessage(context.guard.blockReason),
             authorized: (name, args) => this.grants.get(key)?.has(name) ||
               (turn.permissionMode !== 'on-request' && authorize(name, args)),
             confirm: req => this.requestApproval(sessionId, projectId, 'tool', req.title, req.detail, req.toolName),
@@ -4950,7 +5022,7 @@ ${choiceHint}
       }
 
       abortController.signal.throwIfAborted();
-      await context.guard.binding.checkAccount?.();
+      await context.guard.checkLogin?.();
       const activeRun = this.activeRuns.get(runKey(projectId, sessionId));
       if (!activeRun || activeRun.stopped || activeRun.abortController !== abortController) {
         return { session, assistantMessage: lastAssistantMessage };
@@ -5009,6 +5081,10 @@ ${choiceHint}
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
         details: error instanceof AgentTurnError ? error.details : billing,
       };
+      // No native request can leave before bindTextRoute persists a recipient.
+      // Keep the failed input for explicit retry, out of later turns and summaries.
+      const pending = session.messages.at(-1);
+      if (native && !session.textTarget && pending?.role === 'user') pending.omitFromContext = true;
       session.billing = aborted ? undefined : billing;
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;
@@ -5134,7 +5210,7 @@ ${choiceHint}
 
   private async compactHistory(session: AgentSession): Promise<AgentSession> {
     if (session.textOnly) return session;
-    const history = historyWithOrigin(session);
+    const history = historyWithOrigin(session).filter(m => !m.omitFromContext);
     const sameOrigin = session.compactedAgentId === session.agentId && session.compactedCanvasId === session.canvasId;
     const existingDigest = sameOrigin && session.compactedSummary ? `${session.compactedSummary}\n` : '';
     const relevant = history.filter(m => m.agentId === session.agentId && m.canvasId && m.canvasId === session.canvasId);

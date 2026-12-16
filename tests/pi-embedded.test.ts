@@ -34,6 +34,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   const workspaceRequests: Array<[string, string | undefined]> = [];
   let emptyCatalog = false;
   let hostId = '';
+  let workflowMistake: object | undefined;
   let authorized = true;
   let recharge = 'https://go.open-design.ai/recharge';
   const link = httpServer(async (req, res) => {
@@ -86,7 +87,20 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       setTimeout(() => res.destroy(), 100);
       return;
     }
-    if (input === 'script' || input === 'two scripts') {
+    if (workflowMistake && input === '运行选中节点') {
+      send({ tool_calls: [{ id: 'mistake', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify(workflowMistake),
+      } }] }, 'tool_calls');
+    } else if (last.role === 'tool' && last.tool_call_id === 'mistake' && /nodeIds.*scene/.test(last.content)) {
+      send({ tool_calls: [{ id: 'corrected', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify({ nodeIds: ['scene'] }),
+      } }] }, 'tool_calls');
+    } else if (['基于新的剧情，重新运行工作流', '运行全部节点', '运行选中节点', 'missing scope'].includes(input)) {
+      const args = input === '运行选中节点' ? { nodeIds: ['scene'] } : input === 'missing scope' ? {} : { all: true };
+      send({ tool_calls: [{ id: 'workflow', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify(args),
+      } }] }, 'tool_calls');
+    } else if (input === 'script' || input === 'two scripts') {
       const names = input === 'script' ? ['one'] : ['one', 'two'];
       send({ tool_calls: names.map((id, index) => ({
         id, index, type: 'function', function: {
@@ -304,6 +318,98 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.deepEqual(await readdir(pi, { recursive: true }), before);
     for (const [name, data] of Object.entries(files)) assert.equal(await readFile(path.join(pi, name), 'utf8'), data);
     await rm(path.join(home, '.pi'), { recursive: true });
+  });
+
+  await t.test('workflow scope precedes approval and only a valid request reaches the executor', async t => {
+    const rt = handle.agentRuntime;
+    const current = await handle.store.getCanvas(project.id, canvas.id);
+    const run = t.mock.method(handle.executor, 'runWorkflow', async () => ({
+      canvas: current, job: { id: 'mock-workflow', status: 'completed' },
+    }));
+    const original = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 120_000) expire = callback;
+      return original(callback, ms, ...args);
+    });
+    const rerun = '基于新的剧情，重新运行工作流';
+    const selected = '运行选中节点';
+    for (const permissionMode of ['auto', 'on-request'] as const) {
+      for (const selectedNodeIds of [[], ['scene']]) {
+        for (const content of [rerun, '运行全部节点', selected, 'missing scope']) {
+          const allowed = content === selected && selectedNodeIds.length > 0;
+          const extra = await rt.createSession(project.id, { permissionMode });
+          const before = run.mock.callCount();
+          let cards = 0;
+          const off = eventBus.subscribe(e => {
+            if (e.type !== 'agent:confirm' || e.sessionId !== extra.id) return;
+            cards++;
+            void rt.approveAction(project.id, extra.id, String(e.payload?.requestId), 'approve');
+          });
+          const result = await rt.sendMessage(project.id, extra.id, { content, selectedNodeIds });
+          off();
+          assert.equal(cards, Number(allowed && permissionMode === 'on-request'));
+          assert.equal(run.mock.callCount() - before, Number(allowed));
+          const last = result.messages.at(-1)!;
+          if (content === 'missing scope') {
+            assert.match(last.toolCalls?.[0].error ?? '', /nodeIds/);
+            assert.equal(last.content, 'finished');
+          }
+          assert.equal(last.actionBlockReason, allowed || content === 'missing scope' ? undefined : content === selected ? 'selection' : 'scope');
+          assert.ok(!last.approvalDeclined);
+        }
+      }
+      for (const mistake of [{}, { all: true }, { all: true, nodeIds: ['scene'] }]) {
+        const extra = await rt.createSession(project.id, { permissionMode });
+        const before = run.mock.callCount();
+        const cards: unknown[] = [];
+        const off = eventBus.subscribe(e => {
+          if (e.type !== 'agent:confirm' || e.sessionId !== extra.id) return;
+          cards.push(e.payload?.detail);
+          void rt.approveAction(project.id, extra.id, String(e.payload?.requestId), 'approve');
+        });
+        workflowMistake = mistake;
+        try {
+          const result = await rt.sendMessage(project.id, extra.id, {
+            content: selected, selectedNodeIds: ['scene'], explicitSettings: { executionScope: 'selected' },
+          });
+          const last = result.messages.at(-1)!;
+          assert.deepEqual(last.toolCalls?.map(call => call.status), ['error', 'completed']);
+          assert.match(last.toolCalls?.[0].error ?? '', /nodeIds.*scene/);
+          assert.equal(last.content, 'finished');
+          assert.equal(last.actionBlockReason, undefined);
+          assert.deepEqual(cards, permissionMode === 'auto' ? [] : ['{"nodeIds":["scene"]}']);
+          assert.equal(run.mock.callCount() - before, 1);
+          assert.deepEqual(run.mock.calls[before].arguments[2]?.nodeIds, ['scene']);
+        } finally {
+          off();
+          workflowMistake = undefined;
+        }
+      }
+      for (const decision of permissionMode === 'auto' ? ['approve'] as const : ['approve', 'deny', 'expired'] as const) {
+        const extra = await rt.createSession(project.id, { permissionMode });
+        const before = run.mock.callCount();
+        const offset = events.length;
+        const confirmation = permissionMode === 'on-request' && next('agent:confirm');
+        const pendingTurn = rt.sendMessage(project.id, extra.id, {
+          content: rerun, explicitSettings: { executionScope: 'all' }, selectedNodeIds: ['scene'],
+        });
+        if (confirmation) {
+          const id = String((await confirmation).payload?.requestId);
+          assert.equal(run.mock.callCount(), before);
+          assert.ok((await rt.getSession(project.id, extra.id))?.approvals?.[0].expiresAt);
+          if (decision === 'expired') expire!();
+          else await rt.approveAction(project.id, extra.id, id, decision);
+          assert.equal(await rt.approveAction(project.id, extra.id, id, 'approve'), null);
+        }
+        const last = (await pendingTurn).messages.at(-1)!;
+        assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, Number(!!confirmation));
+        assert.equal(run.mock.callCount() - before, Number(decision === 'approve'));
+        assert.equal(last.actionBlockReason, decision === 'deny' ? 'chargeDenied' : decision === 'expired' ? 'expired' : undefined);
+        assert.equal(Boolean(last.approvalDeclined), decision === 'deny');
+        if (decision === 'expired') assert.match(last.toolCalls?.[0].error ?? '', /timed out after 2 minutes/);
+      }
+    }
   });
 
   await t.test('declined confirmation is single use', async () => {

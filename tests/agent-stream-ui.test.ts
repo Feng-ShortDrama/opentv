@@ -29,12 +29,18 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     name: 'gpt-4o', displayName: 'gpt-4o', id: 'gpt-4o', providerId,
     providerKind: 'openai-compatible', modality: 'text', categories: [],
   }));
+  const targetFor = (providerId: string) => ({
+    id: 'target-' + providerId, providerId, host: 'offline.test', endpointId: providerId, accountAlias: 'fixture',
+  });
   const session = {
+    textTarget: targetFor('opendesign-account'),
     id: sessionId, projectId, canvasId: canvas.id, title: 'Session', agentId: 'opentv-native',
     state: 'idle', updatedAt: new Date().toISOString(), mode: 'auto', modelId: models[1].id, messages: [] as AgentMessage[],
   };
   const otherSession = { ...session, id: 'other', title: 'Other session', messages: [] };
-  const secondSession = { ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o' };
+  const secondSession = {
+    ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o', textTarget: targetFor('Mini-A'),
+  };
   const stagePosts: { session: string; canvasId: string; modelId: string; selectedNodeIds: string[]; expectedRevision: string }[] = [];
   let stageMode = false;
   let holdSelection: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -78,6 +84,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
             res.writeHead(status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(value));
           };
+          const target = url.match(/^\/api\/providers\/([^/]+)\/text-target$/);
+          if (target) return json({ target: targetFor(target[1]) });
           switch (url) {
             case '/api/settings': return json({ telemetryEnabled: false });
             case '/api/account/status': return json({ signedIn: true });
@@ -220,6 +228,17 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   snapshot({});
   await visible(reply.content);
   emit('agent:delta', { messageId: 'stale', delta: 'Stale frame' });
+  const summary = 'Required provider "atlascloud" has no credentials or conflicts with the requested model. No fallback is authorized.';
+  session.messages.splice(-1, 0, {
+    id: 'tool:wf', role: 'tool', content: summary, createdAt: new Date().toISOString(),
+    toolEvent: { callId: 'wf', tool: 'opentv_run_workflow', label: 'Executed canvas workflow',
+      status: 'failed', summary, startedAt: Date.now() },
+  });
+  snapshot({});
+  await visible('Workflow blocked');
+  assert.equal(await page.$eval('.otv-tool-failure', (el, expected) =>
+    el.textContent === expected && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight, summary), true);
+
   for (const [id, label] of [['one', 'Deny'], ['two', 'Allow charges for this tool this session']]) {
     snapshot({ state: 'waiting', approvals: [{ id, target: 'opentv_run_node', title: 'Generate ' + id, detail: 'Test' }] });
     await visible('Generate ' + id);
@@ -302,7 +321,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await visible('This model is unavailable');
 
   // Dispatch Enter in the selection's event loop tick, before React can render
-  // the PATCH response. Both providers publish the same raw model ID.
+  // the PATCH response. Model changes within one service reuse this session.
   const selectAndSend = async (target: string) => {
     await page.type('.otv-agent-composer textarea', 'Rapid switch');
     await page.click('.otv-agent-composer .otv-picker-trigger');
@@ -316,9 +335,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     }, option);
   };
   for (const [target, slow] of [
-    ['byok:Mini-A:gpt-4o', false],
-    ['byok:Mini-B:gpt-4o', false],
-    ['byok:Mini-A:gpt-4o', true],
+    [models[0].id, false],
+    [models[1].id, false],
+    [models[0].id, true],
   ] as const) {
     const before = sent.length;
     patchStarted = false;
@@ -351,7 +370,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   }
   failPatch = true;
   const beforeFailure = sent.length;
-  await selectAndSend('byok:Mini-B:gpt-4o');
+  await selectAndSend(models[1].id);
   await visible('Selection failed');
   assert.equal(sent.length, beforeFailure);
   assert.equal(await page.$eval('.otv-agent-composer textarea', el => (el as HTMLTextAreaElement).value), 'Rapid switch');
@@ -376,9 +395,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   };
   await openStage(canvas.id);
   for (const [target, held, fail] of [
-    ['byok:Mini-B:gpt-4o', true, false],
-    ['byok:Mini-A:gpt-4o', false, false],
-    ['byok:Mini-B:gpt-4o', true, true],
+    [models[1].id, true, false],
+    [models[0].id, false, false],
+    [models[1].id, true, true],
   ] as const) {
     failPatch = fail;
     patchStarted = false;
@@ -423,5 +442,14 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     session: secondSession.id, canvasId: second.id, modelId: secondSession.modelId,
     selectedNodeIds: ['stage-' + second.id], expectedRevision: second.revision,
   });
+  // Identical raw model IDs at different services require a blank chat.
+  await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === '', {}, input);
+  await selectAndSend('byok:Mini-B:gpt-4o');
+  await visible('Switch services in a blank chat');
+  await visible('Endpoint Mini-B');
+  await click('Cancel');
+  await page.waitForSelector(input);
+  assert.equal(stagePosts.length, 3);
+  assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'Rapid switch');
   assert.deepEqual(errors, []);
 });

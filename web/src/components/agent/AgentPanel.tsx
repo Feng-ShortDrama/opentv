@@ -45,6 +45,7 @@ import {
   summarizeAgentSession,
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
+import { hasTextHistory } from '@shared/agent-session-utils';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable } from '@shared/model-capabilities';
@@ -255,7 +256,7 @@ export const AgentPanel: React.FC = () => {
   const liveTarget = useTextTarget(bound?.providerId);
   const paused = currentAgentId === 'opentv-native' && !!activeSession && (
     bound ? liveTarget !== undefined && liveTarget?.id !== bound.id
-      : !!(activeSession.textOnly || activeSession.compactedSummary || activeSession.messages.length && activeSession.state !== 'running')
+      : !!(activeSession.textOnly || activeSession.state !== 'running' && hasTextHistory(activeSession))
   );
   const switching = !!serviceChoice && serviceChoice.sessionId === activeSession?.id;
   const isolated = !!activeSession?.textOnly || paused || switching;
@@ -629,7 +630,7 @@ export const AgentPanel: React.FC = () => {
     const values = { ...choices };
     if (patch.mode) {
       values.mode = patch.mode;
-      if (values.executionScope === 'all') delete values.executionScope;
+      if (patch.mode === 'plan' || values.executionScope === 'all') delete values.executionScope;
     }
     if (!activeSession) {
       if (patch.mode) setDraftMode(patch.mode);
@@ -714,6 +715,8 @@ export const AgentPanel: React.FC = () => {
       const switchingEngine = next.agentId !== ctx.currentAgentId;
       if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
           ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
+        // Enter can arrive before React commits the service-switch confirmation.
+        latestCtxRef.current = { ...ctx, isolated: true };
         setServiceChoice({ sessionId: ctx.activeSession.id, modelId: next.modelId });
         return;
       }
@@ -916,16 +919,23 @@ export const AgentPanel: React.FC = () => {
       textToSend: string,
       extra?: {
         clearInput?: boolean;
+        retry?: AgentSession['messages'][number];
         choiceCardResponse?: AgentChoiceCardResponse;
       },
     ): Promise<boolean> => {
       const ctx = latestCtxRef.current;
       if (ctx.isolated) return false;
       const trimmed = textToSend.trim();
-      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : [];
+      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : extra.retry?.attachments ?? [];
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
+      const turnChoices = { ...ctx.choices };
+      if (ctx.currentMode === 'plan') delete turnChoices.executionScope;
+      if (turnChoices.executionScope === 'selected' && !ctx.selectedNodes.length) {
+        pushToast(ctx.isZh ? '请先选择本轮允许运行的节点。' : 'Select nodes to allow for this turn.', 'warning');
+        return false;
+      }
       const pending = hasPendingSelection(canvasKey(ctx.activeProjectId, ctx.activeCanvasId));
       if (!pending && ctx.activeSession && !ctx.currentModelId) {
         const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
@@ -991,8 +1001,8 @@ export const AgentPanel: React.FC = () => {
         setAttachOpen(false);
       };
 
-      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
-      const explicitSettings = Object.values(ctx.choices).some(Boolean) ? ctx.choices : undefined;
+      const currentMentions = extra?.clearInput !== false ? ctx.mentions : extra.retry?.mentions ?? [];
+      const explicitSettings = Object.values(turnChoices).some(Boolean) ? turnChoices : undefined;
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
       scheduleScrollToBottom(true);
@@ -1048,7 +1058,9 @@ export const AgentPanel: React.FC = () => {
 
   const handleContinueTurn = useCallback(
     (promptText: string) => {
-      void handleSendText(promptText, { clearInput: false });
+      const last = latestCtxRef.current.activeSession?.messages.at(-1);
+      const retry = last?.role === 'user' && last.omitFromContext ? last : undefined;
+      void handleSendText(retry?.content ?? promptText, { clearInput: false, retry });
     },
     [handleSendText],
   );
@@ -1767,8 +1779,8 @@ export const AgentPanel: React.FC = () => {
                     ? '搭建节点、修改画布或生成素材前逐一展示详情并等待确认。'
                     : 'Pause and show a plain-language summary before each canvas or media action.'
                   : isZh
-                    ? '按计划连续自动执行所有工具步骤，无需中途弹窗确认。'
-                    : 'Run all canvas and media actions continuously without pausing.'}
+                    ? '自动执行已授权的步骤。额外扣费或删除操作可能需要确认。'
+                    : 'Run authorized steps automatically. Additional charges or deletions may require confirmation.'}
               </p>
             </div>
 

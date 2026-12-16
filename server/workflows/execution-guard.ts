@@ -5,7 +5,8 @@ import type { CanvasDocument } from '../../shared/types.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 
 export interface ExecutionOptions {
-  checkAccount?: () => Promise<void>;
+  onRejected?: (revision: string) => void;
+  checkLogin?: () => Promise<void>;
   expectedRevision?: string;
   authorizedNodeIds?: string[];
   requiredProviderId?: string;
@@ -28,6 +29,8 @@ export class ExecutionRevision {
   constructor(expected?: string) {
     this.expected = expected;
   }
+
+  get current() { return this.expected; }
 
   private enqueue<T>(fn: (revision?: string) => Promise<T>): Promise<T> {
     if (this.expected === undefined) return fn();
@@ -80,11 +83,24 @@ export class ExecutionReceipt {
     if (key) this.completed = path.join(dir, fingerprint(canvasId, nodeId, key) + '.done');
   }
 
+  // Persist only the digest so a recovered task can complete the original
+  // logical operation without storing its caller-supplied idempotency key.
+  get completionDigest() {
+    return this.completed && path.basename(this.completed, '.done');
+  }
+
+  async finishRecovered(jobId: string, digest?: string) {
+    if (await this.pendingJob() !== jobId) return;
+    if (!digest) return this.release();
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid execution receipt');
+    await rename(this.pending, path.join(path.dirname(this.pending), digest + '.done'));
+  }
+
   pendingJob() {
     return readJob(this.pending);
   }
 
-  async clearAfterManualRun(prior: string) {
+  async clearIfPending(prior: string) {
     if (await this.pendingJob() === prior) await this.release();
   }
 

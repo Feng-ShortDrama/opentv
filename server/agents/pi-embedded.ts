@@ -6,6 +6,7 @@ import {
   type ResourceLoader, type ToolDefinition, type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
 import { applyOpenCodeSession } from '../providers/compatible.ts';
+import { appendTextPath } from '../providers/text-url.ts';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
 import { buildOpenDesignWorkspaceHeaders } from '../providers/opendesign.ts';
@@ -63,9 +64,9 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Recor
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   let declined = false;
-  const deny = () => {
+  const deny = (reason = ctx.blockMessage?.()) => {
     declined = true;
-    return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
+    return { block: true, terminate: true, reason: reason ?? 'Could not verify approval. The action did not run.' };
   };
   const beforeTool = async (raw: unknown) => {
     if (declined) return deny();
@@ -75,14 +76,21 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
+    if (toolName === 'opentv_run_workflow') {
+      const issue = ctx.workflowIssue?.(input);
+      if (typeof issue === 'object') return { block: true, reason: issue.retry };
+      if (issue) return deny(issue);
+    }
     if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) return deny();
     if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
         ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
       toolName, title,
-      detail: (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
-        (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
+      detail: toolName === 'opentv_run_workflow'
+        ? JSON.stringify({ all: input.all, nodeIds: input.nodeIds })
+        : (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
+          (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
     });
     if (!approved) return deny();
   };
@@ -232,13 +240,16 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   runtime.streamSimple = (model, messages, options) => stream(model, messages, {
     ...options,
     async fetch(input, init) {
-      await deps.turn?.binding.checkAccount?.();
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.href !== appendTextPath(new URL(baseUrl), 'chat/completions').href) {
+        throw new AgentTurnError('model_unavailable', 'The text endpoint changed.');
+      }
       applyOpenCodeSession(url, headers, deps.conversationKey);
       // This hook runs again for every tool continuation, with the exact route and credential used by Pi.
       await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
+      await deps.turn?.checkLogin?.();
       signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
       if (!response.ok) {

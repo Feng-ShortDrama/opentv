@@ -54,6 +54,7 @@ async function fixture(t: TestContext) {
   const atlasKey = randomUUID();
   const state = {
     status: 200, catalog: 0, chats: 0, atlas: 0, tools: false, json: 0, streamError: false,
+    forwardedFailedInput: false,
     chatGate: undefined as Promise<void> | undefined,
     media: [{ model: 'still', kind: 'image' }],
     models: [firstModel, { id: 'two' }],
@@ -95,6 +96,7 @@ async function fixture(t: TestContext) {
     let raw = '';
     for await (const part of req) raw += part;
     const body = JSON.parse(raw);
+    if (raw.includes('unsent-private-draft')) state.forwardedFailedInput = true;
     if (!state.models.some(m => m.id === body.model)) return json({ error: { code: 'model_not_found' } }, 404);
     if (state.chatGate) await state.chatGate;
     if (state.status !== 200) return json({ error: state.error }, state.status);
@@ -188,15 +190,20 @@ test('native turns stream Link text and execute fragmented tool calls after sign
   const { state, runtime, providers, project, signIn } = await fixture(t);
   process.env.OPENTV_PI_AGENT = '0';
   const session = await runtime.createSession(project.id);
-  const send = () => runtime.sendMessage(project.id, session.id, { content: 'Show canvas' });
-  await assert.rejects(send, /AtlasCloud API key is missing/);
+  const send = (content: string) => runtime.sendMessage(project.id, session.id, { content });
+  await assert.rejects(send('unsent-private-draft'), /AtlasCloud API key is missing/);
+  const failed = await runtime.getSession(project.id, session.id);
+  assert.equal(failed?.textTarget, undefined);
+  assert.equal(failed?.messages.at(-1)?.omitFromContext, true);
   await signIn();
   const catalog = await providers.listModels({ providerId: 'opendesign-account' });
   assert.ok(catalog.some(m => m.id === 'opendesign:still' && m.modality === 'image'));
   assert.ok(catalog.some(m => m.id === 'opendesign:one' && m.displayName === 'Model One' && m.modality === 'text'));
   const deltas: unknown[] = [];
   t.after(eventBus.subscribe(e => { if (e.type === 'agent:delta') deltas.push(e.payload?.delta); }));
-  const result = await send();
+  const result = await send('Show canvas');
+  assert.equal(result.textTarget?.providerId, 'opendesign-account');
+  assert.equal(state.forwardedFailedInput, false);
   assert.deepEqual(deltas, ['Hello', ' world']);
   assert.equal(result.messages.at(-1)?.content, 'Hello world');
   assert.equal(result.messages.at(-1)?.toolCalls?.[0].status, 'completed');
