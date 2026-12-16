@@ -37,10 +37,6 @@ interface ShowcaseTemplate {
   buildGraph: (aspectRatio: AspectRatio) => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
 
-// Academy and Creator Challenge content is not ready for launch yet; both pages show a
-// "Coming soon" placeholder until this flag is flipped back on.
-const COMMUNITY_CONTENT_READY = false as boolean;
-
 // Unsplash License images (free for commercial use, no attribution required), bundled as
 // WebP so the mounted build shows them without a server route. Sources: assets/coming-soon/SOURCES.md.
 const COMING_SOON_IMAGES: Record<'academy' | 'challenge', string[]> = {
@@ -222,6 +218,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const ready = useAppStore(s => s.runtimeConfig.featureFlags.communityContentReady);
   const templates = useAppStore((s) => s.templates);
   const refreshTemplates = useAppStore((s) => s.refreshTemplates);
   const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
@@ -357,7 +354,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     }
   };
 
-  if (!COMMUNITY_CONTENT_READY && (mode === 'challenge' || mode === 'academy')) {
+  if (!ready && (mode === 'challenge' || mode === 'academy')) {
     const copy = mode === 'challenge' ? t.community.comingSoon.challenge : t.community.comingSoon.academy;
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid={`${mode}-view`}>
