@@ -2110,6 +2110,22 @@ for (const [model, providerId] of [
   });
 }
 
+it('OPEND-7140: a configured Ark video ignores account limits for the same model alias', () => {
+  const model = 'doubao-seedance-1-5-pro';
+  const result = evaluateCanvasNodeAvailability({
+    node: makeVideoNode({ model, providerId: undefined, mode: 'text-to-video', durationSec: 8, resolution: '1080p' }),
+    models: [{ ...MAGI_VIDEO, id: `opendesign:${model}`, aliases: [model],
+      capabilities: { durations: [4], resolutions: ['480p'] } }],
+    providers: [OD_PROVIDER, ATLAS_NO_KEY, {
+      id: 'volcengine-ark', name: 'Ark', kind: 'openai-compatible', enabled: true,
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', hasApiKey: true,
+    }],
+    accountStatus: SIGNED_IN_SINGLE_WS, forExecution: true, modelsLoaded: true,
+    modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.deepEqual(result.ready && result.videoSpec, { durationSec: 8, resolution: '1080p' });
+});
+
 it('OPEND-7140: an unbound video uses the preferred account model for confirmation', () => {
   const lite = {
     ...MAGI_VIDEO, id: 'opendesign:lite',

@@ -982,7 +982,9 @@ export function evaluateCanvasNodeAvailability(params: {
     // Match the executor defaults before checking the account catalog.
     const durationSec = node.data.durationSec ?? 5;
     const resolution = node.data.resolution ?? '720p';
-    const patch = model?.providerKind === 'opendesign-account'
+    // A configured BYOK route can share an alias with an account model.
+    const patch = model?.providerKind === 'opendesign-account' &&
+      !providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)
       ? reconcileNodeParamsForModel('video', { durationSec, resolution }, model)
       : {};
     result.videoSpec = { durationSec: patch.durationSec ?? durationSec, resolution: patch.resolution ?? resolution };
