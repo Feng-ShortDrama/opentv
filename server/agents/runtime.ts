@@ -1250,6 +1250,7 @@ export class AgentRuntime {
   private defaultMcpUrl: string;
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
+  private grantLogin?: string;
   private readonly selecting = new Set<string>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
@@ -2051,8 +2052,20 @@ ${choiceHint}
     }
   }
 
+  private async currentLogin() {
+    const login = await agentLoginIdentity();
+    // A CLI profile switch bypasses the Studio logout route. All sessions
+    // share this account, so discard every prior grant on a login change.
+    if (login !== this.grantLogin) {
+      this.grants.clear();
+      this.grantLogin = login;
+    }
+    return login;
+  }
+
   async invalidateAccountTurns() {
     this.grants.clear();
+    this.grantLogin = undefined;
     const runs = [...this.activeRuns.values()].filter(run => run.session.agentId === NATIVE_AGENT_ID);
     for (const run of runs) {
       run.stopped = true;
@@ -2127,6 +2140,8 @@ ${choiceHint}
     try {
       await this.saveSession(session);
       if (decision === 'session' && tool && !active.stopped) {
+        // Saving an approval may have overlapped another session's account switch.
+        await active.guard.checkLogin?.();
         const grants = this.grants.get(key) ?? new Set<string>();
         grants.add(tool);
         this.grants.set(key, grants);
@@ -4415,14 +4430,14 @@ ${choiceHint}
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
-    const login = native ? await agentLoginIdentity() : undefined;
+    const login = native ? await this.currentLogin() : undefined;
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
       videoVersions: requestedVideoVersions(input.content, selected),
     }, turn, native ? async () => {
-      if (await agentLoginIdentity() !== login) abortController.abort();
+      if (await this.currentLogin() !== login) abortController.abort();
       abortController.signal.throwIfAborted();
     } : undefined);
     if (existingRun) {

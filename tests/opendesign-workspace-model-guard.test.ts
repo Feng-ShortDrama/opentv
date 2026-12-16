@@ -659,6 +659,25 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
   });
 }
 
+test('OPEND-7254: a CLI account switch revokes session grants even in the same workspace', { timeout: 30_000 }, async t => {
+  const { state, run, approve, pending } = await chargeFixture(t);
+  const first = run();
+  const card = await pending(first);
+  await approve(card.id, 'session');
+  await first;
+  // A second turn with the original login should still honor the grant.
+  await run();
+  assert.equal(state.videoSubmissions.length, 2);
+  await state.switchAccount();
+  const next = run();
+  const fresh = await pending(next);
+  assert.notEqual(fresh.id, card.id);
+  assert.equal(state.chatRequests.at(-1)?.workspaceId, state.chatRequests[0].workspaceId);
+  await approve(fresh.id, 'deny');
+  await next;
+  assert.equal(state.videoSubmissions.length, 2);
+});
+
 test('OPEND-7254: a pending card is invalid while account logout is still in progress', async t => {
   const { studio, state, url, run, approve, pending } = await chargeFixture(t);
   const entered = Promise.withResolvers<void>();
