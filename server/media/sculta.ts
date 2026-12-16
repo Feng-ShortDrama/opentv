@@ -1,12 +1,11 @@
 import { agentInvocation } from '../agents/invocation.ts';
 import { buildExternalAgentEnv } from '../agents/environment.ts';
-import { execFile, spawn } from 'node:child_process';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type {
   AssetItem,
   ScultaBuildResult,
@@ -16,7 +15,6 @@ import type {
 import { emitEvent } from '../events.ts';
 import { ProjectStore, sanitizeFilename } from '../projects/store.ts';
 
-const execFileAsync = promisify(execFile);
 
 export type ScultaViewMode =
   | 'quad'
@@ -311,7 +309,7 @@ async function runSubprocess(
     };
 
     const onAbort = () => {
-      child.kill('SIGTERM');
+      void stopChild(child);
       finish(new Error('Sculta execution cancelled'));
     };
 
@@ -321,7 +319,7 @@ async function runSubprocess(
 
     const timeoutMs = opts.timeoutMs ?? 120_000;
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      void stopChild(child);
       finish(new Error(`Sculta timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
 

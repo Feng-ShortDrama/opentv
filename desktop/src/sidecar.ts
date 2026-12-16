@@ -1,3 +1,4 @@
+import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
@@ -298,8 +299,10 @@ export class DesktopSidecarManager {
       cwd: this.appRoot,
       env,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      detached: process.platform !== 'win32',
       windowsHide: true,
     });
+    watchSidecarGroups(child);
     this.child = child;
 
     child.stdout?.on('data', chunk => {
@@ -346,6 +349,10 @@ export class DesktopSidecarManager {
     return { appUrl: origin, apiOrigin: origin, managed: true };
   }
 
+  refreshProjects(): void {
+    if (!this.stopping && this.child?.connected) this.child.send('opentv:refresh-projects', () => {});
+  }
+
   async stop(timeoutMs = 3_500): Promise<void> {
     const child = this.child;
     if (!child || child.exitCode !== null) {
@@ -369,7 +376,8 @@ export class DesktopSidecarManager {
       const terminate = () => {
         if (settled) return;
         try {
-          child.kill('SIGTERM');
+          if (process.platform === 'win32' && child.pid) killSidecarTree(child);
+          else child.kill('SIGTERM');
         } catch {
           // The process may already be exiting.
         }
@@ -385,7 +393,7 @@ export class DesktopSidecarManager {
       }
       killTimer = setTimeout(() => {
         try {
-          child.kill('SIGKILL');
+          killSidecarTree(child);
         } catch {
           // Process already exited.
         }

@@ -2035,7 +2035,7 @@ function createAppStore(
         canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
       }
 
-      if (!canvasMap[canvasKey(projectId, targetCanvasId)]) {
+      if (!canvases?.some(doc => doc.id === targetCanvasId) && activeCanvas?.id !== targetCanvasId) {
         try {
           const loaded = await api.getCanvas(projectId, targetCanvasId);
           canvasMap[canvasKey(projectId, targetCanvasId)] = loaded;
@@ -2054,15 +2054,6 @@ function createAppStore(
         }
       }
 
-      if (navSeq !== workspaceNavSeq) {
-        return { ok: false, stale: true };
-      }
-
-      const targetCanvasDoc = canvasMap[canvasKey(projectId, targetCanvasId)];
-      // fail-open: clear stale health cache if check fails on reopen so repaired files are not stuck locked
-      const healthProbe = targetCanvasDoc
-        ? await probeCanvasMediaHealth(projectId, targetCanvasId, targetCanvasDoc, 4000, false)
-        : undefined;
       if (navSeq !== workspaceNavSeq || signal.aborted) {
         return { ok: false, stale: true };
       }
@@ -2081,9 +2072,7 @@ function createAppStore(
           activeCanvasId: targetCanvasId,
           viewMode: 'canvas',
           canvases: canvasMap,
-          ...(healthProbe && mediaHealthSeq.get(key) === healthProbe.seq
-            ? { canvasMediaHealth: { ...state.canvasMediaHealth, [key]: healthProbe.health ?? {} } }
-            : {}),
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
           selectedNodeIds: [],
           selectedEdgeIds: [],
@@ -2092,6 +2081,7 @@ function createAppStore(
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
         };
       });
+      void get().refreshCanvasMediaHealth(projectId, targetCanvasId);
 
       void get().refreshProjectAssets(projectId);
       void get().loadSessions(projectId, targetCanvasId);
@@ -2306,11 +2296,6 @@ function createAppStore(
     set({ syncState: 'syncing' });
     try {
       const canvas = await api.getCanvas(projectId, canvasId);
-      if (navSeq !== workspaceNavSeq) {
-        return { ok: false, stale: true };
-      }
-      // fail-open: clear stale health cache if check fails on reopen so repaired files are not stuck locked
-      const healthProbe = await probeCanvasMediaHealth(projectId, canvasId, canvas, 4000, false);
       if (navSeq !== workspaceNavSeq || signal.aborted) {
         return { ok: false, stale: true };
       }
@@ -2323,9 +2308,7 @@ function createAppStore(
           projects: state.projects.map(p => p.id === projectId ? { ...p, activeCanvasId: canvasId } : p),
           viewMode: opts?.preserveViewMode ? state.viewMode : 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
-          ...(mediaHealthSeq.get(key) === healthProbe.seq
-            ? { canvasMediaHealth: { ...state.canvasMediaHealth, [key]: healthProbe.health ?? {} } }
-            : {}),
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
           selectedNodeIds: [],
           selectedEdgeIds: [],
@@ -2334,6 +2317,7 @@ function createAppStore(
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
         };
       });
+      void get().refreshCanvasMediaHealth(projectId, canvasId);
       void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
       void get().loadSessions(projectId, canvasId);
       return { ok: true, canvas };

@@ -1,7 +1,7 @@
+import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -219,16 +219,7 @@ async function drainPendingBundleImports(): Promise<void> {
     while (pendingBundlePaths.length > 0 && sidecarAppUrl && mainWindow && !mainWindow.isDestroyed()) {
       const filePath = pendingBundlePaths.shift()!;
       try {
-        const bytes = await readFile(filePath);
-        const res = await fetch(`${sidecarAppUrl}/api/projects/import?wait=1`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/zip' },
-          body: new Uint8Array(bytes),
-        });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const payload = (await res.json()) as {
+        const payload = await uploadBundle(sidecarAppUrl, filePath) as {
           project?: { id?: string; activeCanvasId?: string };
           canvas?: { id?: string };
         };
@@ -322,6 +313,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
     webPreferences: {
+      backgroundThrottling: true,
       preload: preloadPath,
       ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
       contextIsolation: true,
@@ -897,6 +889,8 @@ void app.whenReady().then(async () => {
   installMenu();
   await openMainWindow(startupPreferences);
   if (startupFailed || shutdown.active) return;
+  app.on('browser-window-focus', () => sidecar.refreshProjects());
+  powerMonitor.on('resume', () => sidecar.refreshProjects());
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
   health?.loaded();
