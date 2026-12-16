@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
-import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { makeValidJpeg, VALID_MP4_BUFFER } from './fixtures/media.ts';
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-thumbs-'));
@@ -71,6 +71,22 @@ test('still and video thumbnails are scaled, revalidated, hidden and removed wit
   assert.equal((await thumb(file)).status, 404);
   await store.deleteAsset(project.id, video);
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('JPEG sources use a single-file decoder and retain small image dimensions', async t => {
+  if (!(await resolveMediaBinaries()).ffmpeg) return t.skip('Requires FFmpeg');
+  const { project, thumb } = await fixture(t);
+  const file = 'assets/images/still.jpg';
+  await copyFile('web/public/covers/ab-compare.jpg', path.join(project.rootDir, file));
+  const large = await thumb(file, 320);
+  assert.equal(large.status, 200);
+  const reduced = Buffer.from(await large.arrayBuffer());
+  assert.equal(Math.max(reduced.readUInt32BE(16), reduced.readUInt32BE(20)), 320);
+  await writeFile(path.join(project.rootDir, file), makeValidJpeg());
+  const response = await thumb(file);
+  assert.equal(response.status, 200);
+  const image = Buffer.from(await response.arrayBuffer());
+  assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [2, 2]);
 });
 
 test('a large gallery and canvas allocate players only on demand and cull offscreen nodes', async t => {

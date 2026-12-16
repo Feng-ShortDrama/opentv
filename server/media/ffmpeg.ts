@@ -1818,6 +1818,8 @@ export async function extractVideoPosterFrame(
       '-v', 'error', '-nostdin', '-y', '-threads', '1', '-filter_threads', '1',
       '-protocol_whitelist', 'file',
       '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,png_pipe,jpeg_pipe,bmp_pipe,gif,webp_pipe',
+      // Larger JPEGs can probe as image2. Avoid its sequence/glob handling.
+      ...(/\.jpe?g$/i.test(videoPath) ? ['-f', 'jpeg_pipe'] : []),
       '-i', videoPath, '-map', '0:v:0', '-frames:v', '1',
       '-vf', `scale='min(${size},iw)':'min(${size},ih)':force_original_aspect_ratio=decrease`,
       '-threads', '1', '-q:v', '3', '-update', '1', outputPath,
