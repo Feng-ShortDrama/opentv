@@ -781,6 +781,9 @@ export function pickPreferredOpenDesignModel(
     }
     return (
       (opts.preferredModelId ? pool.find((m) => m.id === opts.preferredModelId) : undefined) ??
+      pool.find((m) => m.id === 'opendesign:gpt-image-2.6-flare') ??
+      pool.find((m) => m.id === 'opendesign:gpt-image-2.6-sunburst') ??
+      matchOpenDesignModel('', 'openai/gpt-image-2.6-flare/text-to-image', 'image', pool) ??
       matchOpenDesignModel('', 'google/nano-banana-3/text-to-image', 'image', pool) ??
       pool.find((m) => m.isDefault) ??
       pool[0]

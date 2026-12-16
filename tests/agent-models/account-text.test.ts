@@ -1534,10 +1534,11 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const keyframe = ab.canvas.nodes.find((n: { type: string }) => n.type === 'image');
   assert.ok(keyframe);
   await open(ab.project.id, ab.canvas.id);
-  const blocked = '[data-testid="blocked-nodes"] button';
+  const keyframeSel = `.react-flow__node[data-id="${keyframe.id}"]`;
   const banner = '[data-testid="dock-model-unavailable-banner"]';
-  await page.waitForSelector(blocked);
-  await page.click(blocked);
+  await page.waitForSelector(keyframeSel);
+  assert.equal(await page.$('[data-testid="blocked-nodes"]'), null);
+  await page.$eval(keyframeSel, el => (el as HTMLElement).click());
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
   // OPEND-7183: confirmed unavailable node disables the dock run CTA and hides misleading pricing.
@@ -1595,14 +1596,13 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   state.models = [];
   await signIn();
   const presenter = await instantiate('tpl-digital-human-lipsync');
+  const lipsyncNode = presenter.canvas.nodes.find((n: { data: { label?: string } }) => n.data.label?.includes('Lip-Sync'));
+  assert.ok(lipsyncNode);
   await open(presenter.project.id, presenter.canvas.id);
-  await page.waitForFunction(selector => Array.from(document.querySelectorAll(selector))
-    .some(button => button.textContent?.includes('Lip-Sync')), {}, blocked);
-  await page.evaluate(selector => {
-    const button = Array.from(document.querySelectorAll<HTMLButtonElement>(selector))
-      .find(item => item.textContent?.includes('Lip-Sync'));
-    button?.click();
-  }, blocked);
+  const lipsyncSel = `.react-flow__node[data-id="${lipsyncNode.id}"]`;
+  await page.waitForSelector(lipsyncSel);
+  assert.equal(await page.$('[data-testid="blocked-nodes"]'), null);
+  await page.$eval(lipsyncSel, el => (el as HTMLElement).click());
   await page.waitForSelector(banner);
   assert.match(await page.$eval(banner, el => el.textContent ?? ''), /模式匹配|matches this mode/);
   assert.equal((await page.$$(banner + ' button')).length, 2);
@@ -1614,10 +1614,11 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     if (node.type === 'video') assert.equal(node.data.model, 'opendesign:magi-2');
   }
   await open(comic.project.id, comic.canvas.id);
-  await page.waitForSelector(blocked);
-  assert.equal((await page.$$(blocked)).length, 4);
+  const firstBlockedSel = `.react-flow__node[data-id="${comic.blockedNodes[0].nodeId}"]`;
+  await page.waitForSelector(firstBlockedSel);
+  assert.equal(await page.$('[data-testid="blocked-nodes"]'), null);
   await capture('7097-changan');
-  await page.click(blocked);
+  await page.$eval(firstBlockedSel, el => (el as HTMLElement).click());
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
   await page.focus(banner + ' button:last-child');
