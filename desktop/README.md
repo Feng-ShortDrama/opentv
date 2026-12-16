@@ -117,6 +117,8 @@ The OpenH264 video bitrate is limited to 0.5–50 Mbps.
 
 ## Headless verification
 
+See [installed desktop checks](e2e/README.md) for the shared Playwright suite, NSIS and DMG lifecycle, and controlled upgrades.
+
 Use a Linux host with Electron's shared libraries (including GTK 3, NSS
 and ALSA). The smoke test uses Chromium's headless Ozone backend, a
 temporary home and an empty PATH. It checks the packaged renderer, folder

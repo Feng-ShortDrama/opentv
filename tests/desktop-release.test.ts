@@ -167,13 +167,16 @@ for (const prerelease of [false, true]) {
   });
 }
 
-test('skips only UI screenshot artifacts alongside OpenTV and OpenDesign-TV candidates', async t => {
+test('skips screenshot and desktop E2E reports alongside OpenTV and OpenDesign-TV candidates', async t => {
   const { source, output, win, expected, build } = fixture(t);
   renameSync(win.path, join(source, 'OpenTV-windows-2025-x64'));
   for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined']) {
     const dir = join(source, name);
     mkdirSync(dir);
     writeFileSync(join(dir, 'windows-home.png'), 'screenshot');
+  }
+  for (const platform of ['macOS-x64', 'macOS-arm64', 'Linux-x64', 'Windows-x64']) {
+    mkdirSync(join(source, 'desktop-e2e-' + platform, 'html'), { recursive: true });
   }
   const unexpected = join(source, 'unrelated-artifact');
   mkdirSync(unexpected);
