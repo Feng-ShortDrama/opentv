@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createServer } from './fixtures/server.ts';
 import { canonicalJson, canonicalJsonBytes } from '../server/signed-config/canonical.ts';
 import { desktopRuntimeConfig, RuntimeConfigStore } from '../server/signed-config/store.ts';
@@ -219,6 +220,54 @@ test('sidecar projects verified settings, blocks checkout, and switches a warm h
   assert.equal(reads, 2);
 });
 
+test('stdio check and managed setup probes honor the signed skills switch without changing the launcher', async t => {
+  const f = await fixture(t);
+  const { home } = f.options;
+  const env = manageOpenDesignFixture(t, home);
+  // Intercept network access inside the real stdio child, including the managed launcher path.
+  const preload = path.join(home, 'offline.mjs');
+  const marker = path.join(home, 'catalog-requested');
+  await writeFile(preload, `
+    import { writeFileSync } from 'node:fs';
+    globalThis.fetch = async input => {
+      if (String(input).endsWith('/catalog.json')) writeFileSync(new URL('./catalog-requested', import.meta.url), 'yes');
+      return new Response(null, { status: 503 });
+    };
+  `);
+  env.setEnvironment({
+    HOME: home, USERPROFILE: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0', TMPDIR: os.tmpdir(),
+    OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1', OPENTV_SKILLS_SOURCE: 'hosted',
+    NODE_OPTIONS: '--import=' + pathToFileURL(preload).href,
+  });
+  await f.store.refresh();
+  const studio = await createServer({
+    runtimeConfig: f.store, projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  });
+  env.trackStudio(studio);
+  const probe = async (route: 'check' | 'setup') => {
+    const result = await studio.app.request('/api/mcp/' + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(route === 'check' ? { mode: 'stdio' } :
+        { host: 'codex', transport: 'stdio', launcherOnly: true, installSkills: false }),
+    });
+    assert.equal(result.status, 200);
+    const body = await result.json();
+    const check = body.stdio ?? body.verification;
+    assert.equal(check.ok, true, check.error);
+    assert.ok(check.resources.some((uri: string) => uri.startsWith('opentv://skills/')));
+  };
+  await probe('check');
+  await probe('setup');
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  assert.doesNotMatch(await readFile(path.join(home, 'run-mcp.mjs'), 'utf8'), /OPENTV_SKILLS_SOURCE/);
+  assert.equal(process.env.OPENTV_SKILLS_SOURCE, 'hosted');
+  f.advance(envelope(2, { featureFlags: {} }));
+  await f.store.refresh();
+  await probe('check');
+  assert.equal(await readFile(marker, 'utf8'), 'yes');
+});
+
 test('closing pricing during checkout replaces the finalized intent response with an uncached 503', async t => {
   const f = await fixture(t);
   const { home } = f.options;
@@ -328,6 +377,7 @@ test('desktop hides direct pricing before page load, renders notices as text, an
   await page.waitForSelector('.tv-pricing');
   assert.ok(await page.$('[data-testid="nav-pricing"]'));
   assert.equal(await page.$(notice), null);
+  assert.equal(await page.$eval('.otv-app', el => getComputedStyle(el).getPropertyValue('--otv-notice-height')), '');
   f.advance(envelope(3));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForSelector(notice);
@@ -349,9 +399,26 @@ test('desktop hides direct pricing before page load, renders notices as text, an
   await page.goto(url + '/settings/account?lang=en', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="account-workspace-row"]');
   await page.waitForSelector('[data-testid="settings-opendesign-go-link"]');
-  f.advance(envelope(5));
+  f.advance(envelope(5, { notices: Array.from({ length: 3 }, () => ({ en: 'Maintenance '.repeat(20) })) }));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForSelector(notice);
   assert.equal(await page.$('[data-testid="settings-opendesign-go-link"]'), null);
   assert.equal(await page.evaluate(() => document.body.textContent?.includes('OpenDesign Go Console')), false);
+  for (const width of [800, 1200]) {
+    await page.setViewport({ width, height: 850 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const layout = await page.evaluate(() => {
+      const banner = document.querySelector('.otv-announcement')!.getBoundingClientRect();
+      const toast = document.createElement('div');
+      toast.className = 'otv-toast-stack';
+      document.querySelector('.otv-app')!.append(toast);
+      const height = parseFloat(getComputedStyle(toast).getPropertyValue('--banner-h'));
+      const top = toast.getBoundingClientRect().top;
+      toast.remove();
+      return { height, top, bottom: banner.bottom, actual: banner.height };
+    });
+    assert.ok(layout.actual > 94);
+    assert.equal(layout.height, layout.actual);
+    assert.ok(layout.top > layout.bottom);
+  }
 });

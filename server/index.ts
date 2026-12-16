@@ -3509,6 +3509,9 @@ export async function createServer(
     });
   });
 
+  const probeStdio = (transport: Parameters<typeof checkStdioMcpTransport>[0]) =>
+    checkStdioMcpTransport(transport, { hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled });
+
   api.post('/mcp/check', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -3528,7 +3531,7 @@ export async function createServer(
       mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
       mode === 'http'
         ? Promise.resolve(null)
-        : checkStdioMcpTransport({
+        : probeStdio({
             type: 'stdio',
             command: nodeRuntime.command,
             args: mcpArgs(),
@@ -3583,7 +3586,7 @@ export async function createServer(
       verification =
         result.transport === 'http'
           ? await checkHttpMcpEndpoint(result.endpoint)
-          : await checkStdioMcpTransport(result.transportConfig as any);
+          : await probeStdio(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
   });

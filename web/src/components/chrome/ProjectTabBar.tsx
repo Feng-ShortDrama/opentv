@@ -80,6 +80,21 @@ function GitHubStarLink() {
   );
 }
 
+// Wrapped notices can take more than one title row. Keep the sibling toast stack
+// aligned across window resizing, language changes and live config updates.
+function observeNoticeHeight(banner: HTMLElement | null) {
+  const app = banner?.parentElement;
+  if (!banner || !app) return;
+  const measure = () => app.style.setProperty('--otv-notice-height', banner.getBoundingClientRect().height + 'px');
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(banner, { box: 'border-box' });
+  return () => {
+    observer.disconnect();
+    app.style.removeProperty('--otv-notice-height');
+  };
+}
+
 export function ProjectTabBar() {
   const t = useI18n();
   const location = useLocation();
@@ -291,7 +306,7 @@ export function ProjectTabBar() {
   return (
     <>
       {notices.length > 0 && (
-        <aside className="otv-announcement" style={windowInsets} data-testid="runtime-notices">
+        <aside ref={observeNoticeHeight} className="otv-announcement" style={windowInsets} data-testid="runtime-notices">
           <div className="otv-announcement-content" role="status" style={{ flexDirection: 'column', overflowWrap: 'anywhere' }}>
             {notices.map((notice, index) => (
               <span key={index}>{locale === 'zh-CN' && notice.zh ? notice.zh : notice.en}</span>
