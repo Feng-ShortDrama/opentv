@@ -651,7 +651,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadGlb(e.target.files)}
         />
 
-        <div>
+        <div className="otv-dock-body">
           <textarea
             className="otv-dock-textarea"
             rows={2}
@@ -1405,7 +1405,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
-        ? stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' })
+        ? stitchCanvas({ nodeId: node.id })
         : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;

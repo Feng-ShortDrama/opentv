@@ -1,5 +1,5 @@
 import { PortalContainer } from '../../productRoot';
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAwardLine from 'open-design-ui/icons/award-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
@@ -17,6 +17,7 @@ import RiPuzzleLine from 'open-design-ui/icons/puzzle-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
@@ -34,6 +35,7 @@ import { useI18n } from '../../store/useI18n';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
+import './home-motion.css';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   const tier = plan?.trim();
@@ -96,6 +98,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const [showUserMenu, setShowUserMenu] = useState(false);
 
   const matchedTab = pathToHomeTab(location.pathname);
+  const mainRef = useRef<HTMLElement>(null);
+
+  // The scroll container survives navigation. Reset it only when changing sections.
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [matchedTab]);
 
   useEffect(() => {
     syncHomeRoute(matchedTab ?? 'home');
@@ -114,6 +122,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
     { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
+    { id: 'skills', label: t.app.skills, icon: RiStackLine },
   ];
 
   const isZh = locale === 'zh-CN';
@@ -395,6 +404,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
       )}
 
       <main
+        ref={mainRef}
         className="otv-home-main"
         style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
       >
