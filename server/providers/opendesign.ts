@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import { REPO_ROOT } from '../paths.ts';
 import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
+  cleanOpenDesignOutboundUrl,
   parseOpenTvHookId,
   parseTrackingUuid,
   type OpenTvHookId,
@@ -126,6 +128,116 @@ let cachedStatus: {
   apiUrl: string;
   selectionKey: string;
 } | null = null;
+
+// Keep the run independent of foreground refreshes. A cold lookup must never
+// publish an old selection, rotate the UI scope or retain a credential in a job.
+type WorkflowAccount = Readonly<{
+  status: AccountStatus;
+  preferred?: string;
+  currentSelection?: () => Promise<GetAccountStatusOptions>;
+  tokenHash?: string;
+  apiUrl: string;
+}>;
+const workflowAccount = new AsyncLocalStorage<() => Promise<WorkflowAccount>>();
+
+export function hasWorkflowAccount() {
+  return workflowAccount.getStore() !== undefined;
+}
+
+export class WorkspaceUnavailableError extends Error {
+  readonly code = 'workspace_unavailable';
+
+  constructor() {
+    super('Cannot verify the original workspace. Check access and run again.');
+    this.name = 'WorkspaceUnavailableError';
+  }
+}
+
+async function readWorkspaces(apiUrl: string, token: string) {
+  const response = await fetchOpenDesignJson(apiUrl + OPENDESIGN_WORKSPACES_PATH, token);
+  const items = response.ok ? workspaceItems(response.data) : undefined;
+  // A malformed payload, expired memberships and outages are not personal accounts.
+  const personalWithoutWorkspace = response.status === 404 || items?.length === 0;
+  return { response, workspaces: parseOpenDesignWorkspacesPayload(items), personalWithoutWorkspace };
+}
+
+export async function withWorkflowAccount<T>(
+  options: GetAccountStatusOptions,
+  expectedScope: string | undefined,
+  run: () => Promise<T>,
+  currentSelection?: WorkflowAccount['currentSelection'],
+): Promise<T> {
+  if (hasWorkflowAccount()) return run();
+  const { profile } = await resolveActiveCredentials();
+  const tokenHash = hashToken(profile?.pendingLogin ? undefined : nonEmptyString(profile?.controlKey));
+  const cached = cachedStatus?.tokenHash === tokenHash && cachedStatus?.selectionKey === buildSelectionKey(options)
+    ? cachedStatus.status : undefined;
+  const apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const userId = nonEmptyString(profile?.user?.id);
+  const preferred = resolvePreferredWorkspaceId(cached?.userId ?? userId, options);
+  const status: AccountStatus = cached ? { ...cached } : {
+    signedIn: Boolean(tokenHash), mode: tokenHash ? 'opendesign' : 'byok',
+    userId, email: nonEmptyString(profile?.user?.email), connectorInstalled: false, checkedAt: new Date().toISOString(),
+  };
+
+  // Compare known scopes locally. After a cache reset an opaque UI scope
+  // cannot authorize cloud work, but BYOK does not need an OpenDesign lookup.
+  if (expectedScope && (expectedScope === 'local'
+    ? status.signedIn
+    : !status.signedIn || (cachedStatus && cached?.accountScope !== expectedScope))) {
+    throw new MissingProviderCredentialsError('OpenDesign account changed before submission.');
+  }
+  const resolve = async (): Promise<WorkflowAccount> => {
+    if (cached || !tokenHash || expectedScope) return { status, preferred, tokenHash, apiUrl, currentSelection };
+    const current = (await resolveActiveCredentials()).profile;
+    const token = nonEmptyString(current?.controlKey);
+    if (!token || current?.pendingLogin || hashToken(token) !== tokenHash) return { status, preferred, tokenHash, apiUrl, currentSelection };
+    const { workspaces, personalWithoutWorkspace } = await readWorkspaces(apiUrl, token);
+    const activeWorkspace = preferred
+      ? workspaces.find(w => w.workspaceId === preferred)
+      : workspaces.find(w => w.isDefault) ?? workspaces.find(w => w.workspaceType === 'personal') ?? workspaces[0];
+    return {
+      status: { ...status, workspaces, activeWorkspace, workspaceId: activeWorkspace?.workspaceId,
+        personalWithoutWorkspace: !preferred && personalWithoutWorkspace },
+      preferred, tokenHash, apiUrl, currentSelection,
+    };
+  };
+  let snapshot: Promise<WorkflowAccount> | undefined;
+  const account = () => (snapshot ??= resolve());
+  return workflowAccount.run(account, run);
+}
+
+async function verifiedWorkflowProfile(checkMembership: boolean) {
+  const binding = await workflowAccount.getStore()?.();
+  if (!binding) return;
+  const { profile } = await resolveActiveCredentials();
+  const token = nonEmptyString(profile?.controlKey);
+  const workspaceId = binding.status.activeWorkspace?.workspaceId;
+  if (!binding.status.signedIn || !profile || profile.pendingLogin || !token || hashToken(token) !== binding.tokenHash ||
+      isRejectedProfile(binding.tokenHash, profile.runtimeKey) ||
+      (binding.preferred && binding.preferred !== workspaceId) || (!workspaceId && !binding.status.personalWithoutWorkspace)) {
+    // Discovery can still use other providers. Never fall through to foreground credentials.
+    if (!checkMembership) return null;
+    throw new WorkspaceUnavailableError();
+  }
+  if (checkMembership) {
+    const current = await readWorkspaces(binding.apiUrl, token);
+    // A single direct request has no running workflow to keep on a previous selection.
+    if (binding.currentSelection) {
+      const selected = resolvePreferredWorkspaceId(binding.status.userId, await binding.currentSelection());
+      if (selected !== binding.preferred ||
+          (binding.status.accountScope && binding.status.accountScope !== cachedStatus?.status.accountScope)) {
+        throw new WorkspaceUnavailableError();
+      }
+    }
+    if (workspaceId ? !current.workspaces.some(w => w.workspaceId === workspaceId) : !current.personalWithoutWorkspace) {
+      throw new WorkspaceUnavailableError();
+    }
+  }
+  const { userId, email, accountScope } = binding.status;
+  return { profile, token, apiUrl: binding.apiUrl, workspaceId, userId, email, accountScope };
+}
+
 interface MediaCatalog {
   key: string;
   fetchedAt: number;
@@ -158,8 +270,8 @@ export function clearOpenDesignCaches(): void {
   loadCatalog = createLinkCatalog();
 }
 
-export function invalidateOpenDesignStatusCache(): void {
-  if (cachedStatus) {
+export function invalidateOpenDesignStatusCache(workspaceId?: string): void {
+  if (cachedStatus && (!workspaceId || cachedStatus.status.workspaceId === workspaceId)) {
     cachedStatus = { ...cachedStatus, fetchedAt: 0 };
   }
 }
@@ -229,15 +341,18 @@ export function extractUpstreamCostUsd(payload: unknown): number | undefined {
   return undefined;
 }
 
-export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWorkspaceSummary[] {
-  const rawItems = Array.isArray(payload)
+function workspaceItems(payload: unknown): unknown[] | undefined {
+  return Array.isArray(payload)
     ? payload
     : payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown[] }).items)
       ? (payload as { items: unknown[] }).items
       : payload && typeof payload === 'object' && Array.isArray((payload as { workspaces?: unknown[] }).workspaces)
         ? (payload as { workspaces: unknown[] }).workspaces
-        : [];
+        : undefined;
+}
 
+export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWorkspaceSummary[] {
+  const rawItems = workspaceItems(payload) ?? [];
   const seen = new Set<string>();
   const workspaces: OpenDesignWorkspaceSummary[] = [];
   for (const item of rawItems) {
@@ -264,11 +379,11 @@ export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWo
           : undefined;
     if (
       lifecycleState &&
-      ['deleted', 'archived', 'disabled', 'inactive'].includes(lifecycleState)
+      ['deleted', 'archived', 'disabled', 'inactive', 'suspended', 'expired'].includes(lifecycleState)
     ) {
       continue;
     }
-    if (memberStatus && ['removed', 'suspended', 'inactive', 'revoked'].includes(memberStatus)) {
+    if (memberStatus && ['removed', 'suspended', 'inactive', 'revoked', 'expired', 'disabled'].includes(memberStatus)) {
       continue;
     }
 
@@ -493,11 +608,11 @@ async function fetchWorkspaceAndBillingState(params: {
   workspaceId?: string;
   billing?: OpenDesignBillingOverview;
   billingSyncWarning?: string;
+  personalWithoutWorkspace?: boolean;
 }> {
   const { apiUrl, token, preferredWorkspaceId } = params;
 
-  const wsRes = await fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_WORKSPACES_PATH}`, token);
-  const workspaces = wsRes.ok ? parseOpenDesignWorkspacesPayload(wsRes.data) : [];
+  const { response: wsRes, workspaces, personalWithoutWorkspace } = await readWorkspaces(apiUrl, token);
 
   let activeWorkspace: OpenDesignWorkspaceSummary | undefined;
   if (workspaces.length > 0) {
@@ -587,6 +702,7 @@ async function fetchWorkspaceAndBillingState(params: {
   }
 
   return {
+    ...(!preferredWorkspaceId && personalWithoutWorkspace ? { personalWithoutWorkspace: true } : {}),
     ...(workspaces.length > 0 ? { workspaces } : {}),
     ...(activeWorkspace ? { activeWorkspace } : {}),
     ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : {}),
@@ -676,14 +792,27 @@ export async function agentLoginIdentity() {
   return hashToken(JSON.stringify([profile.user?.id, profile.controlKey, profile.runtimeKey, profile.linkBaseUrl, profile.linkUrl]));
 }
 
+function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {
+  return rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
+    rejectedCatalog.runtimeHash === hashToken(nonEmptyString(runtimeKey));
+}
+
 // Read the active profile again on enable so rotation invalidates old previews.
-export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
+export async function getAgentLinkProfile(options?: GetAccountStatusOptions, generation = false) {
+  const bound = await verifiedWorkflowProfile(generation);
+  if (bound === null) return null;
+  if (bound) {
+    return {
+      runtimeKey: nonEmptyString(bound.profile.runtimeKey),
+      linkBaseUrl: nonEmptyString(bound.profile.linkBaseUrl) || nonEmptyString(bound.profile.linkUrl) || 'https://amr-link.open-design.ai',
+      workspaceId: bound.workspaceId,
+    };
+  }
   const { profile } = await resolveActiveCredentials();
   const controlKey = nonEmptyString(profile?.controlKey);
   if (!controlKey || profile?.pendingLogin) return null;
   const tokenHash = hashToken(controlKey);
-  if (rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
-      rejectedCatalog.runtimeHash === hashToken(nonEmptyString(profile?.runtimeKey))) return null;
+  if (isRejectedProfile(tokenHash, profile?.runtimeKey)) return null;
   const userId = nonEmptyString(profile?.user?.id);
   const selectionKey = buildSelectionKey(options);
   const sameTokenCachedStatus =
@@ -698,6 +827,8 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   let workspaceId: string | undefined;
   if (cacheFresh) {
     // Only emit the workspace validated against `/api/v1/workspaces` on the last sync.
+    if (sameTokenCachedStatus!.status.workspaceConfirmationRequired ||
+        (sameTokenCachedStatus!.status.workspaceId && !sameTokenCachedStatus!.status.activeWorkspace)) return null;
     workspaceId = sameTokenCachedStatus!.status.activeWorkspace?.workspaceId;
   } else {
     const preferredWorkspaceId = resolvePreferredWorkspaceId(userId, options);
@@ -708,6 +839,7 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
     if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
       const validatedStatus = await getAccountStatus(true, options);
       if (!validatedStatus.signedIn || !cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
+      if (validatedStatus.workspaceConfirmationRequired || (preferredWorkspaceId && !validatedStatus.activeWorkspace)) return null;
       workspaceId = validatedStatus.activeWorkspace?.workspaceId;
     }
   }
@@ -833,16 +965,24 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   }
 }
 
-export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string): Promise<{
+export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string, generation = false): Promise<{
   token: string;
   apiUrl: string;
   email?: string;
   userId?: string;
   workspaceId?: string;
 } | null> {
+  const bound = await verifiedWorkflowProfile(generation);
+  if (bound === null) return null;
+  if (bound) {
+    const { token, apiUrl, workspaceId } = bound;
+    if (expectedScope && bound.accountScope !== expectedScope) return null;
+    return { token, apiUrl, workspaceId, userId: bound.userId, email: bound.email };
+  }
   const status = await getAccountStatus(false, options);
   if (!status.signedIn || !cachedStatus?.token || cachedStatus.status !== status) return null;
   if (expectedScope && status.accountScope !== expectedScope) return null;
+  if (status.workspaceConfirmationRequired) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
@@ -856,6 +996,8 @@ export async function getAccountStatus(
   forceRefresh = false,
   options?: GetAccountStatusOptions,
 ): Promise<AccountStatus> {
+  const bound = workflowAccount.getStore();
+  if (bound && !forceRefresh) return (await bound()).status;
   const selectionKey = buildSelectionKey(options);
   if (
     !forceRefresh &&
@@ -955,6 +1097,9 @@ export async function getAccountStatus(
     ...(activeWorkspace?.role ? { workspaceRole: activeWorkspace.role } : {}),
     ...(activeWorkspace ? { activeWorkspace } : {}),
     ...(remoteState.workspaces?.length ? { workspaces: remoteState.workspaces } : {}),
+    ...(remoteState.personalWithoutWorkspace ? { personalWithoutWorkspace: true } : {}),
+    ...(preferredWorkspaceId && activeWorkspace && preferredWorkspaceId !== activeWorkspace.workspaceId
+      ? { workspaceConfirmationRequired: true } : {}),
     ...(remoteState.billing ? { billing: remoteState.billing } : {}),
     ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
     connectorInstalled,
@@ -988,6 +1133,8 @@ export async function getAccountStatus(
       prevStatus?.status.email !== status.email ||
       prevStatus?.status.signedIn !== status.signedIn ||
       prevStatus?.tokenHash !== nextTokenHash ||
+      prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
+      prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
       prevStatus?.status.workspaceId !== status.workspaceId);
   if (signedIn) {
     status.accountScope = identityOrScopeChanged ? randomUUID() : prevStatus?.status.accountScope ?? randomUUID();
@@ -1701,8 +1848,8 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   };
 }
 
-async function requireLinkProfile(options?: GetAccountStatusOptions) {
-  const profile = await getAgentLinkProfile(options);
+async function requireLinkProfile(options?: GetAccountStatusOptions, generation = false) {
+  const profile = await getAgentLinkProfile(options, generation);
   if (!profile?.runtimeKey) throw new LinkError(401);
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
@@ -1828,7 +1975,7 @@ export async function listOpenDesignModelsWithWarnings(
     : Promise.resolve(null);
 
   const [mediaResult, linkData] = await Promise.all([mediaPromise, linkDataPromise]);
-  if (account.accountScope && account.accountScope === cachedStatus?.status.accountScope && cachedStatus.tokenHash) {
+  if (!hasWorkflowAccount() && account.accountScope && account.accountScope === cachedStatus?.status.accountScope && cachedStatus.tokenHash) {
     if (mediaResult.status === 401 && rejectedRuntimeHash) {
       rejectedCatalog = { tokenHash: cachedStatus.tokenHash, runtimeHash: rejectedRuntimeHash, confirmed: false };
       invalidateOpenDesignStatusCache();
@@ -1948,7 +2095,14 @@ async function listOpenDesignMediaModelsDetailed(
   includeSpeechChoices = false,
 ): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning; status?: number }> {
   const auth = await getOpenDesignBearer(options);
-  if (!auth) return { models: [] };
+  if (!auth) {
+    // A missing source must not look like a verified, empty model catalog.
+    if (hasWorkflowAccount()) return {
+      models: [],
+      warning: { providerId: 'opendesign-account', code: 'media_catalog_failed', message: new WorkspaceUnavailableError().message },
+    };
+    return { models: [] };
+  }
   const epoch = cacheEpoch;
 
   const key = createHash('sha256')
@@ -1958,11 +2112,13 @@ async function listOpenDesignMediaModelsDetailed(
   // Share the lookup only within this catalog. An explicit refresh can recover a failed schema request.
   const readModels = async (cache: MediaCatalog) => {
     if (!includeSpeechChoices) return cache.models;
-    cache.speechModels ??= Promise.all(cache.models.map(model =>
+    if (cache.speechModels) return cache.speechModels;
+    const speechModels = Promise.all(cache.models.map(model =>
       model.available !== false && model.supportedModes?.includes('text-to-speech') && !model.capabilities?.voices?.length
         ? loadSpeechModel(auth, stripProviderPrefix(model.id), model).catch(() => model)
         : model));
-    return cache.speechModels;
+    if (!hasWorkflowAccount()) cache.speechModels = speechModels;
+    return speechModels;
   };
   const matchingCache = cachedModels && cachedModels.key === key ? cachedModels : null;
   if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
@@ -1979,7 +2135,7 @@ async function listOpenDesignMediaModelsDetailed(
         supportedModes: stale.supportedModes?.filter(mode => mode !== 'video-extend'),
       };
     });
-    if (cachedModels === matchingCache) cachedModels = { ...matchingCache, models };
+    if (!hasWorkflowAccount() && cachedModels === matchingCache) cachedModels = { ...matchingCache, models, speechModels: undefined };
     return models;
   };
 
@@ -2027,7 +2183,7 @@ async function listOpenDesignMediaModelsDetailed(
     await Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth)));
 
     const catalog = { key, fetchedAt: Date.now(), models };
-    if (epoch === cacheEpoch) cachedModels = catalog;
+    if (!hasWorkflowAccount() && epoch === cacheEpoch) cachedModels = catalog;
     return { models: await readModels(catalog) };
   } catch {
     return {
@@ -2157,21 +2313,18 @@ export class OpenDesignMediaError extends Error {
   readonly billing?: LinkBilling;
   readonly authExpired?: boolean;
 
-  constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
+  constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string, workspaceId?: string) {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
     const code = status === 402 ? 'insufficient_balance' : status === 403 ? 'tier_limit_exceeded' : limit;
     super(mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
     this.limitCode = limit;
     this.status = status;
-    if (status === 402) {
+    if (status === 402 || status === 403) {
+      const destination = new URL(cleanOpenDesignOutboundUrl(status === 402 ? 'billing_recharge' : 'billing_plan'));
+      if (workspaceId) destination.searchParams.set('workspaceId', workspaceId);
       this.billing = {
-        code: 'insufficient_balance',
-        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge',
-      };
-    } else if (status === 403) {
-      this.billing = {
-        code: 'tier_limit_exceeded',
-        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=plan',
+        code: status === 402 ? 'insufficient_balance' : 'tier_limit_exceeded',
+        rechargeUrl: destination.href,
       };
     } else if (status === 401) {
       this.authExpired = true;
@@ -2306,7 +2459,7 @@ export async function generateOpenDesignImage(opts: {
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
       : undefined;
-  const auth = await getOpenDesignBearer(scopeOpts);
+  const auth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
@@ -2356,7 +2509,7 @@ export async function generateOpenDesignImage(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('image', submitRes.status, errText);
+    throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -2372,7 +2525,7 @@ export async function generateOpenDesignImage(opts: {
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign image task succeeded without assets');
-  invalidateOpenDesignStatusCache();
+  invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
@@ -2596,7 +2749,7 @@ export async function generateOpenDesignVideo(opts: {
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
       : undefined;
-  const auth = await getOpenDesignBearer(scopeOpts);
+  const auth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
@@ -2705,7 +2858,7 @@ export async function generateOpenDesignVideo(opts: {
   }).catch(unknownSubmission);
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('video', submitRes.status, errText);
+    throw new OpenDesignMediaError('video', submitRes.status, errText, auth.workspaceId);
   }
   const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
   if (!submitted?.task_id) return unknownSubmission();
@@ -2717,7 +2870,7 @@ export async function generateOpenDesignVideo(opts: {
   await opts.onReceipt?.({ ...receipt, status: 'pending' });
   const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId,
     async () => opts.onReceipt?.({ ...receipt, status: 'failed' }));
-  invalidateOpenDesignStatusCache();
+  invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd });
   const buf = await downloadVideo(taskUrl, auth, opts.signal);
@@ -2746,7 +2899,7 @@ export async function generateOpenDesignAudio(opts: {
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
       : undefined;
-  const auth = await getOpenDesignBearer(scopeOpts);
+  const auth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const headers = {
@@ -2815,7 +2968,7 @@ export async function generateOpenDesignAudio(opts: {
     const errText = await submitRes.text().catch(() => '');
     const detail = !isSfx && !isMusic && submitRes.status === 400 && !errText.includes('"issues"')
       ? `${modelId}: check voice and parameters.text. ${errText}` : errText;
-    throw new OpenDesignMediaError('audio', submitRes.status, detail);
+    throw new OpenDesignMediaError('audio', submitRes.status, detail, auth.workspaceId);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -2831,7 +2984,7 @@ export async function generateOpenDesignAudio(opts: {
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign audio task succeeded without assets');
-  invalidateOpenDesignStatusCache();
+  invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
@@ -2851,7 +3004,7 @@ export async function generateOpenDesignText(
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
       : undefined;
-  const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts);
+  const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts, true);
   try {
     const res = await generateCompatibleText({
       ...opts,
@@ -2866,7 +3019,7 @@ export async function generateOpenDesignText(
       redirect: 'error',
       httpError: (status, body) => new LinkError(status, body),
     });
-    invalidateOpenDesignStatusCache();
+    invalidateOpenDesignStatusCache(workspaceId);
     const { reasoning: _ignoredReasoning, ...safeRes } = res;
     return safeRes;
   } catch (error) {

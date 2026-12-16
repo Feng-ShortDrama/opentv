@@ -82,6 +82,7 @@ export interface NodeModelValidationContext {
 export interface ProviderGatewayLike extends AudioModelSource {
   /** Adapters with asynchronous discovery check again immediately before submission. */
   checksDispatch?: boolean;
+  withWorkflowAccount?<T>(run: () => Promise<T>): Promise<T>;
   validateMediaBindings?(
     nodes: CanvasNode[],
     signal?: AbortSignal,
@@ -1566,6 +1567,18 @@ export class WorkflowExecutor {
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
+    const run = () => this.executeNode(projectId, canvasId, nodeId, options, workflowRevision);
+    if (workflowRevision) return run();
+    return this.providers.withWorkflowAccount?.(run) ?? run();
+  }
+
+  private async executeNode(
+    projectId: string,
+    canvasId: string | undefined,
+    nodeId: string,
+    options: RunNodeOptions = {},
+    workflowRevision?: ExecutionRevision,
+  ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
     const project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
@@ -2662,6 +2675,15 @@ export class WorkflowExecutor {
   }
 
   async runWorkflow(
+    projectId: string,
+    canvasId?: string,
+    options: RunWorkflowOptions = {},
+  ): Promise<{ canvas: CanvasDocument; job: WorkflowJob }> {
+    const run = () => this.executeWorkflow(projectId, canvasId, options);
+    return this.providers.withWorkflowAccount?.(run) ?? run();
+  }
+
+  private async executeWorkflow(
     projectId: string,
     canvasId?: string,
     options: RunWorkflowOptions = {},
