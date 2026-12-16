@@ -13,8 +13,7 @@ import {
   formatLocalH3Summary,
   resolveLocalH3RecommendationCode,
 } from '../web/src/i18n/local-h3.ts';
-import { en } from '../web/src/i18n/en.ts';
-import { zh } from '../web/src/i18n/zh.ts';
+import { settingsNav } from '../web/src/i18n/settings-nav.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,14 +72,14 @@ interface LocaleExpectation {
 const LOCALE_EXPECTATIONS: Record<'zh-CN' | 'en-US', LocaleExpectation> = {
   'zh-CN': {
     localeValue: 'zh-CN',
-    emptyTitle: zh.settings.noMatchingSettings,
-    clearLabel: zh.settings.clearSearch,
+    emptyTitle: settingsNav['zh-CN'].noMatchingSettings,
+    clearLabel: settingsNav['zh-CN'].clearSearch,
     forbidUntranslatedEnglish: true,
   },
   'en-US': {
     localeValue: 'en-US',
-    emptyTitle: en.settings.noMatchingSettings,
-    clearLabel: en.settings.clearSearch,
+    emptyTitle: settingsNav['en-US'].noMatchingSettings,
+    clearLabel: settingsNav['en-US'].clearSearch,
     forbidUntranslatedEnglish: false,
   },
 };

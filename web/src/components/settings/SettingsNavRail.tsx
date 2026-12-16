@@ -16,8 +16,8 @@ import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import { Menu } from 'open-design-ui/menu';
-import type { SettingsSection } from '../../store/useAppStore';
-import { useI18n } from '../../store/useI18n';
+import { settingsNav } from '../../i18n/settings-nav';
+import { useAppStore, type SettingsSection } from '../../store/useAppStore';
 
 type NavGroupKey = 'personal' | 'modelsConnections' | 'preferences' | 'resources';
 
@@ -74,7 +74,8 @@ interface SettingsNavRailProps {
 }
 
 export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsNavRailProps) {
-  const t = useI18n();
+  const locale = useAppStore((s) => s.locale);
+  const t = settingsNav[locale];
   const [navSearch, setNavSearch] = useState('');
   const navSearchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -82,13 +83,13 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
     const q = navSearch.trim().toLowerCase();
     if (!q) return NAV_GROUPS;
     return NAV_GROUPS.map((g) => {
-      const groupTitle = t.settings.nav.groups[g.id].toLowerCase();
+      const groupTitle = t.nav.groups[g.id].toLowerCase();
       if (groupTitle.includes(q)) return g;
       return {
         ...g,
         items: g.items.filter((item) => {
-          const label = t.settings.nav.items[item.id].toLowerCase();
-          const keywords = t.settings.nav.keywords[item.id].toLowerCase();
+          const label = t.nav.items[item.id].toLowerCase();
+          const keywords = t.nav.keywords[item.id].toLowerCase();
           return label.includes(q) || keywords.includes(q);
         }),
       };
@@ -101,7 +102,7 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
   };
 
   return (
-    <aside className="otv-sc-nav" aria-label={t.settings.nav.navigationAria}>
+    <aside className="otv-sc-nav" aria-label={t.nav.navigationAria}>
       <Button
         type="button"
         variant="ghost"
@@ -109,10 +110,10 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
         style={{ alignSelf: 'flex-start', flexShrink: 0 }}
         icon={<RiArrowLeftLine size={14} aria-hidden="true" />}
         data-testid="settings-go-back"
-        aria-label={t.settings.nav.goBack}
+        aria-label={t.nav.goBack}
         onClick={onClose}
       >
-        <span>{t.settings.nav.goBack}</span>
+        <span>{t.nav.goBack}</span>
       </Button>
 
       <div
@@ -124,7 +125,7 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
           type="text"
           className="otv-sc-search-input"
           data-testid="settings-nav-search-input"
-          aria-label={t.settings.searchPlaceholder}
+          aria-label={t.searchPlaceholder}
           value={navSearch}
           onChange={(e) => setNavSearch(e.target.value)}
           onKeyDown={(e) => {
@@ -134,7 +135,7 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
               setNavSearch('');
             }
           }}
-          placeholder={t.settings.searchPlaceholder}
+          placeholder={t.searchPlaceholder}
         />
         {navSearch.length > 0 && (
           <Button
@@ -143,8 +144,8 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
             size="xs"
             className="otv-sc-search-clear"
             data-testid="settings-nav-search-clear"
-            aria-label={t.settings.clearSearch}
-            title={t.settings.clearSearch}
+            aria-label={t.clearSearch}
+            title={t.clearSearch}
             icon={<RiCloseLine size={13} aria-hidden="true" />}
             onClick={clearNavSearch}
           />
@@ -158,10 +159,10 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
           size="md"
           value={section}
           onValueChange={(value) => onSelectSection(value as SettingsSection)}
-          aria-label={t.settings.nav.sectionsAria}
+          aria-label={t.nav.sectionsAria}
         >
           {filteredGroups.map((group) => (
-            <Menu.Group key={group.id} label={t.settings.nav.groups[group.id]}>
+            <Menu.Group key={group.id} label={t.nav.groups[group.id]}>
               {group.items.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -171,7 +172,7 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
                     icon={<Icon size={14} aria-hidden="true" />}
                     data-testid={item.testId ?? `settings-nav-${item.id}`}
                   >
-                    {t.settings.nav.items[item.id]}
+                    {t.nav.items[item.id]}
                   </Menu.Item>
                 );
               })}
@@ -182,8 +183,8 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
         <div className="otv-sc-nav-empty" data-testid="settings-nav-empty">
           <RiSearchLine size={18} className="otv-sc-nav-empty-icon" aria-hidden="true" />
           <div className="otv-sc-nav-empty-status" role="status">
-            <div className="otv-sc-nav-empty-title">{t.settings.noMatchingSettings}</div>
-            <div className="otv-sc-nav-empty-desc">{t.settings.noMatchingSettingsHint}</div>
+            <div className="otv-sc-nav-empty-title">{t.noMatchingSettings}</div>
+            <div className="otv-sc-nav-empty-desc">{t.noMatchingSettingsHint}</div>
           </div>
           <Button
             type="button"
@@ -192,7 +193,7 @@ export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsN
             data-testid="settings-nav-empty-clear"
             onClick={clearNavSearch}
           >
-            <span>{t.settings.clearSearch}</span>
+            <span>{t.clearSearch}</span>
           </Button>
         </div>
       )}
