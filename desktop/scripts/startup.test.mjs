@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +38,19 @@ test('only matching IPC readiness unblocks startup, without HTTP', async t => {
   }
   await assert.rejects(waitForSidecar(child, origin, 5), /timed out/);
   assert.deepEqual(child.eventNames(), []);
+});
+
+test('cancelling IPC startup before or during the wait releases every listener', async () => {
+  for (const preempt of [true, false]) {
+    const child = new EventEmitter();
+    const controller = new AbortController();
+    if (preempt) controller.abort();
+    const ready = waitForSidecar(child, 'http://127.0.0.1:1234', 50, controller.signal);
+    controller.abort();
+    await assert.rejects(ready, /cancelled/);
+    assert.deepEqual(child.eventNames(), []);
+    assert.deepEqual(getEventListeners(controller.signal, 'abort'), []);
+  }
 });
 
 test('reads only a numeric sidecar RSS response and releases the listener', async () => {
