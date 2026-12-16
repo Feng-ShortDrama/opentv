@@ -213,11 +213,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    t.after(() => handle.close());
     const browser = await puppeteer.launch({
       executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
     });
     t.after(() => browser.close());
+    t.after(() => handle.close());
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const types = ['text', 'script', 'director', 'image', 'video', 'audio', 'stage3d', 'editor'] as const;
