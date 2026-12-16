@@ -1,7 +1,10 @@
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { access, readdir } from 'node:fs/promises';
+import { prewarmAppImage } from './prewarm.ts';
+import { readSidecarRss, waitForSidecar } from './sidecar-ipc.ts';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,11 +47,11 @@ export function resolveSidecarRuntimeBinary(options: {
   return execPath;
 }
 
-export function augmentDesktopPath(
+export async function augmentDesktopPath(
   basePath = process.env.PATH || '',
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): Promise<string> {
   const home = os.homedir();
   const delimiter = platform === 'win32' ? ';' : path.delimiter;
   const candidates = platform === 'win32'
@@ -69,24 +72,18 @@ export function augmentDesktopPath(
 
   if (platform !== 'win32') {
     const nvmDir = path.join(home, '.nvm', 'versions', 'node');
-    if (existsSync(nvmDir)) {
-      try {
-        const versions = readdirSync(nvmDir).sort().reverse();
-        if (versions[0]) {
-          candidates.push(path.join(nvmDir, versions[0], 'bin'));
-        }
-      } catch {
-        // Ignore unreadable nvm directory.
-      }
-    }
+    const versions = await readdir(nvmDir).catch(() => []);
+    const latest = versions.sort().at(-1);
+    if (latest) candidates.push(path.join(nvmDir, latest, 'bin'));
   }
 
+  const available = await Promise.all(candidates.map(dir => access(dir).then(() => true, () => false)));
   const existing = basePath.split(delimiter).filter(Boolean);
   const seen = new Set(existing.map(dir => (platform === 'win32' ? dir.toLowerCase() : dir)));
   const merged = [...existing];
-  for (const dir of candidates) {
+  for (const [i, dir] of candidates.entries()) {
     const key = platform === 'win32' ? dir.toLowerCase() : dir;
-    if (existsSync(dir) && !seen.has(key)) {
+    if (available[i] && !seen.has(key)) {
       seen.add(key);
       if (platform === 'win32') merged.push(dir);
       else merged.unshift(dir);
@@ -143,20 +140,15 @@ export async function findFreePort(host = '127.0.0.1'): Promise<number> {
   });
 }
 
-export async function waitForServerHealth(
-  origin: string,
-  options: { timeoutMs?: number; isAlive?: () => boolean } = {},
-): Promise<void> {
-  const timeoutMs = options.timeoutMs ?? 45_000;
+// An externally managed dev API has no parent IPC channel.
+async function waitForDevServer(origin: string): Promise<void> {
+  const timeoutMs = 45_000;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
 
   while (Date.now() < deadline) {
-    if (options.isAlive && !options.isAlive()) {
-      throw new Error('OpenDesign TV backend process exited before becoming healthy.');
-    }
     try {
-      const response = await fetch(`${origin}/api/health`, {
+      const response = await fetch(`${origin}/api/health?media=0`, {
         signal: AbortSignal.timeout(2_500),
       });
       if (response.ok) return;
@@ -178,6 +170,8 @@ export class DesktopSidecarManager {
   readonly preferredPort: number;
   readonly appVersion?: string;
   readonly isPackaged: boolean;
+  private readonly cacheDir?: string;
+  private readonly onSpawn?: () => void;
   private child: ChildProcess | null = null;
   private stopping = false;
   private exitedUnexpectedly = false;
@@ -185,6 +179,8 @@ export class DesktopSidecarManager {
   private _appUrl = '';
 
   constructor(options: {
+    cacheDir?: string;
+    onSpawn?: () => void;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -192,6 +188,8 @@ export class DesktopSidecarManager {
     appVersion?: string;
     isPackaged?: boolean;
   }) {
+    this.cacheDir = options.cacheDir;
+    this.onSpawn = options.onSpawn;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -213,6 +211,10 @@ export class DesktopSidecarManager {
     return this._appUrl;
   }
 
+  readRss() {
+    return readSidecarRss(this.child);
+  }
+
   isRunning(): boolean {
     return Boolean(this.child && this.child.exitCode === null && !this.exitedUnexpectedly);
   }
@@ -223,7 +225,7 @@ export class DesktopSidecarManager {
     if (!this.packaged && !desktopEnvironment?.candidate && devUrl && devApi) {
       this._appUrl = devUrl;
       this._origin = devApi;
-      await waitForServerHealth(devApi);
+      await waitForDevServer(devApi);
       return { appUrl: devUrl, apiOrigin: devApi, managed: false };
     }
 
@@ -237,11 +239,16 @@ export class DesktopSidecarManager {
       throw new Error(`OpenDesign TV server entry not found at ${serverEntry}`);
     }
 
-    const { port } = await resolvePreferredPort('127.0.0.1', this.preferredPort);
+    this.stopping = false;
+    const [{ port }, desktopPath] = await Promise.all([
+      resolvePreferredPort('127.0.0.1', this.preferredPort),
+      process.env.PATH === '' ? '' : augmentDesktopPath(),
+      this.packaged && prewarmAppImage(this.appRoot),
+    ]);
+    if (this.stopping) throw new Error('Backend startup cancelled');
     const origin = `http://127.0.0.1:${port}`;
     this._origin = origin;
     this._appUrl = origin;
-    this.stopping = false;
     this.exitedUnexpectedly = false;
 
     const installMarkerCandidates = [
@@ -259,7 +266,9 @@ export class DesktopSidecarManager {
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
+      PATH: desktopPath,
+      ...(this.cacheDir ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
+      OPENTV_PORT: String(port),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),
       HOST: '127.0.0.1',
@@ -291,6 +300,7 @@ export class DesktopSidecarManager {
       windowsHide: true,
     });
     this.child = child;
+    this.onSpawn?.();
 
     child.stdout?.on('data', chunk => {
       process.stderr.write(`[opentv-sidecar] ${chunk.toString('utf8')}`);
@@ -314,10 +324,7 @@ export class DesktopSidecarManager {
     });
 
     try {
-      await waitForServerHealth(origin, {
-        timeoutMs: 45_000,
-        isAlive: () => !spawnError && child.exitCode === null && child.signalCode === null,
-      });
+      await waitForSidecar(child, origin);
     } catch (error) {
       await this.stop();
       throw spawnError ?? error;
@@ -327,12 +334,12 @@ export class DesktopSidecarManager {
   }
 
   async stop(timeoutMs = 3_500): Promise<void> {
+    this.stopping = true;
     const child = this.child;
     if (!child || child.exitCode !== null) {
       this.child = null;
       return;
     }
-    this.stopping = true;
     await new Promise<void>(resolve => {
       let settled = false;
       let killTimer: ReturnType<typeof setTimeout> | undefined;

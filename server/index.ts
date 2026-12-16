@@ -77,7 +77,8 @@ import {
   syncInstalledMcpHosts,
   uninstallMcpHost,
 } from './mcp/hosts.ts';
-import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
+import { startupMaintenance, attachDesktopChannel } from './desktop-startup.ts';
+import { assetValidators } from './asset-cache.ts';
 import {
   clearRuntimeStateIfOwned,
   DEFAULT_OPENTV_PORT,
@@ -95,12 +96,6 @@ import {
 } from './media/ffmpeg.ts';
 import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
 import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
-import {
-  buildScultaAsset,
-  getScultaStatus,
-  renderScultaGlbView,
-  SCULTA_PRESETS,
-} from './media/sculta.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { assetResponse, serializeAssets } from './asset-response.ts';
 import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
@@ -150,7 +145,6 @@ import {
   type SkillMediaType,
   type SkillOrigin,
 } from '../shared/skill-catalog.ts';
-import { listMcpResourceCatalogAsync } from './mcp/tools.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -161,10 +155,8 @@ import {
   injectUiPreferencesIntoHtml,
   parseUiPreferenceSource,
 } from '../shared/ui-preferences.ts';
-import { registerRemakeRoutes } from './remake/routes.ts';
-import { RemakeService } from './remake/service.ts';
-import { AdaptService } from './remake/adapt.ts';
-import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
+import { lazyRemake } from './remake/lazy.ts';
+import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
@@ -396,7 +388,7 @@ export async function createServer(
   );
 
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
-  await store.ensureRoot();
+  const desktop = process.env.OPENTV_DESKTOP_APP === '1';
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
   const skillStore =
     options.skillStore ??
@@ -409,11 +401,6 @@ export async function createServer(
   store.onWrite = (projectId: string) => {
     watcher.markInternalWrite(projectId);
   };
-  if (options.enableWatcher !== false) {
-    await watcher.syncProjects(store).catch(() => undefined);
-    watcher.watchProjectsRoot(store);
-  }
-
   const providers = options.configPath
     ? new ProviderService(options.configPath)
     : getProviderService();
@@ -451,7 +438,6 @@ export async function createServer(
     tracker,
   );
 
-  await cleanAbandonedExports(options.jobLimits?.tempRoot);
   const jobs = new HttpJobs(executor, options.jobLimits);
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   // The Studio CLI runs on the same machine as this server. Hosted clients
@@ -526,7 +512,11 @@ export async function createServer(
   const agentModels = createAgentService({
     link: createLink(() => providers.getAgentLinkProfile()),
   });
-  await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
+  const maintenance = startupMaintenance(store, options.enableWatcher === false ? undefined : watcher,
+    options.jobLimits?.tempRoot, () => agentModels.recover());
+  // Embedded users of createServer can call app.request without ever listening.
+  if (!desktop) await maintenance.start();
+  api.use('/agent-models/*', async (_, next) => { await maintenance.recoverOnce(); await next(); });
   api.route('/agent-models', agentRoutes(agentModels));
 
   // Global error handler
@@ -591,7 +581,7 @@ export async function createServer(
   // ==================== HEALTH & SSE ====================
 
   api.get('/health', async (c) => {
-    const media = await getMediaToolStatus();
+    const media = c.req.query('media') === '0' ? {} : await getMediaToolStatus();
     return c.json({
       ok: true,
       version: healthVersion(),
@@ -638,7 +628,8 @@ export async function createServer(
   let eventsShutdown = new AbortController();
 
   api.get('/events', (c) => {
-    if (eventsShutdown.signal.aborted) return c.body(null, 204);
+    // A reconnect on an in-flight keep-alive socket can outlive server.close().
+    if (eventsShutdown.signal.aborted) return c.body(null, 204, { Connection: 'close' });
     const scope = c.req.query('projectId');
     if (scope && !allowed(c, scope)) return c.notFound();
     const prefix = basePath(c);
@@ -1512,11 +1503,13 @@ export async function createServer(
       return c.json({ error: 'Not a regular file' }, 404);
     }
 
+    const { headers, unchanged } = assetValidators(info, c.req.raw.headers);
+    if (unchanged) return new Response(null, { status: 304, headers });
     const fileSize = info.size;
     const contentType = mimeTypeFromFilename(absPath);
     const rangeHeader = c.req.header('range');
 
-    if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    if (!c.req.header('if-range') && rangeHeader?.startsWith('bytes=')) {
       const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
       let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
       let end = endRaw ? Number.parseInt(endRaw, 10) : fileSize - 1;
@@ -1549,7 +1542,7 @@ export async function createServer(
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Content-Length': String(chunkSize),
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache',
+          ...headers,
         },
       });
     }
@@ -1562,7 +1555,7 @@ export async function createServer(
         'Content-Type': contentType,
         'Content-Length': String(fileSize),
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
+        ...headers,
       },
     });
   });
@@ -2665,11 +2658,13 @@ export async function createServer(
   // ==================== SCULTA 3D ENGINE ====================
 
   api.get('/3d/sculta/status', async (c) => {
+    const { getScultaStatus } = await import('./media/sculta.ts');
     const status = await getScultaStatus();
     return c.json(status);
   });
 
-  api.get('/3d/sculta/presets', (c) => {
+  api.get('/3d/sculta/presets', async (c) => {
+    const { SCULTA_PRESETS } = await import('./media/sculta.ts');
     return c.json({ presets: SCULTA_PRESETS });
   });
 
@@ -2691,6 +2686,7 @@ export async function createServer(
     return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       const startedAt = Date.now();
       try {
+        const { buildScultaAsset } = await import('./media/sculta.ts');
         const result = await buildScultaAsset(store, projectId, {
           signal,
           onPersist: () => progress(90, '正在保存素材', false),
@@ -2749,6 +2745,7 @@ export async function createServer(
     return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       const startedAt = Date.now();
       try {
+        const { renderScultaGlbView } = await import('./media/sculta.ts');
         const result = await renderScultaGlbView(store, projectId, {
           signal,
           onPersist: () => progress(90, '正在保存素材', false),
@@ -2916,7 +2913,7 @@ export async function createServer(
     const [media, agents, sculta, catalogStatus] = await Promise.all([
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
-      getScultaStatus().catch(() => null),
+      import('./media/sculta.ts').then(m => m.getScultaStatus()).catch(() => null),
       templateStore.getCatalogStatus().catch(() => null),
     ]);
     const visible = executor.listJobs().filter(job =>
@@ -3276,7 +3273,8 @@ export async function createServer(
     const initial = await agentRuntime.getSession(projectId, sessionId);
     if (!initial) return c.json({ error: 'Session not found' }, 404);
 
-    if (eventsShutdown.signal.aborted) return c.body(null, 204);
+    // A reconnect on an in-flight keep-alive socket can outlive server.close().
+    if (eventsShutdown.signal.aborted) return c.body(null, 204, { Connection: 'close' });
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -3554,6 +3552,8 @@ export async function createServer(
   api.get('/mcp/config', async (c) => {
     await waitForStartupMcpReady();
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const { listMcpResourceCatalogAsync } = await import('./mcp/tools.ts');
+    const { getClientConfigs } = await import('./mcp/http.ts');
     const resources = await listMcpResourceCatalogAsync(skillStore);
     const baseConfig = getClientConfigs(origin, REPO_ROOT, resources);
     const statusReport = await inspectMcpHostStatuses({
@@ -3707,8 +3707,6 @@ export async function createServer(
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 
-  const remakeService = new RemakeService(store, providers, tracker);
-  const adaptService = new AdaptService(store, providers, remakeService, { tracker });
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
       const project = await store.getProject(projectId).catch(() => null);
@@ -3716,7 +3714,10 @@ export async function createServer(
     }
   };
 
+  const remake = lazyRemake({ store, providers, tracker, onProjectCreated: watchCreatedProject });
   app.all('/mcp', async (c) => {
+    const { handleMcpHttp } = await import('./mcp/http.ts');
+    const { adaptService } = await remake();
     return handleMcpHttp(c.req.raw, {
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
@@ -3732,19 +3733,13 @@ export async function createServer(
     });
   });
 
-  registerRemakeRoutes(app, {
-    store,
-    providers,
-    remakeService,
-    adaptService,
-    tracker,
-    onProjectCreated: watchCreatedProject,
-  });
+  app.all('/api/remake/*', async c => (await remake()).app.fetch(c.req.raw, c.env));
 
   registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================
 
+  let packagedHtml: string | undefined;
   app.get('*', async (c) => {
     const reqPath = c.req.path;
     if (
@@ -3788,11 +3783,12 @@ export async function createServer(
                   },
                 });
               }
-              const bytes = await readFile(candidate);
-              return new Response(new Uint8Array(bytes), {
+              const stream = Readable.toWeb(createReadStream(candidate)) as ReadableStream<Uint8Array>;
+              return new Response(stream, {
                 status: 200,
                 headers: {
                   'Content-Type': mime,
+                  'Content-Length': String(info.size),
                   'Cache-Control': safeRel.startsWith('assets/')
                     ? 'public, max-age=31536000, immutable'
                     : 'no-cache',
@@ -3838,7 +3834,8 @@ export async function createServer(
 
     let html: string;
     try {
-      html = await readFile(indexPath, 'utf8');
+      html = packagedHtml ?? await readFile(indexPath, 'utf8');
+      if (process.env.OPENTV_DESKTOP_PACKAGED === '1') packagedHtml = html;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
@@ -3934,6 +3931,7 @@ export async function createServer(
         });
       })();
     }
+    if (desktop) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
     return { port: actualPort, url: currentBaseUrl };
   };
 
@@ -3942,6 +3940,7 @@ export async function createServer(
     await waitForStartupMcpReady();
     await agentRuntime.close();
     cancelPendingLogin();
+    await maintenance.drain();
     watcher.closeAll();
     await jobs.close();
     if (shouldWriteRuntimeState) {
@@ -4001,12 +4000,7 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
         await handle.close();
         process.exit(0);
       };
-      if (process.env.OPENTV_DESKTOP_APP === '1' && process.connected) {
-        process.on('message', message => {
-          if (message === 'opentv:shutdown') void shutdown();
-        });
-        process.once('disconnect', shutdown);
-      }
+      if (process.env.OPENTV_DESKTOP_APP === '1') attachDesktopChannel(handle.url, shutdown);
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })

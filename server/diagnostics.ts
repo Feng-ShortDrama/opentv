@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import JSZip from 'jszip';
+
 import { BUILD_VERSION } from '../shared/app-version.ts';
 import type { LocalAgentInfo, WorkflowJob } from '../shared/types.ts';
 import { BUILTIN_LOCAL_AGENTS } from './agents/discovery.ts';
@@ -354,6 +354,7 @@ export async function createDiagnosticsZip(
     providers.listProviderDiagnostics(),
     providers.getAccountStatus(false),
   ]);
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   function add(name: string, data: unknown) {
     zip.file(name, JSON.stringify(data, null, 2));

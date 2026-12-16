@@ -1,7 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { validateLoopbackRequest } from '../mcp/http.ts';
 import { SwitchError } from './error.ts';
 import type { createAgentService } from './service.ts';
 
@@ -20,6 +19,7 @@ export function agentRoutes(service: ReturnType<typeof createAgentService>) {
     return c.json({ error: { code, message } }, status);
   });
   app.use('*', async (c, next) => {
+    const { validateLoopbackRequest } = await import('../mcp/http.ts');
     const req = c.req.raw;
     const url = new URL(req.url);
     const origin = req.headers.get('origin');

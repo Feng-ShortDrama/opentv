@@ -43,7 +43,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | --- | --- | --- | --- | --- | --- |
 | Web 浏览器 | `web` | Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
 | Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上 | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
-| Electron 主进程（原生更新） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
+| Electron 主进程（原生更新和性能） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
 | Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
 | 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
@@ -70,7 +70,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ---
 
-## 3. 事件总览（共 20 个事件）
+## 3. 事件总览（共 22 个事件）
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
@@ -80,6 +80,8 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `element_viewed` | 界面曝光 | Web / Desktop 前端 | 12 处核心卡点、弹窗、付费墙、空态引导与 Agent 交互卡片真实曝光时（StrictMode 去重单报） | [`web/src/tracking/useElementViewed.ts`](../web/src/tracking/useElementViewed.ts) 及各卡点组件 | 曝光→点击转化分母、阻断率与关闭流失 |
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
 | `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
+| `desktop_startup` | 性能 | Electron 主进程 | 首次首页可见 | [启动阶段计时](../desktop/src/startup.ts) | 各阶段 P50 / P95 |
+| `desktop_memory_sample` | 性能 | Electron 主进程 | 首次采样后每 60 秒 | [内存采样](../desktop/src/memory-sampler.ts) | 分进程 RSS |
 | `desktop_update_check_started` | 业务事实 | Electron 主进程 | 支持的安装包实际开始检查 | [更新流程](../desktop/src/updates.ts) | 检查次数 |
 | `desktop_update_check_finished` | 业务事实 | Electron 主进程 | 检查结束，含已是最新、发现新版和失败 | 同上 | 检查成功率、新版可用率 |
 | `desktop_update_download_finished` | 业务事实 | Electron 主进程 | macOS 或 Windows NSIS 下载并验证完成或失败 | 同上 | 下载成功率、耗时和差分占比 |
@@ -260,6 +262,13 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。 |
 | `desktop_update_install_started` | 停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 仅记目标版本和方式。后续只读复查即使发现更新版本也不会改变安装目标。 |
 | `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。下次启动时只消费一次标记，运行版本匹配才记成功，版本不符或授权撤回时丢弃。立即重启的停止服务或安装错误当场报一次失败并清理标记。退出钩子内的安装错误只追加白名单类别，留待下次启动上报一次失败。未确认的安装没有终态。 |
+
+### 4.7 桌面启动与内存
+
+稳定版主进程复用原生更新的 `OpenTvTracker`、授权和环境检查，两项事件都带 `platform`、`arch` 和 `surface=desktop`。开发版、候选版和自动化测试不发送。无项目内容、路径、PID、堆快照或新增持久标识。
+
+- `desktop_startup` 每个进程最多一次。以 Node 单调时钟原点为零，记录 `process_entry_ms`、`electron_ready_ms`、`sidecar_spawn_ms`、`sidecar_ready_ms`、`window_shown_ms`、`home_interactive_ms`，单位为毫秒。窗口创建即显示，服务与窗口的先后顺序可变。首页挂载并经过两帧、元素可见时记录最后一项，作为可交互近似值。未到达首页的启动不计入。启动前已有 Chromium Preferences 时 `startup_type=warm`，否则为 `cold`，仅区分已有和新建配置，无法判断 OS 页缓存。
+- `desktop_memory_sample` 首次在初始化采样器 30 秒后，每 60 秒一次。记录 `uptime_ms` 和以字节计的 `main_rss_bytes`、`renderer_rss_bytes`、`gpu_rss_bytes`、`utility_rss_bytes`、`sidecar_rss_bytes`。同类 Chromium 进程按工作集求和，缺失的项省略。主进程只在授权时请求子进程 RSS，等待期间撤回授权也会丢弃本次采样。
 
 ---
 

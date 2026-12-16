@@ -4,7 +4,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import type {
   AgentSession,
   AssetItem,
@@ -341,6 +341,7 @@ async function projectArchive(
       .slice(0, 48)
       .join('') || project.id;
 
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const rootFolder = zip.folder(slug)!;
 
@@ -578,6 +579,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
     throw new Error('Archive exceeds maximum allowed size');
   }
 
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(zipBuffer);
   const rawEntries = Object.entries(zip.files).filter(([name, entry]) => {
     if (entry.dir) return false;

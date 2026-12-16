@@ -194,6 +194,8 @@ export function createDesktopUpdates({
     return autoUpdater;
   },
 }: UpdateOptions) {
+  let developerId: Promise<boolean> | undefined;
+  let startup: ReturnType<typeof setTimeout> | undefined;
   let updater: Updater | undefined;
   let pending: Promise<void> | undefined;
   let manual = false;
@@ -237,7 +239,7 @@ export function createDesktopUpdates({
   async function run(trigger: UpdateTrigger): Promise<UpdateNotice | void> {
     if (!enabled) return 'development';
     const portable = platform === 'win32' && Boolean(env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR);
-    const canInstall = (platform === 'darwin' && await signed()) || (platform === 'win32' && !portable);
+    const canInstall = (platform === 'darwin' && await (developerId ??= signed())) || (platform === 'win32' && !portable);
     if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return 'unsupported';
 
     // A manual check of an already staged update just opens the restart prompt.
@@ -343,6 +345,7 @@ export function createDesktopUpdates({
 
   function check(source: UpdateTrigger) {
     // A click can join a background check, including its download and prompt.
+    clearTimeout(startup);
     if (source === 'manual') manual = true;
     pending ??= run(source)
       .catch(() => 'failed' as const)
@@ -358,7 +361,7 @@ export function createDesktopUpdates({
 
   function start(monitor: Pick<typeof import('electron').powerMonitor, 'on' | 'removeListener'>) {
     if (!enabled) return () => {};
-    void check('startup').catch(() => {});
+    startup = setTimeout(() => { void check('startup').catch(() => {}); }, 12_000);
     const recheck = () => { void check('scheduled').catch(() => {}); };
     const interval = setInterval(recheck, 4 * 60 * 60 * 1000);
     let wake: ReturnType<typeof setTimeout> | undefined;
@@ -368,6 +371,7 @@ export function createDesktopUpdates({
     };
     monitor.on('resume', resume);
     return () => {
+      clearTimeout(startup);
       clearInterval(interval);
       clearTimeout(wake);
       monitor.removeListener('resume', resume);

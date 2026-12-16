@@ -312,6 +312,8 @@ jobs:
             --base-dir "$base_dir"
       - name: Build application
         run: npm --prefix desktop run build
+      - name: Check desktop startup and size budgets
+        run: node --experimental-strip-types desktop/scripts/check-budgets.mjs
       - name: Package AppImage
         if: runner.os == 'Linux'
         working-directory: desktop

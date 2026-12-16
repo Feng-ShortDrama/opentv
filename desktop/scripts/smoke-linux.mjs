@@ -9,6 +9,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { checkPricing } from '../e2e/pricing.mjs';
 import puppeteer from 'puppeteer-core';
+import { checkBudgets } from './budgets.cjs';
+
+async function sampleMemory(browser, pid, label) {
+  const session = await browser.target().createCDPSession();
+  const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+  await session.detach();
+  const rss = id => Number(readFileSync(`/proc/${id}/status`, 'utf8').match(/^VmRSS:\s+(\d+)/m)?.[1]);
+  const renderer = processInfo.filter(p => p.type === 'renderer').reduce((sum, p) => sum + rss(p.id), 0);
+  const sidecar = label.endsWith('-canvas') ? 'canvasSidecarMiB' : 'sidecarMiB';
+  checkBudgets(label, { [sidecar]: Math.ceil(rss(pid) / 1024), rendererMiB: Math.ceil(renderer / 1024) });
+}
 
 const unpacked = fileURLToPath(new URL('../release/linux-unpacked/', import.meta.url));
 const home = await mkdtemp(path.join(os.tmpdir(), 'opentv smoke-'));
@@ -161,6 +172,9 @@ async function launch(previous) {
     assert.equal(Boolean(await page.$('[data-testid="api-environment-badge"]')), candidate);
     assert.equal(await page.evaluate(() => typeof window.__OPENTV_DESKTOP__.switchApiEnvironment === 'function'), candidate);
     const homeMs = Math.round(performance.now() - start);
+    const label = previous ? 'reopen' : 'create';
+    checkBudgets(label, { healthyMs, homeMs });
+    await sampleMemory(browser, pid, label + '-home');
     assert.ok(await page.evaluate(async () =>
       typeof window.opentvDesktop?.selectFolder === 'function' &&
       (await window.__OPENTV_DESKTOP__.getAppInfo()).isPackaged));
@@ -201,6 +215,7 @@ async function launch(previous) {
     await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
     await page.waitForSelector('.react-flow', { visible: true });
     if (media && !previous) await checkExport(origin, project, health);
+    await sampleMemory(browser, pid, label + '-canvas');
     await page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); });
     await until(() => app.exitCode !== null || app.signalCode, 'app exit', 8000);
     assert.deepEqual(await exit, [0, null]);

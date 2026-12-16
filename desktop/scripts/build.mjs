@@ -17,18 +17,25 @@ const candidate = apiEnv === 'test';
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
-const common = { platform: 'node', target: 'node22', bundle: true };
-for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
-  await build({
-    ...common,
-    ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
-    entryPoints: [`src/${name}.ts`],
-    outfile: `dist/${name}.${ext}`,
-    format,
-    external: ['electron', 'electron-updater'],
-  });
-}
+const common = { platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
+await build({
+  ...common,
+  ...environment,
+  entryPoints: { main: 'src/bootstrap.ts' },
+  outdir: 'dist',
+  outExtension: { '.js': '.mjs' },
+  format: 'esm',
+  splitting: true,
+  external: ['electron', 'electron-updater'],
+});
+await build({
+  ...common,
+  define: { __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+  entryPoints: ['src/preload.ts'],
+  outfile: 'dist/preload.cjs',
+  format: 'cjs',
+  external: ['electron'],
+});
 
 // Bundle the server, MCP and offline packaging probe with shared chunks
 // outside the asar so Electron's Node runtime needs no install at first run.
@@ -53,6 +60,15 @@ const { metafile } = await build({
   // CommonJS dependencies can still require Node built-ins.
   banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; globalThis.require ??= createSidecarRequire(import.meta.url);" },
 });
+
+// Keep AppImage read-ahead aligned with esbuild's static server graph.
+const startup = new Set(['.stage/server/index.mjs']);
+for (const file of startup) {
+  for (const dependency of metafile.outputs[file].imports) {
+    if (!dependency.external && dependency.kind === 'import-statement') startup.add(dependency.path);
+  }
+}
+await writeFile('.stage/startup-files.json', JSON.stringify([...startup].map(file => file.slice('.stage/'.length))));
 
 // Pi walks up from config.js's import.meta.url to find its version. Follow
 // the emitted code even if esbuild moves it out of the shared chunks.

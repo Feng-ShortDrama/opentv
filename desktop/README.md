@@ -152,6 +152,47 @@ packaged stitch endpoint. It decodes the first 1080×1920 frame and checks
 every Y, U and V sample against limited-range black (16, 128, 128) with
 a tolerance of four levels for H.264 compression.
 
+## Startup budgets
+
+Run the PR checks locally after installing both sets of dependencies.
+
+```sh
+npm --prefix desktop run build
+node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+node --experimental-strip-types desktop/scripts/check-budgets.mjs
+```
+
+The budget script reports JSON in the job log and fails on missing or over-budget
+measurements. The size limits in `scripts/budgets.cjs` allow about 10% growth
+over the larger of the initial production and candidate measurements on Linux x64.
+
+| Uncompressed JavaScript or CSS | Baseline bytes | Limit |
+| --- | ---: | ---: |
+| Scripts and module preloads in index.html | 1,033,467 | 1,140,000 |
+| Stylesheets in index.html | 230,410 | 255,000 |
+| All main process modules | 145,094 | 162,000 |
+| Sidecar entry | 1,142,965 | 1,270,000 |
+| Sidecar entry and transitive static imports | 3,320,238 | 3,680,000 |
+| All shared and lazy sidecar chunks | 13,963,221 | 15,450,000 |
+
+The PR probe measures fork through IPC readiness with an isolated profile.
+Each platform's packaging hook measures process entry through listen inside
+Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Linux
+renderer smoke also measures launch through the full health response (6 s)
+and visible home (9 s), on fresh and reused profiles. Sidecar RSS limits
+are 250 MiB on home and 384 MiB on canvas. Renderer processes together
+have a 512 MiB limit at each checkpoint. Time and memory warn above 80%.
+These are initial safety ceilings for heterogeneous runners. Review job
+logs and explain any intentional increase alongside the corresponding change.
+
+Only an external development API uses HTTP readiness checks. The bundled
+sidecar announces its bound origin over IPC. Use `/api/health?media=0`
+to skip discovery of media tools during diagnostics. A Linux AppImage
+on FUSE warms the static server imports and skips the path-dependent
+Node cache. Other installations use a per-version profile directory.
+See [desktop telemetry](../docs/TRACKING.md#47-桌面启动与内存) for the
+runtime sampling boundaries.
+
 ## Other platforms still to verify
 
 - macOS — sign the app and helpers with Developer ID, check hardened
@@ -163,7 +204,7 @@ a tolerance of four levels for H.264 compression.
 
 ## Updates
 
-Production builds check the stable R2 feed after the first window loads,
+Production builds check the stable R2 feed 12 seconds after the first window loads,
 every four hours and 30 seconds after waking from sleep. Background failures
 are silent. Development and test-environment builds never check the feed.
 
@@ -176,7 +217,7 @@ are silent. Development and test-environment builds never check the feed.
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
-- OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
+- OpenDesign TV checks the running Mac app once per process with `codesign` and waits for Squirrel
   to stage the update. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
   then updates an original `OpenTV.app` in place and treats a fresh

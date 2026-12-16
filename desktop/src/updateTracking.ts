@@ -108,5 +108,5 @@ export function createUpdateTracking(
     }
   } catch { /* Missing or unreadable marker. */ }
 
-  return { report, flush: () => tracker.isActive() ? tracker.flush(1000) : undefined };
+  return { tracker, report, flush: () => tracker.isActive() ? tracker.flush(1000) : undefined };
 }

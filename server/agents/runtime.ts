@@ -71,7 +71,6 @@ import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mc
 import { mcpArgs } from '../paths.ts';
 import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
-import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
@@ -3530,6 +3529,7 @@ ${choiceHint}
         return { result: { jobs: jobs.slice(0, limit), totalCount: jobs.length } };
       }
       case 'inspect_media': {
+        const { inspectLocalMediaFile } = await import('../mcp/tools.ts');
         const rel = typeof args.relativePath === 'string' ? args.relativePath.trim() : '';
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
         if (rel) {
@@ -3563,6 +3563,7 @@ ${choiceHint}
         if (!args.assetRelativePath || args.sourcePath) {
           throw Error('Unsupported sourcePath. 请把普通素材拖进对话，或在本轮点名要导入的完整文件路径。');
         }
+        const { importProjectAssetAndAttach } = await import('../mcp/tools.ts');
         const result = await importProjectAssetAndAttach({
           projectStore: this.projectStore,
           projectId,

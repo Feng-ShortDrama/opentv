@@ -9,7 +9,10 @@ import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './prelo
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
-import { createUpdateTracking } from './updateTracking.ts';
+import type { createUpdateTracking } from './updateTracking.ts';
+import { observeHome, splashUrl, startupTiming } from './startup.ts';
+import { startMemorySampler } from './memory-sampler.ts';
+import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
@@ -57,6 +60,8 @@ function resolveProjectsDir(): string {
   return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 }
 
+// SSE and video ranges can occupy all six HTTP/1.1 slots on the app origin.
+app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1,localhost');
 const singleLock = app.requestSingleInstanceLock();
 if (!singleLock) {
   app.quit();
@@ -65,13 +70,29 @@ if (!singleLock) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
+const timing = startupTiming();
+const cacheDir = cacheDirectory(profile, app.getVersion());
+const warmProfile = existsSync(path.join(profile, 'Preferences'));
 const sidecar = new DesktopSidecarManager({
+  cacheDir,
+  onSpawn: () => timing.mark('sidecar_spawn'),
   appRoot,
   packaged: app.isPackaged,
   projectsDir,
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
 });
+
+function startBackend() {
+  const result = sidecar.start().then(started => {
+    timing.mark('sidecar_ready');
+    return started;
+  });
+  // The process can fail before Electron is ready to display an error.
+  void result.catch(() => {});
+  return result;
+}
+let backend = startBackend();
 
 function readDesktopPreferences() {
   return readPersistedDesktopPreferences({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env });
@@ -166,16 +187,18 @@ async function drainPendingBundleImports(): Promise<void> {
   }
 }
 // Installation errors can arrive after the sidecar has exited.
-const updateTracking = app.isPackaged && !candidate
-  ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
-  : undefined;
+let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
     : 'Update installation failed. OpenDesign TV will quit. Reopen the app to try again.'),
-  updateTracking && { ...updateTracking, staged: () => updates?.staged },
+  {
+    report: event => updateTracking?.report(event),
+    flush: () => updateTracking?.flush(),
+    staged: () => updates?.staged,
+  },
 );
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
@@ -210,7 +233,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     height: 920,
     minWidth: 960,
     minHeight: 620,
-    show: false,
+    show: true,
     title: 'OpenDesign TV',
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
@@ -221,6 +244,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      v8CacheOptions: 'bypassHeatCheck',
     },
   };
 
@@ -512,8 +536,9 @@ function installMenu(): void {
 
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
-  const started = await sidecar.start();
-  sidecarAppUrl = started.appUrl;
+  if (mainWindow || shutdown.active) return;
+  if (sidecarAppUrl && !sidecar.isRunning()) backend = startBackend();
+  sidecarAppUrl = null;
 
   const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
@@ -528,7 +553,8 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   nativeTheme.themeSource = startupTheme.themeSource;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
-  const uiOrigin = new URL(started.appUrl).origin;
+  timing.mark('window_shown');
+  let uiOrigin: string | undefined;
   win.webContents.on('will-navigate', event => {
     if (new URL(event.url).origin !== uiOrigin) event.preventDefault();
   });
@@ -537,7 +563,6 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
   win.once('ready-to-show', () => {
-    win.show();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
@@ -560,8 +585,24 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     return { action: 'deny' };
   });
 
-  await win.loadURL(started.appUrl);
-  void drainPendingBundleImports();
+  try {
+    await win.loadURL(splashUrl(currentTheme === 'light', usesChinese()));
+    const started = await backend;
+    if (win.isDestroyed() || shutdown.active) return;
+    uiOrigin = new URL(started.appUrl).origin;
+    await win.loadURL(started.appUrl);
+    if (win.isDestroyed() || shutdown.active) return;
+    sidecarAppUrl = started.appUrl;
+    const tracker = updateTracking?.tracker;
+    if (tracker?.isActive()) {
+      void observeHome(win).then(visible => {
+        if (visible && !win.isDestroyed()) timing.home(tracker, warmProfile);
+      });
+    }
+    void drainPendingBundleImports();
+  } catch (error) {
+    if (!win.isDestroyed() && !shutdown.active) startupFailed(error);
+  }
 }
 
 app.on('open-file', (event, filePath) => {
@@ -658,7 +699,7 @@ function createUpdates() {
 
   return createDesktopUpdates({
     // A release update would replace a candidate with a production-only app.
-    report: updateTracking?.report,
+    report: event => updateTracking?.report(event),
     packaged: app.isPackaged,
     candidate: Boolean(candidate),
     async notify(notice) {
@@ -758,16 +799,27 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  timing.mark('electron_ready');
   app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
   installMenu();
-  await openMainWindow(startupPreferences);
+  const opened = openMainWindow(startupPreferences);
+  if (app.isPackaged && !candidate) {
+    const { createUpdateTracking } = await import('./updateTracking.ts');
+    updateTracking = createUpdateTracking(appRoot, profile, app.getVersion());
+    app.on('will-quit', startMemorySampler(updateTracking.tracker, () => app.getAppMetrics(), () => sidecar.readRss()));
+  }
+  await opened;
+  if (shutdown.active) return;
+  if (cacheDir) void pruneOldCaches(cacheDir).catch(() => {});
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
-}).catch(error => {
+}).catch(startupFailed);
+
+function startupFailed(error: unknown) {
   dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? `无法启动 OpenDesign TV：${String(error)}`
     : `Unable to start OpenDesign TV: ${String(error)}`);
   app.quit();
-});
+}

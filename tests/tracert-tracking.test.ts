@@ -11,6 +11,8 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
+import { startupTiming } from '../desktop/src/startup.ts';
+import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
 import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
@@ -194,6 +196,58 @@ async function waitForCondition(
 }
 
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
+  it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const events: Array<{ event: string; properties?: Record<string, unknown> }> = [];
+    let active = true;
+    const tracker = {
+      isActive: () => active,
+      capture(event: string, properties?: Record<string, unknown>, ctx?: { surface?: string }) {
+        assert.equal(ctx?.surface, 'desktop');
+        events.push({ event, properties });
+      },
+    };
+    let now = 0;
+    const timing = startupTiming(() => ++now);
+    timing.mark('sidecar_spawn');
+    timing.mark('electron_ready');
+    timing.mark('window_shown');
+    timing.mark('sidecar_ready');
+    timing.mark('window_shown');
+    timing.home(tracker, false);
+    timing.home(tracker, true);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].event, 'desktop_startup');
+    assert.deepEqual(events[0].properties, {
+      process_entry_ms: 0, sidecar_spawn_ms: 1, electron_ready_ms: 2, window_shown_ms: 3,
+      sidecar_ready_ms: 4, home_interactive_ms: 5, startup_type: 'cold', platform: process.platform, arch: process.arch,
+    });
+    let requests = 0;
+    const stop = startMemorySampler(tracker, () => ['Tab', 'Tab', 'GPU', 'Utility', 'private'].map(type =>
+      ({ type, pid: 12345, memory: { workingSetSize: 10 } })), async () => { requests++; return 123; });
+    const tick = async (ms: number) => { t.mock.timers.tick(ms); await Promise.resolve(); };
+    await tick(29_999);
+    assert.equal(requests, 0);
+    await tick(1);
+    assert.equal(events[1].event, 'desktop_memory_sample');
+    const props = events[1].properties!;
+    assert.equal(props.renderer_rss_bytes, 20 * 1024);
+    assert.equal(props.gpu_rss_bytes, 10 * 1024);
+    assert.equal(props.utility_rss_bytes, 10 * 1024);
+    assert.equal(props.sidecar_rss_bytes, 123);
+    assert.ok(Number(props.main_rss_bytes) > 0);
+    assert.doesNotMatch(JSON.stringify(props), /pid|private/);
+    active = false;
+    await tick(60_000);
+    assert.equal(requests, 1);
+    active = true;
+    await tick(60_000);
+    stop();
+    await tick(60_000);
+    assert.equal(requests, 2);
+    assert.equal(events.length, 3);
+  });
+
   it('sends only bounded desktop update facts and consumes an install marker once across launches', async t => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv-update-tracking-');

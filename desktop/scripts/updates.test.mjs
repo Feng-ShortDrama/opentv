@@ -471,9 +471,13 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
   }
   const updates = createDesktopUpdates(options);
   const stop = updates.start(monitor);
+  t.mock.timers.tick(11_999);
+  await flush();
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(1);
   await flush();
   assert.deepEqual(calls, ['check']);
-  t.mock.timers.tick(interval);
+  t.mock.timers.tick(interval - 12_000);
   monitor.emit('resume');
   t.mock.timers.tick(30_000);
   const manual = updates.check('manual');
@@ -565,6 +569,8 @@ describe('desktop update entry points', () => {
     let activate;
     let toast;
     let sidecarDir;
+    const loads = [];
+    const sidecarStarted = Promise.withResolvers();
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: {},
@@ -593,6 +599,9 @@ describe('desktop update entry points', () => {
     const electron = {
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
+        commandLine: { appendSwitch(name, value) {
+          assert.deepEqual([name, value], ['ignore-connections-limit', '127.0.0.1,localhost']);
+        } },
         requestSingleInstanceLock() {
           assert.equal(paths.get('userData'), profile);
           assert.equal(paths.get('sessionData'), profile);
@@ -614,7 +623,12 @@ describe('desktop update entry points', () => {
         webContents = sender;
         hide() {}
         isDestroyed() { return false; }
-        async loadURL() {}
+        constructor(options) {
+          super();
+          assert.equal(options.show, true);
+          assert.equal(options.webPreferences.v8CacheOptions, 'bypassHeatCheck');
+        }
+        async loadURL(url) { loads.push(url); }
       },
       autoUpdater: new EventEmitter(),
       Notification: class extends EventEmitter {
@@ -652,7 +666,7 @@ describe('desktop update entry points', () => {
       './sidecar.ts': { DesktopSidecarManager: class {
         constructor(options) { sidecarDir = options.projectsDir; }
         async stop() { actions.push('stop'); }
-        async start() { return { appUrl: 'http://localhost' }; }
+        start() { return sidecarStarted.promise; }
       } },
       './updates.ts': {
         createShutdown,
@@ -665,13 +679,21 @@ describe('desktop update entry points', () => {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
-        loader: 'ts', format: 'cjs', platform: 'node',
+        loader: 'ts', format: 'cjs', platform: 'node', supported: { 'dynamic-import': false },
         define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false' },
       });
       runInNewContext(code, {
         module: {}, require: id => mocks[id] ?? require(id), process: { platform, versions: {}, env, argv: [] }, URL,
       });
     }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(loads[0], /^data:text\/html/);
+    assert.equal(loads.length, 1);
+    sidecarStarted.resolve({ appUrl: 'http://localhost' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(loads[1], 'http://localhost');
+    // Exercise the post-delay state here. Timer scheduling is covered separately.
+    void updates.check('startup');
     await new Promise(resolve => setImmediate(resolve));
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
