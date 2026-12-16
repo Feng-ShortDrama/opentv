@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto';
 import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, CanvasDocument, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import type { RunNodeOptions } from '../workflows/executor.ts';
 import { TurnProgress } from './turn-progress.ts';
 
 interface TurnBinding {
+  videoVersions?: number;
   projectId: string;
   canvasId: string;
   revision: string;
@@ -40,11 +42,15 @@ export class TurnGuard {
   private writing?: { kind: 'stage' | 'tool'; done: PromiseWithResolvers<void> };
   private canvasGuidance?: string;
   private selectedWorkflow = false;
+  private readonly videos: NonNullable<RunNodeOptions['videoRuns']> = new Map();
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
   private readonly workflowIds = new Set<string>();
 
-  constructor(binding: TurnBinding, turn: string) {
+  readonly checkLogin?: () => Promise<void>;
+
+  constructor(binding: TurnBinding, turn: string, checkLogin?: () => Promise<void>) {
+    this.checkLogin = checkLogin;
     this.binding = binding;
     this.progress = new TurnProgress(turn);
   }
@@ -103,12 +109,23 @@ export class TurnGuard {
       : Boolean(job.nodeId && b.selectedNodeIds.includes(job.nodeId));
   }
 
+  private versionLimit(nodeId: string) {
+    return this.binding.selectedNodeIds.includes(nodeId) ? this.binding.videoVersions ?? 1 : 1;
+  }
+
   executionOptions(nodeId?: string) {
     const b = this.binding;
+    const completed = nodeId ? this.videos.get(nodeId)?.count ?? 0 : 0;
+    const operation = nodeId && completed > 0 && completed < this.versionLimit(nodeId)
+      ? this.taskId + '/' + (completed + 1) : this.taskId;
     return {
       guarded: true,
+      videoRuns: nodeId ? this.videos : undefined,
+      videoVersionLimit: nodeId ? this.versionLimit(nodeId) : undefined,
+      checkLogin: this.checkLogin,
+      onRejected: (revision: string) => this.recordCommit(revision),
       expectedRevision: b.revision,
-      idempotencyKey: nodeId ? this.taskId + ':' + nodeId : this.taskId,
+      idempotencyKey: nodeId ? operation + ':' + nodeId : this.taskId,
       authorizedNodeIds: b.executionScope === 'selected' || (nodeId === undefined && this.selectedWorkflow)
         ? b.selectedNodeIds : undefined,
       // runWorkflow returns only at completion. Bind the executor-created ID
@@ -194,6 +211,7 @@ export class TurnGuard {
     if (this.canvasGuidance && args.canvasId === undefined && canvasWrites.has(name)) {
       throw new Error(this.canvasGuidance);
     }
+    await this.checkLogin?.();
     if (this.writing) throw new Error('A write is in progress. Check its result before continuing.');
     this.writing = { kind: 'tool', done: Promise.withResolvers<void>() };
     try {

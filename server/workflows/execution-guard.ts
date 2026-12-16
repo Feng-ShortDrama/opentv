@@ -5,6 +5,8 @@ import type { CanvasDocument } from '../../shared/types.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 
 export interface ExecutionOptions {
+  onRejected?: (revision: string) => void;
+  checkLogin?: () => Promise<void>;
   expectedRevision?: string;
   authorizedNodeIds?: string[];
   requiredProviderId?: string;
@@ -27,6 +29,8 @@ export class ExecutionRevision {
   constructor(expected?: string) {
     this.expected = expected;
   }
+
+  get current() { return this.expected; }
 
   private enqueue<T>(fn: (revision?: string) => Promise<T>): Promise<T> {
     if (this.expected === undefined) return fn();

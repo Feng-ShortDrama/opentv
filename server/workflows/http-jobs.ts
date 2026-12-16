@@ -14,7 +14,7 @@ import { CanvasRevisionConflictError } from '../projects/store.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
-import { OpenDesignMediaError } from '../providers/opendesign.ts';
+import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
@@ -46,6 +46,7 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
   if (error instanceof NodeValidationError) {
     return { status: 400, code: 'node_validation_error', ...(error.code ? { reason: error.code } : {}) };
   }
+  if (error instanceof WorkspaceUnavailableError) return { status: 409, code: error.code };
   if (error instanceof MissingProviderCredentialsError) {
     return { status: 400, code: 'missing_provider_credentials',
       ...(error instanceof MissingArkCredentialsError && { providerId: 'volcengine-ark' }) };
@@ -69,7 +70,7 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status, billing: error.billing };
   }
   if (error instanceof OpenDesignMediaError) {
-    if (error.status === 429) return { status: 429 };
+    if (error.status === 429) return { status: 429, code: error.limitCode };
     if (error.billing) {
       return { status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402, billing: error.billing };
     }

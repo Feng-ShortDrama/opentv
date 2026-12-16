@@ -559,6 +559,73 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     await assertShutdownWithStreams(await eventServer(), ['/mcp']);
   });
 
+  it('renames only the chosen canvas and requires a fresh choice after each conflict (OPEND-7145)', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-rename-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', enableWatcher: false, webDistDir: WEB_DIST_DIR,
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'First project' });
+    const other = await handle.store.createCanvas(project.id, { name: 'Second' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(async () => {
+      await browser.close();
+      await handle.close();
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.setViewport({ width: 1400, height: 900 });
+    await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+    const input = '[data-testid="canvas-name-input"]';
+    const save = '[data-testid="rename-save"]';
+    const open = async (name: string) => {
+      await page.locator('[data-testid="canvas-switcher-btn"]').click();
+      await page.locator(`[data-testid="rename-canvas-btn-${other.id}"]`).click();
+      await page.waitForFunction((sel, expected) =>
+        document.querySelector<HTMLInputElement>(sel)?.value === expected, {}, input, name);
+    };
+    const fill = async (value: string) => {
+      await page.$eval(input, el => (el as HTMLInputElement).select());
+      await page.keyboard.type(value);
+    };
+    const closed = () => page.waitForSelector(input, { hidden: true });
+    const conflict = async (name: string) => {
+      await handle.store.updateCanvas(project.id, other.id, { name });
+      await page.locator(save).click();
+      await page.waitForFunction(current =>
+        document.querySelector('[data-testid="rename-canvas"]')?.textContent?.includes(current), {}, name);
+      assert.equal(await page.$eval(input, el => (el as HTMLInputElement).value), 'Mine');
+    };
+    await open('Second');
+    await fill('   ');
+    assert.equal(await page.$eval(save, el => (el as HTMLButtonElement).disabled), true);
+    await page.keyboard.press('Escape');
+    await closed();
+    await open('Second');
+    await fill('Mine');
+    await conflict('Other');
+    await page.locator('[data-testid="rename-cancel"]').click();
+    await closed();
+    await open('Other');
+    await fill('Mine');
+    await conflict('Newer');
+    await conflict('Latest');
+    await page.focus(input);
+    await page.keyboard.press('Enter');
+    await closed();
+    assert.equal((await handle.store.getProject(project.id)).name, project.name);
+    assert.equal((await handle.store.getCanvas(project.id, canvas.id)).name, canvas.name);
+    assert.equal((await handle.store.getCanvas(project.id, other.id)).name, 'Mine');
+    await page.reload();
+    await open('Mine');
+  });
+
   it('protects a failed canvas edit on switch, reload and close until retry succeeds', async t => {
     const chrome = resolveChromeBinary();
     if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {

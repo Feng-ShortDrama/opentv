@@ -1,3 +1,4 @@
+import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
@@ -43,6 +44,7 @@ import {
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
   formatPlanTierLabel,
+  pendingPlanLabel,
   formatUsd,
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
@@ -446,7 +448,7 @@ export function SettingsCenter() {
                       </span>
                     </div>
                     <div className="otv-sc-row-desc">
-                      {scope.isTeam
+                      {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={accountBusy} /> : scope.isTeam
                         ? isZh
                           ? `当前所有 OpenDesign 生成与模型权限均归属团队工作区「${scope.displayName}」，独立于个人空间余额。`
                           : `OpenDesign generations and model access are billed to team workspace “${scope.displayName}”, separate from personal balance.`
@@ -646,11 +648,13 @@ export function SettingsCenter() {
 
     if (section === 'usage') {
       const scope = formatWorkspaceScope(accountStatus, isZh);
-      const usageHeadline = accountStatus?.signedIn
-        ? `${plan ? `OpenDesign ${plan}` : 'OpenDesign Cloud'} · ${scope.displayName}`
-        : isZh
-          ? 'OpenTV 开源社区版'
-          : 'OpenTV Open Source';
+      const usageHeadline = !accountStatus
+        ? pendingPlanLabel(isZh)
+        : accountStatus.signedIn
+          ? `${plan ? `OpenDesign ${plan}` : pendingPlanLabel(isZh)} · ${scope.displayName}`
+          : isZh
+            ? 'OpenTV 开源社区版'
+            : 'OpenTV Open Source';
       const usageSubdesc = accountStatus?.signedIn
         ? accountStatus.billing
           ? isZh
@@ -671,9 +675,7 @@ export function SettingsCenter() {
                 {isZh ? '订阅与用量' : 'Subscription & usage'}
               </h1>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '查看 OpenDesign 云端工作区余额与本地项目估算花费，对比 1/10 成本模型与 Seedance 2.5 的费用。'
-                  : 'Inspect OpenDesign cloud workspace balance alongside estimated local spend and 1/10th-cost model savings.'}
+                {t.usage.subtitle}
               </p>
             </div>
 
@@ -684,7 +686,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label" data-testid="settings-usage-plan-label">
                     {standalone ? usageHeadline : plan || t.app.memberCenter}
                   </div>
-                  <div className="otv-sc-row-desc">{standalone ? usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
+                  <div className="otv-sc-row-desc">{standalone ? accountStatus && usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
                 </div>
                 <div className="otv-sc-row-actions">
                   <Button
@@ -711,7 +713,7 @@ export function SettingsCenter() {
                     <span>
                       {accountStatus?.signedIn
                         ? isZh
-                          ? '升级 / 管理订阅'
+                          ? '管理订阅'
                           : 'Manage subscription'
                         : isZh
                           ? '官网套餐详情'

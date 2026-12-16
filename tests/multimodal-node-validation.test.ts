@@ -1570,3 +1570,21 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     assert.equal(((await overrideBlockRes.json()) as { reason?: string }).reason, 'text_missing_input');
   });
 });
+
+it('TV-60 rejects a source image on a text-only image endpoint before any upstream work', () => {
+  const first = makeNode('first', 'image', { prompt: 'portrait' });
+  const source = makeAssetRef('src', 'image', 'assets/images/src.png');
+  for (const mode of ['text-to-image', 'image-to-image']) {
+    const target = makeNode('ref', 'image', {
+      model: 'google/nano-banana-3/text-to-image', providerId: 'atlascloud',
+      mode, prompt: 'red coat', inputAssets: [source],
+    });
+    const canvas = makeCanvas([first, target]);
+    assert.equal(validateCanvasNodeInputs(canvas, target)?.code, 'image_reference_model_conflict');
+    assert.equal(validateCanvasWorkflowInputs(canvas)?.nodeId, 'ref');
+    assert.equal(validateCanvasNodeInputs(canvas, target, {
+      overrides: { model: 'google/nano-banana-3/edit', mode: 'image-to-image' },
+    }), null);
+    assert.equal(target.data.model, 'google/nano-banana-3/text-to-image');
+  }
+});

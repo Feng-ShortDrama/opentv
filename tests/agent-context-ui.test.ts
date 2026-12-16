@@ -241,6 +241,30 @@ test('canvas and workflow requests require an explicit target and the captured r
   ]);
 });
 
+test('OPEND-7245: node and workflow toasts localize a 403 plan rejection in both languages', async t => {
+  const { store, api, ApiError } = await loadUi(t);
+  const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }] };
+  const messages: string[] = [];
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    pushToast: (message: string) => messages.push(message),
+  });
+  api.saveCanvas = async (_: string, doc: unknown) => doc;
+  api.runNode = api.runWorkflow = async () => {
+    throw new ApiError('HTTP 403: {"error":"raw upstream body"}', 403, { billing: { code: 'tier_limit_exceeded' } });
+  };
+  for (const [locale, expected] of [['zh-CN', /工作区套餐.*未扣费/], ['en', /workspace plan.*No charge/]] as const) {
+    store.setState({ locale });
+    await store.getState().runNode('shot');
+    const data = store.getState().canvases['p:a'].nodes[0].data;
+    assert.equal(data.errorCode, 'tier_limit_exceeded');
+    assert.match(data.errorMessage, expected);
+    assert.doesNotMatch(data.errorMessage, /HTTP|raw upstream/);
+    await store.getState().runWorkflow({ all: true });
+    assert.deepEqual(messages.splice(0), [data.errorMessage, data.errorMessage]);
+  }
+});
+
 test('a late job cancellation does not overwrite a pending local edit', async t => {
   const { store, api, canvasSaves } = await loadUi(t);
   const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }] };

@@ -9,7 +9,6 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Info } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { repeatPercent } from './bonus';
-import './billing.css';
 
 export const amounts = [20, 40, 100, 200, 400];
 export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing';
