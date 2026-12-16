@@ -302,11 +302,11 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       exportText: document.querySelector('[data-testid="export-settings-btn"]')?.textContent?.trim(),
       bodyHasOldCopy: document.body.innerText.includes('Publish & Share'),
     }));
-    assert.equal(enBar.shareText, 'Share bundle');
+    assert.equal(enBar.shareText, 'Export & Share');
     assert.equal(enBar.exportText, 'Export video');
     assert.equal(enBar.bodyHasOldCopy, false);
 
-    // Click Share bundle -> must open modal directly on bundle tab, 0 clipboard calls, 0 rootDir text
+    // Click Export & Share -> must open modal directly on bundle tab, 0 clipboard calls, 0 rootDir text
     await page.click('[data-testid="share-bundle-btn"]');
     await page.waitForSelector('[data-testid="export-modal"]', { visible: true, timeout: 10_000 });
     await page.waitForSelector('[data-testid="export-bundle-panel"]', { visible: true, timeout: 10_000 });
@@ -455,7 +455,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       exportText: document.querySelector('[data-testid="export-settings-btn"]')?.textContent?.trim(),
       bodyHasOldCopy: document.body.innerText.includes('发布与分享'),
     }));
-    assert.equal(zhBar.shareText, '分享项目包');
+    assert.equal(zhBar.shareText, '导出与分享');
     assert.equal(zhBar.exportText, '导出成片');
     assert.equal(zhBar.bodyHasOldCopy, false);
 
