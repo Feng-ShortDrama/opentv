@@ -62,6 +62,8 @@ test('only trusted release packaging has OIDC and attests the verified files bef
   assert.equal(jobs.package.permissions?.['id-token'], undefined);
   assert.match(trusted.if, /needs.validate.outputs.attest == 'true'/);
   const steps = trusted.steps;
+  assert.match(steps[0].if, /needs.validate.outputs.attest == 'true' && runner.environment != 'github-hosted'/);
+  assert.match(steps[0].run, /exit 1/);
   const indexes = steps.flatMap((step: { uses?: string }, i: number) => step.uses?.startsWith('actions/attest@') ? [i] : []);
   assert.equal(indexes.length, 2);
   const index = (name: string) => steps.findIndex((step: { name?: string }) => step.name === name);
@@ -69,7 +71,7 @@ test('only trusted release packaging has OIDC and attests the verified files bef
   assert.ok(indexes[1] < index('Upload candidates and update metadata'));
   for (const i of indexes) {
     assert.match(steps[i].uses, /^actions\/attest@[0-9a-f]{40}$/);
-    assert.match(steps[i].if, /needs.validate.outputs.attest == 'true'/);
+    assert.match(steps[i].if, /needs.validate.outputs.attest == 'true' && runner.environment == 'github-hosted'/);
     for (const ext of ['.dmg', '.zip', '-setup.exe', '.AppImage']) assert.ok(steps[i].with['subject-path'].includes(ext));
   }
   assert.match(steps[indexes[0]].with['subject-path'], /\.cdx\.json/);

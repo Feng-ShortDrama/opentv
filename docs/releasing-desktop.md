@@ -73,7 +73,7 @@ gh run list -R github.com/nexu-io/opendesign-tv --workflow desktop-candidate.yml
 
 摘要区块缺失、没有列表项或清理后为空时，卡片提取「新功能与改进」「问题修复」中每个列表项开头的加粗文字。没有中文条目时，取 “What's new” 和 “Fixes” 中的加粗开头。纯修复版本也请填写摘要，或给每条修复加上简短的加粗开头（如 `- **修复了导出时的画幅错误。** 详情……`）。普通列表项不会自动提取。
 
-含工程链接、`.net`、`.space` 或 `.invalid` 子域名的摘要条目会被整条跳过，其他 Markdown 链接只保留文字。超出条数或长度时，卡片会截短摘要并附上「查看完整说明」。没有可用条目时，直接链接到发布说明。
+含工程链接、Linear 域名或以 `.net`、`.space`、`.invalid` 结尾的域名（含根域名和子域名）的摘要条目会被整条跳过，其他 Markdown 链接只保留文字。超出条数或长度时，卡片会截短摘要并附上「查看完整说明」。没有可用条目时，直接链接到发布说明。
 
 仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。回滚时自动通知，其他手动同步需另选 `notify=true`。
 

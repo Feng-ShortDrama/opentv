@@ -5,7 +5,7 @@ import { platforms, type Manifest } from './manifest.ts';
 // match inside a Markdown destination must never leave a partial internal URL.
 // Cover bare hostnames as well as Markdown destinations without enumerating
 // private service domains in the public repository.
-const privateLink = /(?<![\w.-])(?:[\w-]+\.){2,}(?:net|space|invalid)(?![\w.-])|(?<![\w.-])linear\.app\b/i;
+const privateLink = /(?<![\w.-])(?:[\w-]+\.)*(?:[\w-]+\.(?:net|space|invalid)|linear\.app)(?![\w-]|\.[\w-])/i;
 const githubEngineering = /\bgithub\.com\/[\w.-]+\/[\w.-]+\/(?:pulls?|issues|commits?|compare|runs|actions)\b/i;
 
 const publicUrl = /(https?:\/\/[^\s<>，。！？、]+)/gi;
