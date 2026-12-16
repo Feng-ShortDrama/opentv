@@ -117,6 +117,9 @@ export interface NodeTake {
   modelId?: string;
   providerId?: string;
   voiceId?: string;
+  aspectRatio?: AspectRatio;
+  resolution?: string;
+  durationSec?: number;
   prompt: string;
   costUsd?: number;
   durationMs?: number;
@@ -345,6 +348,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   mode?: string;
   aspectRatio?: AspectRatio;
   resolution?: string;
+  outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -536,6 +540,7 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  strictImageSize?: boolean;
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;
@@ -544,6 +549,7 @@ export interface ModelCapabilities {
   supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;
+  outscales?: number[];
   resolutions?: string[];
   defaultResolution?: string;
   aspectRatios?: string[];
@@ -565,7 +571,8 @@ export interface ModelDescriptor {
   description?: string;
   costTier: CostTier;
   priceUsd?: number;
-  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars';
+  priceUsdByResolution?: Record<string, number>;
+  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars' | 'character';
   priceLabel?: string;
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;

@@ -1,5 +1,6 @@
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
+import { atlasUpscaler } from './atlas-upscaler.ts';
 import type {
   AspectRatio,
   CanvasNodeData,
@@ -13,6 +14,7 @@ import type {
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10];
 const DEFAULT_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'];
 const DEFAULT_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'];
+export const NODE_RESOLUTIONS = ['480p', '720p', '1080p', '1k', '1.5k', '2k', '3k', '4k', '1K', '1.5K', '2K', '3K', '4K'] as const;
 const DEFAULT_ASPECT_RATIOS: AspectRatio[] = ['auto', '9:16', '16:9', '1:1'];
 const COMMON_ASPECT_ORDER = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '21:9', '9:21'];
 
@@ -118,6 +120,7 @@ export function getAllowedResolutions(
   aspectRatio?: string,
   mode?: string,
 ): string[] {
+  if (atlasUpscaler(model)) return model?.capabilities?.resolutions ?? [];
   if (nodeType === 'image') {
     const { profiles } = getActiveImageProfiles(model, mode);
     if (profiles.length > 0) {
@@ -219,8 +222,15 @@ export function reconcileNodeParamsForModel(
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
+  if (atlasUpscaler(model)) return patch;
 
   const caps = model?.capabilities;
+  if (nodeType === 'image' && caps?.strictImageSize && (
+    (current.resolution && !caps.resolutions?.includes(current.resolution.toUpperCase())) ||
+    (current.aspectRatio && !caps.aspectRatios?.includes(current.aspectRatio))
+  )) {
+    return patch;
+  }
   const allowedRatios = getAllowedAspectRatios(nodeType, model, current.mode);
 
   let effectiveRatio: string | undefined = current.aspectRatio;
@@ -523,7 +533,10 @@ export function openDesignModelSupportsRequest(
   const requested = canonicalizeRequestedMode(modality, request);
   if (!requested) return true;
   const supported = openDesignSupportedModes(model, modality);
-  if (requested === 'video-extend' || requested === 'video-to-video') {
+  if (requested === 'video-extend') {
+    return model.capabilities?.supportsOmniReferenceExtend === true && supported.has('video-to-video');
+  }
+  if (requested === 'video-to-video') {
     return supported.has('video-extend') || supported.has('video-to-video');
   }
   if (supported.has(requested)) return true;
@@ -562,11 +575,13 @@ export function matchOpenDesignModel(
   const candidates = odModels.filter((m) => m.modality === modality && isModelAvailable(m));
   if (candidates.length === 0) return undefined;
 
-  const accept = (model: ModelDescriptor | undefined): ModelDescriptor | undefined =>
-    model && openDesignModelSupportsRequest(model, modality, request) ? model : undefined;
-
   const queries = Array.from(new Set([rawId, resolvedId].map((s) => s.trim()).filter(Boolean)));
   if (queries.length === 0) return undefined;
+  const constraint = modality === 'video' && !request?.mode && queries.some(id => /\/video-extend$/i.test(id))
+    ? { mode: 'video-extend' }
+    : request;
+  const accept = (model: ModelDescriptor | undefined): ModelDescriptor | undefined =>
+    model && openDesignModelSupportsRequest(model, modality, constraint) ? model : undefined;
 
   // 1. Direct exact ID match (`opendesign:<slug>` or bare `<slug>`).
   for (const q of queries) {
@@ -807,7 +822,7 @@ export function pickPreferredOpenDesignModel(
       pool = capable;
     } else if (wantsV2V) {
       const capable = available.filter((m) =>
-        openDesignModelSupportsRequest(m, 'video', { mode: videoMode ?? 'video-extend' }),
+        openDesignModelSupportsRequest(m, 'video', { mode: videoMode ?? 'video-to-video' }),
       );
       if (capable.length === 0) {
         if (explicitV2V) return undefined;
@@ -937,6 +952,9 @@ export function modelMatchesMediaMode(
       normalized === 'extend' ||
       normalized === 'video_extend'
     ) {
+      if (model.providerKind === 'opendesign-account') {
+        return openDesignModelSupportsRequest(model, 'video', { mode: normalized });
+      }
       return modes.includes('video-extend') || cats.includes('VIDEO-EXTEND');
     }
     if (normalized === 'upscale') {

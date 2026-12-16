@@ -358,6 +358,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   const button = '[data-testid="agent-composer-send-btn"]';
   const openStage = async (id: string) => {
     await page.goto(origin + '/projects/' + projectId + '/canvas/' + id, { waitUntil: 'domcontentloaded' });
+    const stageNode = '.react-flow__node[data-id="stage-' + id + '"]';
+    await page.waitForSelector(stageNode);
+    await page.click(stageNode);
     await page.waitForSelector(input + ':enabled');
   };
   await openStage(canvas.id);

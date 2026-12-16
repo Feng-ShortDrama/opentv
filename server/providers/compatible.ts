@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readErrorBody } from './error-body.ts';
 import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
-import type { VideoGenerationRequest } from './store.ts';
+import type { ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
@@ -160,6 +162,7 @@ export async function listCompatibleModels(opts: {
     for (const custom of opts.customModels ?? []) {
       results.set(custom.id, {
         ...custom,
+        ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
         ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
         ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
           arkVideoFeatures(custom.id, custom)),
@@ -195,6 +198,7 @@ export async function listCompatibleModels(opts: {
           categories: video?.supportedModes.map((mode) => mode.toUpperCase()) ??
             [modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
           ...(modality === 'audio' && speechFeatures(id, ark)),
+          ...(ark && modality === 'image' && arkImageFeatures(id)),
           ...video,
           costTier: 'standard',
         });
@@ -424,26 +428,66 @@ function compatibleErrorDetail(body: unknown, apiKey?: string) {
   const message = typeof error === 'string' ? error :
     [error?.code, error?.message].filter(value => typeof value === 'string').join(' ');
   const safe = apiKey?.trim() ? message.replaceAll(apiKey.trim(), '***') : message;
-  return safe.replace(/Bearer\s+\S+|https?:\/\/\S+/gi, '***').slice(0, 400);
+  return safe.replace(/Bearer\s+\S+|https?:\/\/\S+|data:image\/\S+/gi, '***').slice(0, 400);
 }
 
-export async function generateCompatibleImage(opts: {
+const maxImageBytes = 30 * 1024 * 1024;
+
+export async function arkImageInput(input: string | Buffer, validateOnly = false) {
+  let bytes: Buffer;
+  if (typeof input === 'string') {
+    const value = input.trim();
+    if (/^https?:\/\//i.test(value) && URL.canParse(value)) return value;
+    if (/^data:/i.test(value)) {
+      if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|tiff|heic|heif);base64,[a-z0-9+/]+=*$/i.test(value)) {
+        throw new Error('Invalid Ark source image data URL.');
+      }
+      bytes = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
+    } else {
+      const file = await open(value, 'r').catch(() => { throw new Error('Cannot read Ark source image. 请检查原图文件。'); });
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || info.size > maxImageBytes) throw new Error('Invalid Ark source image. 请选择不超过 30 MB 的图片。');
+        bytes = validateOnly ? (await file.read(Buffer.alloc(Math.min(info.size, 12)))).buffer : await file.readFile();
+      } finally {
+        await file.close();
+      }
+    }
+  } else {
+    bytes = input;
+  }
+  const header = bytes.subarray(0, 12).toString('latin1');
+  const format = header.startsWith('\xff\xd8\xff') ? 'jpeg' : header.startsWith('\x89PNG') ? 'png'
+    : header.startsWith('RIFF') && header.endsWith('WEBP') ? 'webp' : header.startsWith('GIF8') ? 'gif'
+    : header.startsWith('BM') ? 'bmp' : /^(II\x2a\x00|MM\x00\x2a)/.test(header) ? 'tiff'
+    : /ftyp(heic|heix)/.test(header) ? 'heic' : /ftyp(mif1|heif)/.test(header) ? 'heif' : undefined;
+  if (!format || bytes.length > maxImageBytes) throw new Error('Invalid or oversized Ark source image. 请选择不超过 30 MB 的有效图片。');
+  return validateOnly ? format : toAtlasMediaInput(bytes, `image/${format}`);
+}
+
+export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   baseUrl: string;
   apiKey?: string;
   model: string;
-  prompt: string;
+  descriptor?: ModelDescriptor;
   size?: string;
   n?: number;
-  signal?: AbortSignal;
 }): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
+  const refs = opts.referenceImages ?? [];
+  const { size = opts.size, error } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
+  if (error) throw new Error(error);
+  const images = await Promise.all(refs.map(input => arkImageInput(input)));
+  const prompt = images.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   const res = await fetch(`${baseUrl}/images/generations`, {
     method: 'POST',
+    redirect: images.length ? 'error' : 'follow',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       model: opts.model,
-      prompt: opts.prompt,
-      ...(opts.size ? { size: opts.size } : {}),
+      prompt,
+      ...(images.length && { image: images.length === 1 ? images[0] : images }),
+      ...(size ? { size } : {}),
       ...(opts.n ? { n: opts.n } : {}),
     }),
     signal: opts.signal ?? AbortSignal.timeout(180_000),
@@ -459,7 +503,8 @@ export async function generateCompatibleImage(opts: {
   const out: Array<{ buffer: Buffer; mimeType: string }> = [];
   for (const item of items.slice(0, 4)) {
     if (typeof item.b64_json === 'string') {
-      out.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'image/png' });
+      const buffer = Buffer.from(item.b64_json, 'base64');
+      out.push({ buffer, mimeType: buffer[0] === 0xff && buffer[1] === 0xd8 ? 'image/jpeg' : 'image/png' });
     } else if (typeof item.url === 'string') {
       const downloaded = await downloadMediaOutput(item.url, { signal: opts.signal });
       out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });

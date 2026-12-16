@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../server/index.ts';
+import { fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
 import {
   clearOpenDesignCaches,
   extractUpstreamCostUsd,
@@ -22,9 +23,13 @@ import {
 } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
+  computeEstimatedCostUsd,
   estimateModelGenerationCostUsd,
+  quoteModelGenerationCostUsd,
   resolveModelAlias,
 } from '../shared/model-presets.ts';
+import { audioGenerationPrompt } from '../shared/node-validation.ts';
+import type { CanvasDocument, CanvasNode } from '../shared/types.ts';
 import { checkBrowserLoginOnce } from '../web/src/store/login-poll.ts';
 
 interface WorkspaceMockRecord {
@@ -84,6 +89,7 @@ async function createWorkspaceFixture(t: TestContext) {
     audioActualCostUsd?: number;
     speechVoices: string[];
     mediaStatus?: number;
+    mediaModels?: unknown[];
     textUsageCostUsd?: number;
   } = {
     workspacesByToken: {
@@ -161,7 +167,12 @@ async function createWorkspaceFixture(t: TestContext) {
     };
 
     if (url === '/atlas/api/v1/models') {
-      return json({ data: [] });
+      return json({ data: [
+        { type: 'audio', model: 'elevenlabs/v4-turbo/text-to-speech', price: { actual: { base_price: 0.0001, unit: 'character' } } },
+        { type: 'audio', model: 'custom-tts', price: { actual: { base_price: 0.01, unit: 'credit' } } },
+        { type: 'audio', model: 'google/gemini-2.5-flash-tts', price: null },
+        { type: 'audio', model: 'range-tts', price: { actual: { base_price: '0.12-1.50', unit: 'character' } } },
+      ] });
     }
 
     if (url.startsWith('/mock-asset/')) {
@@ -253,6 +264,7 @@ async function createWorkspaceFixture(t: TestContext) {
     if (url === '/api/v1/media/models?include_audio=true&expand=schema') {
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
       if (state.mediaStatus) return json({ error: 'media_error' }, state.mediaStatus);
+      if (state.mediaModels) return json({ models: state.mediaModels });
       const baseModels = [
         {
           model: 'nano-banana-3',
@@ -532,10 +544,7 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
     priceUsd: 0.03,
     priceUnit: '1k-chars',
   });
-  assert.deepEqual(parseOpenDesignDescriptionPrice('Video ($0.048–$0.052/s).', 'video'), {
-    priceUsd: 0.048,
-    priceUnit: 'second',
-  });
+  assert.deepEqual(parseOpenDesignDescriptionPrice('Video ($0.048–$0.052/s).', 'video'), {});
   assert.deepEqual(parseOpenDesignDescriptionPrice('Image ($0.018/image).', 'image'), {
     priceUsd: 0.018,
     priceUnit: 'image',
@@ -548,14 +557,13 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
   assert.equal(resolveModelAlias('happywan-lite'), 'happywan-lite');
   assert.equal(resolveModelAlias('kling-4.5-preview'), 'kling-4.5-preview');
 
-  // OpenDesign normalized rows carry parsed/curated prices and never default to $0.0000 or NaN.
   const happywan = normalizeOpenDesignRow({
     model: 'happywan',
     kind: 'video',
     display_name: 'HappyWan',
   });
   assert.ok(happywan);
-  assert.equal(happywan.priceUsd, 0.045);
+  assert.equal(happywan.priceUsd, undefined);
   assert.equal(estimateModelGenerationCostUsd(happywan, { durationSec: 5 }), 0.225);
   assert.equal(
     estimateModelGenerationCostUsd(happywan, { durationSec: Number.NaN, count: Number.NaN }),
@@ -579,6 +587,167 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
       providerKind: 'opendesign-account',
     }) > 0,
   );
+});
+
+test('OPEND-7222: range endpoints and curated rates cannot stand in for workspace quotes', () => {
+  for (const [kind, model, description] of [
+    ['video', 'magi-2', 'Native 1080p video generation'],
+    ['video', 'magi-2', 'Cinematic video generation ($0.05/s).'],
+    ['image', 'gpt-image-2', ''],
+    ['video', 'magi-2', 'Video ($0.048–$0.052/s).'],
+    ['video', 'happywan', '$0.048 - 0.052/second'],
+    ['video', 'happywan', '$3 — $6/minute'],
+    ['image', 'nano-banana-2', '$0.08–$0.12/image'],
+    ['image', 'gpt-image-2', '$0.0091-$0.222/task'],
+  ]) {
+    const row = normalizeOpenDesignRow({ kind, model, description })!;
+    assert.equal(row.priceUsd, undefined, description);
+    assert.equal(quoteModelGenerationCostUsd(row, { durationSec: 4, resolution: '1080p' }), undefined);
+  }
+});
+
+test('OPEND-7217: Lite models never use standard, generic or ambiguous prices', () => {
+  for (const model of ['happywan-lite', 'nano-banana-3-lite', 'nano-banana-2-lite']) {
+    const kind = model === 'happywan-lite' ? 'video' : 'image';
+    const unknown = normalizeOpenDesignRow({ model, kind, description: '' })!;
+    assert.equal(unknown.priceUsd, undefined, model);
+    assert.equal(computeEstimatedCostUsd(model), 0);
+    assert.equal(computeEstimatedCostUsd(unknown.id), 0);
+    assert.equal(estimateModelGenerationCostUsd(unknown), 0);
+    assert.equal(estimateModelGenerationCostUsd(unknown, { actualCostUsd: 0.013 }), 0.013);
+  }
+  const image = { model: 'nano-banana-2-lite', kind: 'image', description: '$0.042/image' };
+  assert.equal(normalizeOpenDesignRow(image)!.priceUsd, 0.042);
+  for (const pricing of [
+    { unit: 'per_second', display: '$0.002 / second' },
+    { unit: 'per_image', display: '$0.001–$0.012 / image' },
+    { unit: 'per_image', display: '$0.001 / image', tiers: [{ label: 'high / 1K', rate_usd: 0.001 }] },
+  ]) assert.equal(normalizeOpenDesignRow({ ...image, pricing })!.priceUsd, undefined);
+});
+
+test('OPEND-7217: catalog price precedes description and follows the selected resolution', () => {
+  const image = normalizeOpenDesignRow({
+    model: 'nano-banana-3-lite', kind: 'image', description: '$0.017/image',
+    pricing: { unit: 'per_image', display: '$0.001 / image', tiers: [] },
+  })!;
+  assert.deepEqual([image.priceUsd, image.priceUnit], [0.001, 'image']);
+  const video = normalizeOpenDesignRow({
+    model: 'happywan-lite', kind: 'video', description: '$0.045/s',
+    capabilities: { resolutions: { values: ['480p'], default: '480p' } },
+    pricing: { unit: 'per_second', display: '$0.002 / second', tiers: [{ label: '480p', rate_usd: 0.002 }] },
+  })!;
+  assert.deepEqual([video.priceUsd, video.priceUnit], [0.002, 'second']);
+  assert.equal(quoteModelGenerationCostUsd(video, { durationSec: 5 }), 0.01);
+  assert.equal(estimateModelGenerationCostUsd(video, { durationSec: 10, resolution: '480p' }), 0.02);
+  assert.equal(estimateModelGenerationCostUsd(video, { durationSec: 5, resolution: '720p' }), 0);
+  const tiered = normalizeOpenDesignRow({
+    model: 'nano-banana-2', kind: 'image', description: '$0.08–$0.12/image',
+    capabilities: { sizes: { values: ['1K', '2K'] } },
+    pricing: { unit: 'per_image', tiers: [
+      { label: '1K', rate_usd: 0.08 }, { label: '2K', rate_usd: 0.12 }, { label: '4K', rate_usd: 0.18 },
+    ] },
+  })!;
+  assert.equal(tiered.priceUsd, undefined);
+  assert.equal(quoteModelGenerationCostUsd(tiered), 0.08);
+  assert.equal(quoteModelGenerationCostUsd(tiered, { resolution: '2K' }), 0.12);
+  assert.equal(quoteModelGenerationCostUsd(tiered, { resolution: '4K' }), undefined);
+  const flat = normalizeOpenDesignRow({
+    model: 'happywan-lite', kind: 'video', description: 'Video ($0.045/s).',
+    capabilities: { resolutions: { values: ['480p'] }, durations: { values: [5] } },
+    pricing: { unit: 'per_second', display: '$0.002 / second', tiers: [] },
+  })!;
+  assert.doesNotMatch(flat.description ?? '', /\$/);
+  assert.equal(quoteModelGenerationCostUsd(flat, { durationSec: 5, resolution: '480p' }), 0.01);
+  assert.equal(quoteModelGenerationCostUsd(flat, { durationSec: 10, resolution: '480p' }), undefined);
+  assert.equal(quoteModelGenerationCostUsd(flat, { durationSec: 5, resolution: '720p' }), undefined);
+});
+
+test('OPEND-7217: estimated usage follows the corrected outbound image and video specs', async t => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  state.mediaModels = [
+    { model: 'happywan-lite', kind: 'video',
+      capabilities: { resolutions: { values: ['480p'] }, durations: { values: [5] } },
+      pricing: { unit: 'per_second', tiers: [{ label: '480p', rate_usd: 0.002 }] } },
+    { model: 'nano-banana-3-lite', kind: 'image',
+      capabilities: { sizes: { values: ['1K'] } },
+      pricing: { unit: 'per_image', tiers: [{ label: '1K', rate_usd: 0.001 }] } },
+  ];
+  await signInAs('amy');
+  const video = await providers.generateVideo({ model: 'opendesign:happywan-lite', prompt: 'test', resolution: '720p', duration: 10 });
+  const image = await providers.generateImage({ model: 'opendesign:nano-banana-3-lite', prompt: 'test', resolution: '2K' });
+  assert.deepEqual([video.estimatedCostUsd, image.estimatedCostUsd], [0.01, 0.001]);
+});
+
+test('OPEND-7213: Atlas audio uses the live unit before a conflicting curated price', async t => {
+  const { apiUrl } = await createWorkspaceFixture(t);
+  const models = await fetchAtlasCloudModels({ baseUrl: `${apiUrl}/atlas` });
+  const speech = models.find(model => model.id === 'elevenlabs/v4-turbo/text-to-speech')!;
+  assert.equal(speech.priceLabel, '$0.0001/char');
+  assert.equal(quoteModelGenerationCostUsd(speech, { charCount: 1200 }), 0.12);
+  for (const id of ['custom-tts', 'range-tts', 'google/gemini-2.5-flash-tts']) {
+    assert.equal(models.find(model => model.id === id)!.priceUnit, undefined, id);
+  }
+});
+
+test('OPEND-7213: speech estimates use the catalog rate and exact character count', () => {
+  for (const [model, rate, expected] of [
+    ['byteplus-tts-2', 0.03, [0.00018, 0.018, 0.036]],
+    ['elevenlabs-v3', 0.10, [0.0006, 0.060, 0.120]],
+  ] as const) {
+    const speech = normalizeOpenDesignRow({
+      model, kind: 'audio_speech', llm_description: `Speech ($${rate}/1K characters).`,
+    })!;
+    assert.deepEqual([6, 600, 1200].map(charCount => estimateModelGenerationCostUsd(speech, { charCount })), expected);
+    assert.equal(estimateModelGenerationCostUsd(speech, { charCount: 1_000_000 }), rate * 1000);
+    assert.equal(estimateModelGenerationCostUsd(speech, { charCount: 6, actualCostUsd: 0.02 }), 0.02);
+    for (const charCount of [0, undefined, -1, Infinity, NaN]) {
+      assert.equal(quoteModelGenerationCostUsd(speech, { charCount }), undefined);
+      assert.equal(estimateModelGenerationCostUsd(speech, { charCount }), 0);
+    }
+    assert.equal(computeEstimatedCostUsd(speech.id), 0);
+    const unknown = normalizeOpenDesignRow({ model, kind: 'audio_speech' })!;
+    assert.equal(unknown.priceUsd, undefined);
+    assert.equal(quoteModelGenerationCostUsd(unknown, { charCount: 1200 }), undefined);
+    assert.equal(estimateModelGenerationCostUsd(unknown, { charCount: 1200 }), 0);
+  }
+});
+
+test('OPEND-7213: audio quotes use only the dialogue actually sent, including upstream fallback', () => {
+  const node = (id: string, type: CanvasNode['type'], prompt: string): CanvasNode => ({
+    id, type, position: { x: 0, y: 0 }, data: { label: id, nodeType: type, status: 'idle', prompt },
+  });
+  const audio = node('audio', 'audio', ' 前缀 ');
+  const script = node('script', 'script', 'unused');
+  script.data.outputText = '  你好🌍 ';
+  const canvas: CanvasDocument = {
+    id: 'canvas', projectId: 'project', name: 'test', createdAt: '', updatedAt: '',
+    nodes: [audio, script, node('text', 'text', '下一站'), node('image', 'image', 'ignored')],
+    edges: ['script', 'text', 'script', 'image'].map((source, index) => ({ id: String(index), source, target: audio.id })),
+  };
+  assert.equal(audioGenerationPrompt(audio, canvas), '前缀\n\n你好🌍\n\n下一站');
+  audio.data.dialogueText = ' 明确台词 ';
+  assert.equal(audioGenerationPrompt(audio, canvas), '明确台词');
+  audio.data.dialogueText = audio.data.prompt = '  ';
+  assert.equal(audioGenerationPrompt(audio, canvas), '你好🌍\n\n下一站');
+  assert.equal(audioGenerationPrompt(audio), '');
+});
+
+test('OPEND-7213: pricing units override descriptions without guessing ambiguous rates', () => {
+  const estimate = (pricing: unknown, durationSec?: number) => estimateModelGenerationCostUsd(
+    normalizeOpenDesignRow({
+      model: 'byteplus-tts-2', kind: 'audio_speech', description: '$0.003/request', pricing,
+    })!, { charCount: 1200, durationSec },
+  );
+  assert.equal(estimate({ unit: 'per_1000_characters', display: '$0.08 / 1K characters', tiers: [] }), 0.096);
+  assert.equal(estimate({ unit: 'per_character', display: '$0.00004 / character' }), 0.048);
+  assert.equal(estimate({ unit: 'per_second', display: '$0.04 / second' }, 10), 0.4);
+  assert.equal(estimate({ unit: 'per_second', display: '$0.04 / second' }), 0);
+  assert.equal(estimate({ unit: 'per_run', display: '$0.02 / run' }), 0.02);
+  for (const pricing of [
+    { unit: 'per_credit', display: '$1 / credit' }, { unit: 'per_character' },
+    { unit: 'per_run', display: '$0.04 / character' },
+    { unit: 'per_1000_characters', display: '$0.02–$0.05 / 1K characters' },
+  ]) assert.equal(estimate(pricing), 0);
 });
 
 test('fails closed without querying personal billing summary when /api/v1/workspaces fails and no workspace preference exists', async (t) => {
@@ -840,9 +1009,9 @@ test('account status syncs workspaces and balances, switches to team workspace, 
 
   const audOut = await providers.generateAudio({
     model: 'opendesign:byteplus-tts-2',
-    prompt: '欢迎来到 OpenTV 工作室。',
+    prompt: '  你好🌍  ',
   });
-  assert.ok(audOut.estimatedCostUsd > 0);
+  assert.equal(audOut.estimatedCostUsd, 0.00009);
   assert.ok(
     state.recordedHeaders.some(
       (h) => h.url === '/api/v1/media/audio/speech' && h.workspaceHeader === 'ws_nexu_team',

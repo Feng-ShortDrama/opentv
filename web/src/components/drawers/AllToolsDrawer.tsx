@@ -121,8 +121,9 @@ export const AllToolsDrawer: React.FC = () => {
       data: {
         label: isZh ? '高清放大 (Image Upscaler)' : 'HD Upscale',
         model: 'atlascloud/image-upscaler',
+        providerId: 'atlascloud',
         mode: 'upscale',
-        resolution: '2k',
+        outscale: 2,
         prompt: 'upscale, ultra sharp details, restore crisp facial features and lighting',
       },
     });
@@ -191,8 +192,7 @@ export const AllToolsDrawer: React.FC = () => {
   const spawnVideoExtend = () => {
     addNode('video', {
       data: {
-        label: isZh ? 'HappyWan 视频续写' : 'Video Extend',
-        model: 'alibaba/happywan/video-extend',
+        label: isZh ? '视频续写' : 'Video Extend',
         mode: 'video-extend',
         durationSec: 5,
         prompt: isZh ? '镜头继续平滑前推，延续人物动作与雨夜氛围' : 'Continue camera and character motion seamlessly',
@@ -405,6 +405,15 @@ export const AllToolsDrawer: React.FC = () => {
           icon: <Mic size={16} aria-hidden="true" />,
           keywords: 'lipsync veed 口型 对口型 配音',
           onClick: spawnLipSync,
+        },
+        {
+          id: 'extend',
+          title: isZh ? '视频续写' : 'Video Extend',
+          desc: isZh ? '延续原片的镜头动作与景别' : 'Continue the motion and framing of the source clip',
+          badgeClass: 'otv-node-badge-video',
+          icon: <Plus size={16} aria-hidden="true" />,
+          keywords: 'extend video continue 续写 延长 视频',
+          onClick: spawnVideoExtend,
         },
         {
           id: 'stitch',

@@ -6,7 +6,7 @@ import {
   resolveMappedOpenDesignModel,
   shouldShowCatalogErrorNotice,
 } from './nodeModelAvailability';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { animateSpinner } from '@/utils/animateSpinner';
 import {
@@ -17,6 +17,7 @@ import {
   Check,
   ChevronDown,
   Clapperboard,
+  Code2,
   Link2,
   Loader2,
   Lock,
@@ -31,7 +32,9 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Upload,
+  UserPlus,
   Volume2,
   VolumeX,
   Wand2,
@@ -45,17 +48,23 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import {
-  computeEstimatedCostUsd,
+  atlasUpscalerForNode,
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
+  validUpscaleSpec,
 } from '@shared/model-presets';
 import {
+  audioEditorPrompt,
+  audioGenerationPrompt,
+  connectedImageAssets,
+  lipsyncInputConflict,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
   resolveCanvasVideoMode,
 } from '@shared/node-validation';
 import {
+  canonicalizeVideoMode,
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
@@ -84,18 +93,21 @@ import type {
   ModelDescriptor,
   ModelModality,
   NodeStylePresets,
+  Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { planLabel, selectAudioNodeModel, selectDefaultAudioModel, showPricing, useAppStore } from '@/store/useAppStore';
+import { canvasKey, planLabel, selectAudioNodeModel, selectDefaultAudioModel, showPricing, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
+import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { getMaterialCategoryIcon, MaterialVisualPreview } from '../common/MaterialVisualPreview';
 import { SelectDropdown } from '../common/SelectDropdown';
 import './dock-semantics.css';
+import { useDockCostLabel } from './useDockCostLabel';
 import {
   computeDockPopoverLayout,
   type DockPopoverAlign,
@@ -299,7 +311,335 @@ function getModalityForNode(type: CanvasNode['type']): ModelModality {
   return 'text';
 }
 
-export const NodeParamDock: React.FC<NodeParamDockProps> = ({
+const STAGE3D_LIGHTING_ORDER = ['studio', 'cyber', 'golden'] as const;
+const STAGE3D_LIGHTING_LABELS: Record<(typeof STAGE3D_LIGHTING_ORDER)[number], { zh: string; en: string }> = {
+  studio: { zh: '棚拍光', en: 'Studio' },
+  cyber: { zh: '赛博光', en: 'Cyber' },
+  golden: { zh: '落日光', en: 'Golden' },
+};
+const STAGE3D_FIGURE_COLORS = ['#22d3ee', '#fb7185', '#f5b942', '#a78bfa', '#34d399', '#fb923c'];
+const stage3dPromptDrafts = new Map<string, string>();
+const stage3dDraftListeners = new Set<() => void>();
+
+function subscribeStage3dDrafts(listener: () => void): () => void {
+  stage3dDraftListeners.add(listener);
+  return () => {
+    stage3dDraftListeners.delete(listener);
+  };
+}
+
+function setStage3dDraft(key: string, value: string | undefined): void {
+  // An explicit empty draft hides the legacy prompt until acceptance.
+  if (value !== undefined) stage3dPromptDrafts.set(key, value);
+  else stage3dPromptDrafts.delete(key);
+  for (const listener of stage3dDraftListeners) listener();
+}
+
+const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
+  node,
+  anchorStyle,
+  placement = 'bottom',
+  popoverDirection,
+}) => {
+  const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const openModal = useAppStore((s) => s.openModal);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
+  const setAgentDock = useAppStore((s) => s.setAgentDock);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
+
+  const [dispatching, setDispatching] = useState(false);
+  const [uploadingGlb, setUploadingGlb] = useState(false);
+  const consumeStagePrompt = useAppStore((s) => s.consumeStagePrompt);
+  const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
+  const promptText = useSyncExternalStore(
+    subscribeStage3dDrafts,
+    () => stage3dPromptDrafts.get(draftKey) ?? node.data.prompt ?? '',
+    () => node.data.prompt ?? '',
+  );
+  const glbInputRef = useRef<HTMLInputElement>(null);
+
+  const setDraft = (next: string) => {
+    setStage3dDraft(draftKey, next || node.data.prompt ? next : undefined);
+  };
+
+  const stage: Stage3DState = node.data.stage3d ?? { cameras: [], actors: [] };
+  const lighting = (stage.lightingPreset ?? 'studio') as (typeof STAGE3D_LIGHTING_ORDER)[number];
+  const actorCount = Array.isArray(stage.actors) ? stage.actors.length : 0;
+  const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
+
+  const patchStage = (patch: Partial<Stage3DState>) => {
+    updateNode(node.id, {
+      stage3d: {
+        ...stage,
+        ...patch,
+      },
+    });
+  };
+
+  const handleCycleLighting = () => {
+    const idx = STAGE3D_LIGHTING_ORDER.indexOf(lighting);
+    const next = STAGE3D_LIGHTING_ORDER[(idx + 1) % STAGE3D_LIGHTING_ORDER.length];
+    patchStage({ lightingPreset: next });
+  };
+
+  const handleAddReferenceFigure = () => {
+    const current = Array.isArray(stage.actors) ? stage.actors : [];
+    if (current.length >= 6) {
+      pushToast(isZh ? '最多支持 6 个比例人偶' : 'Maximum 6 reference figures', 'info');
+      return;
+    }
+    const idx = current.length;
+    const letter = String.fromCharCode(65 + idx);
+    patchStage({
+      actors: [
+        ...current,
+        {
+          id: `actor-${Date.now().toString(36)}`,
+          label: isZh ? `人偶 ${letter}` : `Figure ${letter}`,
+          color: STAGE3D_FIGURE_COLORS[idx % STAGE3D_FIGURE_COLORS.length],
+          position: [idx === 0 ? 0 : ((idx % 3) - 1) * 1.1, 0, idx === 0 ? 0 : -0.8],
+          rotationY: 0,
+          height: 1.72,
+        },
+      ],
+    });
+    pushToast(
+      isZh ? '已添加 1.7m 参考人偶（可在卡片「参考人偶」抽屉调整或移除）' : 'Added 1.7m scale figure',
+      'info',
+    );
+  };
+
+  const handleUploadGlb = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file || !activeProjectId) return;
+    setUploadingGlb(true);
+    try {
+      const uploaded = await api.uploadAsset(activeProjectId, file, {
+        category: 'model3d',
+      });
+      patchStage({ glbRelativePath: uploaded.relativePath });
+      updateNode(node.id, { status: 'completed' });
+      await refreshProjectAssets(activeProjectId);
+      pushToast(
+        isZh ? `已加载 3D 模型：${file.name}` : `Loaded 3D model: ${file.name}`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setUploadingGlb(false);
+      if (glbInputRef.current) glbInputRef.current.value = '';
+    }
+  };
+
+  const handleAskAgentBuild3D = async () => {
+    const brief = promptText.trim();
+    if (!brief || !activeProjectId || !activeCanvasId || dispatching) return;
+    const fullPrompt = isZh
+      ? `请帮我为当前画布的 3D 场景节点（projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}）生成 3D 白模：「${brief}」。请直接调用 opentv_build_3d_sculta 生成居中、比例合理的 .glb 模型，并用 opentv_stage_update 挂载到该节点，同时配置 2 个 Three.js Y-up 合理机位（A 全景建立 + B 推近机位）方便我直接拖机位并录运镜白模。`
+      : `Please build a 3D model/scene for Stage3D node (projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
+
+    const submittedPrompt = promptText;
+    const clearDraft = () => {
+      if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
+      if (stage3dPromptDrafts.get(draftKey) === submittedPrompt) {
+        setStage3dDraft(draftKey, undefined);
+      }
+    };
+
+    setDispatching(true);
+    try {
+      if (isHostChromeMode() && typeof window !== 'undefined' && window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          {
+            source: 'opentv-studio',
+            type: 'opentv:agent-prompt',
+            prompt: fullPrompt,
+            projectId: activeProjectId,
+            canvasId: activeCanvasId,
+            nodeId: node.id,
+          },
+          '*',
+        );
+        clearDraft();
+        pushToast(
+          isZh ? '已发送给左侧 Agent 开始生成 3D 模型…' : 'Sent 3D brief to host Agent…',
+          'success',
+        );
+        return;
+      }
+
+      setAgentDock('sidebar');
+      const sessionId = activeSessionId[canvasKey(activeProjectId, activeCanvasId)];
+      if (await sendAgentMessage(activeProjectId, sessionId, { content: fullPrompt, canvasId: activeCanvasId }, clearDraft)) {
+        clearDraft();
+        pushToast(
+          isZh ? '已交给右侧 Agent 生成 3D 模型…' : 'Sent 3D brief to Agent…',
+          'success',
+        );
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : isZh ? '发送给 Agent 失败' : 'Failed to dispatch to Agent',
+        'error',
+      );
+    } finally {
+      setDispatching(false);
+    }
+  };
+
+  return (
+    <div
+      className="otv-param-dock-wrap nowheel"
+      data-placement={placement}
+      data-popover-direction={resolvedPopoverDirection}
+      style={anchorStyle}
+      onClick={(e) => e.stopPropagation()}
+      data-testid="stage3d-param-dock"
+    >
+      <div className="otv-param-dock otv-param-dock-slim">
+        <input
+          ref={glbInputRef}
+          type="file"
+          accept=".glb,.gltf,model/gltf-binary,model/gltf+json"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleUploadGlb(e.target.files)}
+        />
+
+        <div style={{ padding: 'var(--od-space-10) var(--od-space-12) var(--od-space-6)' }}>
+          <textarea
+            className="otv-dock-textarea"
+            rows={2}
+            value={promptText}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleAskAgentBuild3D();
+              }
+            }}
+            placeholder={
+              isZh
+                ? '描述想要的 3D 场景或物体模型，回车交给 Agent 生成并挂载（也可直接上传本地 .glb）…'
+                : 'Describe any 3D scene or object for Agent to generate & load (or upload a .glb)…'
+            }
+            disabled={dispatching}
+            data-testid="stage3d-ai-prompt-input"
+            style={{
+              width: '100%',
+              resize: 'none',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              color: 'var(--otv-text-1)',
+              fontSize: 'var(--od-text-sm)',
+              lineHeight: 1.5,
+              fontFamily: 'inherit',
+            }}
+          />
+        </div>
+
+        <div className="otv-dock-footer-bar">
+          <div className="otv-dock-footer-controls">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              disabled={uploadingGlb || !activeProjectId}
+              onClick={() => glbInputRef.current?.click()}
+              title={isZh ? '导入本地 .glb / .gltf 3D 模型文件' : 'Upload local .glb / .gltf model'}
+            >
+              {uploadingGlb ? <Loader2 size={12} className="otv-spin" aria-hidden="true" /> : <Upload size={12} aria-hidden="true" />}
+              <span>{isZh ? '上传 GLB' : 'Upload GLB'}</span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              onClick={handleCycleLighting}
+              title={isZh ? '切换 3D 视口布光风格' : 'Cycle 3D viewport lighting'}
+            >
+              <Sun size={12} aria-hidden="true" />
+              <span>{isZh ? STAGE3D_LIGHTING_LABELS[lighting].zh : STAGE3D_LIGHTING_LABELS[lighting].en}</span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              onClick={handleAddReferenceFigure}
+              title={isZh ? '按需添加 1.7m 比例人偶（用于空间尺度或过肩构图参考）' : 'Optionally add a 1.7m scale figure'}
+            >
+              <UserPlus size={12} aria-hidden="true" />
+              <span>
+                {actorCount > 0
+                  ? isZh
+                    ? `+ 人偶 (${actorCount})`
+                    : `+ Figure (${actorCount})`
+                  : isZh
+                    ? '+ 比例人偶'
+                    : '+ Scale Figure'}
+              </span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+              title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
+            >
+              <Code2 size={12} aria-hidden="true" />
+              <span>{isZh ? '源码' : 'Code'}</span>
+            </Button>
+          </div>
+
+          <div className="otv-dock-footer-right">
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              disabled={dispatching || !promptText.trim() || !activeProjectId}
+              icon={
+                dispatching ? (
+                  <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <Box size={12} aria-hidden="true" />
+                )
+              }
+              onClick={() => void handleAskAgentBuild3D()}
+              data-testid="stage3d-ai-build-btn"
+            >
+              <span>{dispatching ? (isZh ? '发送中…' : 'Sending…') : isZh ? 'AI 建模' : 'AI Build 3D'}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const NodeParamDock: React.FC<NodeParamDockProps> = (props) => {
+  if (props.node.type === 'stage3d') {
+    return <Stage3DParamDock {...props} />;
+  }
+  return <StandardNodeParamDock {...props} />;
+};
+
+const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   node,
   anchorStyle,
   placement = 'bottom',
@@ -472,7 +812,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     [node, nodeModality, modelId, currentModel, odModelsForModality, providers, accountStatus],
   );
 
-  const effectiveModel = mappedOpenDesignModel ?? currentModel;
+  const upscaler = atlasUpscalerForNode(node.type, node.data, models);
+  const effectiveModel = upscaler ?? mappedOpenDesignModel ?? currentModel;
+  const scaleOptions = upscaler?.capabilities?.outscales;
+  const invalidSpec = upscaler && !validUpscaleSpec(upscaler, node.data.resolution, node.data.outscale);
+  const invalidUpscale = invalidSpec || Boolean(upscaler && mappedOpenDesignModel);
+  const upscaleWarning = !invalidSpec && mappedOpenDesignModel
+    ? (isZh ? '请配置 AtlasCloud 密钥或选择其他渠道的高清放大模型。' : 'Configure AtlasCloud or select another upscaler.')
+    : scaleOptions
+    ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')
+    : (isZh ? '当前规格不支持，请重新选择输出分辨率。' : 'Unsupported setting. Select a new output resolution.');
   const allowedAspectRatios = useMemo(
     () => getAllowedAspectRatios(node.type, effectiveModel, node.data.mode),
     [node.type, effectiveModel, node.data.mode],
@@ -488,7 +837,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   useEffect(() => {
     if (node.type !== 'image' && node.type !== 'video') return;
-    if (node.type === 'video' && modelId && !effectiveModel) return;
+    if (!effectiveModel && (node.type === 'image' || modelId)) return;
     const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
     if (Object.keys(patch).length > 0) {
       updateNode(node.id, patch);
@@ -542,7 +891,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       isZh,
     ],
   );
-  const isRunBlocked = !nodeModelCheck.ready;
+  const conflict = lipsyncInputConflict(canvas, node, locale);
+  const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
+    ? (isZh ? '请选择模型' : 'Choose model')
+    : (isZh ? '请选择输入' : 'Choose inputs');
+  const isRunBlocked = !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -555,10 +908,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
+  const extendingVideo = node.type === 'video' && canonicalizeVideoMode(node.data.mode) === 'video-extend';
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     const list = (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
+      if (extendingVideo && m.modality === 'video' && !modelMatchesMediaMode(m, 'video', 'video-extend')) return false;
       if (!q) return true;
       return (
         m.displayName.toLowerCase().includes(q) ||
@@ -576,7 +931,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       }
       return 0;
     });
-  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey]);
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, extendingVideo]);
 
   const modeOptions = useMemo(() => {
     if (node.type === 'video') {
@@ -615,6 +970,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     : modeOptions.filter(mode => modelMatchesMediaMode(model, 'audio', mode.id)).map(mode => mode.id);
 
   const handleSelectMode = (modeId: string) => {
+    if (upscaler && modeId === 'upscale') {
+      updateNode(node.id, { mode: modeId });
+      setOpenPop(null);
+      return;
+    }
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
     if (node.type === 'audio') {
       if (modeId === normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model)) {
@@ -674,11 +1034,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode(node.id, patch);
     setOpenPop(null);
   };
-
-  const estimatedCost = useMemo(() => {
-    if (!modelId || isRunBlocked) return 0;
-    return computeEstimatedCostUsd(modelId, { durationSec: node.data.durationSec ?? 5 });
-  }, [modelId, isRunBlocked, node.data.durationSec]);
 
   const activePresetCount = useMemo(() => {
     const p = node.data.presets;
@@ -789,7 +1144,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     if (promptEditorRef.current) {
       promptEditorRef.current.insertMention(token, { replaceTriggerQuery });
     } else {
-      const prev = node.data.prompt ?? '';
+      const prev = promptValue;
       const cleaned =
         replaceTriggerQuery !== null && prev.endsWith(`@${replaceTriggerQuery}`)
           ? prev.slice(0, prev.length - (`@${replaceTriggerQuery}`).length)
@@ -883,7 +1238,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const selectedMode = arkMode ?? node.data.mode;
   const currentModeLabel = modeOptions.find((mode) => mode.id === selectedMode)?.label ?? modeOptions[0]?.label ?? '';
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
-  const aspectLabel = followsFirstFrame ? translations.workspace.matchFirstFrame : node.data.aspectRatio ?? '9:16';
+  const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
+    canonicalizeVideoMode(selectedMode) === 'video-extend';
+  const aspectLock = followsSourceVideo
+    ? { label: translations.workspace.matchSourceVideo, hint: translations.workspace.sourceVideoRatioHint }
+    : followsFirstFrame
+      ? { label: translations.workspace.matchFirstFrame, hint: translations.workspace.firstFrameRatioHint }
+      : undefined;
+  const aspectLabel = aspectLock?.label ?? node.data.aspectRatio ?? '9:16';
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const filteredRefAssets = useMemo(
     () =>
@@ -918,7 +1280,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
     for (const n of canvas?.nodes ?? []) {
       if (!incomingNodeIds.has(n.id)) continue;
-      const out = n.data.outputAssets?.[0];
+      const out = node.type === 'image' && n.type === 'stage3d'
+        ? connectedImageAssets(n, node.type)?.[0] : n.data.outputAssets?.[0];
       if (!out) continue;
       const url = api.getAssetFileUrl(activeProjectId, out);
       const kind: PromptMentionKind =
@@ -1107,7 +1470,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       attachedAssetPaths: assetPathSet,
       promptMentionRefs: refs,
     };
-  }, [canvas?.nodes, incomingNodeIds, node.data.inputAssets, otherNodes, assets, activeProjectId, isZh]);
+  }, [canvas?.nodes, incomingNodeIds, node.type, node.data.inputAssets, otherNodes, assets, activeProjectId, isZh]);
 
   const linkableRefNodes = useMemo(
     () => otherNodes.filter((n) => !incomingNodeIds.has(n.id)),
@@ -1143,13 +1506,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     [filteredRefAssets, attachedAssetPaths],
   );
 
-  const promptValue = isAudioNode
-    ? (node.data.prompt ?? node.data.dialogueText ?? '')
-    : (node.data.prompt ?? '');
+  const promptValue = isAudioNode ? audioEditorPrompt(node.data) : (node.data.prompt ?? '');
   const promptLength = useMemo(
-    () => computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
-    [promptValue, promptMentionRefs, isZh],
+    () => isAudioNode
+      ? Array.from(audioGenerationPrompt(node, canvas)).length
+      : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
+    [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
+  const costLabel = useDockCostLabel({
+    node, canvas, models, modelId, model: effectiveModel, promptLength, locale, atlasHasApiKey,
+    blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
+  });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   const selectedStylePreset = useMemo(
@@ -2138,7 +2505,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                   : 'Describe frame, motion, or dialogue, type @ to reference nodes or assets (Cmd/Ctrl+Enter to run)…'
             }
           />
-          {promptLength > 0 && (
+          {isAudioNode && !isRunBlocked && (
+            <span className="otv-dock-estimate-note">
+              {isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}
+            </span>
+          )}
+          {(promptLength > 0 || isAudioNode) && (
             <span className="otv-dock-char-count">
               {isZh ? `字数 ${promptLength}` : `${promptLength} chars`}
             </span>
@@ -2157,6 +2529,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
         </div>
 
+        {conflict && (
+          <div role="alert" className="otv-dock-status-banner" data-testid="dock-lipsync-conflict">
+            {conflict.message}
+          </div>
+        )}
+        {invalidUpscale && (
+          <div role="alert" className="otv-muted">{upscaleWarning}</div>
+        )}
         {!nodeModelCheck.ready && (
           <div
             data-testid="dock-model-unavailable-banner"
@@ -2602,7 +2982,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               >
                 <SlidersHorizontal size={12} aria-hidden="true" />
                 <span>
-                  {isAudioNode
+                  {upscaler
+                    ? node.data.resolution?.toUpperCase() ?? (scaleOptions ? `${node.data.outscale ?? 2}×` : '1080P')
+                    : isAudioNode
                     ? supportsTtsVoice
                       ? `${voiceLabel} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
@@ -2647,14 +3029,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                         <span>${cost.toFixed(4)}</span>
                       </div>
                     )}
-                    {!isAudioNode && (
+                    {!isAudioNode && !upscaler && (
                       <div>
                         <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
                           {isZh ? '画幅比例' : 'Aspect Ratio'}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {followsFirstFrame ? (
-                            <span>{translations.workspace.firstFrameRatioHint}</span>
+                          {aspectLock ? (
+                            <span>{aspectLock.hint}</span>
                           ) : allowedAspectRatios.map((ar) => (
                             <Button
                               key={ar}
@@ -2678,31 +3060,35 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       </div>
                     )}
 
-                    {(node.type === 'image' || node.type === 'video') && allowedResolutions.length > 0 && (
+                    {invalidUpscale && <div className="otv-muted">{upscaleWarning}</div>}
+                    {(node.type === 'image' || node.type === 'video') && (scaleOptions ?? allowedResolutions).length > 0 && (
                       <div>
                         <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
-                          {isZh ? '输出分辨率' : 'Resolution'}
+                          {scaleOptions ? (isZh ? '放大倍率' : 'Scale') : (isZh ? '输出分辨率' : 'Resolution')}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {allowedResolutions.map((res) => (
+                          {(scaleOptions ?? allowedResolutions).map((res) => (
                             <Button
                               key={res}
                               type="button"
                               variant="plain"
                               className={cn(
                                 'otv-chip',
-                                (node.data.resolution ?? '').toLowerCase() === res.toLowerCase() && 'active',
+                                (typeof res === 'number'
+                                  ? !invalidUpscale && (node.data.outscale ?? 2) === res
+                                  : (node.data.resolution ?? upscaler?.capabilities?.defaultResolution ?? '').trim().toLowerCase() === res.toLowerCase()) && 'active',
                               )}
-                              onClick={() => updateNode(node.id, { resolution: res })}
+                              onClick={() => updateNode(node.id, typeof res === 'number'
+                                ? { outscale: res, resolution: undefined } : { resolution: res })}
                             >
-                              {res.toUpperCase()}
+                              {typeof res === 'number' ? `${res}×` : res.toUpperCase()}
                             </Button>
                           ))}
                         </div>
                       </div>
                     )}
 
-                    {node.type === 'video' && (
+                    {node.type === 'video' && !upscaler && (
                       <>
                         <div>
                           <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
@@ -2839,7 +3225,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               isRunning && 'is-running',
               isRunBlocked && 'is-disabled',
             )}
-            title={isRunBlocked ? nodeModelCheck.reason : undefined}
+            title={conflict?.message ?? (invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined)}
           >
             <Button
               type="button"
@@ -2860,8 +3246,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               onClick={handleRun}
             >
               <span>
-                {isRunBlocked
-                  ? nodeModelCheck.requiresSignIn
+                {conflict
+                  ? conflictAction
+                  : isRunBlocked
+                  ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
                     ? isZh
                       ? '请先登录'
                       : 'Sign in required'
@@ -2877,7 +3265,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                           : isZh
                             ? '生成'
                             : 'Generate'}
-                        {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
+                        {costLabel}
                       </>
                     )}
               </span>

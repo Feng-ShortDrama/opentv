@@ -1,5 +1,5 @@
 import { animateSpinner } from '@/utils/animateSpinner';
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import {
   Captions,
@@ -20,7 +20,7 @@ import {
   rippleCompactVideoTrack,
 } from '@/components/workbenches/videoeditor/timelineUtils';
 import { useAppStore } from '@/store/useAppStore';
-import { getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
+import { openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
 
 type EditorQuickTemplate = 'montage' | 'talking-head' | 'drama-batch';
@@ -37,6 +37,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
   const isRunning = nodeData.status === 'running' || nodeData.status === 'queued';
 
@@ -88,7 +89,34 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, finalAsset)
     : '';
 
-  const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
+  const syncNaturalDimensions = useCallback((el: HTMLVideoElement | null, url: string) => {
+    if (!el || !url) return;
+    const width = el.videoWidth;
+    const height = el.videoHeight;
+    if (width > 0 && height > 0) {
+      setNaturalDims((prev) =>
+        prev && prev.url === url && prev.width === width && prev.height === height
+          ? prev
+          : { url, width, height },
+      );
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    setPlaying(false);
+    const el = videoRef.current;
+    if (el && finalUrl && el.readyState >= 1) {
+      syncNaturalDimensions(el, finalUrl);
+    }
+  }, [finalUrl, syncNaturalDimensions]);
+
+  const activeNatural = naturalDims?.url === finalUrl ? naturalDims : null;
+  const { width, cssAspect } = resolveMediaStageLayout({
+    aspectRatio: nodeData.aspectRatio,
+    asset: finalUrl ? finalAsset : null,
+    natural: activeNatural,
+    minWidth: 288,
+  });
   const trackSummary = savedTimeline
     ? isZh
       ? `${timelineVideoCount} 画面 · ${timelineAudioCount} 音轨 · ${timelineSubtitleCount} 字幕`
@@ -207,7 +235,8 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       selected={selected}
       onPreview={finalUrl ? preview : undefined}
       mediaFrameless
-      widthOverride={finalUrl ? Math.max(width, 320) : Math.max(width, 400)}
+      widthOverride={finalUrl ? width : Math.max(width, 400)}
+      layoutSignature={`${width}:${cssAspect}`}
       eyebrowRight={
         savedTimeline ? `${savedTimeline.aspectRatio} · ${savedTimeline.resolution}` : undefined
       }
@@ -215,18 +244,14 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       {finalUrl ? (
         <div
           className="otv-media-stage otv-video-stage"
-          style={{
-            aspectRatio:
-              finalAsset?.width && finalAsset?.height
-                ? `${finalAsset.width} / ${finalAsset.height}`
-                : cssAspect,
-          }}
+          style={{ aspectRatio: cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
             openVideoEditor(id);
           }}
         >
           <video
+            key={finalUrl}
             ref={videoRef}
             src={finalUrl}
             playsInline
@@ -234,6 +259,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             preload="metadata"
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
+            onLoadedMetadata={(e) => syncNaturalDimensions(e.currentTarget, finalUrl)}
             onClick={(e) => {
               e.stopPropagation();
               const v = videoRef.current;

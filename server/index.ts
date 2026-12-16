@@ -834,7 +834,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
-    > & { expectedRevision?: string };
+    > & { expectedRevision?: string; preserveLipsyncConflicts?: boolean };
     const headerRevision = c.req
       .header('if-match')
       ?.trim()
@@ -859,7 +859,7 @@ export async function createServer(
         },
         meta: undefined,
       }),
-      expectedRevision ? { expectedRevision } : undefined,
+      { expectedRevision, preserveLipsyncConflicts: body.preserveLipsyncConflicts === true },
     );
     emitEvent({
       type: 'canvas:updated',
@@ -1942,21 +1942,21 @@ export async function createServer(
   });
 
   api.get('/models', async (c) => {
-    const modality =
-      (c.req.query('modality') as ModelModality | undefined) || undefined;
+    const modality = (c.req.query('modality') as ModelModality | undefined) || undefined;
     const providerId = c.req.query('providerId') || undefined;
     const query = c.req.query('q') || undefined;
     const refresh = c.req.query('refresh') === 'true';
-    const { models, warnings } = await providers.listModelsWithWarnings({
-      modality,
-      providerId,
-      query,
-      refresh,
-    });
-    return c.json({
-      models,
-      ...(warnings.length > 0 ? { warnings } : {}),
-    });
+    const { models, warnings } = await providers.listModelsWithWarnings({ modality, providerId, query, refresh });
+    return c.json({ models, ...(warnings.length > 0 ? { warnings } : {}) });
+  });
+
+  api.post('/models/estimate', async (c) => {
+    try {
+      const costUsd = await providers.estimateMediaCostUsd(await c.req.json(), c.req.header('X-OpenTV-Account-Scope'));
+      return c.json({ costUsd: costUsd ?? null });
+    } catch {
+      return c.json({ costUsd: null, error: 'estimate_unavailable' });
+    }
   });
 
   api.get('/account/status', async (c) => {

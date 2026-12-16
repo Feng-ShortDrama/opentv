@@ -331,17 +331,7 @@ export async function importProjectZip(
   opts: { name?: string; onProgress?: (percent: number) => void } = {},
 ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
   const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer, opts.onProgress);
-  await store.ensureRoot();
-
-  const existingCollision = parsedMeta.id
-    ? existsSync(path.join(store.projectsRoot, parsedMeta.id))
-    : true;
-  const newProjectId =
-    parsedMeta.id && !existingCollision
-      ? parsedMeta.id
-      : `proj-${randomUUID().slice(0, 8)}`;
-
-  const destRoot = path.join(store.projectsRoot, newProjectId);
+  const { id: newProjectId, rootDir: destRoot } = await store.reserveImportRoot(parsedMeta.id);
   opts.onProgress?.(70);
   await store.ensureProjectLayout(destRoot);
 

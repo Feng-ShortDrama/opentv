@@ -11,12 +11,14 @@ import puppeteer from 'puppeteer-core';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
 import {
   isModelAvailable,
   matchOpenDesignModel,
+  modelMatchesMediaMode,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../shared/model-capabilities.ts';
@@ -624,13 +626,12 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
-async function startAudioCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
-  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+async function startCatalogCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  const { project, canvas } = await studio.store.createProject({ name: 'Audio tracks' });
+  const { project, canvas } = await studio.store.createProject({ name: 'Catalog models' });
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   t.after(async () => {
@@ -665,7 +666,8 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
     speechRows[1],
   ];
   await signIn();
-  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
   await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
@@ -707,15 +709,16 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
       providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
     }],
   });
-  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
   await page.keyboard.press('Escape');
+  await page.waitForNetworkIdle();
   await choose('.react-flow__node', '角色对白配音');
-  await page.waitForSelector('[data-testid="dock-params-btn"]');
-  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /el1/);
-  await page.click('[data-testid="dock-models-btn"]');
+  assert.match(await page.locator('[data-testid="dock-params-btn"]').map(button => button.textContent).wait(), /el1/);
+  await page.locator('[data-testid="dock-models-btn"]').click();
   await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:byteplus-tts-2');
   await page.click('[data-testid="dock-params-btn"]');
   await page.waitForSelector('.otv-dock-popover-params .active[title="bp2"]');
@@ -779,14 +782,173 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     items.map(item => item.getAttribute('title'))), ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede']);
 });
 
+const extensionModel = {
+  model: 'happywan',
+  kind: 'video',
+  capabilities: {
+    max_input_videos: 10,
+    ratios: { values: ['16:9', '9:16', 'adaptive'], default: '16:9' },
+    resolutions: { values: ['480p', '720p', '1080p'], default: '720p' },
+  },
+  input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
+};
+
+async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [extensionModel];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
+  await providers.updateUserSettings({ defaultModels: { video: 'opendesign:happywan' } });
+  await providers.listModels({ providerId: 'opendesign-account', modality: 'video' });
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 16 * 60_000);
+  state.mediaStatus = mediaStatus;
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  await choose('.otv-rail-btn', '全部功能');
+  await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      response.request().postData()?.includes('"mode":"video-extend"') === true),
+    choose('.otv-menu-node-item', '视频续写'),
+  ]);
+  const [created] = (await studio.store.getCanvas(project.id, canvas.id)).nodes;
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const result = await callOpenTvMcpTool('opentv_update_node', {
+    projectId: project.id, canvasId: canvas.id, nodeId: created.id, mode: 'extend',
+  }, deps);
+  assert.ok(!result.isError);
+  const [updated] = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes;
+  const binding = ['opendesign:happywan', 'opendesign-account'];
+  assert.deepEqual([created, updated].map(node => [node.data.model, node.data.providerId]), [binding, binding]);
+  if (mediaStatus === 503) {
+    await assert.rejects(providers.resolveModel(updated.data.model, 'video', updated.data.providerId, undefined, updated.data), ModelUnavailableError);
+  }
+}
+
+test('OPEND-7190: the Extend tool and MCP keep the OpenDesign binding with Atlas configured', t => checkExtensionBinding(t, 200));
+test('OPEND-7190: the Extend tool and MCP cannot switch to Atlas during a catalog outage', t => checkExtensionBinding(t, 503));
+
+test('OPEND-7190: picking HappyWan preserves extension, its source edge and the saved ratio for other modes', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [extensionModel, { ...extensionModel, model: 'regular-only', input_schema: undefined }];
+  await signIn();
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [
+      { id: 'source', type: 'video', position: { x: 0, y: 0 }, data: { nodeType: 'video', label: 'Source', status: 'idle' } },
+      { id: 'target', type: 'video', position: { x: 500, y: 0 }, data: {
+        nodeType: 'video', label: 'Train', status: 'idle', model: 'alibaba/happywan/video-extend', mode: 'video-extend', aspectRatio: '16:9',
+      } },
+    ],
+    edges: [{ id: 'clip', source: 'source', target: 'target', targetHandle: 'video' }],
+  });
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  await choose('.react-flow__node', 'Train');
+  await page.click('[data-testid="dock-models-btn"]');
+  const picker = '.otv-dock-popover-models .otv-mention-item';
+  await page.waitForSelector(picker);
+  assert.doesNotMatch(await page.$$eval(picker, items => items.map(item => item.textContent).join()), /regular-only/);
+  await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      response.request().postData()?.includes('"model":"opendesign:happywan"') === true),
+    choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:happywan'),
+  ]);
+  const saved = await studio.store.getCanvas(project.id, canvas.id);
+  const target = saved.nodes.find(node => node.id === 'target')!.data;
+  assert.equal(target.mode, 'video-extend');
+  assert.equal(target.aspectRatio, '16:9');
+  assert.deepEqual(saved.edges.map(edge => edge.id), ['clip']);
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /跟随原片/);
+  await page.click('[data-testid="dock-params-btn"]');
+  const params = await page.$eval('[data-testid="dock-params-popover"]', panel => panel.textContent);
+  assert.doesNotMatch(params, /16:9|9:16/);
+  assert.match(params, /1080P/);
+  await page.click('[data-testid="dock-modes-btn"]');
+  await choose('.otv-dock-popover-modes .otv-mention-item', '文生视频');
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /16:9/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose(picker, 'opendesign:regular-only');
+});
+
+test('OPEND-7190: extension requires video input and an explicit schema enum, even for HappyWan presets', () => {
+  const preset = 'alibaba/happywan/video-extend';
+  const ordinary = normalizeOpenDesignRow({ ...extensionModel, input_schema: undefined })!;
+  const noVideo = normalizeOpenDesignRow({
+    ...extensionModel, capabilities: { max_input_videos: 0 }, recommended_capabilities: ['video-to-video'],
+  })!;
+  const extension = normalizeOpenDesignRow({ ...extensionModel, model: 'happywan-lite' })!;
+  const request = { mode: 'video-extend', preferredModelId: ordinary.id };
+  for (const model of [ordinary, noVideo]) {
+    assert.equal(pickPreferredOpenDesignModel('video', [model], request), undefined);
+    assert.equal(matchOpenDesignModel(model.id, model.id, 'video', [model], request), undefined);
+    assert.equal(matchOpenDesignModel('extend', preset, 'video', [model], request), undefined);
+  }
+  const mixed = [ordinary, extension];
+  assert.equal(pickPreferredOpenDesignModel('video', mixed, request), extension);
+  assert.equal(matchOpenDesignModel(preset, preset, 'video', mixed, request), extension);
+  assert.equal(matchOpenDesignModel(extension.id, extension.id, 'video', mixed, request), extension);
+  assert.equal(pickPreferredOpenDesignModel('video', mixed, { hasVideoInput: true }), ordinary);
+  assert.equal(pickPreferredOpenDesignModel('video', mixed, { mode: 'video-to-video' }), ordinary);
+  assert.equal(matchOpenDesignModel(preset, preset, 'video', mixed, { mode: 'video-to-video' }), ordinary);
+  assert.equal(matchOpenDesignModel('extend', preset, 'video', [ordinary]), undefined);
+  assert.equal(modelMatchesMediaMode({ ...ordinary, categories: ['VIDEO-EXTEND'] }, 'video', 'extend'), false);
+  assert.equal(missingAccountRequirement('video', { model: preset, mode: 'video-to-video' }, [ordinary], []), undefined);
+  assert.equal(missingAccountRequirement('video', { model: preset }, [ordinary], []), undefined);
+  assert.equal(missingAccountRequirement('video', { model: preset, mode: 'video-extend' }, [ordinary], []), 'specialized');
+});
+
+test('OPEND-7190: an incompatible OpenDesign extension pin cannot fall back to configured AtlasCloud', async t => {
+  const { state, providers, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ ...extensionModel, input_schema: undefined }];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
+  const pin = { model: 'opendesign:happywan', providerId: 'opendesign-account' };
+  assert.deepEqual(await providers.resolveNodeModelBinding({ nodeType: 'video', ...pin, mode: 'extend' }), pin);
+  await assert.rejects(() => providers.resolveModel(pin.model, 'video', pin.providerId, undefined, { mode: 'extend' }), ModelUnavailableError);
+});
+
+test('OPEND-7190: unsupported or unavailable catalogs block extension before uploading the source', async t => {
+  const { state, signIn, providers } = await createCatalogFixture(t);
+  state.mediaModels = [{ ...extensionModel, input_schema: undefined }];
+  await signIn();
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  await assert.rejects(() => generateOpenDesignVideo(request), /video-extend/);
+  for (const model of [request.model, 'alibaba/happywan/video-extend', undefined]) {
+    await assert.rejects(() => providers.generateVideo({ ...request, model }), ModelUnavailableError);
+  }
+  state.mediaStatus = 503;
+  clearOpenDesignCaches();
+  await assert.rejects(() => providers.resolveModel(request.model, 'video', undefined, undefined, request), ModelUnavailableError);
+  await assert.rejects(() => providers.generateVideo(request), /video-extend/);
+  assert.ok(!state.requests.includes('POST /api/v1/media/uploads'));
+  assert.deepEqual(state.videoTasks, []);
+});
+
+test('OPEND-7190: an expired catalog cannot authorize extension when refresh fails', async t => {
+  const { state, signIn, providers } = await createCatalogFixture(t);
+  state.mediaModels = [extensionModel];
+  await signIn();
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  const resolve = (mode: string) => providers.resolveModel(request.model, 'video', undefined, undefined, { mode });
+  await resolve(request.mode);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 16 * 60_000);
+  state.mediaStatus = 503;
+  await assert.rejects(resolve(request.mode), ModelUnavailableError);
+  await assert.rejects(generateOpenDesignVideo(request), /video-extend/);
+  assert.ok(!state.requests.includes('POST /api/v1/media/uploads'));
+  assert.equal((await resolve('video-to-video')).model.id, request.model);
+  state.mediaStatus = 200;
+  assert.equal((await resolve(request.mode)).model.id, request.model);
+});
+
 test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
   const { home, providers, state, signIn } = await createCatalogFixture(context);
-  state.mediaModels = [{
-    model: 'happywan',
-    kind: 'video',
-    capabilities: { max_input_videos: 10 },
-    input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
-  }];
+  state.mediaModels = [extensionModel];
   await signIn();
   await assert.rejects(() => generateOpenDesignVideo({
     model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train',
@@ -806,19 +968,23 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     id: 'source', type: 'video', position: { x: 0, y: 0 },
     data: { nodeType: 'video', label: 'Source', status: 'completed', outputAssets: [source] },
   };
-  for (const [model, mode] of [
+  for (const [model, mode, resolution = '720p', supportsExtension = true] of [
+    ['alibaba/happywan/video-extend', 'video-to-video', '720p', false],
+    ['alibaba/happywan/video-extend', undefined, '720p', false],
     ['alibaba/happywan/video-extend', 'video-to-video'],
     ['alibaba/happywan/video-extend', undefined],
-    ['alibaba/happywan/video-extend', 'video-extend'],
-    ['opendesign:happywan', 'video-extend'],
+    ['alibaba/happywan/video-extend', 'video-extend', '480p'],
+    ['opendesign:happywan', 'video-extend', '1080p'],
     ['opendesign:happywan', 'video-to-video'],
   ] as const) {
+    state.mediaModels = supportsExtension ? [extensionModel] : [{ ...extensionModel, input_schema: undefined }];
+    clearOpenDesignCaches();
     state.uploads.clear();
     state.videoTasks.length = 0;
     await studio.store.updateCanvas(project.id, canvas.id, {
       nodes: [upstream, {
         id: 'video', type: 'video', position: { x: 500, y: 0 },
-        data: { nodeType: 'video', label: 'Train', status: 'idle', model, mode, prompt: 'train' },
+        data: { nodeType: 'video', label: 'Train', status: 'idle', model, mode, prompt: 'train', aspectRatio: '16:9', resolution },
       }],
       edges: [{ id: 'clip', source: upstream.id, target: 'video', targetHandle: 'video' }],
     });
@@ -827,8 +993,8 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     const [assetId] = state.uploads.keys();
     assert.deepEqual(state.videoTasks, [{
       model: 'happywan', prompt: 'train', videos: [{ asset_id: assetId, role: 'reference' }],
-      duration: 5, resolution: '720p', ratio: project.aspectRatio, generate_audio: false,
-      ...(mode === 'video-extend' ? { omni_reference_task_type: 'extend' } : {}),
+      duration: 5, resolution, generate_audio: false,
+      ...(mode === 'video-extend' ? { omni_reference_task_type: 'extend', ratio: 'adaptive' } : { ratio: '16:9' }),
     }], `${model} / ${mode}`);
   }
 });

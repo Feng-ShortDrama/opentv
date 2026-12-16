@@ -1,7 +1,9 @@
 import {
   accountModality,
+  accountVideoMode,
   missingAccountRequirement,
 } from '../../../../shared/account-models.ts';
+import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
   compatibleMediaFallback,
   isArkProvider,
@@ -86,6 +88,19 @@ export function getModalityForNode(type: CanvasNode['type']): ModelModality {
   if (type === 'video') return 'video';
   if (type === 'audio') return 'audio';
   return 'text';
+}
+
+export function canQuoteAudioModel(
+  { model, providerId }: Pick<CanvasNode['data'], 'model' | 'providerId'>,
+  selected: ModelDescriptor,
+  models: readonly ModelDescriptor[],
+) {
+  if (!model || !isModelAvailable(selected) || (providerId && providerId !== selected.providerId)) return false;
+  const matches = (item: ModelDescriptor) => item.id === model || item.aliases?.some(alias => alias.toLowerCase() === model.toLowerCase());
+  if (model.startsWith('opendesign:')) return selected.providerKind === 'opendesign-account' && selected.id === model;
+  if (!matches(selected) && selected.id !== `opendesign:${model}`) return false;
+  return Boolean(providerId) || !models.some(item => item.modality === 'audio' && item.providerId !== selected.providerId &&
+    isModelAvailable(item) && matches(item));
 }
 
 export function resolveAccountCatalogState(params: {
@@ -266,13 +281,14 @@ export function resolveMappedOpenDesignModel(params: {
       (m) => m.id === modelId || m.aliases?.some((alias) => alias.toLowerCase() === modelId.toLowerCase()),
     );
   }
+  const resolved = resolveModelAlias(modelId);
   return matchOpenDesignModel(
     modelId,
-    resolveModelAlias(modelId),
+    resolved,
     nodeModality,
     odModelsForModality as ModelDescriptor[],
     {
-      mode: node.data.mode,
+      mode: nodeModality === 'video' ? accountVideoMode(node.data.mode, resolved) : node.data.mode,
       audioTrackKind: node.data.audioTrackKind,
     },
   );
@@ -325,6 +341,11 @@ export function evaluateNodeModelAvailability(
   }
 
   const channel = providers.find((item) => item.id === node.data.providerId);
+  if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible') {
+    const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
+    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data);
+    if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
+  }
   if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
     return {
       ready: false,

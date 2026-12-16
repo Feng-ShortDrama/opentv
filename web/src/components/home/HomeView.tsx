@@ -107,7 +107,10 @@ export function HomeView() {
   const [composerDragging, setComposerDragging] = useState(false);
   const [isImportDragOver, setIsImportDragOver] = useState(false);
   const [executionMode, setExecutionMode] = useState<AgentExecutionMode>('auto');
-  const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>('auto');
+  const [localPermissionMode, setLocalPermissionMode] = useState<AgentPermissionMode | null>(null);
+  const userPermissionMode = useAppStore((s) => s.userSettings.permissionMode);
+  const permissionMode: AgentPermissionMode = localPermissionMode ?? userPermissionMode ?? 'auto';
+  const setPermissionMode = setLocalPermissionMode;
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(() => defaultAspectRatio);
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -404,19 +407,33 @@ export function HomeView() {
         ? `请查看并处理我上传的文件（${filesToUpload.map((f) => f.name).join('、')}）。`
         : `Please inspect and work with my attached file(s): ${filesToUpload.map((f) => f.name).join(', ')}.`);
     const activeMentions = mentions.length > 0 ? mentions : undefined;
+    const { userSettings } = useAppStore.getState();
+    const effectivePermissionMode =
+      localPermissionMode ?? userSettings.permissionMode ?? 'auto';
+    const effectiveReasoning = selectedReasoning ?? userSettings.defaultAgent?.reasoning;
+    const options = {
+      permissionMode: effectivePermissionMode,
+      reasoning: effectiveReasoning,
+    };
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
         modal: {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
-            prompt: effectivePrompt,
+            draft: {
+              content: effectivePrompt,
+              mode: executionMode,
+              permissionMode: effectivePermissionMode,
+              reasoning: effectiveReasoning,
+              mentions: activeMentions,
+            },
             files: filesToUpload.length ? filesToUpload : undefined,
             agentId: selectedAgentId,
             modelId: selectedModelId || undefined,
-            reasoning: selectedReasoning,
+            reasoning: effectiveReasoning,
             mode: executionMode,
-            permissionMode,
+            permissionMode: effectivePermissionMode,
             aspectRatio,
             mentions: activeMentions,
             onAccepted: () => setPrompt(''),
@@ -446,9 +463,9 @@ export function HomeView() {
         launchAgent: true,
         agentId: selectedAgentId,
         modelId: selectedModelId || 'default',
-        reasoning: selectedReasoning,
+        reasoning: effectiveReasoning,
         mode: executionMode,
-        permissionMode,
+        permissionMode: effectivePermissionMode,
         mentions: activeMentions,
       });
       setPrompt('');

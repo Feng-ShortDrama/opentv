@@ -1,5 +1,5 @@
 import { compatibleMediaFallback } from './compatible-provider.ts';
-import { isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
+import { canonicalizeVideoMode, isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
 import { normalizeAudioMode, normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
 import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
@@ -43,8 +43,16 @@ export function accountCandidates(
   return matching.length || hasRole ? matching : candidates;
 }
 
-export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[]) {
-  return matchOpenDesignModel(model, resolveModelAlias(model), modality, candidates);
+export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[], mode?: string) {
+  const resolved = resolveModelAlias(model);
+  const videoMode = modality === 'video' ? accountVideoMode(mode, resolved) : undefined;
+  const request = videoMode === 'video-extend' || videoMode === 'video-to-video' ? { mode: videoMode } : undefined;
+  return matchOpenDesignModel(model, resolved, modality, candidates, request);
+}
+
+export function accountVideoMode(mode: string | undefined, resolvedModel: string) {
+  const explicit = canonicalizeVideoMode(mode);
+  return !explicit && resolvedModel.endsWith('/video-extend') ? 'video-to-video' : explicit;
 }
 
 function isSpecializedMode(mode: string): boolean {
@@ -70,7 +78,7 @@ export function missingAccountRequirement(
   providers: ProviderConfig[],
 ) {
   const candidates = accountCandidates(models, modality, data);
-  if (requiresSpecializedModel(data) && !matchAccountPreset(data.model ?? '', modality, candidates)) {
+  if (requiresSpecializedModel(data) && !matchAccountPreset(data.model ?? '', modality, candidates, data.mode)) {
     return 'specialized';
   }
   if (candidates.length || compatibleMediaFallback(providers, modality, data.model, data.providerId)) return;

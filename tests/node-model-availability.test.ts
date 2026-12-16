@@ -23,6 +23,7 @@ import type {
   ProviderConfig,
 } from '../shared/types.ts';
 import {
+  canQuoteAudioModel,
   evaluateCanvasNodeAvailability,
   evaluateNodeModelAvailability,
   nodeUsesOpenDesignAccount,
@@ -242,6 +243,17 @@ function makeImageNode(overrides: Partial<CanvasNode['data']> = {}): CanvasNode 
 }
 
 describe('OPEND-7183 node model availability & catalog state guard', () => {
+  it('OPEND-7213: refuses prices from a different model or an ambiguous provider', () => {
+    const model = 'elevenlabs/v4-turbo/text-to-speech';
+    const byok = { ...ELEVENLABS_TTS, id: model, providerId: 'byok', providerKind: 'openai-compatible' as const };
+    assert.equal(canQuoteAudioModel({ model }, ELEVENLABS_TTS, [byok, ELEVENLABS_TTS]), false);
+    const sameId = { ...byok, id: 'elevenlabs-v3' };
+    assert.equal(canQuoteAudioModel({ model: sameId.id }, ELEVENLABS_TTS, [sameId, ELEVENLABS_TTS]), false);
+    assert.equal(canQuoteAudioModel({ model: sameId.id, providerId: 'byok' }, sameId, [sameId, ELEVENLABS_TTS]), true);
+    assert.equal(canQuoteAudioModel({ model: 'byteplus-tts-2' }, ELEVENLABS_TTS, [ELEVENLABS_TTS]), false);
+    assert.equal(canQuoteAudioModel({ model: 'byteplus-tts-2' }, BYTEPLUS_TTS, [BYTEPLUS_TTS]), true);
+  });
+
   it('strictly distinguishes loading, error (HTTP/upstream warning), and ready catalog states', () => {
     assert.equal(
       resolveAccountCatalogState({
@@ -735,6 +747,18 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
       }),
       'loading',
     );
+  });
+
+  it('OPEND-7190: legacy HappyWan nodes can run ordinary video input but cannot request unsupported extension', () => {
+    const ready = (mode?: string) => evaluateCanvasNodeAvailability({
+      node: makeVideoNode({ model: 'alibaba/happywan/video-extend', providerId: 'atlascloud', mode }),
+      models: [{ ...MAGI_VIDEO, id: 'opendesign:happywan', supportedModes: ['video-to-video'] }],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY], accountStatus: SIGNED_IN_SINGLE_WS,
+      modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+    }).ready;
+    assert.equal(ready(), true);
+    assert.equal(ready('video-to-video'), true);
+    assert.equal(ready('video-extend'), false);
   });
 
   it('maps aliases with mode filtering, excludes fal/wavespeed from OD mapping, and respects disabled OpenDesign + BYOK text', () => {
@@ -1442,7 +1466,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
           return json({
             models: [
               { model: 'magi-2', kind: 'video', display_name: 'Magi-2' },
-              { model: 'byteplus-tts-2', kind: 'audio_speech', display_name: 'BytePlus TTS 2' },
+              { model: 'byteplus-tts-2', kind: 'audio_speech', display_name: 'BytePlus TTS 2', description: '$0.03/1K characters' },
               { model: 'nano-banana-3', kind: 'image', display_name: 'Nano Banana 3' },
             ],
           });
@@ -1894,11 +1918,15 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     assert.match(videoBannerText, /Magi-2/);
     await capture('02-video-missing-model-blocked');
 
+    // The dock follows the node during fitView after navigation. Locator clicks
+    // wait for a stable bounding box before sending pointer events.
+    const switchModel = page.locator('[data-testid="dock-model-unavailable-banner"] button:first-child');
+
     // One-click switch video node to Magi-2 -> recovers immediately.
     const savePromise = page.waitForResponse(
       (res) => res.request().method() === 'PUT' && res.url().includes(`/canvases/${canvas.id}`),
     );
-    await page.click('[data-testid="dock-model-unavailable-banner"] button:first-child');
+    await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
     await savePromise;
     const recoveredVideo = await readDockRun();
@@ -1913,6 +1941,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const upstreamErrDock = await readDockRun();
     assert.equal(upstreamErrDock.catalogState, 'error');
     assert.equal(upstreamErrDock.disabled, false, 'media_catalog_failed must not lock dock run button');
+    assert.match(upstreamErrDock.text, /估价待定/);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     await capture('03-catalog-error-not-locked');
 
@@ -1930,12 +1959,19 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     forceModelsHttp500 = false;
     mediaCatalogStatus = 200;
     clearOpenDesignCaches();
-    await page.click('[data-testid="dock-catalog-retry-btn"]');
+    const [retryResponse] = await Promise.all([
+      page.waitForResponse((res) => {
+        const target = new URL(res.url());
+        return target.pathname === '/api/models' && target.searchParams.get('refresh') === 'true';
+      }),
+      page.locator('[data-testid="dock-catalog-retry-btn"]').click(),
+    ]);
+    assert.equal(retryResponse.status(), 200);
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
     assert.equal((await readDockRun()).disabled, true);
 
     // ---- 5. Switch to authorized workspace (Team Pro) -> auto-recovers price + Generate button ----
-    await page.click('[data-testid="dock-switch-workspace-btn"]');
+    await page.locator('[data-testid="dock-switch-workspace-btn"]').click();
     await page.waitForSelector('[data-testid="account-workspace-select"]', { visible: true });
     await page.click('[data-testid="account-workspace-select"]');
     await page.waitForSelector('[data-testid="account-workspace-select-option-ws_team_pro"]', { visible: true });
@@ -1952,7 +1988,13 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const wsRecoveredDock = await readDockRun();
     assert.equal(wsRecoveredDock.disabled, false);
-    assert.match(wsRecoveredDock.text, /生成 ~\$0\.003/);
+    assert.equal(wsRecoveredDock.text, '生成 ~$0.00018');
+    await page.$eval('.otv-dock-prompt-rich', editor => {
+      editor.textContent = '列车即将进站'.repeat(200);
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '字数 1200');
+    assert.equal((await readDockRun()).text, '生成 ~$0.036');
     await capture('04-workspace-recovered-enabled');
 
     // ---- 6. Switch back to Go Personal (0 audio models), configure BYOK AtlasCloud key -> auto-recovers ----
@@ -1992,7 +2034,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     // Old opendesign:byteplus-tts-2 node now suggests switching to the configured BYOK TTS model.
     await selectNode('node-audio-od');
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
-    await page.click('[data-testid="dock-model-unavailable-banner"] button:first-child');
+    await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
     const byokSwitchedDock = await readDockRun();
     assert.equal(byokSwitchedDock.disabled, false);

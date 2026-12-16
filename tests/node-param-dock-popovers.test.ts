@@ -111,6 +111,114 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.equal(stickyBottom.top, 236);
   });
 
+  it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+
+    const root = await makeTempDir('opentv-dock-placement-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    t.after(() => handle.close());
+    const browser = await puppeteer.launch({
+      executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+    });
+    t.after(() => browser.close());
+    for (const [width, height] of [[1280, 800], [1366, 768], [1440, 900]]) {
+      for (const type of ['image', 'video', 'stage3d']) {
+        const page = await browser.newPage();
+        await page.setViewport({ width, height });
+        const label = `${type} at ${width}x${height}`;
+        const { project, canvas } = await handle.store.createProject({ name: label });
+        await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+        const add = type === 'stage3d'
+          ? '[data-testid="rail-sculta-3d-btn"]'
+          : `.otv-empty-card:nth-child(${type === 'image' ? 2 : 3})`;
+        await page.locator(add).click();
+        const target = '.otv-node-actions button:nth-last-child(2)'; // Duplicate
+        await page.waitForSelector(target);
+        await page.waitForSelector('.otv-param-dock');
+        // Wait for the first fit animation before sampling the actual pointer target.
+        await page.waitForFunction(() => {
+          const card = document.querySelector('.react-flow__node.selected')?.getBoundingClientRect();
+          const stage = document.querySelector('.react-flow')?.getBoundingClientRect();
+          return card && stage && Math.abs(card.left + card.right - stage.left - stage.right) < 0.001;
+        });
+        const geometry = await page.evaluate(async selector => {
+          // React Flow resolves fitView on the final frame. Allow React to commit the dock adjustment.
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
+          const dock = document.querySelector('.otv-param-dock')!.getBoundingClientRect();
+          const button = document.querySelector(selector)!;
+          const rect = button.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          return {
+            hit: button.contains(document.elementFromPoint(x, y)),
+            cardBottom: card.bottom,
+            dockTop: dock.top,
+            dockBottom: dock.bottom,
+          };
+        }, target);
+        assert.ok(geometry.cardBottom <= geometry.dockTop && geometry.dockBottom <= height,
+          `${label}: ${JSON.stringify(geometry)}`);
+        assert.ok(geometry.hit, label);
+        await page.locator(target).click();
+        await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2, {
+          timeout: 5000,
+        });
+        await page.close();
+      }
+    }
+
+    // Reproduce a narrow canvas with the card panned down. Both the prompt
+    // and the last control must remain reachable without changing selection.
+    const page = await browser.newPage();
+    await page.setViewport({ width: 900, height: 734 });
+    const { project, canvas } = await handle.store.createProject({ name: 'Manual pan' });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.locator('[data-testid="rail-sculta-3d-btn"]').click();
+    await page.waitForSelector('[data-testid="open-director-3d-btn"]');
+    await page.waitForFunction(() => {
+      const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
+      const stage = document.querySelector('.react-flow')!.getBoundingClientRect();
+      return Math.abs(card.left + card.right - stage.left - stage.right) < 0.001 && card.top < stage.top + 80;
+    });
+    const stage = await page.$eval('.react-flow', el => {
+      const { left, top } = el.getBoundingClientRect();
+      return { left, top };
+    });
+    const top = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().top);
+    const startY = stage.top + 140;
+    const deltaY = 200 - (top - stage.top);
+    await page.mouse.move(stage.left + 12, startY);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(stage.left + 12, startY + deltaY, { steps: 8 });
+    await page.mouse.up({ button: 'middle' });
+    await page.waitForSelector('.otv-param-dock-wrap[data-placement="top"]', { timeout: 5000 });
+    await page.locator('[data-testid="stage3d-ai-prompt-input"]').fill('test');
+    const reachable = await page.$eval('[data-testid="stage3d-ai-build-btn"]', button => {
+      button.scrollIntoView({ block: 'nearest' });
+      const rect = button.getBoundingClientRect();
+      const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();
+      const dock = document.querySelector('.otv-param-dock')!.getBoundingClientRect();
+      const stage = document.querySelector('.react-flow')!.getBoundingClientRect();
+      return {
+        hit: button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+        clear: dock.top >= stage.top && dock.bottom < card.top,
+        offset: card.top - stage.top,
+      };
+    });
+    assert.ok(reachable.hit && reachable.clear && Math.abs(reachable.offset - 200) < 2, JSON.stringify(reachable));
+  });
+
   it('verifies OPEND-7065 unclipped popovers/empty states and OPEND-7061 generate/outside dismissal in headless Chrome', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     const chromePath = resolveChromePath();
@@ -301,6 +409,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       const clickTrigger = async (testId: string, expectedKind?: string) => {
         const sel = `[data-testid="${testId}"]`;
         await page.waitForSelector(sel);
+        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
         const box = await page.$eval(sel, (el) => {
           const r = el.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };

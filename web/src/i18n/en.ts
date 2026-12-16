@@ -1,5 +1,8 @@
 export const en = {
   agentFeedback: {
+    destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
+    modelsFailed: 'Failed to load models.',
+    reloadModels: 'Reload models',
     providerReady: 'Model provider ready',
     sendFailed: 'Could not send the message.',
     chooseModel: 'Choose a model',
@@ -171,6 +174,8 @@ export const en = {
     cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
     matchFirstFrame: 'Match first frame',
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
+    matchSourceVideo: 'Match source',
+    sourceVideoRatioHint: 'The extension keeps the source video’s aspect ratio.',
     synced: 'Synced',
     syncing: 'Syncing',
     syncFailed: 'Sync failed',

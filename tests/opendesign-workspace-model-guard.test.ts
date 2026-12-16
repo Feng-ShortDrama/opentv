@@ -12,13 +12,14 @@ import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
 import {
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
   ModelUnavailableError,
   NoAccountModelError,
 } from '../server/providers/store.ts';
-import type { CanvasDocument, CanvasNode } from '../shared/types.ts';
+import type { CanvasDocument, CanvasNode, ModelDescriptor } from '../shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,11 +85,12 @@ const PLUS_MEDIA_MODELS = [
     description: 'Cinematic video generation ($0.05/s).',
     enabled: true,
     capabilities: {
-      durations: { values: [5, 10], default: 5 },
+      durations: { values: [4, 5, 10], default: 5 },
       resolutions: { values: ['720p', '1080p'], default: '720p' },
       max_input_images: 2,
     },
   },
+  { model: 'gpt-image-2', kind: 'image', capabilities: { sizes: { values: ['1K', '2K'] } } },
   {
     model: 'nano-banana-3',
     kind: 'image',
@@ -196,6 +198,10 @@ async function createTv104Fixture(t: TestContext) {
 
   const state: {
     mediaStatus: number;
+    freeModels?: unknown[];
+    estimates: Array<Record<string, unknown>>;
+    estimateStatus: number;
+    estimateRange?: boolean;
     mediaStatusByWorkspace: Record<string, number | undefined>;
     videoSubmissions: Array<{ model: string; workspaceId?: string; body: Record<string, unknown> }>;
     imageSubmissions: Array<{ model: string; workspaceId?: string; body: Record<string, unknown> }>;
@@ -205,6 +211,8 @@ async function createTv104Fixture(t: TestContext) {
       | { kind: 'text'; text: string };
   } = {
     mediaStatus: 200,
+    estimates: [],
+    estimateStatus: 200,
     mediaStatusByWorkspace: {},
     videoSubmissions: [],
     imageSubmissions: [],
@@ -283,13 +291,33 @@ async function createTv104Fixture(t: TestContext) {
       });
     }
 
+    if (req.method === 'POST' && url === '/api/v1/media/pricing/estimate') {
+      if (auth !== `Bearer ${controlKey}`) return json({}, 403);
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      state.estimates.push(body);
+      if (wsHeader === 'ws_plus') {
+        if (body.model === 'gpt-image-2') return json({ error: 'model_unpriced' }, 500);
+        if (body.model !== 'magi-2') return json({}, 400);
+        return json({
+          credits: body.duration * (body.resolution === '1080p' ? 800 : 500),
+          exact: !state.estimateRange, is_estimate: true,
+        }, state.estimateStatus);
+      }
+      if (wsHeader !== 'ws_free') return json({}, 403);
+      return json({
+        credits: body.model === 'happywan-lite' ? 100 : 10, exact: !state.estimateRange, range: state.estimateRange,
+      }, state.estimateStatus);
+    }
+
     if (url === '/api/v1/media/models?include_audio=true&expand=schema') {
       if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       const effectiveStatus = (wsHeader ? state.mediaStatusByWorkspace[wsHeader] : undefined) ?? state.mediaStatus;
       if (effectiveStatus !== 200) {
         return json({ error: 'media_catalog_unavailable' }, effectiveStatus);
       }
-      const models = wsHeader === 'ws_free' ? FREE_MEDIA_MODELS : PLUS_MEDIA_MODELS;
+      const models = wsHeader === 'ws_free' ? state.freeModels ?? FREE_MEDIA_MODELS : PLUS_MEDIA_MODELS;
       return json({ models });
     }
 
@@ -471,6 +499,170 @@ async function createTv104Fixture(t: TestContext) {
 
   return { home, apiUrl, url, studio, state };
 }
+
+test('OPEND-7222: quote the active workspace and submitted spec without generating or reusing stale prices', async t => {
+  const { studio, url, state } = await createTv104Fixture(t);
+  const { accountScope } = await studio.providers.getAccountStatus();
+  const quote = async (duration: number, resolution = '1080p', scope = accountScope) => {
+    const response = await fetch(`${url}/api/models/estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope! },
+      body: JSON.stringify({ model: 'opendesign:magi-2', duration, resolution, aspectRatio: '9:16', generateAudio: false }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).costUsd;
+  };
+  assert.equal(await quote(4, ' 1080P '), 0.32);
+  assert.equal(await quote(5), 0.4);
+  assert.equal(await quote(4, '720p'), 0.2);
+  assert.equal(await quote(4, '2160p'), null);
+  assert.deepEqual(state.estimates[0], {
+    mode: 'exact', model: 'magi-2', operation: 'generations', input_images: 0, has_video_input: false,
+    resolution: '1080p', duration: 4, ratio: '9:16',
+  });
+  state.estimateRange = true;
+  assert.equal(await quote(5), null);
+  state.estimateRange = false;
+  for (const status of [201, 403, 500]) {
+    state.estimateStatus = status;
+    assert.equal(await quote(4), null);
+  }
+  state.estimateStatus = 200;
+  assert.equal(await studio.providers.estimateMediaCostUsd({
+    model: 'opendesign:gpt-image-2', resolution: ' 2k ', aspectRatio: '1:1',
+  }, accountScope), undefined);
+  const image = state.estimates.at(-1)!;
+  assert.deepEqual([image.model, image.resolution, image.size], ['gpt-image-2', '2K', '2K']);
+  assert.equal(await quote(4, '1080p', 'stale'), null);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  assert.equal(await quote(5), null);
+  assert.equal(state.estimates.length, 8);
+  assert.equal(state.videoSubmissions.length + state.imageSubmissions.length, 0);
+});
+
+test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote on failure', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(() => browser.close());
+  const { studio, url, state } = await createTv104Fixture(t);
+  const openDock = async (model: string, providerId: string) => {
+    const { project, canvas } = await studio.store.createProject({ name: `Magi-2 ${providerId}` });
+    await studio.store.addNode(project.id, canvas.id, {
+      id: 'video', type: 'video', position: { x: 240, y: 180 },
+      data: { label: '视频', nodeType: 'video', status: 'idle', model, providerId,
+        mode: 'text-to-video', prompt: 'waves', aspectRatio: '9:16', resolution: '1080p', durationSec: 4 },
+    });
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', request => new URL(request.url()).pathname === '/api/agents'
+      ? request.respond({ contentType: 'application/json', body: '{"agents":[]}' })
+      : request.continue());
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.waitForSelector('.react-flow__node[data-id="video"]');
+    await page.$eval('.react-flow__node[data-id="video"]', element => (element as HTMLElement).click());
+    return page;
+  };
+  const page = await openDock('opendesign:magi-2', 'opendesign-account');
+  const expectLabel = (label: string) => page.waitForFunction(
+    text => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.includes(text), {}, label);
+  await expectLabel('$0.320');
+  await page.locator('[data-testid="dock-params-btn"]').click();
+  await page.locator('button.otv-chip::-p-text(5s)').click();
+  await expectLabel('$0.400');
+  state.estimateStatus = 500;
+  const failed = page.waitForResponse(response => response.url().endsWith('/api/models/estimate'));
+  await page.locator('button.otv-chip::-p-text(4s)').click();
+  assert.deepEqual(await (await failed).json(), { costUsd: null });
+  await expectLabel('估价待定');
+  await page.close();
+  state.mediaStatus = 403;
+  clearOpenDesignCaches();
+  const reopened = await openDock('sand-ai/magi-2/text-to-video', 'atlascloud');
+  await reopened.waitForSelector('[data-testid="dock-catalog-error-notice"]');
+  assert.match(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent ?? ''), /估价待定/);
+  assert.equal(state.videoSubmissions.length, 0);
+});
+
+test('OPEND-7217: Free MCP and canvas use exact workspace quotes only for missing fixed-spec Lite rates', async t => {
+  const { studio, home, state, url } = await createTv104Fixture(t);
+  state.freeModels = [
+    { model: 'happywan-lite', kind: 'video', description: '', capabilities: {
+      resolutions: { values: ['480p'] }, durations: { values: [5] },
+    } },
+    { model: 'nano-banana-3-lite', kind: 'image', description: '', capabilities: { sizes: { values: ['1K'] } } },
+  ];
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: studio.providers.configPath });
+  const list = async () => {
+    const result = await callOpenTvMcpTool('opentv_list_models', { providerId: 'opendesign-account', refresh: true }, deps);
+    const models = result.structuredContent!.models as ModelDescriptor[];
+    return models.filter(model => model.modality !== 'text');
+  };
+  const models = await list();
+  assert.deepEqual(models.map(model => model.id).sort(), ['opendesign:happywan-lite', 'opendesign:nano-banana-3-lite']);
+  const video = models.find(model => model.modality === 'video')!;
+  const image = models.find(model => model.modality === 'image')!;
+  assert.deepEqual([video.priceUsd, video.priceUnit], [0.002, 'second']);
+  assert.equal(quoteModelGenerationCostUsd(image), 0.001);
+  assert.equal(quoteModelGenerationCostUsd(video, { resolution: '480P', durationSec: 5 }), 0.01);
+  assert.equal(quoteModelGenerationCostUsd(video, { resolution: '720p', durationSec: 5 }), undefined);
+  assert.equal(quoteModelGenerationCostUsd(video, { durationSec: 10 }), undefined);
+  const api = await (await fetch(`${url}/api/models?providerId=opendesign-account`)).json();
+  for (const model of models) {
+    const row = api.models.find((item: ModelDescriptor) => item.id === model.id);
+    assert.equal(row.priceUsd, model.priceUsd);
+    assert.deepEqual(row.priceUsdByResolution, model.priceUsdByResolution);
+  }
+  assert.deepEqual(state.estimates.sort((left, right) => String(left.model).localeCompare(String(right.model))), [
+    { model: 'happywan-lite', mode: 'exact', resolution: '480p', duration: 5 },
+    { model: 'nano-banana-3-lite', mode: 'exact', resolution: '1K', size: '1K' },
+  ]);
+  state.mediaStatus = 503;
+  const stale = await list();
+  assert.equal(stale.length, 2);
+  for (const model of stale) {
+    assert.equal(model.priceUnit, undefined);
+    assert.equal(model.priceUsdByResolution, undefined);
+    assert.equal(model.priceUsd, undefined);
+    assert.equal(model.priceLabel, 'TBD');
+  }
+  state.mediaStatus = 200;
+  state.estimateStatus = 503;
+  for (const model of await list()) {
+    assert.equal(model.priceUsd, undefined);
+    assert.equal(model.priceLabel, 'TBD');
+    assert.equal(quoteModelGenerationCostUsd(model), undefined);
+    assert.equal(model.available, true);
+  }
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  assert.equal((await list()).find(model => model.id === 'opendesign:happywan')!.priceUsd, 0.045);
+  assert.equal(state.estimates.length, 4);
+  assert.deepEqual([...state.imageSubmissions, ...state.videoSubmissions], []);
+});
+
+test('OPEND-7217: a fixed Lite workspace quote overrides conflicting description text', async t => {
+  const { studio, state } = await createTv104Fixture(t);
+  state.freeModels = [
+    { ...FREE_MEDIA_MODELS[0], capabilities: { resolutions: { values: ['480p'] }, durations: { values: [5] } } },
+    { ...FREE_MEDIA_MODELS[1], capabilities: { sizes: { values: ['1K'] } } },
+  ];
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  const list = () => studio.providers.listModels({ providerId: 'opendesign-account', refresh: true });
+  const models = await list();
+  assert.equal(models.find(model => model.modality === 'image')!.priceUsd, 0.001);
+  assert.equal(models.find(model => model.modality === 'video')!.priceUsd, 0.002);
+  assert.doesNotMatch(JSON.stringify(models), /\$0\.02\/s|\$0\.008\/image/);
+  state.mediaStatus = 503;
+  assert.doesNotMatch(JSON.stringify(await list()), /\$0\.02\/s|\$0\.008\/image/);
+  state.mediaStatus = 200;
+  state.estimateRange = true;
+  assert.ok((await list()).every(model => model.priceUsd === undefined));
+  state.estimateRange = false;
+  state.estimateStatus = 403;
+  assert.ok((await list()).every(model => model.priceUsd === undefined));
+  assert.equal(state.estimates.length, 6);
+});
 
 test('OPEND-7191: Plus -> Free blocks workspace-absent opendesign:happywan while Lite exists, preserves draft, recovers on Plus, and isolates media_catalog_failed', async (t) => {
   const { studio, url, state } = await createTv104Fixture(t);

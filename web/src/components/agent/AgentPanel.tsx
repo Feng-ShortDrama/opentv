@@ -116,6 +116,8 @@ export const AgentPanel: React.FC = () => {
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const userSettings = useAppStore((s) => s.userSettings);
+  const savingPermission = useAppStore((s) => s.savingPermission);
+  const updateUserSettings = useAppStore((s) => s.updateUserSettings);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const pendingAgentMention = useAppStore((s) => s.pendingAgentMention);
   const queueAgentMention = useAppStore((s) => s.queueAgentMention);
@@ -182,9 +184,6 @@ export const AgentPanel: React.FC = () => {
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
   const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
-  const [draftPermissionMode, setDraftPermissionMode] = useState<AgentPermissionMode>(
-    userSettings.permissionMode ?? 'auto',
-  );
 
   const activeChoiceCardDraftRef = useRef<AgentChoiceCardDraft | null>(null);
   const streamRef = useRef<HTMLDivElement>(null);
@@ -222,7 +221,7 @@ export const AgentPanel: React.FC = () => {
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode =
-    activeSession?.permissionMode ?? draftPermissionMode;
+    (activeSession ? activeSession.permissionMode : userSettings.permissionMode) ?? 'auto';
 
   const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
 
@@ -290,7 +289,6 @@ export const AgentPanel: React.FC = () => {
     setEditingQueueText('');
     setMentions((prev) => prev.filter((m) => m.kind !== 'node'));
     setDraftMode('auto');
-    setDraftPermissionMode(useAppStore.getState().userSettings.permissionMode ?? 'auto');
   }, [activeProjectId, activeCanvasId]);
 
   const scheduleScrollToBottom = useCallback((force = false) => {
@@ -663,9 +661,10 @@ export const AgentPanel: React.FC = () => {
   };
 
   const handleUpdatePermissionMode = async (nextPerm: AgentPermissionMode) => {
-    setDraftPermissionMode(nextPerm);
     if (activeProjectId && activeSession) {
       await updateAgentSession(activeProjectId, activeSession.id, { permissionMode: nextPerm });
+    } else {
+      await updateUserSettings({ permissionMode: nextPerm });
     }
   };
 
@@ -826,6 +825,7 @@ export const AgentPanel: React.FC = () => {
         setAttachOpen(false);
       };
 
+      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
       if (ctx.activeCanvasId) {
         const key = canvasKey(ctx.activeProjectId, ctx.activeCanvasId);
         const pending = hasPendingSelection(key);
@@ -838,6 +838,11 @@ export const AgentPanel: React.FC = () => {
             reasoning: ctx.currentReasoning,
             mode: ctx.currentMode,
             permissionMode: ctx.currentPermissionMode,
+            followUpMode: ctx.followUpMode,
+            mentions: currentMentions,
+            selectedNodeIds: ctx.selectedNodeIds,
+            choiceCardResponse: finalChoiceResponse,
+            canvasId: ctx.activeCanvasId,
           },
           { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft },
         );
@@ -848,7 +853,6 @@ export const AgentPanel: React.FC = () => {
         targetReasoning = pending ? resolved.session.reasoning : ctx.currentReasoning;
       }
 
-      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
       clearDraft();
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
@@ -931,9 +935,6 @@ export const AgentPanel: React.FC = () => {
         decision,
         alwaysAllow,
       );
-      if (decision === 'approve' && alwaysAllow) {
-        setDraftPermissionMode('auto');
-      }
     },
     [approveAgentAction],
   );
@@ -1583,6 +1584,7 @@ export const AgentPanel: React.FC = () => {
                 <Button
                   variant="plain"
                   type="button"
+                  disabled={!activeSession && savingPermission}
                   className="otv-composer-seg-btn"
                   data-active={currentPermissionMode === 'on-request' || undefined}
                   onClick={() => void handleUpdatePermissionMode('on-request')}
@@ -1592,6 +1594,7 @@ export const AgentPanel: React.FC = () => {
                 <Button
                   variant="plain"
                   type="button"
+                  disabled={!activeSession && savingPermission}
                   className="otv-composer-seg-btn"
                   data-active={currentPermissionMode === 'auto' || undefined}
                   onClick={() => void handleUpdatePermissionMode('auto')}

@@ -395,7 +395,7 @@ export const api = {
       {
         method: 'PUT',
         signal: AbortSignal.timeout(6000),
-        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision }),
+        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision, preserveLipsyncConflicts: true }),
       },
     );
     return unwrap<CanvasDocument>(data, 'canvas');

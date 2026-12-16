@@ -8,6 +8,7 @@ import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
+import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import '../dock-semantics.css';
@@ -219,9 +220,9 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <span className="otv-empty-title">
               {isZh ? '配音、配乐或场景音效' : 'Voiceover, BGM, or SFX'}
             </span>
-            {(nodeData.dialogueText || nodeData.prompt) && (
+            {audioEditorPrompt(nodeData) && (
               <div className="otv-audio-dialogue">
-                {nodeData.dialogueText || nodeData.prompt}
+                {audioEditorPrompt(nodeData)}
               </div>
             )}
           </div>

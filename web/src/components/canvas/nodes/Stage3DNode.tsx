@@ -319,16 +319,12 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
         {/* Stylized Stage Preview / Latest Snapshot */}
         <div
-          className="otv-stage3d-card-stage nodrag nopan nowheel"
+          className="otv-stage3d-card-stage"
           onDoubleClick={(e) => {
             e.stopPropagation();
             openDirector3D(id);
           }}
-          onClick={(e) => {
-            e.stopPropagation();
-            openDirector3D(id);
-          }}
-          title={isZh ? '双击或点击打开 3D 导演台' : 'Click to open 3D Director Desk'}
+          title={isZh ? '双击打开 3D 导演台' : 'Double-click to open 3D Director Desk'}
         >
           {latestThumbUrl ? (
             <img

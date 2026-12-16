@@ -6,6 +6,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import {
   canConnectPorts,
+  canvasPortMode,
   getNodeInputPorts,
   getNodeOutputPorts,
   type PortSpec,
@@ -28,6 +29,7 @@ interface NodeFrameProps {
   wide?: boolean;
   mediaFrameless?: boolean;
   widthOverride?: number;
+  layoutSignature?: string;
   eyebrowRight?: string;
   onPreview?: () => void;
   children: React.ReactNode;
@@ -41,6 +43,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   wide,
   mediaFrameless = false,
   widthOverride,
+  layoutSignature,
   eyebrowRight,
   onPreview,
   children,
@@ -77,16 +80,17 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const modelAvailability = useNodeModelAvailability(nodeSnapshot);
   const runDisabledReason = !modelAvailability.ready ? modelAvailability.reason : undefined;
 
+  const portMode = canvasPortMode(nodeSnapshot);
   const inputPorts = useMemo(
-    () => getNodeInputPorts(nodeType, data.mode),
-    [nodeType, data.mode],
+    () => getNodeInputPorts(nodeType, portMode),
+    [nodeType, portMode],
   );
   const outputPorts = useMemo(() => getNodeOutputPorts(nodeType), [nodeType]);
 
   const portSignature = `${inputPorts.map((p) => p.id).join(',')}|${outputPorts.map((p) => p.id).join(',')}`;
   useLayoutEffect(() => {
     updateNodeInternals(id);
-  }, [id, portSignature, widthOverride, updateNodeInternals]);
+  }, [id, portSignature, widthOverride, layoutSignature, updateNodeInternals]);
 
   const getPortCompatClass = (
     port: PortSpec,
@@ -101,7 +105,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         activeConnect.handleId,
         nodeType,
         port.id,
-        data.mode,
+        portMode,
       );
       return check.valid ? 'compatible' : 'incompatible';
     }
@@ -158,7 +162,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       nodeId: id,
       nodeType,
       nodeLabel: data.label,
-      nodeMode: data.mode,
+      nodeMode: portMode,
       direction,
       handleId: port.id,
       clientX: e.clientX,

@@ -33,6 +33,7 @@ import {
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canvasPortMode,
   getNodeInputPorts,
   getNodeOutputPorts,
   reconcileEdgesForNodeMode,
@@ -40,6 +41,7 @@ import {
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
+import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -265,6 +267,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'mode',
   'aspectRatio',
   'resolution',
+  'outscale',
   'durationSec',
   'generateAudio',
   'voiceId',
@@ -661,15 +664,20 @@ function makeDefaultNodeData(
     Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
     const mode = requestedMode || 'image-to-video';
+    base.mode = mode;
+    base.durationSec = 5;
+    base.generateAudio = false;
+    const preferred = userSettings.defaultModels?.video;
+    if (mode === 'video-extend' && preferred?.startsWith('opendesign:') &&
+      (state.modelsStatus !== 'ready' || state.modelWarnings.some(warning => warning.code === 'media_catalog_failed'))) {
+      return { ...base, model: preferred, providerId: 'opendesign-account' };
+    }
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video, mode,
+      models, providers, accountStatus?.signedIn, 'video', preferred, mode,
     );
     const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.video);
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = mode;
-    base.durationSec = 5;
-    base.generateAudio = false;
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
     const mode = requestedMode || 'text-to-speech';
@@ -708,6 +716,7 @@ export interface AppState {
   homeTab: HomeTab;
   userSettings: UserSettingsConfig;
   lastAgentSelection: RememberedAgentSelection | null;
+  savingPermission: boolean;
 
   projects: ProjectMetadata[];
   openProjectIds: string[];
@@ -872,6 +881,8 @@ export interface AppState {
   setSelectedNodeIds: (ids: string[]) => void;
   setSelectedEdgeIds: (ids: string[]) => void;
   toggleMinimap: () => void;
+  consumeStagePrompt: (projectId: string, canvasId: string, nodeId: string, prompt: string) => void;
+  saveCanvas: (projectId: string, canvasId: string, immediate?: boolean) => Promise<void>;
   saveActiveCanvas: (immediate?: boolean) => Promise<void>;
 
   pushHistorySnapshot: (explicitSnapshot?: CanvasHistorySnapshot) => void;
@@ -1399,6 +1410,16 @@ function createAppStore(
     if (error.code !== 'ABORTED') store.getState().pushToast(error.message, 'error');
   }
 
+  // Settings responses are full snapshots. A concurrent refresh or unrelated
+  // PATCH must not undo a permission toggle while it saves or after it settles.
+  let permissionVersion = 0;
+  function settingsSnapshot(settings: UserSettingsConfig, version: number) {
+    const state = store.getState();
+    return state.savingPermission || version !== permissionVersion
+      ? { ...settings, permissionMode: state.userSettings.permissionMode }
+      : settings;
+  }
+
   let accountRequest = 0;
   let loginAttempt = 0;
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
@@ -1448,6 +1469,7 @@ function createAppStore(
   settingsSection: 'general',
   homeTab: 'home',
   lastAgentSelection: readLastAgentSelection(),
+  savingPermission: false,
   userSettings: {
     defaultAgent: { agentId: 'opentv-native' },
     defaultModels: {
@@ -1552,6 +1574,7 @@ function createAppStore(
 
       const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
+      const settingsVersion = permissionVersion;
       const fastPromise = Promise.allSettled([
         api.getHealth(),
         accountSnapshot(capabilities),
@@ -1559,7 +1582,7 @@ function createAppStore(
         api.listProviders(),
       ]).then(([healthR, accountR, settingsR, providersR]) => {
         set((state) => {
-          const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
+          const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
             ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest
@@ -1875,7 +1898,8 @@ function createAppStore(
         sessionBelongsToCanvas(s, targetCanvasId, legacyCanvasId),
       );
       const effectiveMode = input.mode ?? 'auto';
-      const effectivePermissionMode = input.permissionMode ?? 'auto';
+      const effectivePermissionMode =
+        input.permissionMode ?? get().userSettings.permissionMode ?? 'auto';
       const session =
         sessions[0] ??
         (await get().createSession(project.id, {
@@ -2269,6 +2293,10 @@ function createAppStore(
         nodeType,
       },
     };
+    if (atlasUpscalerId(nodeType, newNode.data) && opts?.data?.resolution === undefined) {
+      newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
+      if (nodeType === 'image') newNode.data.outscale ??= 2;
+    }
     if (nodeType === 'audio') {
       const providerId = opts?.data?.model ? opts.data.providerId : newNode.data.providerId;
       const model = selectAudioNodeModel(get(), newNode.data.model, providerId);
@@ -2286,7 +2314,7 @@ function createAppStore(
             opts.sourceHandle,
             newNode.type,
             opts.targetHandle,
-            newNode.data.mode,
+            canvasPortMode(newNode),
           )
         : null;
       nextEdges.push({
@@ -2299,27 +2327,32 @@ function createAppStore(
     }
     if (opts?.connectToId) {
       const targetNode = current.nodes.find((n) => n.id === opts.connectToId);
+      const targetMode = targetNode && canvasPortMode(targetNode);
       const check = targetNode
         ? canConnectPorts(
             newNode.type,
             opts.sourceHandle,
             targetNode.type,
             opts.targetHandle,
-            targetNode.data.mode,
+            targetMode,
           )
         : null;
       const resolvedTargetHandle = check?.resolvedTargetHandle ?? opts.targetHandle ?? null;
       if (targetNode && resolvedTargetHandle) {
-        const tgtPort = getNodeInputPorts(targetNode.type, targetNode.data.mode).find(
+        const tgtPort = getNodeInputPorts(targetNode.type, targetMode).find(
           (p) => p.id === resolvedTargetHandle,
         );
         if (tgtPort && !tgtPort.multiple) {
-          for (let i = nextEdges.length - 1; i >= 0; i--) {
-            if (
-              nextEdges[i].target === opts.connectToId &&
-              (nextEdges[i].targetHandle ?? null) === resolvedTargetHandle
-            ) {
-              nextEdges.splice(i, 1);
+          const plan = targetMode === 'lipsync'
+            ? resolveConnectionPlan(nextEdges, newNode, targetNode, opts.sourceHandle, resolvedTargetHandle,
+                new Map(nextNodes.map(node => [node.id, node])))
+            : undefined;
+          for (let index = nextEdges.length - 1; index >= 0; index--) {
+            const edge = nextEdges[index];
+            if (plan?.status === 'connect'
+              ? plan.replaceEdgeIds.includes(edge.id)
+              : edge.target === opts.connectToId && edge.targetHandle === resolvedTargetHandle) {
+              nextEdges.splice(index, 1);
             }
           }
         }
@@ -2376,6 +2409,18 @@ function createAppStore(
     if (!current) return;
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
+
+    if (dataPatch.model && dataPatch.model !== existingNode.data.model) {
+      const previous = atlasUpscalerId(existingNode.type, existingNode.data);
+      const upscaler = atlasUpscalerId(existingNode.type, { ...existingNode.data, ...dataPatch });
+      if (upscaler && !previous && dataPatch.resolution === undefined) {
+        dataPatch = existingNode.type === 'image'
+          ? { ...dataPatch, resolution: undefined, outscale: dataPatch.outscale ?? 2 }
+          : { ...dataPatch, resolution: '1080p' };
+      } else if (!upscaler && existingNode.data.outscale !== undefined) {
+        dataPatch = { ...dataPatch, outscale: undefined };
+      }
+    }
 
     if (existingNode.type === 'audio' && (
       (dataPatch.model && dataPatch.model !== existingNode.data.model) ||
@@ -2952,12 +2997,30 @@ function createAppStore(
     set({ minimapVisible: next });
   },
 
+  consumeStagePrompt: (projectId, canvasId, nodeId, prompt) => {
+    // Acceptance can arrive after navigation. Only consume the original seed,
+    // without treating it as an input edit that marks downstream nodes stale.
+    const key = canvasKey(projectId, canvasId);
+    const { canvases } = get();
+    const canvas = canvases[key];
+    const stage = canvas?.nodes.find(n => n.id === nodeId);
+    if (signal.aborted || stage?.type !== 'stage3d' || stage.data.prompt !== prompt) return;
+    const nodes = canvas.nodes.map(n => n === stage ? { ...n, data: { ...n.data, prompt: '' } } : n);
+    const next = { ...canvas, nodes };
+    // The subscription only tracks the active canvas for revision conflicts.
+    rememberCanvasBase(canvas, next);
+    set({ canvases: { ...canvases, [key]: next } });
+    void get().saveCanvas(projectId, canvasId, true);
+  },
+
   saveActiveCanvas: async (immediate = false) => {
-    const { activeProjectId, activeCanvasId, canvases } = get();
-    if (!activeProjectId || !activeCanvasId || signal.aborted) return;
+    const { activeProjectId, activeCanvasId } = get();
+    if (activeProjectId && activeCanvasId) await get().saveCanvas(activeProjectId, activeCanvasId, immediate);
+  },
+
+  saveCanvas: async (activeProjectId, activeCanvasId, immediate = false) => {
     const key = canvasKey(activeProjectId, activeCanvasId);
-    const doc = canvases[key];
-    if (!doc) return;
+    if (signal.aborted || !get().canvases[key]) return;
     canvasSaves.enqueue(key, async () => {
       // An earlier PUT may have advanced the revision since enqueue. Read
       // the latest snapshot only when this write reaches the head of the queue.
@@ -3001,6 +3064,7 @@ function createAppStore(
         overrides,
         locale,
         entities: activeEntities,
+        models,
       });
       if (validationIssue) {
         get().pushToast(validationIssue.message, 'warning');
@@ -3193,7 +3257,7 @@ function createAppStore(
     if (!activeProjectId || !activeCanvasId) return;
     const activeCanvas = get().getActiveCanvas();
     const activeEntities = get().getActiveProject()?.entities;
-    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities);
+    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities, models);
     if (validationIssue) {
       get().pushToast(validationIssue.message, 'warning');
       return;
@@ -3874,7 +3938,8 @@ function createAppStore(
 
   refreshSettings: async () => {
     try {
-      const userSettings = await api.getSettings();
+      const version = permissionVersion;
+      const userSettings = settingsSnapshot(await api.getSettings(), version);
       set({
         userSettings,
         modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
@@ -3888,8 +3953,17 @@ function createAppStore(
   },
 
   updateUserSettings: async (patch) => {
+    const previous = get().userSettings.permissionMode;
+    const toggling = patch.permissionMode !== undefined;
+    if (toggling) {
+      if (get().savingPermission) return false;
+      // A first send can start from the stage before the PATCH returns.
+      set({ savingPermission: true, userSettings: { ...get().userSettings, permissionMode: patch.permissionMode } });
+    }
+    const version = permissionVersion;
     try {
-      const userSettings = await api.updateSettings(patch);
+      const saved = await api.updateSettings(patch);
+      const userSettings = toggling ? saved : settingsSnapshot(saved, version);
       set({
         userSettings,
         modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
@@ -3901,8 +3975,14 @@ function createAppStore(
       }
       return true;
     } catch (err) {
+      if (toggling) set({ userSettings: { ...get().userSettings, permissionMode: previous } });
       get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
       return false;
+    } finally {
+      if (toggling) {
+        permissionVersion++;
+        set({ savingPermission: false });
+      }
     }
   },
 
@@ -3918,7 +3998,8 @@ function createAppStore(
     }
     const defaultModels = { ...get().userSettings.defaultModels, [model.modality]: model.id };
     try {
-      const userSettings = await api.updateSettings({ defaultModels });
+      const version = permissionVersion;
+      const userSettings = settingsSnapshot(await api.updateSettings({ defaultModels }), version);
       if (get().standalone) rememberProvider(model);
       set({ userSettings, modelDefaults: { ...get().modelDefaults, [model.modality]: modelKey(model) } });
       return true;
@@ -4147,6 +4228,7 @@ function createAppStore(
     bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
       ...opts,
+      permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
     });
     const finalCanvasId = session.canvasId?.trim() || resolvedCanvasId;
