@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -360,7 +361,7 @@ async function runCodexAppServerTurn(
       for (const entry of pending.values()) clearTimeout(entry.timer);
       pending.clear();
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -881,7 +882,7 @@ async function runCodexExecJsonTurn(opts: {
 
     const onAbort = () => {
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -1084,7 +1085,7 @@ export async function runClaudeStreamAdapter(opts: {
 
         const onAbort = () => {
           try {
-            child.kill('SIGTERM');
+            void stopChild(child);
           } catch {
             // ignore
           }
@@ -1419,7 +1420,7 @@ export async function runAcpAdapter(opts: {
       for (const entry of pending.values()) clearTimeout(entry.timer);
       pending.clear();
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -1808,7 +1809,7 @@ export async function runAgyStreamJsonAdapter(opts: {
 
     const onAbort = () => {
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -1989,7 +1990,7 @@ export async function runPiRpcAdapter(opts: {
       settled = true;
       opts.signal.removeEventListener('abort', onAbort);
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -2134,7 +2135,7 @@ export async function runDshHeadlessAdapter(opts: {
 
     const onAbort = () => {
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -2237,7 +2238,7 @@ export async function runHermesOneShotAdapter(opts: {
 
     const onAbort = () => {
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }
@@ -2351,7 +2352,7 @@ export async function runCliFallbackAdapter(opts: {
 
     const onAbort = () => {
       try {
-        child.kill('SIGTERM');
+        void stopChild(child);
       } catch {
         // ignore
       }

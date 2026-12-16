@@ -24,6 +24,7 @@ export interface OpenTvRuntimeState {
   version: string;
   startedAt: string;
   managedBy: 'server' | 'desktop-sidecar';
+  desktopAppPath?: string;
 }
 
 export function resolveOpenTvHome(env: NodeJS.ProcessEnv = process.env): string {

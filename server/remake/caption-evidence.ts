@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process';
+import { runCommand as run } from '../child-processes.ts';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
-const run = promisify(execFile);
 
 // Native macOS Vision, with no app automation or shell interpolation. Only
 // local, generated JPEG paths are arguments. Keep script source constant.

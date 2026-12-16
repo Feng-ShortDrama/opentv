@@ -1,4 +1,5 @@
 import { generateLicenses } from './licenses.mjs';
+import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
@@ -33,7 +34,9 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
   await build({
     ...common,
     ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    define: { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    // The updater's YAML parser uses CommonJS built-in imports inside this ESM bundle.
+    banner: name === 'main' ? { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } : undefined,
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,
@@ -46,7 +49,7 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
 const { metafile } = await build({
   ...common,
   metafile: true,
-  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../server/agents/pi-smoke.ts'],
+  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../cli/index.ts', '../server/agents/pi-smoke.ts'],
   outbase: '..',
   outdir: '.stage',
   outExtension: { '.js': '.mjs' },

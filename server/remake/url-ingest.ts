@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { runCommand } from '../child-processes.ts';
 import { lookup } from 'node:dns/promises';
 import { createWriteStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
@@ -7,7 +7,6 @@ import https from 'node:https';
 import { BlockList, connect, isIP, type Socket } from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 
@@ -136,7 +135,7 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
     const addr = proxy.address();
     if (!addr || typeof addr === 'string') throw unsafeUrl();
     const { ffmpeg } = await resolveMediaBinaries();
-    await promisify(execFile)(binary, [
+    await runCommand(binary, [
       ...(ffmpeg ? ['--ffmpeg-location', ffmpeg] : []),
       '--ignore-config', '--no-plugin-dirs', '--no-playlist', '--no-progress',
       '--proxy', 'http://127.0.0.1:' + addr.port, '--downloader', 'native',

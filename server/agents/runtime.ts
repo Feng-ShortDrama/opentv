@@ -1,3 +1,4 @@
+import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
@@ -6,8 +7,6 @@ import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConf
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -1069,7 +1068,7 @@ async function writeDshModelPatch(
       // Cordis replaces the whole config. Ask DSH to compose bundle, profile
       // and home layers without booting the agent or passing the user prompt.
       const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
-      const { stdout } = await promisify(execFile)(command.bin, command.args, {
+      const { stdout } = await runCommand(command.bin, command.args, {
         cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
@@ -1406,6 +1405,11 @@ export class AgentRuntime {
     pending?.delete(queueId);
     if (!pending?.size) this.queuedReports.delete(key);
     return report;
+  }
+
+  // activeTurns only tracks MCP access. Native and Pi turns also hold an active run.
+  get hasActiveTurns() {
+    return this.starting.size > 0 || this.preparing.size > 0 || this.activeRuns.size > 0 || this.activeTurns.size > 0;
   }
 
   getMcpTurn(key: string) {
@@ -4164,14 +4168,14 @@ ${choiceHint}
           const timeout = setTimeout(() => {
             if (settled) return;
             settled = true;
-            child.kill('SIGTERM');
+            void stopChild(child);
             reject(new Error(`No progress for ${idleSeconds}s. Check job status before retrying.`));
           }, idleSeconds * 1000);
           timeout.unref();
           const onAbort = () => {
             clearTimeout(timeout);
             try {
-              child.kill('SIGTERM');
+              void stopChild(child);
             } catch {
               // ignore
             }

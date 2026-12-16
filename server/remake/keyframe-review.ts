@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
+import { runCommand as run } from '../child-processes.ts';
 import { createHash } from 'node:crypto';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { CanvasDocument, CanvasNodeData } from '../../shared/types.ts';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 
-const run = promisify(execFile);
 
 export type FrameReview = NonNullable<CanvasNodeData['adaptFrameReview']>;
 export interface FrameReviewRequest {
