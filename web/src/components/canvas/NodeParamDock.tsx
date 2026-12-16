@@ -71,7 +71,9 @@ import {
   normalizeImageMode,
   normalizeVideoMode,
   resolveCanvasVideoMode,
+  validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
+  type NodeValidationReasonCode,
 } from '@shared/node-validation';
 import {
   canonicalizeVideoMode,
@@ -1353,29 +1355,28 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const handleRun = () => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || isRunBlocked) return;
-    const requiresPrompt =
-      node.type === 'text' ||
-      node.type === 'script' ||
-      node.type === 'director' ||
-      (node.type === 'image' && normalizeImageMode(node.data.mode) === 'text-to-image') ||
-      (node.type === 'video' && normalizeVideoMode(node.data.mode) === 'text-to-video');
-    if (requiresPrompt) {
-      const ownPrompt = (node.data.prompt ?? '').trim();
-      const hasPresetInput = node.type === 'text' && countSelectedPresets(node.data.presets) > 0;
-      const hasUpstreamText =
-        Boolean(canvas) &&
-        (canvas?.edges ?? []).some((edge) => {
-          if (edge.target !== node.id) return false;
-          const up = canvas?.nodes.find((n) => n.id === edge.source);
-          if (!up || (up.type !== 'text' && up.type !== 'script' && up.type !== 'director')) return false;
-          return Boolean((up.data.outputText || up.data.prompt || '').trim());
-        });
-      if (!ownPrompt && !hasPresetInput && !hasUpstreamText) {
-        pushToast(
-          isZh ? '请先输入提示词后再生成' : 'Please enter a prompt before generating.',
-          'warning',
-        );
-        promptEditorRef.current?.focus();
+    if (node.type !== 'editor') {
+      const validationIssue = validateCanvasNodeInputs(canvas, node, {
+        locale,
+        entities: activeProjectEntities,
+        models,
+        mediaHealth: canvasMediaHealth,
+      });
+      if (validationIssue && validationIssue.code !== 'image_reference_model_conflict') {
+        const promptFocusCodes = new Set<NodeValidationReasonCode>([
+          'text_missing_input',
+          'script_missing_input',
+          'director_missing_input',
+          'image_t2i_missing_prompt',
+          'video_t2v_missing_prompt',
+          'audio_tts_missing_text',
+          'audio_sfx_missing_prompt',
+          'audio_bgm_missing_prompt',
+        ]);
+        pushToast(validationIssue.message, 'warning');
+        if (promptFocusCodes.has(validationIssue.code)) {
+          promptEditorRef.current?.focus();
+        }
         return;
       }
     }

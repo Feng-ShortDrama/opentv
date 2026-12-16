@@ -2055,10 +2055,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             addedEdges.push(edge);
           }
 
-          const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges);
+          const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges, undefined, {
+            newNodeIds: new Set(addedNodes.map((n) => n.id)),
+          });
+          const laidOutById = new Map(laidOutNodes.map((n) => [n.id, n]));
+          const syncedAddedNodes = addedNodes.map((n) => laidOutById.get(n.id) ?? n);
           return {
             patch: { nodes: laidOutNodes, edges: baseEdges },
-            meta: { addedNodes, addedEdges, aliasToNodeId },
+            meta: { addedNodes: syncedAddedNodes, addedEdges, aliasToNodeId },
           };
         },
         args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,

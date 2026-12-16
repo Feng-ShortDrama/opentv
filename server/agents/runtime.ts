@@ -3109,7 +3109,9 @@ ${choiceHint}
               createdEdges.push(newEdge.id);
             }
 
-            const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges);
+            const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges, undefined, {
+              newNodeIds: new Set(createdIds),
+            });
             return {
               patch: { nodes: laidOutNodes, edges: baseEdges },
               meta: { createdIds, refMap, createdEdges },
