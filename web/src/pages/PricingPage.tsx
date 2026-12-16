@@ -17,6 +17,8 @@ export default function PricingPage() {
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
   const activeRepeatTiers = cmsConfig.repeatTiers.length > 0 ? cmsConfig.repeatTiers : defaultRepeatTiers;
+  const firstInfo = t.firstInfo.replace('{percent}', String(cmsConfig.firstTopUpBonusPercent));
+  const repeatThreshold = Math.min(...activeRepeatTiers.map(tier => tier.minimum));
   const minCustomUsd = cmsConfig.minCustomUsd;
   const largeAmountThresholdUsd = cmsConfig.largeAmountThresholdUsd;
   const [category, select] = useState('all');
@@ -107,11 +109,11 @@ export default function PricingPage() {
     </p>}
     <p>{preview ? <>
       {t.scope}<br />{t.expiry}
-      {first && (' ' + t.firstInfo)}
+      {first && (' ' + firstInfo)}
       {repeat && (' ' + t.repeatInfo)}
     </> : <>
       {t.checkoutInfo}
-      {(first || repeat) && <><br />{t.expiry}{first && (' ' + t.firstInfo)}{repeat && (' ' + t.repeatInfo)}</>}
+      {(first || repeat) && <><br />{t.expiry}{first && (' ' + firstInfo)}{repeat && (' ' + t.repeatInfo)}</>}
     </>}</p>
     {repeat && <div className="tv-tiers">{tiers}</div>}
     <div className="tv-packs">
@@ -157,7 +159,7 @@ export default function PricingPage() {
         !signedIn ? (preview ? t.bonusLogin : minimumLabel) :
             first ? t.firstCustom :
             customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
-            repeat ? t.threshold : minimumLabel}</span>
+            repeat ? t.threshold.replace('{threshold}', usd(repeatThreshold)) : minimumLabel}</span>
       <Button type="submit" variant="plain" className="tv-pay" disabled={!valid || disabled}>{pay}</Button>
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>

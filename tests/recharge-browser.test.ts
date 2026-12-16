@@ -42,7 +42,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     if (url.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
     if (url.pathname.endsWith('/current')) return Response.json(workspace);
     if (url.pathname.endsWith('/billing/snapshot')) return Response.json({
-      ...workspace, wallet: { balanceUsd: '90' }, apiWallet: { enabled: true, balanceUsd }, plan: { tier: 'free' }, permissions: { canRecharge: true },
+      ...workspace, firstRechargeMaxUsd: 3000, wallet: { balanceUsd: '90' }, apiWallet: { enabled: true, balanceUsd }, plan: { tier: 'free' }, permissions: { canRecharge: true },
     });
     if (url.pathname.endsWith('/auth/intents')) {
       targets.push((await req.json()).target);
@@ -70,7 +70,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
       if (target.searchParams.get('locale') !== 'en-US') return void req.abort();
       void configReady.then(() => req.respond({
         contentType: 'application/json',
-        body: JSON.stringify({ ...buildFallbackPricingConfig(), minCustomUsd: 15, copyOverrides: { title: 'CMS English' } }),
+        body: JSON.stringify({ ...buildFallbackPricingConfig(), minCustomUsd: 15, firstTopUpBonusPercent: 60, copyOverrides: { title: 'CMS English' } }),
       }));
       return;
     }
@@ -93,6 +93,8 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   releaseConfig();
   await page.waitForFunction(() => document.querySelector('.tv-title h1')?.textContent === 'CMS English');
   assert.equal(await fieldValue(), '15');
+  assert.match(await page.$eval('.tv-pricing > p', el => el.textContent ?? ''), /Get 60% extra/);
+  assert.match(await page.$eval('.tv-packs .tv-bonus', el => el.textContent ?? ''), /\+\$12 /);
   await page.focus('#tv-amount');
   await page.keyboard.press('Backspace');
   await page.type('#tv-amount', '2');
