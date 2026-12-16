@@ -221,25 +221,27 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
     let cancelled = false;
     void (async () => {
-      const probedByPath = new Map<string, number>();
+      const probeKey = (clip: EditorTimelineClip) =>
+        JSON.stringify([clip.sourceProjectId || activeProjectId, clip.assetPath]);
+      const probedDurations = new Map<string, number>();
       for (const clip of candidates) {
-        if (cancelled || !clip.assetPath || probedByPath.has(clip.assetPath)) continue;
+        if (cancelled || !clip.assetPath || probedDurations.has(probeKey(clip))) continue;
         try {
-          const probe = await api.probeMedia(activeProjectId, clip.assetPath);
+          const probe = await api.probeMedia(clip.sourceProjectId || activeProjectId, clip.assetPath);
           if (probe.durationSec > 0) {
-            probedByPath.set(clip.assetPath, roundSec(probe.durationSec));
+            probedDurations.set(probeKey(clip), roundSec(probe.durationSec));
           }
         } catch {
           // Ignore probe failures for offline/mock assets
         }
       }
-      if (cancelled || probedByPath.size === 0) return;
+      if (cancelled || probedDurations.size === 0) return;
 
       const latest = timelineRef.current;
       let changed = false;
       const nextClips = latest.clips.map((c) => {
         if (!c.assetPath || c.sourceDurationSec !== undefined) return c;
-        const probedDur = probedByPath.get(c.assetPath);
+        const probedDur = probedDurations.get(probeKey(c));
         if (!probedDur || probedDur <= 0) return c;
         changed = true;
         const speed = clampNum(c.speed ?? 1, 0.5, 2.0);
@@ -631,7 +633,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     let probedDuration = asset.durationSec ?? opts?.fallbackDuration;
     if (activeProjectId && asset.relativePath && (asset.kind === 'video' || asset.kind === 'audio')) {
       try {
-        const probe = await api.probeMedia(activeProjectId, asset.relativePath);
+        const probe = await api.probeMedia(asset.sourceProjectId || activeProjectId, asset.relativePath);
         if (probe.durationSec > 0) {
           probedDuration = probe.durationSec;
         }

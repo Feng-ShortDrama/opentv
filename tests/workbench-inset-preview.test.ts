@@ -120,7 +120,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     assert.ok(resolvedCross[1].includes('/projects/proj-target/assets/file?path=assets%2Fclip1.mp4'));
   });
 
-  it('applies macOS desktop header insets, exact aspect framing, and visible video playback in headless Chrome', async (t) => {
+  it('probes same-path clips by project and preserves desktop insets, framing and video playback', async (t) => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       return t.skip('Requires built web/dist and local Chrome binary');
@@ -164,6 +164,12 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       { stdio: 'ignore' },
     );
 
+    // Both owners use the same relative path, with different source durations.
+    const { project: source } = await handle.store.createProject({ name: 'Other footage' });
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x90:d=2:r=24',
+      '-c:v', 'libx264', path.join(source.rootDir, 'assets/clip1.mp4'),
+    ]);
     const now = new Date().toISOString();
     await handle.store.updateCanvas(project.id, canvas.id, {
       nodes: [
@@ -210,7 +216,6 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
                   assetPath: 'assets/clip1.mp4',
                   startSec: 0,
                   durationSec: 5,
-                  sourceDurationSec: 5,
                   trimStartSec: 0,
                   trimEndSec: 5,
                   speed: 1,
@@ -221,6 +226,11 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
                   saturation: 1,
                   filterPreset: 'none',
                   transitionIn: 'none',
+                },
+                {
+                  id: 'c2', label: 'Other shot', track: 'video', kind: 'video',
+                  sourceProjectId: source.id, assetPath: 'assets/clip1.mp4',
+                  startSec: 5, durationSec: 5,
                 },
               ],
               subtitles: [],
@@ -255,6 +265,11 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
       return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
     });
+
+    // The initial probe must replace the second clip's five-second fallback.
+    await page.waitForFunction(() =>
+      document.querySelector('.otv-ve-timecode-total')?.textContent === '00:07.00',
+    );
 
     const expectedRatios: Record<string, number> = {
       '16:9': 16 / 9,

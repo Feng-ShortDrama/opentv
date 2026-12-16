@@ -167,3 +167,43 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
     },
   }), { width: 720, height: 720, fps: '24/1', subtitles: '' });
 });
+
+test('timeline export resolves video and audio in their source projects and rejects unsafe paths', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-source-clips-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, store } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Edit' });
+  const { project: footage } = await store.createProject({ name: 'Footage' });
+  const { project: music } = await store.createProject({ name: 'Music' });
+  const video = { track: 'video', assetPath: 'assets/shot.mp4', sourceProjectId: footage.id, startSec: 0, durationSec: 1 };
+  const audio = { track: 'audio-bgm', assetPath: 'assets/music.wav', sourceProjectId: music.id, startSec: 0, durationSec: 1 };
+  const videoPath = path.join(footage.rootDir, video.assetPath);
+  const audioPath = path.join(music.rootDir, audio.assetPath);
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x90:d=1', '-c:v', 'libx264', videoPath]);
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', audioPath]);
+
+  const stitch = (clips: typeof video[]) => app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timeline: { aspectRatio: '16:9', resolution: '720p', fps: 24, clips, subtitles: [] } }),
+  });
+  const response = await stitch([video, audio]);
+  assert.equal(response.status, 200);
+  const { asset } = await response.json() as { asset: AssetRef };
+  const { stdout } = await exec('ffprobe', [
+    '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', path.join(project.rootDir, asset.relativePath),
+  ]);
+  assert.deepEqual(stdout.trim().split(/\s+/).sort(), ['audio', 'video']);
+  assert.ok((await stitch([{ ...video, sourceProjectId: music.id, assetPath: videoPath }])).status >= 400);
+  assert.ok((await stitch([video, { ...audio, sourceProjectId: footage.id, assetPath: audioPath }])).status >= 400);
+  assert.ok((await stitch([{ ...video, assetPath: 'assets/../assets/shot.mp4' }])).status >= 400);
+});

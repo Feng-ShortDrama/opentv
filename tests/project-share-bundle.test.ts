@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -406,4 +406,77 @@ test('POST /api/projects/:id/export honors JSON options and POST /api/projects/i
   assert.ok(body.project.id);
   assert.ok(Array.isArray(body.blockedNodes) && body.blockedNodes.length === 1);
   assert.equal(body.blockedNodes[0].nodeId, 'n-ark-img');
+});
+
+test('cross-project timeline clips survive full and lightweight ZIP round trips without the source project', async t => {
+  const { server: { store } } = await serverFixture(t);
+  const { server: destination } = await serverFixture(t);
+  const { project: source } = await store.createProject({ name: 'Footage' });
+  const assetPath = 'assets/shot.mp4';
+  await writeFile(path.join(source.rootDir, assetPath), 'source footage');
+  const { project } = await store.createProject({
+    name: 'Edit',
+    initialNodes: [{
+      id: 'edit', type: 'editor', position: { x: 0, y: 0 },
+      data: { label: 'Edit', nodeType: 'editor', status: 'completed', editorTimeline: {
+        aspectRatio: '16:9', fps: 24, resolution: '720p', subtitles: [],
+        clips: [{
+          id: 'shot', label: 'Shot', track: 'video', kind: 'video', assetPath,
+          sourceProjectId: source.id, startSec: 0, durationSec: 2, trimStartSec: 1,
+        }],
+      } },
+    }],
+  });
+
+  for (const mode of ['full', 'lightweight'] as const) {
+    const { buffer } = await exportProjectZip(store, project.id, { mode });
+    const zip = await JSZip.loadAsync(buffer);
+    const entry = zip.file(/\.canvas\.json$/)[0];
+    const doc = JSON.parse(await entry.async('string')) as { nodes: CanvasNode[] };
+    const clip = doc.nodes[0].data.editorTimeline!.clips[0];
+    assert.equal(clip.sourceProjectId, undefined);
+    assert.equal(clip.assetPath, `assets/shared/${source.id}/shot.mp4`);
+    assert.equal(clip.trimStartSec, 1);
+
+    // Older bundles may still carry the owner ID even when the file is packaged.
+    if (mode === 'full') {
+      clip.sourceProjectId = source.id;
+      zip.file(entry.name, JSON.stringify(doc));
+    }
+    const imported = await importProjectZip(destination.store, mode === 'full'
+      ? await zip.generateAsync({ type: 'nodebuffer' }) : buffer);
+    assert.equal(imported.missingAssets, undefined);
+    const local = imported.canvas.nodes[0].data.editorTimeline!.clips[0];
+    assert.equal(local.sourceProjectId, undefined);
+    const res = await destination.app.request(
+      `/api/projects/${imported.project.id}/assets/file?path=${encodeURIComponent(local.assetPath)}`,
+    );
+    assert.equal(await res.text(), 'source footage');
+  }
+});
+
+test('ZIP export skips unresolved timeline references without following links outside source assets', async t => {
+  const { root, server: { store } } = await serverFixture(t);
+  const { project: source } = await store.createProject({ name: 'Source' });
+  await writeFile(path.join(root, 'outside.mp4'), 'outside');
+  await symlink(root, path.join(source.rootDir, 'assets/linked'), 'junction');
+  const { project } = await store.createProject({
+    name: 'Edit',
+    initialNodes: [{
+      id: 'edit', type: 'editor', position: { x: 0, y: 0 },
+      data: { label: 'Edit', nodeType: 'editor', status: 'completed', editorTimeline: {
+        aspectRatio: '16:9', fps: 24, resolution: '720p', subtitles: [],
+        clips: [{
+          id: 'shot', label: 'Shot', track: 'video', kind: 'video', assetPath: 'assets/linked/outside.mp4',
+          sourceProjectId: source.id, startSec: 0, durationSec: 2,
+        }],
+      } },
+    }],
+  });
+  const { buffer } = await exportProjectZip(store, project.id);
+  const zip = await JSZip.loadAsync(buffer);
+  assert.equal(zip.file(/outside\.mp4$/).length, 0);
+  const imported = await importProjectZip(store, buffer);
+  assert.equal(imported.missingAssets, undefined);
+  assert.equal(imported.canvas.nodes[0].data.editorTimeline!.clips[0].sourceProjectId, source.id);
 });

@@ -10,6 +10,7 @@ import type {
   AssetItem,
   AssetRef,
   CanvasDocument,
+  EditorTimelineClip,
   MissingArchiveAsset,
   ProjectArchiveMode,
   ProjectExportOptions,
@@ -154,7 +155,9 @@ function checkCanvasAssets(
     });
     stage?.snapshots?.forEach(snap => check(snap.assetPath));
     check(data.editorTimeline?.lastRenderedAssetPath);
-    data.editorTimeline?.clips?.forEach(clip => check(clip.assetPath));
+    data.editorTimeline?.clips?.forEach(clip => {
+      if (!clip.sourceProjectId) check(clip.assetPath);
+    });
 
     // Keep the reference and index so Locate original can restore the file.
     // A missing historical take alone does not invalidate the current result.
@@ -256,7 +259,9 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
     }
     if (data.editorTimeline) {
       addIfSafe(data.editorTimeline.lastRenderedAssetPath);
-      for (const clip of data.editorTimeline.clips ?? []) addIfSafe(clip.assetPath);
+      for (const clip of data.editorTimeline.clips ?? []) {
+        if (!clip.sourceProjectId) addIfSafe(clip.assetPath);
+      }
     }
   }
 }
@@ -327,22 +332,12 @@ async function projectArchive(
   rootFolder.file('project.json', serialize(project));
 
   const inlinedAssets = new Map<string, { absPath: string; targetRelPath: string; ref: AssetRef }>();
-  const resolvedRoots = new Map<string, string | null>();
   const inlineExternalRef = async (ref: AssetRef): Promise<AssetRef> => {
     if (!ref.sourceProjectId || ref.sourceProjectId === project.id || !ref.relativePath || !isSafeRelativeAssetPath(ref.relativePath)) {
       return ref;
     }
-    let sourceRoot = resolvedRoots.get(ref.sourceProjectId);
-    if (sourceRoot === undefined) {
-      sourceRoot = await store.resolveProjectRoot(ref.sourceProjectId).catch(() => null);
-      resolvedRoots.set(ref.sourceProjectId, sourceRoot);
-    }
-    if (!sourceRoot) return ref;
-    const sourceAbs = path.resolve(sourceRoot, ref.relativePath);
-    const relCheck = path.relative(sourceRoot, sourceAbs);
-    if (relCheck.startsWith('..') || path.isAbsolute(relCheck) || !existsSync(sourceAbs)) {
-      return ref;
-    }
+    const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, ref.relativePath).catch(() => null);
+    if (!sourceAbs) return ref;
     const info = await stat(sourceAbs).catch(() => null);
     if (!info?.isFile()) return ref;
 
@@ -386,6 +381,20 @@ async function projectArchive(
       }
       if (data.outputAssets) {
         data.outputAssets = await Promise.all(data.outputAssets.map(inlineExternalRef));
+      }
+      if (data.editorTimeline?.clips) {
+        const clips = await Promise.all(data.editorTimeline.clips.map(async (clip) => {
+          if (!clip.sourceProjectId || !clip.assetPath) return clip;
+          const ref = await inlineExternalRef({
+            id: clip.id, kind: clip.kind, name: path.basename(clip.assetPath),
+            sourceProjectId: clip.sourceProjectId, relativePath: clip.assetPath, createdAt: normalized.createdAt,
+          });
+          if (ref.sourceProjectId) return clip;
+          const local = { ...clip, assetPath: ref.relativePath };
+          delete local.sourceProjectId;
+          return local;
+        }));
+        data.editorTimeline = { ...data.editorTimeline, clips };
       }
       if (mode === 'lightweight') {
         delete data.takeHistory;
@@ -601,8 +610,9 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
   const clearPackagedSourceIds = (doc: CanvasDocument): CanvasDocument => ({
     ...doc,
     nodes: doc.nodes.map((node) => {
-      const clearRef = <T extends { relativePath?: string; sourceProjectId?: string }>(ref: T): T => {
-        if (ref.sourceProjectId && ref.relativePath && fileMap.has(ref.relativePath)) {
+      const clearRef = <T extends AssetRef | EditorTimelineClip>(ref: T): T => {
+        const relativePath = 'assetPath' in ref ? ref.assetPath : ref.relativePath;
+        if (ref.sourceProjectId && relativePath && fileMap.has(relativePath)) {
           const copy = { ...ref };
           delete copy.sourceProjectId;
           return copy;
@@ -612,6 +622,9 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
       const data = { ...node.data };
       if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
       if (data.outputAssets) data.outputAssets = data.outputAssets.map(clearRef);
+      if (data.editorTimeline?.clips) {
+        data.editorTimeline = { ...data.editorTimeline, clips: data.editorTimeline.clips.map(clearRef) };
+      }
       if (data.takeHistory) {
         data.takeHistory = data.takeHistory.map((take) =>
           take.outputAssets

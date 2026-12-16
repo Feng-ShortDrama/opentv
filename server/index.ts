@@ -29,6 +29,7 @@ import type {
   AssetRole,
   CanvasDocument,
   CanvasNode,
+  EditorTimelineClip,
   EditorTimelineState,
   ImportedBlockedNode,
   LocalAgentInfo,
@@ -1752,10 +1753,13 @@ export async function createServer(
           return Response.json({ error }, { status: 400 });
         }
 
+        const resolveClipPath = (clip: EditorTimelineClip) =>
+          !clip.sourceProjectId && path.isAbsolute(clip.assetPath)
+            ? clip.assetPath
+            : store.resolveAssetAbsolutePath(clip.sourceProjectId || projectId, clip.assetPath);
+
         for (const cl of videoTimelineClips) {
-          const abs = path.isAbsolute(cl.assetPath)
-            ? cl.assetPath
-            : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+          const abs = await resolveClipPath(cl);
           absClips.push({
             path: abs,
             trimStartSec: cl.trimStartSec,
@@ -1775,9 +1779,7 @@ export async function createServer(
 
         for (const cl of timeline.clips) {
           if (cl.track === 'video' || cl.muted) continue;
-          const abs = path.isAbsolute(cl.assetPath)
-            ? cl.assetPath
-            : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+          const abs = await resolveClipPath(cl);
           const role: 'voiceover' | 'bgm' | 'sfx' =
             cl.track === 'audio-bgm' ? 'bgm' : cl.track === 'audio-sfx' ? 'sfx' : 'voiceover';
           absAudios.push({
