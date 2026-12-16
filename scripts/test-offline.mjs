@@ -31,8 +31,11 @@ if (dir) {
   if (process.env.CHROME_PATH) diagnostics.push('--import=./scripts/test-browser-diagnostics.mjs');
 }
 
+const testTimeoutMs = Number(process.env.OPENTV_TEST_FILE_TIMEOUT_MS || 240_000);
 const result = spawnSync(process.execPath, [
   '--experimental-strip-types', '--test',
+  '--test-force-exit',
+  `--test-timeout=${Number.isFinite(testTimeoutMs) && testTimeoutMs > 0 ? Math.floor(testTimeoutMs) : 240_000}`,
   '--test-skip-pattern=' + liveCases.join('|'),
   ...diagnostics, ...files,
 ], { stdio: 'inherit' });

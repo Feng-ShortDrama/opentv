@@ -56,23 +56,25 @@ export function ProjectsView() {
       <div className="otv-page-header">
         <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="otv-project-header-actions">
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            aria-description={t.home.linkFolder}
             icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
             onClick={() => {
               trackUiClick('project_import', 'link_folder', { page: 'projects' });
               openModal('link-folder');
             }}
           >
-            <span>{t.home.linkFolder}</span>
+            <span>{t.home.projectActions.linkFolder}</span>
           </Button>
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            aria-description={importing ? undefined : t.home.projectActions.importHint}
             icon={<RiUpload2Line size={14} aria-hidden="true" />}
             disabled={!!importing}
             onClick={() => {
@@ -80,7 +82,7 @@ export function ProjectsView() {
               fileRef.current?.click();
             }}
           >
-            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}</span>
+            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.projectActions.importBundle}</span>
           </Button>
           <input
             ref={fileRef}
@@ -108,6 +110,7 @@ export function ProjectsView() {
             variant="primary"
             size="sm"
             data-testid="projects-new-btn"
+            aria-description={t.app.newProject}
             icon={<RiAddLine size={14} aria-hidden="true" />}
             disabled={busy}
             onClick={() => {
@@ -115,7 +118,7 @@ export function ProjectsView() {
               void handleQuickNew();
             }}
           >
-            <span>{t.app.newProject}</span>
+            <span>{t.home.projectActions.newProject}</span>
           </Button>
         </div>
       </div>

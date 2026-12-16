@@ -3303,7 +3303,6 @@ export class WorkflowExecutor {
       sources.push(edge.source);
       incoming.set(edge.target, sources);
     }
-    let completedCount = 0;
     let executedNodes = 0;
     let succeededNodes = 0;
     let failedNodes = 0;
@@ -3413,7 +3412,6 @@ export class WorkflowExecutor {
           let pendingThrow: unknown;
           let hasPendingThrow = false;
           for (const [index, res] of results.entries()) {
-            completedCount += 1;
             executedNodes += 1;
             if (res.status === 'fulfilled') {
               succeededNodes += 1;
@@ -3459,8 +3457,8 @@ export class WorkflowExecutor {
 
           job = this.upsertJob({
             ...job,
-            progress: Math.round((completedCount / totalNodes) * 100),
-            message: `已完成 ${completedCount}/${totalNodes} 个节点`,
+            progress: Math.round((succeededNodes / totalNodes) * 100),
+            message: `已完成 ${succeededNodes}/${totalNodes} 个节点`,
             totalCostUsd: Number(totalCostUsd.toFixed(5)),
           });
         }
@@ -3505,9 +3503,9 @@ export class WorkflowExecutor {
       job = this.upsertJob({
         ...job,
         status: error ? 'error' : 'completed',
-        progress: Math.round((completedCount / totalNodes) * 100),
+        progress: Math.round((succeededNodes / totalNodes) * 100),
         error,
-        message: error ?? `工作流执行完成 (${completedCount}/${totalNodes})`,
+        message: error ?? `工作流执行完成 (${succeededNodes}/${totalNodes})`,
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),
       });
@@ -3538,7 +3536,7 @@ export class WorkflowExecutor {
       this.upsertJob({
         ...job,
         status: isCancelled ? 'cancelled' : 'error',
-        progress: Math.round((completedCount / totalNodes) * 100),
+        progress: Math.round((succeededNodes / totalNodes) * 100),
         ...(isCancelled ? {} : { error: msg }),
         message: msg,
         finishedAt: new Date().toISOString(),
