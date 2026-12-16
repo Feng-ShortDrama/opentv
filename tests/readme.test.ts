@@ -19,9 +19,9 @@ test('each Quick Start links to stable desktop installers before the GitHub fall
     const links = [...quickStart.matchAll(/\[([^\]]+)\]\((https:\/\/[^)]+)\)/g)]
       .filter(([, , url]) => url.startsWith(base) || url.startsWith(releases));
     assert.deepEqual(links.map(([, , url]) => url), [
-      base + 'OpenTV-mac-arm64.dmg',
-      base + 'OpenTV-mac-x64.dmg',
-      base + 'OpenTV-win-x64-setup.exe',
+      base + 'OpenDesign-TV-mac-arm64.dmg',
+      base + 'OpenDesign-TV-mac-x64.dmg',
+      base + 'OpenDesign-TV-win-x64-setup.exe',
       releases,
     ], file);
     assert.match(links[0][1], /Apple/, file);

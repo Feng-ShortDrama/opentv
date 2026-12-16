@@ -90,7 +90,7 @@ function restrictDownloads(updater: Updater, platform: NodeJS.Platform) {
   updater.disableWebInstaller = true;
   updater.isUpdateSupported = info => {
     const { version, files } = info;
-    const prefix = `${version}/OpenTV-${version}-`;
+    const prefix = `${version}/OpenDesign-TV-${version}-`;
     const allowed = platform === 'win32' ? ['win-x64-setup.exe'] :
       ['mac-arm64.zip', 'mac-x64.zip', 'mac-arm64.dmg', 'mac-x64.dmg'];
     if (!displayVersion(version) || 'packages' in info || !Array.isArray(files) || !files.length ||
@@ -200,7 +200,7 @@ export function createDesktopUpdates({
       prompted.add(version);
       if (choice === 'skip') await writeFile(file, version, 'utf8');
       if (choice === 'open') {
-        const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+        const installer = platform === 'win32' ? 'OpenDesign-TV-win-x64-setup.exe' : 'OpenDesign-TV-linux-x86_64.AppImage';
         try {
           await openExternal(RELEASES + 'latest/' + installer);
         } catch {

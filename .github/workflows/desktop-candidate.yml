@@ -365,9 +365,9 @@ jobs:
             echo "::error::Expected exactly one non-empty DMG in desktop/release"
             exit 1
           fi
-          apps=("$PWD"/release/mac*/OpenTV.app)
+          apps=("$PWD"/release/mac*/"OpenDesign TV.app")
           if [[ ${#apps[@]} -ne 1 || ! -d "${apps[0]}" ]]; then
-            echo "::error::Expected exactly one OpenTV.app bundle in desktop/release"
+            echo "::error::Expected exactly one OpenDesign TV.app bundle in desktop/release"
             exit 1
           fi
           # notarize() resolves relative paths in a temporary directory and runs
@@ -425,7 +425,7 @@ jobs:
         env:
           NOTARIZE: ${{ inputs.notarize }}
         run: |
-          apps=(release/mac*/OpenTV.app)
+          apps=(release/mac*/"OpenDesign TV.app")
           app="${apps[0]}"
           node scripts/smoke-sidecar.cjs "$app"
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
@@ -436,7 +436,7 @@ jobs:
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi
-          for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
+          for bundle in "$app" "$app/Contents/Frameworks/OpenDesign TV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
           node scripts/smoke-pi.cjs "$app"
@@ -457,19 +457,19 @@ jobs:
           }
           case "$RUNNER_OS" in
             macOS)
-              require_file '*.dmg' ./*.dmg
-              require_file '*.zip' ./*.zip
+              require_file 'OpenDesign-TV-*.dmg' ./OpenDesign-TV-*.dmg
+              require_file 'OpenDesign-TV-*.zip' ./OpenDesign-TV-*.zip
               # Notarized DMGs may omit update info. The ZIP supplies the blockmap.
-              require_file '*.zip.blockmap' ./*.zip.blockmap
+              require_file 'OpenDesign-TV-*.zip.blockmap' ./OpenDesign-TV-*.zip.blockmap
               require_file latest-mac.yml latest-mac.yml
               ;;
             Windows)
-              require_file '*-setup.exe' ./*-setup.exe
-              require_file '*.blockmap' ./*.blockmap
+              require_file 'OpenDesign-TV-*-setup.exe' ./OpenDesign-TV-*-setup.exe
+              require_file 'OpenDesign-TV-*.blockmap' ./OpenDesign-TV-*.blockmap
               require_file latest.yml latest.yml
               ;;
             Linux)
-              require_file '*.AppImage' ./*.AppImage
+              require_file 'OpenDesign-TV-*.AppImage' ./OpenDesign-TV-*.AppImage
               require_file latest-linux.yml latest-linux.yml
               ;;
             *) echo "::error::Unexpected platform $RUNNER_OS"; exit 1 ;;
@@ -510,16 +510,16 @@ jobs:
       - name: Upload candidates and update metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: OpenTV-${{ matrix.runner }}-${{ matrix.arch }}
+          name: OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
           if-no-files-found: error
           compression-level: 0
           path: |
             desktop/release/candidate-api-env.txt
-            desktop/release/*.AppImage
-            desktop/release/*.dmg
-            desktop/release/*.zip
-            desktop/release/*-setup.exe
-            desktop/release/*.blockmap
+            desktop/release/OpenDesign-TV-*.AppImage
+            desktop/release/OpenDesign-TV-*.dmg
+            desktop/release/OpenDesign-TV-*.zip
+            desktop/release/OpenDesign-TV-*-setup.exe
+            desktop/release/OpenDesign-TV-*.blockmap
             desktop/release/latest*.yml
       - name: Show first-launch instructions for internal testers
         if: runner.os == 'macOS' && !inputs.notarize
@@ -528,6 +528,6 @@ jobs:
           ### 内部测试包首次打开说明
           macOS 包未经公证，仅供内部测试。请先确认安装包来自本次构建。
 
-          - macOS 首次打开 OpenDesign TV（OpenTV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenTV 提示旁点「仍要打开」。
+          - macOS 首次打开 OpenDesign TV（OpenDesign TV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenDesign TV 提示旁点「仍要打开」。
           - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
           EOF

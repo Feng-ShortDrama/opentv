@@ -1,7 +1,7 @@
 appId: io.opentv.desktop
-productName: OpenTV
+productName: OpenDesign TV
 copyright: Copyright © OpenTV Contributors
-artifactName: OpenTV-${version}-${os}-${arch}.${ext}
+artifactName: OpenDesign-TV-${version}-${os}-${arch}.${ext}
 
 publish:
   provider: generic
@@ -72,6 +72,8 @@ dmg:
       path: /Applications
 
 win:
+  # Preserve the installed executable, NSIS directory and managed MCP command from 0.1.0.
+  executableName: OpenTV
   icon: build/icon.png
   target:
     - target: nsis
@@ -82,16 +84,17 @@ win:
         - x64
 
 portable:
-  artifactName: OpenTV-${version}-${os}-${arch}-portable.${ext}
+  artifactName: OpenDesign-TV-${version}-${os}-${arch}-portable.${ext}
 
 nsis:
-  artifactName: OpenTV-${version}-${os}-${arch}-setup.${ext}
+  artifactName: OpenDesign-TV-${version}-${os}-${arch}-setup.${ext}
   perMachine: false
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: OpenTV
+  shortcutName: OpenDesign TV
+  uninstallDisplayName: OpenDesign TV
 
 linux:
   executableName: opentv

@@ -57,7 +57,7 @@ export function channelObjects(manifest: Manifest, files: string) {
     if (!file) return [];
     return [{
       source: new URL(file.url).pathname.slice(1),
-      key: `${root}/latest/OpenTV${platform.suffix}`,
+      key: `${root}/latest/OpenDesign-TV${platform.suffix}`,
       headers: {
         contentType: 'application/octet-stream',
         cacheControl: 'max-age=300',

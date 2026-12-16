@@ -35,12 +35,12 @@ function fixture(t: TestContext, prerelease = false) {
   const output = join(dir, 'assets');
   const version = prerelease ? '0.1.1-test.3' : '0.1.0';
   const tag = 'v' + version;
-  const prefix = 'OpenTV-' + version + '-';
+  const prefix = 'OpenDesign-TV-' + version + '-';
   const options = { tag, prerelease, dryRun: false };
   const expected: string[] = [sums, 'latest-mac.yml'];
 
   function artifact(runner: string, metadata: string, suffix: string) {
-    const path = join(source, 'OpenTV-' + runner);
+    const path = join(source, 'OpenDesign-TV-' + runner);
     mkdirSync(path, { recursive: true });
     const marker = join(path, 'candidate-api-env.txt');
     writeFileSync(marker, prerelease ? 'test' : 'prod');
@@ -186,7 +186,7 @@ test('replacement preview and failed preflight never change the tag, release or 
     await assert.rejects(replaceLatest(options, gh), /published, mutable Latest/);
     Object.assign(release, before);
   }
-  writeFileSync(join(options.dir, 'OpenTV-0.1.0-mac-x64.zip'), 'corrupt');
+  writeFileSync(join(options.dir, 'OpenDesign-TV-0.1.0-mac-x64.zip'), 'corrupt');
   await assert.rejects(replaceLatest(options, gh), /inconsistent/);
   assert.deepEqual(writes, []);
 });

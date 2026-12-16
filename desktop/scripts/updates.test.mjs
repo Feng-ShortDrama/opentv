@@ -22,14 +22,14 @@ const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
 test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
   const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
   assert.deepEqual(publish, { provider: 'generic', url: stable, channel: 'latest', useMultipleRangeRequest: false });
-  const zip = version => `${version}/OpenTV-${version}-mac-arm64.zip`;
+  const zip = version => `${version}/OpenDesign-TV-${version}-mac-arm64.zip`;
   for (const [platform, manifest] of [['win32', 'latest.yml'], ['darwin', 'latest-mac.yml']]) {
     const provider = createClient(publish, {}, {
       platform,
       executor: {
         async request({ protocol, hostname, path }) {
           assert.equal(protocol + '//' + hostname + path, stable + manifest);
-          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenTV-0.1.0-win-x64-setup.exe';
+          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenDesign-TV-0.1.0-win-x64-setup.exe';
           return JSON.stringify({ version: '0.1.0', files: [{ url, sha512: 'digest' }] });
         },
       },
@@ -53,7 +53,7 @@ async function nsisFixture(t) {
   assert.equal(nsis.perMachine, false);
   await writeFile(appUpdateConfigPath, JSON.stringify({ ...publish, updaterCacheDirName: 'cache' }));
   const contents = Buffer.from('offline installer fixture');
-  const url = '1.2.3/OpenTV-1.2.3-win-x64-setup.exe';
+  const url = '1.2.3/OpenDesign-TV-1.2.3-win-x64-setup.exe';
   const sha512 = createHash('sha512').update(contents).digest('base64');
   let feed = { version: '1.2.3', files: [{ url, sha512 }] };
   let quit;
@@ -119,7 +119,7 @@ test('NSIS retains the verified installer and its notification when a broken new
   await updates.check('startup');
   assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
   const original = updater.installerPath;
-  publish({ url: '1.2.4/OpenTV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
+  publish({ url: '1.2.4/OpenDesign-TV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
   await updates.check('scheduled');
   assert.deepEqual(checks, ['1.2.3', '1.2.4']);
   assert.equal(updater.installerPath, original);
@@ -235,7 +235,7 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData, env: { APPIMAGE: 'app', PORTABLE_EXECUTABLE_FILE: 'app.exe' } };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+    const installer = platform === 'win32' ? 'OpenDesign-TV-win-x64-setup.exe' : 'OpenDesign-TV-linux-x86_64.AppImage';
     assert.deepEqual(await simulate(options), [...prompt, stable + 'latest/' + installer]);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
