@@ -320,6 +320,7 @@ export const Director3DViewport = React.forwardRef<
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
       renderer: THREE.WebGLRenderer;
+      renderGate: (aspect: DirectorAspectRatio) => { width: number; height: number };
       orbit: OrbitControls;
       transform: TransformControls;
       hemi: THREE.HemisphereLight;
@@ -469,14 +470,7 @@ export const Director3DViewport = React.forwardRef<
 
       const gateCamera = new THREE.PerspectiveCamera();
       const size = new THREE.Vector2();
-      const renderViewport = () => {
-        const recording = recordingRef.current;
-        const aspect = recording?.aspectRatio ?? previewAspectRef.current;
-        if (!aspect) {
-          renderer.render(scene, camera);
-          return;
-        }
-
+      const renderGate = (aspect: DirectorAspectRatio) => {
         // The lens FOV belongs to the gate. Extend the frustum to fill the margins
         // around it without changing the subject's size inside the recorded frame.
         renderer.getSize(size);
@@ -488,10 +482,25 @@ export const Director3DViewport = React.forwardRef<
           size.x, size.y,
         );
         renderer.render(scene, gateCamera);
-        recording?.drawFrame(gate.width / size.x, gate.height / size.y);
+        return {
+          width: gate.width * renderer.domElement.width / size.x,
+          height: gate.height * renderer.domElement.height / size.y,
+        };
+      };
+
+      const renderViewport = () => {
+        const recording = recordingRef.current;
+        const aspect = recording?.aspectRatio ?? previewAspectRef.current;
+        if (aspect) {
+          const gate = renderGate(aspect);
+          recording?.drawFrame(gate.width, gate.height);
+        } else {
+          renderer.render(scene, camera);
+        }
       };
 
       const engine = {
+        renderGate,
         scene,
         camera,
         renderer,
@@ -1218,11 +1227,14 @@ export const Director3DViewport = React.forwardRef<
             await engine.setPose(options.pose, false);
           } else {
             engine.orbit.update();
-            engine.renderer.render(engine.scene, engine.camera);
           }
 
           const srcCanvas = engine.renderer.domElement;
           const targetAspect = options?.aspectRatio;
+          const gate = targetAspect && (options?.pose || previewAspectRef.current)
+            ? engine.renderGate(targetAspect)
+            : null;
+          if (!gate) engine.renderer.render(engine.scene, engine.camera);
           let blob: Blob | null = null;
 
           if (targetAspect) {
@@ -1232,13 +1244,8 @@ export const Director3DViewport = React.forwardRef<
             const srcW = srcCanvas.width;
             const srcH = srcCanvas.height;
             const srcRatio = srcW / Math.max(1, srcH);
-            let cropW = srcW;
-            let cropH = srcH;
-            if (srcRatio > spec.ratio) {
-              cropW = Math.round(srcH * spec.ratio);
-            } else {
-              cropH = Math.round(srcW / spec.ratio);
-            }
+            const cropW = gate?.width ?? (srcRatio > spec.ratio ? Math.round(srcH * spec.ratio) : srcW);
+            const cropH = gate?.height ?? (srcRatio > spec.ratio ? srcH : Math.round(srcW / spec.ratio));
             const sx = Math.round((srcW - cropW) / 2);
             const sy = Math.round((srcH - cropH) / 2);
 
@@ -1293,9 +1300,7 @@ export const Director3DViewport = React.forwardRef<
           const ctx = output.getContext('2d', { alpha: false });
           if (!ctx) return null;
 
-          const drawFrame = (widthFraction: number, heightFraction: number) => {
-            const w = widthFraction * canvas.width;
-            const h = heightFraction * canvas.height;
+          const drawFrame = (w: number, h: number) => {
             ctx.drawImage(
               canvas, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h,
               0, 0, output.width, output.height,

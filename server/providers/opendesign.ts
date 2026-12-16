@@ -2374,7 +2374,11 @@ export function buildOpenDesignVideoPayload(
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  // Keep the Director's cinema frame on the node. For restyle models without
+  // that exact ratio, follow the source video instead of forcing a 16:9 default.
+  const followsCinemaSource = trimmedAspect === '2.39:1' && videos.length > 0 &&
+    canonicalizeVideoMode(opts.mode) === 'video-to-video' && !caps?.aspectRatios?.includes(trimmedAspect);
+  if (isExtension || followsFrame || followsCinemaSource || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {

@@ -8,8 +8,29 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
+import { buildOpenDesignVideoPayload, normalizeOpenDesignRow } from '../server/providers/opendesign.ts';
 import { createServer } from '../server/index.ts';
 import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+
+async function subjectBounds(ffmpeg: string, file: string) {
+  // Measure the green actor in the first decoded frame, including its offset
+  // from the center. A fixed output size alone can still hide a zoom change.
+  const { stdout } = await promisify(execFile)(ffmpeg, [
+    '-v', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=320:180',
+    '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+  ], { encoding: 'buffer' });
+  const bounds = [320, 180, 0, 0];
+  for (let i = 0; i < stdout.length; i += 3) {
+    if (stdout[i + 1] < Math.max(stdout[i], stdout[i + 2]) + 40) continue;
+    const x = (i / 3) % 320;
+    const y = Math.floor(i / 3 / 320);
+    bounds[0] = Math.min(x, bounds[0]);
+    bounds[1] = Math.min(y, bounds[1]);
+    bounds[2] = Math.max(x, bounds[2]);
+    bounds[3] = Math.max(y, bounds[3]);
+  }
+  return bounds;
+}
 
 test('Director 3D records the camera gate into the uploaded MP4 and both video nodes', async (t) => {
   const chrome = [
@@ -63,7 +84,7 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
             actors: [
               { id: 'subject', label: 'Subject', color: '#00ff00', position: [0, 0, 0] },
             ],
-            activeCameraId: 'a',
+            activeCameraId: aspectRatio === '16:9' ? 'b' : 'a',
             startCameraId: 'b',
             endCameraId: 'a',
             cameras: [
@@ -85,6 +106,12 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
       }
       const viewport = await page.$eval('.otv-d3d-canvas-host canvas', (el) =>
         `${el.clientWidth}x${el.clientHeight}`);
+      if (aspectRatio === '16:9' && mode === 'camera') {
+        // Allow the animated transition into camera B to finish.
+        await delay(500);
+        await page.locator('[data-testid="d3d-capture-to-canvas-btn"]').click();
+        await page.waitForSelector('[data-testid="d3d-capture-to-canvas-btn"]:enabled');
+      }
       await page.$$eval('.otv-d3d-shell button', (buttons) => {
         const record = buttons.find((el) => /Record A→B|录制 A→B 运镜/.test(el.textContent ?? ''));
         if (!(record instanceof HTMLButtonElement) || record.disabled) throw new Error('Record unavailable');
@@ -122,29 +149,33 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
         assert.ok(stdout.subarray(0, 90 * 3 * 10).every((v) => v < 80));
       }
       if (aspectRatio === '16:9' && mode === 'camera') {
-        // Measure the green actor in the first decoded frame, including its offset
-        // from the center. A fixed output size alone can still hide a zoom change.
-        const { stdout } = await promisify(execFile)(ffmpeg, [
-          '-v', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=320:180',
-          '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
-        ], { encoding: 'buffer' });
-        const bounds = [320, 180, 0, 0];
-        for (let i = 0; i < stdout.length; i += 3) {
-          if (stdout[i + 1] < Math.max(stdout[i], stdout[i + 2]) + 40) continue;
-          const x = (i / 3) % 320;
-          const y = Math.floor(i / 3 / 320);
-          bounds[0] = Math.min(x, bounds[0]);
-          bounds[1] = Math.min(y, bounds[1]);
-          bounds[2] = Math.max(x, bounds[2]);
-          bounds[3] = Math.max(y, bounds[3]);
-        }
+        const bounds = await subjectBounds(ffmpeg, file);
         st.diagnostic(`subject bounds ${bounds}`);
         assert.ok(bounds[3] - bounds[1] > 40);
+        const still = (await store.getCanvas(project.id, canvas.id)).nodes
+          .find((n) => n.type === 'image')?.data.outputAssets?.[0];
+        assert.ok(still);
+        const stillFile = await store.resolveAssetAbsolutePath(project.id, still.relativePath);
+        const stillBounds = await subjectBounds(ffmpeg, stillFile);
+        st.diagnostic(`still bounds ${stillBounds}`);
+        assert.ok(bounds.every((v, i) => Math.abs(v - stillBounds[i]) <= 3));
         firstBounds ??= bounds;
         assert.ok(bounds.every((v, i) => Math.abs(v - firstBounds![i]) <= 3));
       }
       assert.deepEqual(nodes.map((node) => node.data.aspectRatio), [aspectRatio, aspectRatio]);
       if (aspectRatio === '2.39:1') {
+        const restyle = nodes.find((n) => n.data.mode === 'video-to-video');
+        assert.equal(restyle?.data.model, 'opendesign:happywan');
+        const model = normalizeOpenDesignRow({
+          model: 'happywan', kind: 'video',
+          capabilities: { ratios: { values: ['16:9', '9:16', 'adaptive'], default: '16:9' } },
+        });
+        assert.ok(model);
+        const payload = buildOpenDesignVideoPayload({
+          modelId: 'happywan', prompt: '', mode: restyle.data.mode,
+          aspectRatio: restyle.data.aspectRatio, videos: [{ asset_id: asset.id, role: 'reference' }],
+        }, model);
+        assert.equal(payload.ratio, 'adaptive');
         await page.keyboard.press('Escape');
         await page.waitForSelector('.otv-d3d-shell', { hidden: true });
         for (const node of nodes) {
