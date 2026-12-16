@@ -3330,8 +3330,8 @@ function createAppStore(
         { native: true, hostDefaults: standalone ? undefined : hostDefaults },
       );
       const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
-      // Use the same degraded-catalog policy as the single-node controls.
       const availability = evaluateCanvasNodeAvailability({
+        forExecution: true,
         node: requestedNode,
         models,
         textModels: textSelection.textModels,

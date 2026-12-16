@@ -1,6 +1,6 @@
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
-import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
+import { getFrameReferenceConflictModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
@@ -109,8 +109,6 @@ export class NodeValidationError extends Error {
 export interface ResolvedNodeValidationInput {
   node: CanvasNode;
   models?: readonly ModelDescriptor[];
-  /** Server gateways validate the actual binding after legacy account aliases resolve. */
-  deferImageBinding?: boolean;
   videoMode?: NormalizedVideoMode;
   combinedPrompt: string;
   directImageCount: number;
@@ -764,19 +762,12 @@ export function validateResolvedNodeInputs(
     }
     case 'image': {
       const imageMode = normalizeImageMode(node.data.mode, node.data.model);
-      if (!input.deferImageBinding && input.directImageCount > 0 && imageMode !== 'upscale' && node.data.model) {
-        const id = node.data.model;
-        const resolved = resolveModelAlias(id);
-        const provider = node.data.providerId;
-        const exact = input.models?.find(m => m.modality === 'image' && (m.id === id || m.id === resolved) &&
-          (!provider || m.providerId === provider) && isModelAvailable(m));
-        // Legacy projects can still name the Atlas preset when the configured route is the account.
-        const account = !exact && (!provider || provider === 'atlascloud' || provider === 'opendesign-account')
-          ? matchOpenDesignModel(id, resolved, 'image', input.models?.filter(m => m.providerKind === 'opendesign-account') ?? [])
-          : undefined;
-        const curated = findCuratedModel(resolved);
-        const model = exact ?? account ?? (!provider || provider === curated?.providerId ? curated : undefined);
-        if (model && imageReferenceModelError(model, imageMode, locale)) {
+      if (input.directImageCount > 0 && imageMode !== 'upscale' && node.data.model) {
+        const model = input.models?.find(m => m.modality === 'image' && m.id === node.data.model &&
+          (!node.data.providerId || m.providerId === node.data.providerId)) ??
+          findCuratedModel(resolveModelAlias(node.data.model));
+        if (model && (!node.data.providerId || model.providerId === node.data.providerId) &&
+            imageReferenceModelError(model, imageMode, locale)) {
           return makeIssue('image_reference_model_conflict', imageMode);
         }
       }

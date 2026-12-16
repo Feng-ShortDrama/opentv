@@ -1155,37 +1155,6 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
   });
 
-  it('OPEND-7221 checks the actual BYOK route while the workspace catalog is unavailable', () => {
-    const fal: ProviderConfig = { id: 'fal', kind: 'fal', name: 'Fal', enabled: true, hasApiKey: true };
-    const wave: ProviderConfig = { ...fal, id: 'wavespeed', kind: 'wavespeed', name: 'WaveSpeed' };
-    const ark: ProviderConfig = {
-      ...fal, id: 'volcengine-ark', kind: 'openai-compatible', name: 'Ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    };
-    const providers = [OD_PROVIDER, ATLAS_NO_KEY, fal, wave, ark];
-    const common = { providers, models: [], accountStatus: SIGNED_IN_SINGLE_WS, isZh: false, modelWarnings: [] };
-    for (const modelsStatus of ['loading', 'error'] as const) {
-      const state = { ...common, modelsStatus, modelsLoaded: modelsStatus === 'error' };
-      for (const model of ['fal:magi-2', 'wavespeed:magi-2', 'volcengine-ark/doubao-seedance-1-5-pro', 'doubao-seedance-1-5-pro']) {
-        const node = makeVideoNode({ model, providerId: undefined });
-        const availability = evaluateCanvasNodeAvailability({ ...state, node, forExecution: true });
-        assert.equal(availability.ready, true, model + ' should not wait for the workspace');
-        assert.equal(nodeUsesOpenDesignAccount(node, state.accountStatus, providers), false);
-        assert.equal(shouldShowCatalogErrorNotice({ ...state, node, availability }), false);
-      }
-      for (const node of [makeVideoNode(), makeVideoNode({ model: 'magi2', providerId: 'atlascloud' })]) {
-        const blocked = evaluateCanvasNodeAvailability({ ...state, node, forExecution: true });
-        assert.equal(blocked.ready, false);
-        assert.equal(blocked.kind, 'catalog_pending');
-      }
-      const keyless = evaluateCanvasNodeAvailability({
-        ...state, node: makeVideoNode({ model: 'fal:magi-2', providerId: undefined }), forExecution: true,
-        providers: [OD_PROVIDER, { ...fal, hasApiKey: false }, wave, ark],
-      });
-      assert.equal(keyless.ready, false);
-      assert.equal(keyless.kind, 'byok_model_unavailable');
-    }
-  });
-
   it('keeps keyless fal: and wavespeed: nodes blocked during catalog loading and error states', () => {
     const falProvider: ProviderConfig = {
       id: 'fal',
@@ -1351,22 +1320,6 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     // Sanity check: an available local-only target still runs.
     await useAppStore.getState().runWorkflow({ nodeIds: [plainTextNode.id] });
     assert.deepEqual(calls, ['runWorkflow']);
-
-    // OPEND-7183 allows a direct single-node attempt on a degraded catalog.
-    // OPEND-7221 must still stop a workflow before any upstream node starts.
-    for (const status of ['loading', 'error'] as const) {
-      calls.length = 0;
-      useAppStore.setState({
-        modelsStatus: status, modelsLoaded: status === 'error',
-        canvases: { [`project-guard:${canvasId}`]: doc },
-      });
-      await useAppStore.getState().runWorkflow({ all: true });
-      await useAppStore.getState().runFromNode(blockedNode.id);
-      await useAppStore.getState().runStaleNodes();
-      assert.deepEqual(calls, [], 'workflow must wait for a verified account catalog');
-      await useAppStore.getState().runNode(blockedNode.id);
-      assert.deepEqual(calls, ['runNode'], 'the enabled single-node control must reach the server');
-    }
 
     // Multi-select "Run Selected" reflects the unavailable reason with disabled + tooltip.
     const { MultiSelectBar } = await vite.ssrLoadModule('/src/components/canvas/MultiSelectBar.tsx');
@@ -1726,10 +1679,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     page.on('request', (request) => {
       const target = new URL(request.url());
       if (target.origin !== new URL(url).origin) return void request.abort();
-      if (target.pathname.endsWith('/run')) {
-        runRequests += 1;
-        return void request.respond({ contentType: 'application/json', body: '{}' });
-      }
+      if (target.pathname.endsWith('/run')) runRequests += 1;
       if (target.pathname === '/api/agents') {
         return void request.respond({
           contentType: 'application/json',
@@ -1999,16 +1949,6 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     assert.equal(upstreamErrDock.cost, undefined);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     await capture('03-catalog-error-not-locked');
-    assert.equal(await page.$eval('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)',
-      el => (el as HTMLButtonElement).disabled), true);
-    await Promise.all([
-      page.waitForResponse(res => res.url().endsWith('/nodes/node-audio-od/run') && res.request().method() === 'POST'),
-      page.locator('[data-testid="dock-run-btn"]').click(),
-    ]);
-    assert.equal(runRequests, 1, 'the enabled single-node action must submit once');
-    assert.equal(mediaGenerateHits, 0, 'the browser test intercepts submission before any model call');
-    // Count subsequent workspace and voice changes independently of this deliberate click.
-    runRequests = 0;
 
     // Local /api/models HTTP 500 also stays non-blocking.
     forceModelsHttp500 = true;
@@ -2116,7 +2056,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
   });
 });
 
-it('OPEND-7221 waits for the account catalog at workflow dispatch, and OPEND-7196 checks the exact H3 model', () => {
+it('OPEND-7221 waits for the account catalog only at dispatch, and OPEND-7196 checks the exact H3 model', () => {
   const node = makeVideoNode({ model: 'opendesign:minimax-h3', mode: 'text-to-video' });
   const common = {
     node, models: [MAGI_VIDEO], providers: [OD_PROVIDER, ATLAS_WITH_KEY],

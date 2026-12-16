@@ -14,7 +14,6 @@ import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts'
 import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
-import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
@@ -206,9 +205,6 @@ async function createCatalogFixture(t: TestContext) {
     }
     if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}`) return json({ status: 'succeeded' });
     if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) return res.end('mock-video');
-    if (req.url === '/atlas/api/v1/model/generateImage') {
-      return json({ data: { status: 'completed', outputs: ['data:image/png;base64,' + makeValidPng(3, 2, 1).toString('base64')] } });
-    }
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
@@ -1981,73 +1977,4 @@ test('TV-60: dynamic text-only images reject references in HTTP, MCP and workflo
   await adapter.validateMediaBindings([edit], undefined, new Map([['ref', { mode: 'image-to-image', hasReferenceImages: true }]]));
   assert.ok(state.requests.some(request => request.startsWith('GET /api/v1/media/models')));
   assert.deepEqual(state.requests.filter(request => /^(POST|PUT) /.test(request)), []);
-});
-
-async function imageReferenceFixture(t: TestContext) {
-  const fixture = await createCatalogFixture(t);
-  const { home, runtime, providers } = fixture;
-  const studio = await createStudio({
-    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
-  });
-  runtime.trackStudio(studio);
-  const { project, canvas } = await studio.store.createProject({ name: 'Reference routes' });
-  const source = await studio.store.saveAssetBuffer(project.id, {
-    buffer: makeValidPng(5, 10, 15), filename: 'source.png', kind: 'image', category: 'image', role: 'reference',
-  });
-  const image: CanvasNode = {
-    id: 'portrait', type: 'image', position: { x: 0, y: 0 },
-    data: { nodeType: 'image', status: 'idle', label: 'Portrait', prompt: 'Blue coat',
-      mode: 'text-to-image', model: 'google/nano-banana-3/text-to-image' },
-  };
-  return { ...fixture, studio, project, canvas, source, image };
-}
-
-test('TV-60 AtlasCloud consistency references stay optional but an explicit source is checked before any job', async t => {
-  const { studio, project, canvas, source, image, state } = await imageReferenceFixture(t);
-  await studio.providers.upsertProvider({ id: 'atlascloud', enabled: true, apiKey: randomUUID() });
-  const { store, executor } = studio;
-  await store.updateProject(project.id, { entities: [{
-    id: 'hero', kind: 'character', name: 'Hero', description: '', visualPrompt: 'Blue coat', refAssetPath: source.relativePath,
-  }] });
-  await store.updateCanvas(project.id, canvas.id, { nodes: [image], edges: [],
-    consistencyLock: { locked: true, characterIds: ['hero'] } });
-  await executor.runNode(project.id, canvas.id, image.id);
-  const posts = () => state.requests.filter(request => request === 'POST /atlas/api/v1/model/generateImage');
-  assert.equal(posts().length, 1);
-  const before = executor.listJobs(project.id).length;
-  const downstream = { ...image, id: 'explicit', data: { ...image.data, inputAssets: [source] } };
-  await store.updateCanvas(project.id, canvas.id, { nodes: [image, downstream], edges: [] });
-  await assert.rejects(executor.runWorkflow(project.id, canvas.id, { all: true }), { code: 'image_reference_model_conflict' });
-  assert.equal(executor.listJobs(project.id).length, before);
-  assert.equal(posts().length, 1);
-});
-
-test('TV-60 account edit support takes precedence over a legacy Atlas alias without a key', async t => {
-  const { studio, canvas, source, image, state, signIn } = await imageReferenceFixture(t);
-  state.mediaModels = [{ model: 'nano-banana-3', kind: 'image', enabled: true, capabilities: { edits: true } }];
-  await signIn();
-  const model = normalizeOpenDesignRow({ ...state.mediaModels[0] })!;
-  for (const id of ['google/nano-banana-3/text-to-image', 'nano-banana-3']) {
-    const target = { ...image, data: { ...image.data, model: id, inputAssets: [source] } };
-    assert.equal(validateCanvasNodeInputs({ ...canvas, nodes: [target] }, target, { models: [model] }), null);
-    const route = await studio.providers.resolveModel(id, 'image', undefined, undefined, { hasReferenceImages: true });
-    assert.equal(route.model.id, 'opendesign:nano-banana-3');
-    await createWorkflowProviderAdapter(studio.providers).validateMediaBindings([target], undefined,
-      new Map([[target.id, { hasReferenceImages: true, mode: 'text-to-image' }]]));
-  }
-});
-
-test('TV-60 dynamic BYOK image bindings validate planned sources even without a compatible provider', async t => {
-  const { providers, image } = await imageReferenceFixture(t);
-  await providers.upsertProvider({ id: 'atlascloud', enabled: true, apiKey: randomUUID() });
-  const resolved = await providers.resolveModel(image.data.model, 'image', 'atlascloud');
-  t.mock.method(providers, 'resolveModel', async () => resolved);
-  const adapter = createWorkflowProviderAdapter(providers);
-  for (const model of [image.data.model, 'custom/text-only']) {
-    const target = { ...image, data: { ...image.data, model } };
-    await assert.rejects(adapter.validateMediaBindings([target], undefined, new Map([[target.id, {
-      hasReferenceImages: true, imagePaths: ['__planned_image__:upstream'], mode: 'text-to-image',
-    }]])), { code: 'image_reference_model_conflict' });
-  }
 });
