@@ -17,11 +17,10 @@ import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { selectUsageProjects } from '../../utils/usageProjectList';
 import { Button } from 'open-design-ui/button';
-import { LazyStyle } from '../common/LazyStyle';
-import usageViewCss from './usage-view.css?inline';
-import { usageProjectCopy } from './usageProjectCopy';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
+import { LazyStyle } from '../common/LazyStyle';
 import { SelectDropdown } from '../common/SelectDropdown';
+import usageProjectListCss from './usage-project-list.css?inline';
 import {
   formatPlanTierLabel,
   pendingPlanLabel,
@@ -86,7 +85,6 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
-  const projectCopy = isZh ? usageProjectCopy.zh : usageProjectCopy.en;
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const projects = useAppStore((s) => s.projects);
@@ -516,15 +514,15 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 onClick={() => setExpanded(value => !value)}
               >
                 {expanded
-                  ? projectCopy.collapseProjects
-                  : projectCopy.showAllProjects.replace('{count}', String(projectList.count))}
+                  ? t.usage.collapseProjects
+                  : t.usage.showAllProjects.replace('{count}', String(projectList.count))}
                 {expanded ? <RiArrowUpSLine aria-hidden="true" /> : <RiArrowDownSLine aria-hidden="true" />}
               </Button>
             ) : !projectList.onlyZeroCost && (
               <span className="otv-section-meta">
                 {projectList.count === 1
-                  ? projectCopy.oneProject
-                  : projectCopy.projectCount.replace('{count}', String(projectList.count))}
+                  ? t.usage.oneProject
+                  : t.usage.projectCount.replace('{count}', String(projectList.count))}
               </span>
             )}
           </div>
@@ -535,8 +533,8 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
                 <input
                   type="search"
-                  aria-label={projectCopy.searchProjects}
-                  placeholder={projectCopy.searchProjects}
+                  aria-label={t.usage.searchProjects}
+                  placeholder={t.usage.searchProjects}
                   value={projectQuery}
                   onChange={event => {
                     setProjectQuery(event.target.value);
@@ -553,7 +551,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     setExpanded(false);
                   }}
                 />
-                {projectCopy.hideZeroCost}
+                {t.usage.hideZeroCost}
               </label>
             </div>
           )}
@@ -562,7 +560,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <div className="otv-muted" role="status" style={{ fontSize: 'var(--od-text-sm)' }}>
               {!summary.byProject.length
                 ? t.usage.noData
-                : projectList.onlyZeroCost ? projectCopy.zeroCostHidden : t.home.noMatches}
+                : projectList.onlyZeroCost ? t.usage.zeroCostHidden : t.home.noMatches}
             </div>
           ) : (
             <div className="otv-ledger-list">
@@ -590,8 +588,8 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                         <span className="otv-ledger-sub">
                           {row.generations === 1
-                            ? projectCopy.oneRun
-                            : projectCopy.runCount.replace('{count}', String(row.generations))}
+                            ? t.usage.oneRun
+                            : t.usage.runCount.replace('{count}', String(row.generations))}
                         </span>
                         {ratio > 0 && (
                           <span className="otv-ledger-bar-track" aria-hidden="true">
@@ -660,7 +658,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           )}
         </section>
       </div>
-      <LazyStyle id="otv-usage-view" css={usageViewCss} />
+      <LazyStyle id="usage-project-list" css={usageProjectListCss} />
     </div>
   );
 }
