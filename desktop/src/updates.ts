@@ -62,7 +62,7 @@ export function createShutdown(
 ) {
   let state: 'running' | 'stopping' | 'stopped' = 'running';
 
-  async function shutdown(restart?: Updater, version?: string): Promise<void | false> {
+  async function shutdown(restart?: Updater, version?: string) {
     if (state !== 'running') return;
     state = 'stopping';
     const mode = restart ? 'restart' : 'quit';
@@ -93,7 +93,7 @@ export function createShutdown(
             restart.autoInstallOnAppQuit = false;
             state = 'running';
             showInstallError(result.status);
-            return false;
+            return;
           }
         }
       }
@@ -177,18 +177,17 @@ function restrictDownloads(updater: Updater, platform: NodeJS.Platform, arch: No
 
 async function verifyMacUpdate(native: UpdateOptions['nativeMacUpdater']) {
   const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000);
   try {
-    const available = once(native, 'update-downloaded', { signal: controller.signal });
-    const withdrawn = once(native, 'update-not-available', { signal: controller.signal });
-    const outcome = Promise.race([available.then(() => true), withdrawn.then(() => false)]);
-    const timer = setTimeout(() => controller.abort(), 120_000);
-    try {
-      await Promise.all([outcome, Promise.resolve().then(() => native.checkForUpdates!())]);
-      return await outcome;
-    } finally {
-      clearTimeout(timer);
-    }
+    const { signal } = controller;
+    const outcome = Promise.race([
+      once(native, 'update-downloaded', { signal }).then(() => true),
+      once(native, 'update-not-available', { signal }).then(() => false),
+    ]);
+    const [verified] = await Promise.all([outcome, Promise.resolve().then(() => native.checkForUpdates!())]);
+    return verified;
   } finally {
+    clearTimeout(timer);
     controller.abort();
   }
 }
@@ -456,10 +455,15 @@ export function createDesktopUpdates({
   function check(source: UpdateTrigger) {
     // A click can join a background check, including its download and prompt.
     if (source === 'manual') manual = true;
+    if (pending) return pending;
     clearTimeout(retry);
-    pending ??= run(source)
-      .then(result => result === 'refresh' ? run(source) : result)
-      .then(result => result === 'refresh' ? 'failed' as const : result)
+    pending = run(source)
+      .then(async result => {
+        // One metadata-only check can invalidate an older download. The
+        // second check runs without a staged package and can fetch the new one.
+        if (result === 'refresh') result = await run(source);
+        return result === 'refresh' ? 'failed' as const : result;
+      })
       .catch(() => 'failed' as const)
       .then(notice => {
         if (manual && notice) return notify(notice);

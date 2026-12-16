@@ -69,6 +69,7 @@ async function nsisFixture(t, signatureError = null) {
   const { publish, nsis, win } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
   assert.equal(nsis.perMachine, false);
   const publisherName = win.signtoolOptions?.publisherName;
+  requirePublisher(publisherName);
   await writeFile(appUpdateConfigPath, JSON.stringify({ ...publish, publisherName, updaterCacheDirName: 'cache' }));
   const contents = Buffer.from('offline installer fixture');
   const url = '1.2.3/OpenDesign-TV-1.2.3-win-x64-setup.exe';
@@ -146,6 +147,7 @@ test('NSIS rejects a matching digest with the wrong signer before staging or reg
   await fixture.updates.check('manual');
   assert.deepEqual(fixture.calls, [stable + fixture.url, 'download']);
   assert.equal(fixture.events.at(-1).error_category, 'signature');
+  assert.equal(fixture.updater.autoInstallOnAppQuit, false);
   assert.equal(fixture.updates.staged, undefined);
   assert.equal(fixture.quit, undefined);
 });
@@ -736,6 +738,19 @@ describe('desktop update entry points', () => {
     }
     assert.deepEqual(fixture.dialogs.map(d => [...d.buttons]), [['Save and restart', 'Download manually', 'Quit…']]);
     assert.deepEqual(fixture.actions, ['notify', 'save', 'stop', 'restart']);
+  });
+
+  test('quitting during generation requires an explicit choice and allows another quit attempt', async t => {
+    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', ['busy', 'busy', 'busy'], ['escape', 1]);
+    f.result.resolve(requiredOffer);
+    await f.updates.check('startup');
+    f.app.quit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify', 'save']);
+    assert.match(f.dialogs[0].message, /Stop running tasks/);
+    f.app.quit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify', 'save', 'save', 'hide', 'stop', 'quit']);
   });
 
   test('unreachable service offers quit, Escape never opens a download, and normal quit can still save', async t => {

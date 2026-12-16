@@ -17,7 +17,7 @@ export interface Store {
   check(url: string, size: number): Promise<void>;
 }
 
-export async function downloadPublic(url: URL, path: string, optional = false) {
+export async function downloadPublic(url: URL, path: string, optional = false): Promise<void | false> {
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(180_000) });
   if (optional && response.status === 404) return false;
   if (!response.ok || !response.body) throw new Error(`Cannot read ${url.pathname} (HTTP ${response.status})`);

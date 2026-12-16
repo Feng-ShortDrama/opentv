@@ -632,13 +632,22 @@ app.on('before-quit', event => {
   if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
-  void afterCanvasSave('quit', () => {
+  void afterCanvasSave('quit', async () => {
+    if (updates?.mandatory && await updateReadiness(sidecar.origin) === 'busy') {
+      const zh = usesChinese();
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning', message: zh ? '仍有任务在运行，确定中断并退出？' : 'Stop running tasks and quit?',
+        buttons: zh ? ['继续等待', '中断并退出'] : ['Keep waiting', 'Stop and quit'],
+        defaultId: 0, cancelId: 0,
+      });
+      if (response !== 1) return false as const;
+    }
     win.hide();
     shutdown.beforeQuit(event);
   });
 });
 
-const restartAndInstall = async (...[updater, version]: Parameters<typeof shutdown.restartAndInstall>) => {
+const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
   if (updates.staged?.target !== version) return;
   if (await updateReadiness(sidecar.origin) !== 'idle') {
     if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', usesChinese()
@@ -647,15 +656,13 @@ const restartAndInstall = async (...[updater, version]: Parameters<typeof shutdo
     return;
   }
   const win = mainWindow;
-  if (!win || win.isDestroyed()) {
-    await shutdown.restartAndInstall(updater, version);
-    return;
-  }
+  if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
   await afterCanvasSave('quit', async () => {
     // Never hide the window or stop the service until the final check succeeds.
     win.setEnabled(false);
     try {
-      return await shutdown.restartAndInstall(updater, version);
+      await shutdown.restartAndInstall(updater, version);
+      if (!shutdown.active) return false as const;
     } finally {
       if (!shutdown.active && !win.isDestroyed()) win.setEnabled(true);
     }
