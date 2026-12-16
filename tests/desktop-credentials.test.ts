@@ -85,12 +85,14 @@ test('failed migration and failed private ACL do not overwrite the previous reco
 test('private directories and files are restricted and reject symlink destinations', async t => {
   const { dir, file } = await fixture(t);
   await writePrivateConfig(file, 'original');
-  const args: string[][] = [];
-  await restrictWindows(dir, async (_command, params) => {
-    args.push(params);
-    return { stdout: 'S-1-5-123' };
+  const literal = dir + " & 'literal'";
+  await restrictWindows(literal, async (command, params, options) => {
+    assert.equal(path.win32.basename(command), 'powershell.exe');
+    assert.ok(!params.join(' ').includes(literal));
+    assert.equal(options.env?.OPENTV_PRIVATE_DIRECTORY, literal);
+    assert.match(params.at(-1)!, /D:P\(A;OICI;FA/);
+    return { stdout: '' };
   }, true);
-  assert.deepEqual(args.slice(1), [[dir, '/grant:r', '*S-1-5-123:(OI)(CI)F'], [dir, '/inheritance:r']]);
   if (process.platform === 'win32') {
     // Check effective SID-based rules without depending on icacls localization.
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `

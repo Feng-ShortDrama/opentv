@@ -61,7 +61,7 @@ export function decode(bytes: Buffer | null) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes ?? undefined);
 }
 
-type Run = (command: string, args: string[], options: { windowsHide: boolean; timeout: number }) =>
+type Run = (command: string, args: string[], options: { windowsHide: boolean; timeout: number; env?: NodeJS.ProcessEnv }) =>
   Promise<{ stdout: string }>;
 
 const runCommand = promisify(execFile);
@@ -69,6 +69,22 @@ const sids = new WeakMap<Run, Promise<string>>();
 
 export async function restrictWindows(file: string, run: Run = runCommand, directory = false) {
   const system = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  if (directory) {
+    // icacls /inheritance:r keeps explicit grants from the previous profile.
+    // Replace only the DACL of this managed directory in one operation. The
+    // path is data, never PowerShell source. Children inherit the private ACL.
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+      $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;' + $sid + ')', [System.Security.AccessControl.AccessControlSections]::Access)
+      [System.IO.Directory]::SetAccessControl($env:OPENTV_PRIVATE_DIRECTORY, $acl)
+    `;
+    await run(path.win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 15000, env: { ...process.env, OPENTV_PRIVATE_DIRECTORY: file } });
+    return;
+  }
   const options = { windowsHide: true, timeout: 5000 };
   let cached = sids.get(run);
   if (!cached) {
@@ -83,9 +99,9 @@ export async function restrictWindows(file: string, run: Run = runCommand, direc
   }
   const sid = await cached;
   const icacls = path.win32.join(system, 'icacls.exe');
-  // A combined invocation can report success while retaining inherited ACEs.
+  // The new temporary file is still empty at this point.
   // Establish explicit owner access before removing inherited grants.
-  await run(icacls, [file, '/grant:r', '*' + sid + (directory ? ':(OI)(CI)F' : ':F')], options);
+  await run(icacls, [file, '/grant:r', '*' + sid + ':F'], options);
   await run(icacls, [file, '/inheritance:r'], options);
 }
 

@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { atomicWrite, readBytes, restrictWindows } from '../agent-models/engine/io.ts';
 
+// Reuse a directory ACL only for the same filesystem object in this process.
+// Every newly created file still gets its own protected ACL before writing.
+const prepared = new Map<string, { identity: string; ready: Promise<void> }>();
 const windows = process.platform === 'win32';
 
 // Check every managed component before recursive mkdir can follow a link.
@@ -23,9 +26,22 @@ async function checkDirectory(dir: string) {
 export async function preparePrivateDirectory(dir: string) {
   await checkParents(dir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await checkDirectory(dir);
-  if (windows) await restrictWindows(dir, undefined, true);
-  else await chmod(dir, 0o700);
+  const entry = await checkDirectory(dir);
+  if (!entry) throw new Error('Private directory unavailable.');
+  if (!windows) return chmod(dir, 0o700);
+  const identity = [entry.dev, entry.ino, entry.birthtimeMs].join('/');
+  const previous = prepared.get(dir);
+  if (previous?.identity === identity) return previous.ready;
+  const ready = restrictWindows(dir, undefined, true);
+  prepared.set(dir, { identity, ready });
+  try {
+    await ready;
+  } catch (error) {
+    if (prepared.get(dir)?.ready === ready) prepared.delete(dir);
+    throw error;
+  } finally {
+    if (prepared.get(dir)?.ready === ready && !managedConfigPath(dir)) prepared.delete(dir);
+  }
 }
 
 export async function readConfigBytes(file: string) {
