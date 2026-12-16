@@ -38,6 +38,13 @@ extraResources:
     to: app-server/scripts/local-h3
   - from: ../web/dist
     to: app-server/web/dist
+  - from: ../examples
+    to: app-server/examples
+    filter:
+      - short-drama-neon-rain/thumb-1.png
+      - short-drama-neon-rain/final.mp4
+      - comic-drama-cyber-changan/thumb-1.png
+      - comic-drama-cyber-changan/final.mp4
   - from: ../LICENSE
     to: app-server/LICENSE
   - from: ../NOTICE

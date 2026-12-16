@@ -823,6 +823,18 @@ function StoryTensionCurve({
 // Source gallery card
 // ---------------------------------------------------------------------------
 
+function SampleCover({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return (
+      <span className="adp-sample-thumb" aria-hidden="true">
+        <Film size={18} />
+      </span>
+    );
+  }
+  return <img className="adp-sample-thumb" src={src} alt="" onError={() => setFailed(true)} />;
+}
+
 function SourceCard({
   item,
   loading,
@@ -1809,7 +1821,7 @@ export function AdaptStudio() {
                           aria-pressed={selected}
                           onClick={() => setSelectedSampleId(s.id)}
                         >
-                          <img className="adp-sample-thumb" src={s.coverUrl} alt="" />
+                          <SampleCover key={s.coverUrl} src={s.coverUrl} />
                           <span className="adp-sample-info">
                             <span className="adp-sample-name">{s.title}</span>
                             <span className="adp-sample-meta">
