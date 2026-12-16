@@ -217,7 +217,7 @@ export function ProjectsView() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
+        <div className="otv-card otv-card-pad" style={{ padding: 'var(--od-space-48)', alignItems: 'center', gap: 'var(--od-space-10)' }}>
           <RiClapperboardLine size={24} className="otv-subtle" />
           <p className="otv-muted" style={{ margin: 0 }}>{projects.length ? t.home.noMatches : t.home.noProjects}</p>
         </div>
