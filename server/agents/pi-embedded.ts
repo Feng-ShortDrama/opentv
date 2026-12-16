@@ -23,7 +23,7 @@ import { TurnSummary } from './turn-summary.ts';
 import { selectAgentModel } from './pi-models.ts';
 import { requiresConfirmation } from './turn-policy.ts';
 import type { ProviderAdapterCallbacks } from './adapters.ts';
-import { classifyAgentTool, formatAgentToolSummary, normalizeOpenTvToolName } from '../../shared/agent-utils.ts';
+import { classifyAgentTool, normalizeOpenTvToolName } from '../../shared/agent-utils.ts';
 import { createOpenTvAgentTools } from './pi-tools.ts';
 
 interface PiTurn {
@@ -370,15 +370,12 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       }
       const args = call.arguments ?? {};
       const classified = classifyAgentTool(normalizeOpenTvToolName(call.name), args);
-      const safeResultSummary = call.resultSummary
-        ? formatAgentToolSummary({ tool: call.name, summary: call.resultSummary, outputPreview: rawOutputPreview }, true)
-        : undefined;
       const ev = {
         ...classified,
         callId: call.id,
         tool: call.name,
         startedAt: Date.now(),
-        summary: call.error || safeResultSummary || classified.summary,
+        summary: call.error || call.resultSummary || classified.summary,
         ...(rawOutputPreview ? { outputPreview: rawOutputPreview } : {}),
       };
       if (event.type === 'tool_execution_start') {
