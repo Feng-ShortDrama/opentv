@@ -37,7 +37,7 @@ jobs:
             web/src/store/preferences.ts web/src/utils/monetization.ts \
             'tests/agent-*.test.ts' 'tests/pi-*.test.ts' 'tests/project-*.test.ts' \
             'tests/media-*.test.ts' 'tests/ffmpeg-*.test.ts' tests/unit.test.ts \
-            tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts \
+            tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts tests/desktop-watchdog.test.ts \
             tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts \
             .github/workflows/pr-desktop-preview.yml .github/scripts/desktop-preview.ts \
             scripts/ci/preview-plane.ts tests/desktop-preview.test.ts \
@@ -100,7 +100,7 @@ jobs:
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: >-
           node --experimental-strip-types --test --test-concurrency=4 --test-timeout=120000
-          tests/unit.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts
+          tests/unit.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts tests/desktop-watchdog.test.ts
           tests/project-asset-index.test.ts tests/project-import.test.ts tests/project-share-bundle.test.ts
           tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts
           tests/media-input-validation.test.ts tests/media-recovery.test.ts tests/ffmpeg-burn-subtitles.test.ts

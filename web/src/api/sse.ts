@@ -149,11 +149,14 @@ export function subscribeEvents(
     if (document.hidden) disconnect();
     else if (reconnectTimer === null) connect();
   };
-  const unwatch = watchApiSession((event) => {
-    if (event === 'dispose') return cleanup();
+  const reconnect = () => {
     disconnect();
     failures = 0;
     connect();
+  };
+  const unwatch = watchApiSession((event) => {
+    if (event === 'dispose') return cleanup();
+    reconnect();
   });
   if (!unwatch) return () => {};
   function cleanup() {
@@ -162,10 +165,12 @@ export function subscribeEvents(
     unwatch?.();
     disconnect();
     if (options?.pauseWhenHidden) document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('opentv:service-recovered', reconnect);
     window.removeEventListener('pagehide', cleanup);
   }
   // A cancelled beforeunload must keep the current editor subscribed.
   if (options?.pauseWhenHidden) document.addEventListener('visibilitychange', onVisibility);
+  if (!isApiMounted()) window.addEventListener('opentv:service-recovered', reconnect);
   window.addEventListener('pagehide', cleanup);
 
   connect();

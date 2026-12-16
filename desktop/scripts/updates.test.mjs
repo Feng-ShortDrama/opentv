@@ -1,3 +1,4 @@
+import './recovery.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -583,6 +584,7 @@ describe('desktop update entry points', () => {
     const dialogs = [];
     const actions = [];
     const healthEvents = [];
+    const navigations = [];
     const errors = [];
     let window;
     let updates;
@@ -593,6 +595,7 @@ describe('desktop update entry points', () => {
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: { url: 'http://localhost/projects/one' },
+      getURL() { return this.mainFrame.url; },
       async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
@@ -630,7 +633,10 @@ describe('desktop update entry points', () => {
         quit() {
           let cancelled = false;
           this.emit('before-quit', { preventDefault() { cancelled = true; } });
-          if (!cancelled) actions.push('quit');
+          if (!cancelled) {
+            actions.push('quit');
+            startup.quit?.resolve();
+          }
         },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
@@ -654,9 +660,9 @@ describe('desktop update entry points', () => {
         hide() { actions.push('hide'); }
         setEnabled(enabled) { this.enabled = enabled; }
         show() {}
+        isVisible() { return true; }
         isDestroyed() { return this.destroyed === true; }
         isMinimized() { return false; }
-        isVisible() { return true; }
         focus() { actions.push('focus'); }
         close() {
           let cancelled = false;
@@ -668,7 +674,7 @@ describe('desktop update entry points', () => {
             this.emit('closed');
           });
         }
-        async loadURL() { window = this; await startup.load?.promise; }
+        async loadURL(url) { window = this; navigations.push(url); await startup.load?.promise; }
       },
       autoUpdater: Object.assign(new EventEmitter(), { checkForUpdates() { this.emit('update-downloaded'); } }),
       Notification: class extends EventEmitter {
@@ -753,7 +759,7 @@ describe('desktop update entry points', () => {
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
-      app: electron.app, window, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
+      app: electron.app, window, navigations, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
@@ -875,6 +881,7 @@ describe('desktop update entry points', () => {
       const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { load, response: 0 });
       f.window.webContents.executeJavaScript = async () => { throw new Error('Renderer gone'); };
       f.window.webContents.emit('render-process-gone', {}, { reason });
+      assert.equal(f.navigations.length, 1);
       assert.equal(f.healthEvents.length, 1);
       load.reject(new Error('ERR_ABORTED'));
       await new Promise(resolve => setImmediate(resolve));
@@ -884,6 +891,7 @@ describe('desktop update entry points', () => {
       assert.equal(existsSync(f.marker), false);
       assert.deepEqual(f.dialogs, []);
       assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+      assert.deepEqual(f.navigations, ['http://localhost/']);
     }
   });
 
@@ -899,9 +907,62 @@ describe('desktop update entry points', () => {
         ['desktop_launch_finished', 'failure', 'window'],
       ]);
       assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+      assert.deepEqual(f.navigations, ['http://localhost/']);
       assert.deepEqual(f.dialogs, []);
       assert.equal(existsSync(f.marker), false);
     }
+  });
+
+  test('the first supervised navigation honors a CLI canvas target and keeps IPC on the sidecar origin', async t => {
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', {
+      argv: ['opentv', '--open-project', 'my project', '--open-canvas=canvas-1'],
+    });
+    assert.deepEqual(f.navigations, ['http://localhost/projects/my%20project/canvas/canvas-1']);
+    assert.equal((await f.bridge.getAppInfo()).appVersion, '0.1.0');
+  });
+
+  test('a rejected first sidecar boot reports the sidecar stage and never loads a window', async t => {
+    const sidecar = Promise.withResolvers();
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { sidecar });
+    sidecar.reject(new Error('Sidecar timed out'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.navigations, []);
+    assert.equal(f.healthEvents[0].error_category, 'timeout');
+    assert.deepEqual(f.healthEvents.map(e => [e.outcome, e.failure_stage, e.sidecar_ready_ms]), [
+      ['failure', 'sidecar', undefined],
+    ]);
+    assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+    assert.deepEqual(f.dialogs, []);
+  });
+
+  test('an error page revealed before load rejection cannot count as a launch or trigger a second recovery', async t => {
+    const load = Promise.withResolvers();
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { load });
+    f.window.emit('ready-to-show');
+    assert.deepEqual(f.healthEvents, []);
+    load.reject(new Error('ERR_FAILED'));
+    await new Promise(resolve => setImmediate(resolve));
+    f.window.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    assert.deepEqual(f.navigations, ['http://localhost/']);
+    assert.deepEqual(f.healthEvents.map(e => [e.outcome, e.failure_stage]), [['failure', 'window']]);
+    assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+  });
+
+  test('only a loaded and revealed workspace can recover in place and mark the running session crashed', async t => {
+    const quit = Promise.withResolvers();
+    const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { quit });
+    assert.deepEqual(f.healthEvents, []);
+    f.window.emit('ready-to-show');
+    assert.equal(typeof f.healthEvents[0].sidecar_ready_ms, 'number');
+    f.window.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 7 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.navigations, ['http://localhost/', 'http://localhost/projects/one']);
+    assert.deepEqual(f.healthEvents.map(e => e.outcome), ['success']);
+    assert.equal(JSON.parse(await readFile(f.marker, 'utf8')).state, 'crashed');
+    assert.deepEqual(f.actions, []);
+    f.app.emit('before-quit', { preventDefault() {} });
+    await quit.promise;
+    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'quit']);
   });
 
   test('closing a loaded Mac window preserves the running session until quit', async t => {
@@ -1154,7 +1215,8 @@ describe('desktop update entry points', () => {
 
   test('Windows never queues a cold-start URI or installs a withdrawn update from a retained card', async t => {
     const argv = ['OpenTV.exe', '--', 'opentv-update://restart/current-toast'];
-    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { argv });
+    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { argv: [...argv, '--open-project=other'] });
+    assert.deepEqual(f.navigations, ['http://localhost/']);
     f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
     await f.updates.check('startup');
     assert.deepEqual(f.actions, ['notify']);
@@ -1284,7 +1346,7 @@ test('a broken shutdown channel falls back to SIGTERM without waiting for SIGKIL
 
 test('start reuses an already-running sidecar instead of spawning a duplicate', async () => {
   const manager = new DesktopSidecarManager({ appRoot: '/nonexistent-app-root', projectsDir: '/' });
-  const child = Object.assign(new EventEmitter(), { exitCode: null });
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
   manager.child = child;
   manager._origin = 'http://127.0.0.1:4321';
   manager._appUrl = 'http://127.0.0.1:4321';
