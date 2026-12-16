@@ -42,9 +42,48 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification, canUseBuiltIn, acceptsVoiceId } as const;
 }
 
+const ELEVENLABS_PRESET_VOICES = new Map<
+  string,
+  { name: string; gender: 'female' | 'male' | 'neutral' }
+>([
+  ['21m00Tcm4TlvDq8ikWAM', { name: 'Rachel', gender: 'female' }],
+  ['pFZP5JQG7iQjIQuC4Bku', { name: 'Lily', gender: 'female' }],
+  ['EXAVITQu4vr4xnSDxMaL', { name: 'Sarah', gender: 'female' }],
+  ['9BWtsMINqrJLrRacOk9x', { name: 'Aria', gender: 'female' }],
+  ['FGY2WhTYpPnrIDTdsKH5', { name: 'Laura', gender: 'female' }],
+  ['XB0fDUnXU5powFXDhCwa', { name: 'Charlotte', gender: 'female' }],
+  ['cgSgspJ2msm6clMCkdW9', { name: 'Jessica', gender: 'female' }],
+  ['XrExE9yKIg1WjnnlVkGX', { name: 'Matilda', gender: 'female' }],
+  ['AZnzlk1XvdvUeBnXmlld', { name: 'Domi', gender: 'female' }],
+  ['MF3mGyEYCl7XYWbV9V6O', { name: 'Elli', gender: 'female' }],
+  ['SAz9YHcvj6GT2YYXdXww', { name: 'River', gender: 'neutral' }],
+  ['ErXwobaYiN019PkySvjV', { name: 'Antoni', gender: 'male' }],
+  ['pNInz6obpgDQGcFmaJgB', { name: 'Adam', gender: 'male' }],
+  ['TxGEqnHWrfWFTfGW9XjX', { name: 'Josh', gender: 'male' }],
+  ['VR6AewLTigWG4xSOukaG', { name: 'Arnold', gender: 'male' }],
+  ['yoZ06aMxZJJ28mfd3POQ', { name: 'Sam', gender: 'male' }],
+  ['onwK4e9ZLuTAKqWW03F9', { name: 'Daniel', gender: 'male' }],
+  ['JBFqnCBsd6RMkjVDRZzb', { name: 'George', gender: 'male' }],
+  ['N2lVS1w4EtoT3dr4eOWO', { name: 'Callum', gender: 'male' }],
+  ['iP95p4xoKVk53GoZ742B', { name: 'Chris', gender: 'male' }],
+  ['nPczCjzI2devNBz1zQrb', { name: 'Brian', gender: 'male' }],
+  ['cjVigY5qzO86Huf0OWal', { name: 'Eric', gender: 'male' }],
+  ['bIHbv24MWmeRgasZH58o', { name: 'Will', gender: 'male' }],
+  ['IKne3meq5aSn9XLyUdCD', { name: 'Charlie', gender: 'male' }],
+  ['TX3LPaxmHKxFdv7VOQHJ', { name: 'Liam', gender: 'male' }],
+  ['pqHfZKP75CvOlQylNhV4', { name: 'Bill', gender: 'male' }],
+]);
+
 export function speechVoiceLabel(id: string, isZh: boolean): string {
-  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(id);
-  if (!parts) return id.length > 16 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+  const trimmed = id.trim();
+  const eleven = ELEVENLABS_PRESET_VOICES.get(trimmed);
+  if (eleven) {
+    if (!isZh) return eleven.name;
+    const role = eleven.gender === 'female' ? '女声' : eleven.gender === 'male' ? '男声' : '中性';
+    return `${eleven.name} (${role})`;
+  }
+  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(trimmed);
+  if (!parts) return trimmed.length > 16 ? `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}` : trimmed;
   const [, language, gender, name] = parts;
   return isZh
     ? `${language === 'zh' ? '中文' : '英语'}${gender === 'female' ? '女声' : '男声'} · ${name}`
