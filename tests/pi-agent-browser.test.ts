@@ -371,6 +371,10 @@ test('first stage messages and setup replay persist the actual session destinati
         const composer = '.otv-agent-composer textarea';
         const input = homeLaunch ? '[data-testid="home-composer-input"]' : panel ? composer : stage;
         const draft = () => page.$eval(input, el => (el as HTMLInputElement).value);
+        if (input === stage) {
+          await page.waitForSelector('.react-flow__node[data-id="stage"]');
+          await page.click('.react-flow__node[data-id="stage"]');
+        }
         await page.waitForSelector(input + ':enabled');
         if (toggle) await page.click('.otv-perm-toggle');
         if (scenario === 'setup') {

@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import {
   Camera,
-  Code2,
   Eye,
   EyeOff,
   Film,
@@ -14,8 +13,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Sparkles,
-  Sun,
   Trash2,
   UserPlus,
   Users,
@@ -28,30 +25,19 @@ import type {
   AssetItem,
   AssetRef,
   CanvasNodeData,
-  ScultaPreset,
   Stage3DActor,
   Stage3DCameraPin,
   Stage3DState,
 } from '@shared/types';
-import { api, JobCancelledError } from '@/api/client';
+import { api } from '@/api/client';
 import {
   GlbViewport,
   type GlbCameraController,
-  type GlbLightingPreset,
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
-import { canvasKey, useAppStore } from '@/store/useAppStore';
-import { isHostChromeMode } from '@/utils/hostChrome';
+import { useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
 import './Stage3DNode.css';
-
-const PRESET_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
-  'cyber-street-lamp': { zh: '赛博路灯', en: 'Cyber Lamp' },
-  'tang-pavilion-base': { zh: '古风亭台', en: 'Tang Pavilion' },
-  'scifi-airlock-door': { zh: '科幻舱门', en: 'Sci-Fi Airlock' },
-  'interior-stage-room': { zh: '室内分镜房', en: 'Interior Room' },
-  'hero-prop-pedestal': { zh: '悬疑道具台', en: 'Prop Pedestal' },
-};
 
 const ACTOR_COLORS = [
   '#22d3ee',
@@ -61,22 +47,6 @@ const ACTOR_COLORS = [
   '#34d399',
   '#fb923c',
 ];
-
-const LIGHTING_ORDER: GlbLightingPreset[] = ['studio', 'cyber', 'golden'];
-
-const LIGHTING_LABELS: Record<GlbLightingPreset, { zh: string; en: string }> = {
-  studio: { zh: '棚拍', en: 'Studio' },
-  cyber: { zh: '赛博', en: 'Cyber' },
-  golden: { zh: '落日', en: 'Golden' },
-};
-
-let cachedPresetsPromise: Promise<ScultaPreset[]> | null = null;
-function loadScultaPresetsOnce(): Promise<ScultaPreset[]> {
-  if (!cachedPresetsPromise) {
-    cachedPresetsPromise = api.listScultaPresets().catch(() => []);
-  }
-  return cachedPresetsPromise;
-}
 
 function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   return [
@@ -89,7 +59,7 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
     },
     {
       id: 'cam-2',
-      label: isZh ? 'Cam 2 过肩' : 'Cam 2 OTS',
+      label: isZh ? 'Cam 2 特写' : 'Cam 2 Close-up',
       position: [-1.8, 1.65, 2.2],
       target: [0.6, 1.25, -0.3],
       fov: 40,
@@ -111,32 +81,10 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   ];
 }
 
-function makeDefaultActors(isZh: boolean): Stage3DActor[] {
-  return [
-    {
-      id: 'actor-a',
-      label: isZh ? '主角 A' : 'Hero A',
-      color: '#22d3ee',
-      position: [-0.8, 0, 0.3],
-      rotationY: 0.4,
-      height: 1.72,
-    },
-    {
-      id: 'actor-b',
-      label: isZh ? '角色 B' : 'Actor B',
-      color: '#fb7185',
-      position: [0.8, 0, -0.3],
-      rotationY: -2.6,
-      height: 1.7,
-    },
-  ];
-}
-
 function resolveStageState(raw: Stage3DState | undefined, isZh: boolean): Stage3DState {
   const cameras =
     raw?.cameras && raw.cameras.length > 0 ? raw.cameras : makeDefaultCameras(isZh);
-  const actors =
-    raw?.actors && raw.actors.length > 0 ? raw.actors : makeDefaultActors(isZh);
+  const actors = Array.isArray(raw?.actors) ? raw.actors : [];
   const activeCameraId =
     raw?.activeCameraId && cameras.some((c) => c.id === raw.activeCameraId)
       ? raw.activeCameraId
@@ -247,31 +195,20 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const addNode = useAppStore((s) => s.addNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
   const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
-  const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
-  const setAgentDock = useAppStore((s) => s.setAgentDock);
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
 
   const isZh = locale === 'zh-CN';
-  const [aiPrompt, setAiPrompt] = useState('');
-  const [dispatchingAi, setDispatchingAi] = useState(false);
 
   const stage = useMemo(
     () => resolveStageState(nodeData.stage3d, isZh),
     [nodeData.stage3d, isZh],
   );
 
-  const [presets, setPresets] = useState<ScultaPreset[]>([]);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(
-    stage.presetId || 'interior-stage-room',
-  );
   const [selectedActorId, setSelectedActorId] = useState<string>(
-    stage.actors[0]?.id ?? 'actor-a',
+    stage.actors[0]?.id ?? '',
   );
   const [actorsVisible, setActorsVisible] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<'cameras' | 'actors' | 'move' | null>(null);
-  const [building, setBuilding] = useState(false);
   const [syncingCams, setSyncingCams] = useState(false);
   const [playingMove, setPlayingMove] = useState(false);
   const [recordingMove, setRecordingMove] = useState(false);
@@ -286,31 +223,16 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const mountedCameraRef = useRef(false);
   const busyCameraRef = useRef(false);
 
+  // Keep selectedActorId valid and auto-close actors drawer if last actor is removed
   useEffect(() => {
-    let cancelled = false;
-    void loadScultaPresetsOnce().then((list) => {
-      if (!cancelled && list.length > 0) {
-        setPresets(list);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Keep selectedPresetId synced if stage3d.presetId changes externally (e.g. MCP SSE)
-  useEffect(() => {
-    if (stage.presetId) {
-      setSelectedPresetId(stage.presetId);
+    if (stage.actors.length === 0) {
+      if (activeDrawer === 'actors') setActiveDrawer(null);
+      return;
     }
-  }, [stage.presetId]);
-
-  // Keep selectedActorId valid
-  useEffect(() => {
-    if (stage.actors.length > 0 && !stage.actors.some((a) => a.id === selectedActorId)) {
+    if (!stage.actors.some((a) => a.id === selectedActorId)) {
       setSelectedActorId(stage.actors[0].id);
     }
-  }, [stage.actors, selectedActorId]);
+  }, [stage.actors, selectedActorId, activeDrawer]);
 
   const activeGlbUrl = useMemo(() => {
     if (!project || !stage.glbRelativePath) return null;
@@ -372,63 +294,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ...patch,
     };
     updateNode(id, { ...(extraData ?? {}), stage3d: next });
-  };
-
-  const handleBuildPreset = async () => {
-    if (!project) {
-      pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
-      return;
-    }
-    const list = presets.length > 0 ? presets : await loadScultaPresetsOnce();
-    if (list.length > 0 && presets.length === 0) {
-      setPresets(list);
-    }
-    const preset = list.find((p) => p.id === selectedPresetId) ?? list[0];
-    if (!preset) {
-      pushToast(
-        isZh ? '无法加载 Sculta 预设，请打开 3D 工作室检查' : 'Sculta presets unavailable',
-        'error',
-      );
-      return;
-    }
-
-    setBuilding(true);
-    try {
-      const result = await api.buildSculta3d(project.id, {
-        name: preset.id,
-        code: preset.code,
-        unit: preset.unit ?? 'm',
-        views: 'quad',
-        strict: true,
-        canvasId: activeCanvasId ?? undefined,
-      });
-      patchStage(
-        {
-          presetId: preset.id,
-          glbRelativePath: result.glbAsset.relativePath,
-        },
-        { status: 'completed' },
-      );
-      await refreshProjectAssets(project.id);
-      pushToast(
-        isZh
-          ? `3D 白模已加载：${preset.name}（${result.durationMs}ms）`
-          : `Loaded 3D set: ${preset.nameEn} (${result.durationMs}ms)`,
-        'success',
-      );
-    } catch (err) {
-      if (err instanceof JobCancelledError) return;
-      pushToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setBuilding(false);
-    }
-  };
-
-  const handleCycleLighting = () => {
-    const current = stage.lightingPreset ?? 'studio';
-    const idx = LIGHTING_ORDER.indexOf(current);
-    const next = LIGHTING_ORDER[(idx + 1) % LIGHTING_ORDER.length];
-    patchStage({ lightingPreset: next });
   };
 
   const handleSelectCamera = (pin: Stage3DCameraPin) => {
@@ -531,10 +396,10 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   };
 
   const handleDeleteSelectedActor = () => {
-    if (!selectedActor || stage.actors.length <= 1) return;
+    if (!selectedActor) return;
     const remaining = stage.actors.filter((a) => a.id !== selectedActor.id);
     patchStage({ actors: remaining });
-    setSelectedActorId(remaining[0].id);
+    setSelectedActorId(remaining[0]?.id ?? '');
   };
 
   const handleApplyFormation = (formation: FormationId) => {
@@ -927,25 +792,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     }
   };
 
-  const presetOptions = useMemo(() => {
-    if (presets.length > 0) {
-      return presets.map((p) => ({
-        id: p.id,
-        label: PRESET_SHORT_LABELS[p.id]
-          ? isZh
-            ? PRESET_SHORT_LABELS[p.id].zh
-            : PRESET_SHORT_LABELS[p.id].en
-          : isZh
-            ? p.name
-            : p.nameEn,
-      }));
-    }
-    return Object.entries(PRESET_SHORT_LABELS).map(([pid, labels]) => ({
-      id: pid,
-      label: isZh ? labels.zh : labels.en,
-    }));
-  }, [presets, isZh]);
-
   const activeCanvasNodes = useAppStore((s) => s.getActiveCanvas()?.nodes);
   const existingNodeIds = useMemo(
     () => new Set((activeCanvasNodes ?? []).map((n) => n.id)),
@@ -953,164 +799,12 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   );
 
   const currentLighting = stage.lightingPreset ?? 'studio';
-  const busyAny = building || syncingCams || playingMove || recordingMove || buildingVideo || dispatchingAi;
-
-  const handleAskAgentBuild3D = async () => {
-    const brief = aiPrompt.trim();
-    if (!brief || !project || !activeCanvasId || dispatchingAi) return;
-    const fullPrompt = isZh
-      ? `请帮我为当前画布的 Stage3D 节点（projectId: ${project.id}, canvasId: ${activeCanvasId}, nodeId: ${id}）生成 3D 场景白模：「${brief}」。请直接调用 opentv_build_3d_sculta 生成居中、比例合理的 .glb 模型，并用 opentv_stage_update 挂载到该节点，同时配置 2 个 Three.js Y-up 合理机位（A 全景建立 + B 推近机位）方便我直接拖机位并录运镜白模。`
-      : `Please build a 3D blocking set for Stage3D node (projectId: ${project.id}, canvasId: ${activeCanvasId}, nodeId: ${id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A wide establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
-
-    setDispatchingAi(true);
-    try {
-      if (isHostChromeMode() && typeof window !== 'undefined' && window.parent && window.parent !== window) {
-        window.parent.postMessage(
-          {
-            source: 'opentv-studio',
-            type: 'opentv:agent-prompt',
-            prompt: fullPrompt,
-            projectId: project.id,
-            canvasId: activeCanvasId,
-            nodeId: id,
-          },
-          '*',
-        );
-        setAiPrompt('');
-        pushToast(
-          isZh ? '已发送给左侧 Agent 开始生成 3D 场景…' : 'Sent 3D scene brief to host Agent…',
-          'success',
-        );
-        return;
-      }
-
-      setAgentDock('sidebar');
-      const sessionId = activeSessionId[canvasKey(project.id, activeCanvasId)];
-      const clearDraft = () => setAiPrompt(value => value === aiPrompt ? '' : value);
-      if (await sendAgentMessage(project.id, sessionId, { content: fullPrompt, canvasId: activeCanvasId }, clearDraft)) {
-        clearDraft();
-        pushToast(
-          isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
-          'success',
-        );
-      }
-    } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : isZh ? '发送给 Agent 失败' : 'Failed to dispatch to Agent',
-        'error',
-      );
-    } finally {
-      setDispatchingAi(false);
-    }
-  };
+  const busyAny = syncingCams || playingMove || recordingMove || buildingVideo;
 
   return (
     <div className="otv-stage3d-wrap">
       <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide>
-        {/* Primary Agent-First Bar: Describe any 3D scene in natural language */}
-        <div className="otv-stage3d-ai-bar nodrag nopan nowheel">
-          <input
-            type="text"
-            className="otv-stage3d-ai-input"
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void handleAskAgentBuild3D();
-              }
-            }}
-            placeholder={
-              isZh
-                ? '一句话描述 3D 场景，让 Agent 生成…'
-                : 'Describe a 3D scene for Agent to build…'
-            }
-            disabled={dispatchingAi || !project}
-            data-testid="stage3d-ai-prompt-input"
-          />
-          <Button
-            type="button"
-            variant="primary"
-            size="xs"
-            disabled={dispatchingAi || !aiPrompt.trim() || !project}
-            icon={
-              dispatchingAi ? (
-                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles size={12} aria-hidden="true" />
-              )
-            }
-            onClick={() => void handleAskAgentBuild3D()}
-            title={
-              isZh
-                ? '让 Agent 自动编写 3D 白模并挂载到当前舞台节点'
-                : 'Ask Agent to generate and attach a 3D set to this stage'
-            }
-            data-testid="stage3d-ai-build-btn"
-          >
-            <span>{isZh ? 'AI 建模' : 'AI Build'}</span>
-          </Button>
-        </div>
-
-        {/* Secondary Quick Preset + Lighting + Advanced Code Bar */}
-        <div className="otv-stage3d-row nodrag nopan nowheel">
-          <SelectDropdown
-            size="xs"
-            style={{ flex: '1 1 0', minWidth: 0 }}
-            value={selectedPresetId}
-            ariaLabel={isZh ? '选择内置 3D 场景预设' : 'Select built-in 3D preset'}
-            onValueChange={(val) => {
-              setSelectedPresetId(val);
-              patchStage({ presetId: val });
-            }}
-            options={presetOptions.map((opt) => ({ value: opt.id, label: opt.label }))}
-          />
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            disabled={building || !project}
-            icon={
-              building ? (
-                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
-              ) : (
-                <Layers size={12} aria-hidden="true" />
-              )
-            }
-            onClick={() => void handleBuildPreset()}
-            title={isZh ? '直接套用内置 3D 场景白模预设（零等待）' : 'Load built-in 3D preset set'}
-          >
-            <span>{building ? (isZh ? '加载中' : 'Loading') : isZh ? '套用预设' : 'Preset'}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            icon={<Sun size={12} aria-hidden="true" />}
-            onClick={handleCycleLighting}
-            title={
-              isZh
-                ? `切换片场布光（当前：${LIGHTING_LABELS[currentLighting].zh}）`
-                : `Cycle lighting (${LIGHTING_LABELS[currentLighting].en})`
-            }
-          >
-            <span>{isZh ? LIGHTING_LABELS[currentLighting].zh : LIGHTING_LABELS[currentLighting].en}</span>
-          </Button>
-
-          <IconButton
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
-            title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
-            aria-label={isZh ? '高级：编辑 3D 源码' : 'Advanced: Edit 3D source'}
-            icon={<Code2 size={13} aria-hidden="true" />}
-          />
-        </div>
-
-        {/* Live 3D Director Stage Viewport */}
+        {/* Live 3D Stage Viewport */}
         <div
           className="nodrag nopan nowheel"
           onPointerDown={(e) => e.stopPropagation()}
@@ -1168,8 +862,8 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               {stage.glbRelativePath && meshStats.meshes > 0
                 ? `${meshStats.meshes}m · ${meshStats.triangles.toLocaleString()}Δ`
                 : isZh
-                  ? '3D 走位舞台'
-                  : 'Blocking Stage'}
+                  ? '3D 舞台'
+                  : '3D Stage'}
             </span>
             <IconButton
               type="button"
@@ -1288,16 +982,18 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <Camera size={11} aria-hidden="true" />
             <span>{isZh ? `机位 (${stage.cameras.length})` : `Cams (${stage.cameras.length})`}</span>
           </Button>
-          <Button
-            type="button"
-            variant="plain"
-            className={`otv-stage3d-tab ${activeDrawer === 'actors' ? 'active' : ''}`}
-            onClick={() => setActiveDrawer((prev) => (prev === 'actors' ? null : 'actors'))}
-            data-testid="stage3d-tab-actors"
-          >
-            <Users size={11} aria-hidden="true" />
-            <span>{isZh ? `走位 (${stage.actors.length})` : `Actors (${stage.actors.length})`}</span>
-          </Button>
+          {stage.actors.length > 0 && (
+            <Button
+              type="button"
+              variant="plain"
+              className={`otv-stage3d-tab ${activeDrawer === 'actors' ? 'active' : ''}`}
+              onClick={() => setActiveDrawer((prev) => (prev === 'actors' ? null : 'actors'))}
+              data-testid="stage3d-tab-actors"
+            >
+              <Users size={11} aria-hidden="true" />
+              <span>{isZh ? `参考人偶 (${stage.actors.length})` : `Figures (${stage.actors.length})`}</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="plain"
@@ -1412,15 +1108,15 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   <UserPlus size={11} aria-hidden="true" />
                 </Button>
-                {selectedActor && stage.actors.length > 1 && (
+                {selectedActor && (
                   <Button
                     type="button"
                     variant="plain"
                     className="otv-stage3d-mini-btn"
                     style={{ padding: '0 var(--od-space-5)' }}
                     onClick={handleDeleteSelectedActor}
-                    title={isZh ? '移除选中角色' : 'Remove selected actor'}
-                    aria-label={isZh ? '移除选中角色' : 'Remove selected actor'}
+                    title={isZh ? '移除选中参考人偶' : 'Remove selected figure'}
+                    aria-label={isZh ? '移除选中参考人偶' : 'Remove selected figure'}
                   >
                     <Trash2 size={10} aria-hidden="true" />
                   </Button>

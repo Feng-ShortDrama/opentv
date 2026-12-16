@@ -1042,8 +1042,9 @@ const CanvasInner: React.FC = () => {
           : singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
             ? 300
             : 292;
+    const fallbackHeight = singleSelectedNode.type === 'stage3d' ? 360 : 240;
     const nodeWidth = measured?.width ?? fallbackWidth;
-    const nodeHeight = measured?.height ?? 240;
+    const nodeHeight = measured?.height ?? fallbackHeight;
 
     const nodeCenterX =
       singleSelectedNode.position.x * viewport.zoom + viewport.x + (nodeWidth / 2) * viewport.zoom;
@@ -1056,7 +1057,7 @@ const CanvasInner: React.FC = () => {
       stageW - dockHalfW - 16,
     );
 
-    const estimatedDockH = 186;
+    const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 186;
     const bottomSafeEdge = stageH - 68;
     const gap = 14;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
@@ -1065,7 +1066,7 @@ const CanvasInner: React.FC = () => {
     const spaceBelow = bottomSafeEdge - (nodeBottomY + gap);
     const spaceAbove = nodeTopY - topClearance - 12;
 
-    if (spaceBelow < estimatedDockH && spaceAbove > spaceBelow && spaceAbove >= 164) {
+    if (spaceBelow < estimatedDockH && spaceAbove > spaceBelow && spaceAbove >= estimatedDockH) {
       const clampedTop = Math.min(Math.max(nodeTopY - topClearance, estimatedDockH + 12), bottomSafeEdge);
       const dockTopEdge = clampedTop - estimatedDockH;
       const spaceBelowDock = stageH - clampedTop - 16;
@@ -1467,8 +1468,8 @@ const CanvasInner: React.FC = () => {
           </div>
         )}
 
-        {/* Floating Node Parameter Dock (single selection only; Stage3D has its own inline controls) */}
-        {singleSelectedNode && singleSelectedNode.type !== 'stage3d' && (
+        {/* Floating Node Parameter Dock (single selection only, unified across all node types including Stage3D) */}
+        {singleSelectedNode && (
           <NodeParamDock
             key={singleSelectedNode.id}
             node={singleSelectedNode}
