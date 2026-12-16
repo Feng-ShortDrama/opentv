@@ -3,7 +3,8 @@ import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
 import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
@@ -134,6 +135,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const portalContainer = use(PortalContainer);
 
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
+  const [creatingCanvas, setCreatingCanvas] = useState(false);
   const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
   const [billingMenuOpen, setBillingMenuOpen] = useState(false);
   const [billingBusy, setBillingBusy] = useState(false);
@@ -190,6 +192,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const currentCanvas = canvases.find(c => c.id === activeCanvasId);
   const jobs = allJobs.filter(job => job.projectId === project.id);
   const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
   const canvasNameCounts = new Map<string, number>();
@@ -349,38 +352,36 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
-        <div className="otv-canvas-tabs">
-          {canvases.map((c) => {
-            const isActive = c.id === activeCanvasId;
-            const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
-            const displayNodeCount = liveDoc ? liveDoc.nodes.length : c.nodeCount;
-            return (
-              <Button
-                key={c.id}
-                type="button"
-                variant="plain"
-                className={cn('otv-canvas-tab', isActive && 'active')}
-                onClick={() => {
-                  if (!isActive) {
-                    trackUiClick('canvas_header', 'switch_canvas', {
-                      work_id: project.id,
-                      trigger: 'tab',
-                    });
-                  }
-                  void navigate(buildWorkspacePath(project.id, viewMode, c.id));
-                }}
-              >
-                <span>{c.name}</span>
-                {typeof displayNodeCount === 'number' && (
-                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {displayNodeCount}
-                  </span>
-                )}
-              </Button>
-            );
-          })}
-        </div>
-
+        {currentCanvas && (
+          <div className="otv-current-canvas" title={currentCanvas.name}>
+            <RiLayoutGridLine size={14} aria-hidden="true" />
+            <span className="otv-tab-label">{currentCanvas.name}</span>
+          </div>
+        )}
+        <Button
+          type="button"
+          variant="plain"
+          size="xs"
+          className="otv-canvas-action"
+          icon={<RiAddLine size={16} aria-hidden="true" />}
+          aria-label={t.workspace.addCanvas}
+          data-testid="add-canvas-btn"
+          loading={creatingCanvas}
+          onClick={async () => {
+            setCanvasMenuOpen(false);
+            trackUiClick('canvas_header', 'create_canvas', {
+              work_id: project.id,
+              trigger: 'header_bar',
+            });
+            setCreatingCanvas(true);
+            try {
+              const created = await createCanvas(project.id);
+              if (created) void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+            } finally {
+              setCreatingCanvas(false);
+            }
+          }}
+        />
         <Popover
           open={canvasMenuOpen}
           onOpenChange={(nextOpen) => {
@@ -392,20 +393,22 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         >
           <PopoverTrigger
             render={
-              <IconButton
+              <Button
                 ref={switcherBtnRef}
                 type="button"
-                variant="ghost"
-                size="sm"
-                title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-                aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-                icon={<RiArrowDownSLine size={14} aria-hidden="true" />}
+                variant="plain"
+                size="xs"
+                className="otv-canvas-action"
+                aria-label={isZh ? '切换画布' : 'Switch canvas'}
+                data-icon-tooltip={isZh ? `全部画布 (${canvases.length})` : `All canvases (${canvases.length})`}
+                data-canvas-count={canvases.length}
+                icon={<RiListUnordered size={16} aria-hidden="true" />}
                 data-testid="canvas-switcher-btn"
               />
             }
           />
           <PopoverContent
-            placement="bottom-start"
+            placement="bottom-end"
             arrow={false}
             sideOffset={6}
             container={row2El}
@@ -413,27 +416,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             className="otv-popover otv-canvas-switcher-popover"
             data-testid="canvas-switcher-popover"
           >
-            <Button
-              type="button"
-              variant="plain"
-              data-testid="add-canvas-btn"
-              className="otv-nav-item"
-              onClick={async () => {
-                setCanvasMenuOpen(false);
-                trackUiClick('canvas_header', 'create_canvas', {
-                  work_id: project.id,
-                  trigger: 'switcher_menu',
-                });
-                const created = await createCanvas(project.id);
-                if (created) {
-                  void navigate(buildWorkspacePath(project.id, viewMode, created.id));
-                }
-              }}
-            >
-              <RiAddLine size={14} aria-hidden="true" />
-              <span>{t.workspace.addCanvas}</span>
-            </Button>
-            <Divider hairline="subtle" className="my-1" />
+            <PopoverTitle className="otv-canvas-switcher-title">
+              {isZh ? '全部画布' : 'All canvases'}
+            </PopoverTitle>
             {canvases.map((c, idx) => {
               const isActive = c.id === activeCanvasId;
               const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
@@ -446,11 +431,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     .replace('{name}', c.name)
                 : cd.deleteButtonAria.replace('{name}', c.name);
               return (
-                <div key={c.id} className="otv-form-row otv-canvas-switcher-row">
+                <div key={c.id} className={cn('otv-form-row otv-canvas-switcher-row', isActive && 'active')}>
                   <Button
                     type="button"
                     variant="plain"
-                    className={cn('otv-nav-item otv-canvas-switcher-item', isActive && 'active')}
+                    className="otv-canvas-switcher-item"
+                    aria-current={isActive ? 'page' : undefined}
+                    title={c.name}
                     data-testid={`canvas-menu-item-${c.id}`}
                     onClick={() => {
                       setCanvasMenuOpen(false);
@@ -464,19 +451,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     }}
                   >
                     <span className="otv-canvas-switcher-name-group">
+                      <RiLayoutGridLine size={14} aria-hidden="true" />
                       <span className="otv-tab-label">{c.name}</span>
                       {hasDuplicateName && (
                         <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
                       )}
                     </span>
-                    <span className="otv-canvas-switcher-meta">
-                      {isActive && (
-                        <span className="otv-canvas-switcher-active-pill">
-                          {cd.activeRowBadge}
-                        </span>
-                      )}
-                      <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
-                    </span>
+                    <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
                   </Button>
                   <IconButton
                     type="button"

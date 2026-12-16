@@ -20,18 +20,18 @@ import { validateCanvasWorkflowInputs } from '@shared/node-validation';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
-import { useAppStore, type ViewMode } from '@/store/useAppStore';
+import { useAppStore, type CanvasToolMode, type ViewMode } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { useI18n } from '@/store/useI18n';
 import type { CanvasInputMode } from '@/utils/canvasInput';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 
 interface CanvasBottomBarProps {
+  activeTool: CanvasToolMode;
   zoomPercent: number;
   onSetZoom: (zoom: number, immediate?: boolean) => void;
   onFitView: () => void;
@@ -39,6 +39,7 @@ interface CanvasBottomBarProps {
 }
 
 export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
+  activeTool,
   zoomPercent,
   onSetZoom,
   onFitView,
@@ -49,7 +50,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
-  const canvasToolMode = useAppStore((s) => s.canvasToolMode);
   const setCanvasToolMode = useAppStore((s) => s.setCanvasToolMode);
   const canvasInputMode = useAppStore((s) => s.canvasInputMode);
   const setCanvasInputMode = useAppStore((s) => s.setCanvasInputMode);
@@ -129,7 +129,34 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       style={anyMenuOpen ? { zIndex: 85 } : undefined}
     >
       <div className="otv-canvas-bottom-bar-track">
-      {/* Pointer / Pan / Input Device Popover */}
+      <Button
+        type="button"
+        variant={activeTool === 'select' ? 'secondary' : 'ghost'}
+        size="xs"
+        icon={<RiCursorLine size={14} aria-hidden="true" />}
+        title={isZh ? '选择工具 (V)' : 'Select (V)'}
+        aria-label={isZh ? '选择工具' : 'Select'}
+        aria-pressed={activeTool === 'select'}
+        onClick={() => {
+          trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'select' });
+          setCanvasToolMode('select');
+        }}
+      />
+      <Button
+        type="button"
+        variant={activeTool === 'pan' ? 'secondary' : 'ghost'}
+        size="xs"
+        icon={<RiHand size={14} aria-hidden="true" />}
+        title={isZh ? '抓手平移 (H / 按住空格)' : 'Pan (H / Hold Space)'}
+        aria-label={isZh ? '抓手平移' : 'Pan'}
+        aria-pressed={activeTool === 'pan'}
+        onClick={() => {
+          trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'pan' });
+          setCanvasToolMode('pan');
+        }}
+      />
+
+      {/* Input device settings */}
       <Popover
         open={inputMenuOpen}
         onOpenChange={(open) => {
@@ -143,28 +170,13 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <IconButton
+            <Button
               type="button"
               variant="ghost"
               size="xs"
-              title={
-                canvasToolMode === 'pan'
-                  ? isZh
-                    ? '抓手平移 (H / Space) · 点击切换工具与交互设备'
-                    : 'Pan Mode (H / Space) · Click for tool & input options'
-                  : isZh
-                    ? '选择工具 (V) · 点击切换工具与交互设备'
-                    : 'Select Tool (V) · Click for tool & input options'
-              }
-              aria-label={isZh ? '画布交互工具' : 'Canvas Navigation Tool'}
+              icon={<RiEqualizerLine size={14} aria-hidden="true" />}
+              aria-label={isZh ? '操作方式' : 'Input Device'}
               data-testid="canvas-input-mode-btn"
-              icon={
-                canvasToolMode === 'pan' ? (
-                  <RiHand size={14} aria-hidden="true" />
-                ) : (
-                  <RiCursorLine size={14} aria-hidden="true" />
-                )
-              }
             />
           }
         />
@@ -183,47 +195,6 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             gap: 'var(--od-space-2)',
           }}
         >
-          <div
-            className="otv-subtle"
-            style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, padding: 'var(--od-space-4) var(--od-space-6)' }}
-          >
-            {isZh ? '画布工具' : 'Canvas Tool'}
-          </div>
-          <Button
-            type="button"
-            variant="plain"
-            className={cn('otv-mention-item', canvasToolMode === 'select' && 'active')}
-            onClick={() => {
-              trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'select' });
-              setCanvasToolMode('select');
-              setInputMenuOpen(false);
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <RiCursorLine size={13} aria-hidden="true" />
-              <span>{isZh ? '选择工具 (V)' : 'Select (V)'}</span>
-            </span>
-            {canvasToolMode === 'select' && <RiCheckLine size={13} aria-hidden="true" />}
-          </Button>
-          <Button
-            type="button"
-            variant="plain"
-            className={cn('otv-mention-item', canvasToolMode === 'pan' && 'active')}
-            onClick={() => {
-              trackUiClick('canvas_bottom_bar', 'switch_tool_mode', { option_value: 'pan' });
-              setCanvasToolMode('pan');
-              setInputMenuOpen(false);
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <RiHand size={13} aria-hidden="true" />
-              <span>{isZh ? '抓手平移 (H / Space)' : 'Pan (H / Space)'}</span>
-            </span>
-            {canvasToolMode === 'pan' && <RiCheckLine size={13} aria-hidden="true" />}
-          </Button>
-
-          <Divider hairline="subtle" className="my-1" />
-
           <div
             className="otv-subtle"
             style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, padding: 'var(--od-space-4) var(--od-space-6)' }}
@@ -334,6 +305,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         type="button"
         variant="ghost"
         size="xs"
+        icon={<RiLayoutGridLine size={14} aria-hidden="true" />}
         title={t.workspace.autoLayoutTooltip}
         aria-label={t.workspace.autoLayoutDesc}
         data-testid="canvas-auto-layout-btn"
@@ -341,10 +313,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           trackUiClick('canvas_bottom_bar', 'auto_layout');
           onAutoLayout();
         }}
-      >
-        <RiLayoutGridLine size={14} aria-hidden="true" />
-        <span className="otv-bar-layout-label">{t.workspace.autoLayout}</span>
-      </Button>
+      />
 
       <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
 

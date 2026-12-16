@@ -660,8 +660,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
       await refreshProjectAssets(project.id);
       pushToast(
         isZh
-          ? `已加载 Sculta 场景白模：${preset.name}`
-          : `Loaded Sculta set: ${preset.nameEn}`,
+          ? `已加载场景白模：${preset.name}`
+          : `Loaded 3D set: ${preset.nameEn}`,
         'success',
       );
     } catch (err) {
@@ -1912,12 +1912,12 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
                     icon={<RiCodeSSlashLine size={12} aria-hidden="true" />}
                   >
-                    {isZh ? 'Sculta 代码' : 'Sculta Code'}
+                    {isZh ? '建模代码' : 'Modeling Code'}
                   </Button>
                 </div>
 
                 <div className="otv-d3d-section-label">
-                  {isZh ? 'Sculta 参数化场景预设' : 'Sculta 3D Set Presets'}
+                  {isZh ? '3D 场景预设' : '3D Set Presets'}
                 </div>
                 <div className="otv-d3d-card-list">
                   {presets.map((preset) => {

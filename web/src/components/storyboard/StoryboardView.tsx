@@ -867,7 +867,7 @@ export const StoryboardView: React.FC = () => {
               >
                 <span className="otv-sb-menu-item-main">
                   <RiScissorsCutLine size={13} aria-hidden="true" />
-                  <span>{isZh ? '一键合成成片 (FFmpeg)' : 'Stitch Final MP4'}</span>
+                  <span>{isZh ? '一键合成' : 'Stitch Final MP4'}</span>
                 </span>
               </Button>
             </PopoverContent>

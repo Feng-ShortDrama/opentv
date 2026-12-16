@@ -459,7 +459,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             }}
             icon={<RiCodeSSlashLine size={12} aria-hidden="true" />}
           >
-            <span>{isZh ? 'Sculta 代码' : 'Sculta Code'}</span>
+            <span>{isZh ? '建模代码' : 'Modeling Code'}</span>
           </Button>
         </div>
       </NodeFrame>

@@ -1,4 +1,5 @@
 import { mediaLimitMessage } from '@shared/media-limit';
+import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
@@ -62,6 +63,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   retryPreview,
   children,
 }) => {
+  const displayLabel = displayNodeLabel(data);
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvas = useAppStore((s) =>
@@ -235,7 +237,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     onPortQuickAdd({
       nodeId: id,
       nodeType,
-      nodeLabel: data.label,
+      nodeLabel: displayLabel,
       nodeMode: portMode,
       direction,
       handleId: port.id,
@@ -265,8 +267,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           <span className="otv-node-eyebrow-icon">
             {isRunning || isUploading ? <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
-          <span className="otv-node-eyebrow-title" title={data.label}>
-            {data.label}
+          <span className="otv-node-eyebrow-title" title={displayLabel}>
+            {displayLabel}
           </span>
         </div>
 

@@ -18,6 +18,7 @@ import { PortalContainer } from '../../productRoot';
 import { api } from '../../api/client';
 import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { isPaidMultimodalPlan } from '../../utils/monetization';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { ProjectDownload } from '../ProjectDownload';
@@ -134,6 +135,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const aspectLabel = project.aspectRatio === 'auto' ? (zh ? '自适应' : 'Auto') : project.aspectRatio;
   const local = destination === 'local';
   const editor = editors.find(n => n.id === destination);
+  const editorLabel = editor ? displayNodeLabel(editor.data) : '';
   const stem = fileStem(name);
   const file = stem ? stem + '.mp4' : '';
   const blocked = !canvas || !sources.length || sync !== 'synced' || (local ? !file : !editor);
@@ -251,7 +253,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                       <strong>{local ? file : result.name}</strong>
                       <span role="status">{local
                         ? (zh ? '已请求下载。若未开始，可重新下载。' : 'Download requested. You can download again if needed.')
-                        : (zh ? `已更新画布节点「${editor?.data.label}」` : `Updated canvas node “${editor?.data.label}”`)}</span>
+                        : (zh ? `已更新画布节点「${editorLabel}」` : `Updated canvas node “${editorLabel}”`)}</span>
                       <span className="otv-muted">MP4 · {result.width} × {result.height} · 24 fps</span>
                       <a className={buttonClasses('secondary', buttonSizes.sm)} data-odui-component="link-button"
                         data-testid="export-download" href={url(result)} download={local ? file : result.name}>
@@ -314,7 +316,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                         <SelectDropdown value={destination} disabled={busy || !sources.length || !editors.length} onValueChange={setDestination}
                           ariaLabel={zh ? '导出位置' : 'Destination'} testId="export-destination" options={[
                             { value: 'local', label: zh ? '本地下载' : 'Local download' },
-                            ...editors.map(n => ({ value: n.id, label: (zh ? '画布 · ' : 'Canvas · ') + n.data.label })),
+                            ...editors.map(n => ({ value: n.id, label: (zh ? '画布 · ' : 'Canvas · ') + displayNodeLabel(n.data) })),
                           ]} />
                       </div>
                       {local ? (

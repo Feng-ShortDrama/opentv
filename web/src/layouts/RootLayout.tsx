@@ -412,6 +412,8 @@ export function RootLayout() {
           {toasts.map((toast) => (
             <Alert
               key={toast.id}
+              className="otv-toast"
+              compact
               variant={toast.kind}
               description={toast.billing
                 ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} surface="toast" />
