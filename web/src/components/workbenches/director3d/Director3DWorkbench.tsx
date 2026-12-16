@@ -52,6 +52,7 @@ import type {
   Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
+import { getHost, titleBar } from '@/host';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
@@ -274,6 +275,14 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
+  const host = getHost();
+  const windowInsets = host.available(titleBar) ? host.insets : undefined;
+  const headerInsetStyle: React.CSSProperties | undefined = windowInsets
+    ? {
+        ...(windowInsets.paddingLeft ? { paddingLeft: windowInsets.paddingLeft + 8 } : {}),
+        ...(windowInsets.paddingRight ? { paddingRight: windowInsets.paddingRight + 8 } : {}),
+      }
+    : undefined;
 
   const stageNode = useMemo<CanvasNode | undefined>(() => {
     if (!canvas) return undefined;
@@ -1234,7 +1243,11 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
     <div className="otv-d3d-shell" data-testid="director-3d-workbench">
       <LazyStyle id="director3d" css={director3dCss} />
       {/* Top Header */}
-      <header className="otv-d3d-header">
+      <header
+        className="otv-d3d-header"
+        style={headerInsetStyle}
+        data-window-inset={Boolean(windowInsets?.paddingLeft || windowInsets?.paddingRight) || undefined}
+      >
         <div className="otv-d3d-header-left">
           <IconButton
             type="button"

@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import puppeteer from 'puppeteer-core';
+import { createServer } from '../server/index.ts';
+import {
+  computeClipTargetTime,
+  parseAspectNumeric,
+  resolveTimelineClipMediaCandidates,
+} from '../web/src/components/workbenches/videoeditor/timelineUtils.ts';
+
+const WEB_DIST_DIR = path.resolve('web/dist');
+
+function resolveChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((p): p is string => Boolean(p));
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor', () => {
+  it('resolveTimelineClipMediaCandidates prioritizes cross-project/external thumbnailUrl and keeps assetPath fallback', () => {
+    const localOnly = resolveTimelineClipMediaCandidates('proj-a', {
+      assetPath: 'assets/clip1.mp4',
+      thumbnailUrl: undefined,
+    });
+    assert.equal(localOnly.length, 1);
+    assert.ok(localOnly[0].includes('/projects/proj-a/assets/file?path=assets%2Fclip1.mp4'));
+
+    const crossProj = resolveTimelineClipMediaCandidates('proj-b', {
+      assetPath: 'assets/clip1.mp4',
+      thumbnailUrl: '/api/projects/proj-a/assets/file?path=assets%2Fclip1.mp4',
+    });
+    assert.equal(crossProj.length, 2);
+    assert.ok(crossProj[0].includes('/projects/proj-a/assets/file?path=assets%2Fclip1.mp4'));
+    assert.ok(crossProj[1].includes('/projects/proj-b/assets/file?path=assets%2Fclip1.mp4'));
+
+    const externalThumb = resolveTimelineClipMediaCandidates('proj-a', {
+      assetPath: 'assets/clip1.mp4',
+      thumbnailUrl: 'https://cdn.example.com/clip1.mp4',
+    });
+    assert.deepEqual(externalThumb[0], 'https://cdn.example.com/clip1.mp4');
+    assert.ok(externalThumb[1].includes('/projects/proj-a/assets/file?path=assets%2Fclip1.mp4'));
+
+    assert.equal(parseAspectNumeric('16:9'), 16 / 9);
+    assert.equal(parseAspectNumeric('9:16'), 9 / 16);
+    assert.equal(computeClipTargetTime({ startSec: 0, trimStartSec: 0, speed: 1 }, 6, 4.5), 4.48);
+  });
+
+  it('applies macOS desktop header insets, exact aspect framing, and visible video playback in headless Chrome', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'opentv-wb-inset-'));
+    const handle = await createServer({
+      projectsDir: path.join(tmp, 'projects'),
+      configPath: path.join(tmp, 'config.json'),
+      templatesPath: path.join(tmp, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+      writeRuntimeState: false,
+    });
+
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(async () => {
+      await browser.close();
+      await handle.close();
+      await rm(tmp, { recursive: true, force: true });
+    });
+
+    const { project, canvas } = await handle.store.createProject({ name: 'Workbench Inset Test' });
+    const assetsDir = path.join(tmp, 'projects', project.id, 'assets');
+    await mkdir(assetsDir, { recursive: true });
+    const mp4Path = path.join(assetsDir, 'clip1.mp4');
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc=duration=5:size=640x360:rate=24',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        mp4Path,
+      ],
+      { stdio: 'ignore' },
+    );
+
+    const now = new Date().toISOString();
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: [
+        {
+          id: 'vid-1',
+          type: 'video',
+          position: { x: 80, y: 100 },
+          data: {
+            nodeType: 'video',
+            status: 'completed',
+            label: 'Shot 1',
+            outputAssets: [
+              {
+                id: 'a1',
+                kind: 'video',
+                name: 'clip1.mp4',
+                relativePath: 'assets/clip1.mp4',
+                durationSec: 5,
+                createdAt: now,
+              },
+            ],
+          },
+        },
+        {
+          id: 'ed-1',
+          type: 'editor',
+          position: { x: 460, y: 100 },
+          data: {
+            nodeType: 'editor',
+            status: 'idle',
+            label: 'Master Cut',
+            aspectRatio: '16:9',
+            resolution: '1080p',
+            editorTimeline: {
+              aspectRatio: '16:9',
+              fps: 24,
+              resolution: '1080p',
+              clips: [
+                {
+                  id: 'c1',
+                  label: 'Shot 1',
+                  track: 'video',
+                  kind: 'video',
+                  assetPath: 'assets/clip1.mp4',
+                  startSec: 0,
+                  durationSec: 5,
+                  sourceDurationSec: 5,
+                  trimStartSec: 0,
+                  trimEndSec: 5,
+                  speed: 1,
+                  volume: 1,
+                  muted: false,
+                  brightness: 0,
+                  contrast: 1,
+                  saturation: 1,
+                  filterPreset: 'none',
+                  transitionIn: 'none',
+                },
+              ],
+              subtitles: [],
+              burnSubtitles: false,
+              keepClipAudio: true,
+            },
+          },
+        },
+      ],
+      edges: [{ id: 'e1', source: 'vid-1', target: 'ed-1' }],
+    });
+
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.evaluateOnNewDocument(() => {
+      (window as unknown as Record<string, unknown>).__OPENTV_DESKTOP__ = {
+        platform: 'darwin',
+        insetLeft: 76,
+      };
+    });
+
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
+    const buttons = await page.$$('.otv-editor-card-actions button');
+    await buttons[0].click();
+    await page.waitForSelector('[data-testid="video-editor-workbench"]', { visible: true });
+    await page.waitForFunction(() => {
+      const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
+      return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
+    });
+
+    const expectedRatios: Record<string, number> = {
+      '16:9': 16 / 9,
+      '9:16': 9 / 16,
+      '1:1': 1,
+      '4:3': 4 / 3,
+    };
+
+    for (const [ar, expected] of Object.entries(expectedRatios)) {
+      const clicked = await page.evaluate((text) => {
+        const btn = [...document.querySelectorAll<HTMLButtonElement>('.otv-ve-seg-group button')].find(
+          (b) => b.textContent?.trim() === text,
+        );
+        if (!btn) return false;
+        btn.click();
+        return true;
+      }, ar);
+      assert.ok(clicked, `Aspect button ${ar} should exist`);
+      await page.waitForFunction(
+        (targetAr) =>
+          document.querySelector('.otv-ve-stage-frame')?.getAttribute('data-aspect') === targetAr,
+        {},
+        ar,
+      );
+
+      const metrics = await page.evaluate(() => {
+        const hdr = document.querySelector<HTMLElement>('.otv-ve-header');
+        const closeBtn = document.querySelector<HTMLElement>('[data-testid="close-video-editor-btn"]');
+        const frame = document.querySelector<HTMLElement>('.otv-ve-stage-frame');
+        const vid = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
+        return {
+          paddingLeft: hdr ? Number.parseFloat(getComputedStyle(hdr).paddingLeft) : 0,
+          closeLeft: closeBtn ? closeBtn.getBoundingClientRect().left : 0,
+          frameW: frame ? frame.getBoundingClientRect().width : 0,
+          frameH: frame ? frame.getBoundingClientRect().height : 0,
+          vidW: vid ? vid.getBoundingClientRect().width : 0,
+          vidH: vid ? vid.getBoundingClientRect().height : 0,
+          readyState: vid?.readyState ?? 0,
+          videoWidth: vid?.videoWidth ?? 0,
+          videoHeight: vid?.videoHeight ?? 0,
+        };
+      });
+
+      assert.ok(
+        metrics.paddingLeft >= 84 && metrics.closeLeft >= 84,
+        `Expected macOS traffic-light clearance >= 84px, got paddingLeft=${metrics.paddingLeft}, closeLeft=${metrics.closeLeft}`,
+      );
+      assert.ok(metrics.frameW > 100 && metrics.frameH > 100, `Frame collapsed for ${ar}`);
+      assert.ok(
+        Math.abs(metrics.frameW / metrics.frameH - expected) < 0.03,
+        `Aspect ratio mismatch for ${ar}: got ${metrics.frameW}/${metrics.frameH}`,
+      );
+      assert.ok(metrics.vidW > 100 && metrics.vidH > 100, `Video box collapsed for ${ar}`);
+      assert.ok(metrics.readyState >= 2 && metrics.videoWidth === 640 && metrics.videoHeight === 360);
+    }
+  });
+});

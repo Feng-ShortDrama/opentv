@@ -1,4 +1,4 @@
-import { buildAssetUrl } from '../../../../../shared/asset-urls.ts';
+import { buildAssetUrl, isExternalAssetUrl, localAssetLocation } from '../../../../../shared/asset-urls.ts';
 import type {
   AspectRatio,
   AssetRef,
@@ -707,4 +707,54 @@ export function findSplittableClipAtTime(
       a.startSec - b.startSec,
   );
   return candidates[0];
+}
+
+export function parseAspectNumeric(aspectRatio: string): number {
+  const [wRaw, hRaw] = aspectRatio.split(':').map(Number);
+  if (Number.isFinite(wRaw) && Number.isFinite(hRaw) && wRaw > 0 && hRaw > 0) {
+    return wRaw / hRaw;
+  }
+  return 16 / 9;
+}
+
+export function resolveTimelineClipMediaCandidates(
+  projectId: string | null | undefined,
+  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl'>,
+  resolveUrl: (projectId: string | null | undefined, ref: string) => string = (pid, ref) =>
+    buildAssetUrl(pid, ref),
+): string[] {
+  const assetUrl = clip.assetPath ? resolveUrl(projectId, clip.assetPath) : '';
+  const thumbUrl = clip.thumbnailUrl ? resolveUrl(projectId, clip.thumbnailUrl) : '';
+  const preferThumb = Boolean(
+    thumbUrl &&
+      clip.thumbnailUrl &&
+      (isExternalAssetUrl(clip.thumbnailUrl) ||
+        (() => {
+          const loc = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl });
+          return Boolean(loc.sourceProjectId && loc.sourceProjectId !== projectId);
+        })()),
+  );
+  const ordered = preferThumb ? [thumbUrl, assetUrl] : [assetUrl, thumbUrl];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const url of ordered) {
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
+  }
+  return out;
+}
+
+export function computeClipTargetTime(
+  clip: Pick<EditorTimelineClip, 'startSec' | 'trimStartSec' | 'speed'>,
+  playheadSec: number,
+  mediaDurationSec?: number,
+): number {
+  const speed = clampNum(clip.speed ?? 1, 0.5, 2.0);
+  const raw = Math.max(0, (clip.trimStartSec ?? 0) + (playheadSec - clip.startSec) * speed);
+  if (mediaDurationSec !== undefined && Number.isFinite(mediaDurationSec) && mediaDurationSec > 0.05) {
+    return Math.min(Math.max(0, mediaDurationSec - 0.02), raw);
+  }
+  return raw;
 }
