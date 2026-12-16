@@ -1351,7 +1351,7 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
       await page.waitForSelector('[data-testid="dock-ref-hovercard-locate"]', { timeout: 5000 });
       await page.click('[data-testid="dock-ref-hovercard-locate"]');
-      await new Promise((r) => setTimeout(r, 240));
+      await page.waitForSelector('.react-flow__node[data-id="n-src-video"].selected', { timeout: 5000 });
       assert.equal(
         await page.evaluate(() =>
           document.querySelector('.react-flow__node[data-id="n-src-video"]')?.classList.contains('selected'),
@@ -1360,8 +1360,15 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
         'Clicking Locate on reference chip hovercard must select the upstream node',
       );
 
-      // Re-select target video -> erase the reference chip -> corresponding edge is deleted
-      await page.click('.react-flow__node[data-id="n-tgt-video"]');
+      // Locate can pan the target's center behind the chat pane. Fit both
+      // nodes before clicking and wait for a stable, unobstructed target.
+      await page.keyboard.down('Control');
+      await page.keyboard.press('0');
+      await page.keyboard.up('Control');
+      await page.locator('.react-flow__node[data-id="n-tgt-video"]').filter(node => {
+        const box = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }).setTimeout(5000).click();
       await page.waitForSelector('.otv-dock-ref-thumb[data-ref-kind="video"] [data-testid="dock-ref-remove-btn"]', {
         timeout: 5000,
       });
