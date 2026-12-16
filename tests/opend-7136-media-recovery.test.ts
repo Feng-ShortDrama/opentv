@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -17,6 +17,33 @@ const bytes = {
 };
 const names = { image: 'still.png', audio: 'clip.wav', video: 'clip.mp4' };
 const kinds = ['image', 'audio', 'video'] as const;
+
+test('OPEND-7136: Windows parent checks restore files indexed with forward slashes', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-recovery-win32-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const store = new ProjectStore(home);
+  const { project } = await store.createProject({ name: 'Windows' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: names.image, buffer: bytes.image });
+  const file = path.join(project.rootDir, asset.relativePath);
+  await rm(file);
+
+  // Keep real file I/O on the host while returning Windows separators for the two parent checks.
+  const root = await realpath(project.rootDir);
+  const directory = path.dirname(file);
+  const parent = await realpath(directory);
+  const relative = path.relative;
+  const windowsRelative = path.win32.relative;
+  t.mock.method(path, 'relative', (from: string, to: string) => {
+    if (to === parent || to === directory) return windowsRelative(from, to);
+    return relative(from, to);
+  });
+  assert.equal(path.relative(root, parent), 'assets\\images');
+  const result = await store.recoverAsset(
+    project.id, asset.relativePath, asset.id, new Blob([Uint8Array.from(bytes.image)]).stream(),
+  );
+  assert.equal(result, 'ready');
+  assert.deepEqual(await readFile(file), bytes.image);
+});
 
 test('OPEND-7136: only the original bytes for the indexed asset can restore a missing file', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-restore-'));

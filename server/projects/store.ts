@@ -1811,8 +1811,10 @@ export class ProjectStore {
 
     // Stream to a private sibling first. Keep large transfers outside the project lock.
     const parent = path.dirname(destination);
+    // Compare native relative paths. Asset index keys use "/" on every platform.
+    const expectedParent = path.relative(project.rootDir, parent);
     const root = await realpath(project.rootDir);
-    if (path.relative(root, await realpath(parent)) !== path.dirname(relativePath)) return 'changed';
+    if (path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
     const staging = path.join(parent, '.recover-' + randomUUID());
     const file = await open(staging, 'wx', 0o600);
     try {
@@ -1836,7 +1838,7 @@ export class ProjectStore {
       return await this.withProjectLock(project.id, async (): Promise<AssetRecoveryStatus> => {
         const current = (await this.readAssetIndex(project.rootDir))[relativePath];
         if (!matchesVersion(current) || current.sha256 !== entry.sha256 ||
-            path.relative(root, await realpath(parent)) !== path.dirname(relativePath)) return 'changed';
+            path.relative(root, await realpath(parent)) !== expectedParent) return 'changed';
         try {
           // Exclusive publication also protects a file restored manually during the upload.
           await link(staging, destination);
