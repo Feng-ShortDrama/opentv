@@ -563,6 +563,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   page.setDefaultTimeout(10_000);
   const capture = async (name: string) => {
     if (!screenshots) return;
@@ -883,6 +884,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   page.setDefaultTimeout(10_000);
   await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.agent.favorites.v1',
     JSON.stringify([{ agentId: 'codex', modelId: 'obsolete' }])));
