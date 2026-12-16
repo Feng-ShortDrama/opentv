@@ -1163,7 +1163,7 @@ export function AdaptProductionStage({
                   <span className="adp-prod-shot-badge">
                     S{String(num).padStart(2, '0')} · {displaySec}s
                   </span>
-                  <span className="adp-prod-shot-status" data-tone={waiting ? 'review' : errNode ? 'error' : vidUrl ? 'done' : 'neutral'}>
+                  <span className="adp-prod-shot-status" data-tone={waiting || original || checkingOrder ? 'review' : errNode ? 'error' : vidUrl ? 'done' : 'neutral'}>
                     {isRunning && <Loader2 size={10} className="adp-spin" aria-hidden="true" />}
                     {statusText}
                   </span>

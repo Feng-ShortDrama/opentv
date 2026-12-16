@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
-import { downloadVideoContent, mediaPollDelay, submitImageWithRecovery } from '../server/providers/media-recovery.ts';
+import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from '../server/providers/media-recovery.ts';
 
 async function local(handler: RequestListener, run: (url: string) => Promise<void>) {
   const server = createServer(handler);
@@ -116,4 +116,10 @@ test('slow video generation keeps polling the same live order at a lower rate wi
   assert.equal(mediaPollDelay(15 * minute, timeout, 13 * minute), 0);
   assert.equal(mediaPollDelay(30 * minute, timeout, 30 * minute - 1000), 0);
   assert.equal(mediaPollDelay(3 * minute, 3 * minute), 0);
+  for (const active of ['running', 'processing', 'downloading', 'uploading', 'PROCESSING']) {
+    assert.equal(isActiveVideoTaskStatus(active), true);
+  }
+  for (const inactive of ['queued', 'pending', 'submitted', 'failed', undefined]) {
+    assert.equal(isActiveVideoTaskStatus(inactive), false);
+  }
 });

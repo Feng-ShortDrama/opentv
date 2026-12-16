@@ -1,5 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+const ACTIVE_VIDEO_TASK_STATUSES = new Set(['running', 'processing', 'downloading', 'uploading']);
+
+export function isActiveVideoTaskStatus(status: unknown): boolean {
+  return ACTIVE_VIDEO_TASK_STATUSES.has(String(status ?? '').toLowerCase());
+}
+
 // Only a recent, explicit running state can extend the wait for a video.
 // Do not spend the extra time on an ambiguous submission or a dead connection.
 export function mediaPollDelay(elapsedMs: number, timeoutMs: number, lastRunningMs?: number) {

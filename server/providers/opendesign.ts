@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment, endpoints, isOpenDesignWebUrl } from '../../shared/api-environment.ts';
-import { downloadVideoContent, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
+import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -2544,7 +2544,7 @@ async function pollOpenDesignTask(
       throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}${ref}`);
     }
     if (extendRunningVideo) {
-      lastRunningMs = task.status === 'running' || task.status === 'processing' ? Date.now() - startedAt : undefined;
+      lastRunningMs = isActiveVideoTaskStatus(task.status) ? Date.now() - startedAt : undefined;
     }
     const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
     onProgress?.(progress, message);
@@ -3112,7 +3112,9 @@ export async function generateOpenDesignVideo(opts: {
     () => opts.onProgress?.(92, '视频已生成，正在重新下载原视频，无需重拍…'),
   ).catch(error => {
     if (opts.signal?.aborted || !opts.onReceipt) throw error;
-    throw new Error('OpenDesign video download failed after generation', { cause: error });
+    const httpMatch = error instanceof Error ? error.message.match(/\bdownload HTTP (\d{3})\b/) : null;
+    const suffix = httpMatch ? ` (download HTTP ${httpMatch[1]})` : '';
+    throw new Error(`OpenDesign video download failed after generation${suffix}`, { cause: error });
   });
   return {
     buffers: [buf],
