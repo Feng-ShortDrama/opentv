@@ -1112,6 +1112,72 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.equal(await page.$(tip), null);
   });
 
+  it('keeps GitHub stars legible and the reused tooltip clear of the announcement', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-star-tooltip-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.evaluateOnNewDocument(() => {
+      localStorage.setItem('opentv.locale', 'zh-CN');
+      localStorage.setItem('opentv.theme', 'light');
+      localStorage.setItem('opentv.github-stars', JSON.stringify({ count: 12345, at: Date.now() }));
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const stars = '[data-testid="github-stars-link"]';
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.waitForSelector(stars, { visible: true });
+    const colors = await page.$eval(stars, link => ({
+      primary: getComputedStyle(document.body).color,
+      count: getComputedStyle(link.querySelector('.otv-github-stars-count')!).color,
+      icon: getComputedStyle(link.querySelector('svg')!).fill,
+    }));
+    await page.hover('[data-testid="dismiss-banner"]');
+    await page.waitForSelector(tip);
+    await page.hover(stars);
+    await page.waitForSelector(tip);
+    const layout = await page.$eval(tip, (element, selector) => {
+      const link = document.querySelector(selector)!;
+      const rect = element.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return {
+        fullLabel: element.textContent === link.getAttribute('aria-label') && element.textContent.includes('12,345'),
+        lines: text.getClientRects().length,
+        below: rect.top > link.getBoundingClientRect().bottom,
+        rightGap: window.innerWidth - rect.right,
+        clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
+      };
+    }, stars);
+    assert.deepEqual(layout, { fullLabel: true, lines: 1, below: true, rightGap: 6, clipped: false });
+    assert.equal(colors.count, colors.primary);
+    assert.equal(colors.icon, colors.primary);
+
+    await page.mouse.move(100, 100);
+    await page.setViewport({ width: 320, height: 800 });
+    await page.$eval(stars, link => link.setAttribute('data-icon-tooltip', 'OpenDesign'.repeat(12)));
+    await page.hover(stars);
+    await page.waitForSelector(tip);
+    assert.ok(await page.$eval(tip, element => {
+      const rect = element.getBoundingClientRect();
+      return rect.left >= 6 && rect.right <= window.innerWidth - 6 && element.scrollWidth <= element.clientWidth;
+    }));
+  });
+
   it('shows canvas tooltips for collapsed labels and hides them when labels return', async (t) => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {

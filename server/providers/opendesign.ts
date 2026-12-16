@@ -1,4 +1,5 @@
 import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
+import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -2477,6 +2478,13 @@ export function parseUnknownRequestState(errText: string): { isUnknownState: boo
   return { isUnknownState, taskId };
 }
 
+export class VideoSubmissionUnknownError extends Error {
+  constructor() {
+    super('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+    this.name = 'VideoSubmissionUnknownError';
+  }
+}
+
 export class OpenDesignMediaError extends Error {
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -2620,17 +2628,20 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
+  extendRunningVideo = false,
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
+  let lastRunningMs: number | undefined;
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
     ...buildOpenDesignWorkspaceHeaders(workspaceId),
   };
   let pollCount = 0;
-  while (Date.now() < deadline) {
+  while (true) {
     signal?.throwIfAborted();
-    await delay(2_500, undefined, { signal });
+    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, lastRunningMs);
+    if (!wait) break;
+    await delay(wait, undefined, { signal });
     pollCount += 1;
     let res: Response;
     try {
@@ -2676,6 +2687,9 @@ async function pollOpenDesignTask(
       const id = new URL(taskUrl).pathname.split('/').pop();
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
       throw createOpenDesignTaskFailureError(modality, String(task.status), task.error, ref);
+    }
+    if (extendRunningVideo) {
+      lastRunningMs = isActiveVideoTaskStatus(task.status) ? Date.now() - startedAt : undefined;
     }
     const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
     onProgress?.(progress, message);
@@ -2823,14 +2837,14 @@ export async function generateOpenDesignImage(opts: {
     modelDesc,
   );
 
-  await opts.beforeDispatch?.();
-  checkChargeAccount(cachedStatus?.status, auth.workspaceId);
-  const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
-  });
+  const submitRes = await submitImageWithRecovery(
+    `${auth.apiUrl}${endpoint}`, headers, JSON.stringify(payload),
+    async () => {
+      await opts.beforeDispatch?.();
+      checkChargeAccount(cachedStatus?.status, auth.workspaceId);
+    },
+    opts.signal, () => opts.onProgress?.(12, '会员权益服务暂时不可用，正在重试原图片请求…'),
+  );
   let imageTaskId: string | undefined;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
@@ -3004,28 +3018,20 @@ function videoCost(task: Record<string, unknown>) {
   return parseFiniteUsd(task.actual_cost_usd) ?? parseFiniteUsd(task.actualCostUsd) ?? extractUpstreamCostUsd(task);
 }
 
-async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal) {
-  const download = () => fetch(`${taskUrl}/content`, {
-    headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
-    signal: signal ?? AbortSignal.timeout(120_000),
-  });
-  // The task has already settled. Only retry its content GET.
-  let res = await download();
-  if (res.status >= 500) {
-    await res.body?.cancel();
-    await delay(500, undefined, { signal });
-    res = await download();
-  }
-  if (!res.ok) {
-    if (res.status === 401 || res.status === 402 || res.status === 429) {
-      const errText = await res.text().catch(() => '');
-      throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
-    }
-    throw new Error(`OpenDesign video download HTTP ${res.status}`);
-  }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (!buffer.length) throw new Error('OpenDesign video download empty');
-  return buffer;
+async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal, onRetry?: () => void) {
+  return downloadVideoContent(
+    `${taskUrl}/content`,
+    { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+    signal,
+    onRetry,
+    120_000,
+    async (res) => {
+      if (res.status === 401 || res.status === 402 || res.status === 429) {
+        const errText = await res.text().catch(() => '');
+        throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
+      }
+    },
+  );
 }
 
 export async function recoverOpenDesignVideo(
@@ -3204,7 +3210,7 @@ export async function generateOpenDesignVideo(opts: {
   // receipt pending and never replace this POST with a fresh order.
   const unknownSubmission = (): never => {
     opts.signal?.throwIfAborted();
-    throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+    throw new VideoSubmissionUnknownError();
   };
   const spec = { durationSec: payload.duration, resolution: payload.resolution };
   await opts.beforeDispatch?.({ workspaceId: auth.workspaceId }, spec);
@@ -3258,6 +3264,7 @@ export async function generateOpenDesignVideo(opts: {
       'video',
       async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
       opts.onProgress,
+      true,
     );
   } catch (err) {
     if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
@@ -3271,7 +3278,14 @@ export async function generateOpenDesignVideo(opts: {
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
   opts.onProgress?.(92, '视频已生成，正在下载成片...');
-  const buf = await downloadVideo(taskUrl, auth, opts.signal);
+  const buf = await downloadVideo(taskUrl, auth, opts.signal,
+    () => opts.onProgress?.(92, '视频已生成，正在重新下载原视频，无需重拍…'),
+  ).catch(error => {
+    if (opts.signal?.aborted || !opts.onReceipt || error instanceof OpenDesignMediaError) throw error;
+    const httpMatch = error instanceof Error ? error.message.match(/\bdownload HTTP (\d{3})\b/) : null;
+    const suffix = httpMatch ? ` (download HTTP ${httpMatch[1]})` : '';
+    throw new Error(`OpenDesign video download failed after generation${suffix}`, { cause: error });
+  });
   return {
     buffers: [buf],
     taskId: submittedTaskId,

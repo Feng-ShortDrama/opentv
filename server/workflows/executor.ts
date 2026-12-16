@@ -51,7 +51,7 @@ import type {
   VideoOrder,
 } from '../../shared/types.ts';
 import { LinkError } from '../providers/link.ts';
-import { OpenDesignMediaError, type BeforeVideoDispatch, type VideoReceipt } from '../providers/opendesign.ts';
+import { OpenDesignMediaError, VideoSubmissionUnknownError, type BeforeVideoDispatch, type VideoReceipt } from '../providers/opendesign.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent } from '../events.ts';
 import {
@@ -3637,6 +3637,29 @@ export class WorkflowExecutor {
             throw pendingThrow;
           }
           signal.throwIfAborted();
+
+          // An uncertain submission can still be charged. Wait for the actual
+          // order before spending on later batches, even with stopOnError off.
+          if (isAdaptation && results.some((r, i) => r.status === 'rejected' && batch[i].type === 'video')) {
+            if (results.some((r, i) => batch[i].type === 'video' && r.status === 'rejected' &&
+              (r.reason instanceof VideoSubmissionUnknownError ||
+                (r.reason instanceof Error && /video submission and charge unknown/i.test(r.reason.message))))) {
+              throw new Error('视频提交和扣费状态未知，已暂停后续拍摄。请先核对工作区订单。');
+            }
+            const orders = (await this.store.getProject(projectId)).videoOrders;
+            if (orders?.some(o => o.canvasId === canvasId && o.status === 'pending' &&
+                batch.some((node, i) => node.id === o.nodeId && results[i].status === 'rejected'))) {
+              throw new Error('视频订单待确认，已暂停后续拍摄。请先查询原订单。');
+            }
+          }
+
+          // A fresh catalog can list a model that dispatch later denies. Don't
+          // spend on more shots or change the selected model behind the user.
+          if (isAdaptation && results.some(r => r.status === 'rejected' &&
+            r.reason instanceof OpenDesignMediaError &&
+            (r.reason.billing?.code ?? r.reason.limitCode) === 'tier_limit_exceeded')) {
+            throw new Error('当前工作区套餐不含此模型。请在「模型与声音设置」更换模型，已完成的素材会保留。');
+          }
 
           // A full preparation batch failed on the same upstream. Keep later
           // shots pending instead of submitting the same broken model repeatedly.

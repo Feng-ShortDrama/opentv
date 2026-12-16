@@ -121,3 +121,17 @@ test('director failures keep only their bounded reason and leave the screenplay 
     assert.deepEqual(draft, review);
   }
 });
+
+test('a multi-shot timed script leaves room for full edits in one review', async () => {
+  let calls = 0;
+  const result = await reviewScript({
+    ...review, shots: [1, 2, 3, 4].map(index => ({ ...timed, index })),
+    async generate(_, __, limit) {
+      calls++;
+      assert.equal(limit, 16384);
+      return { modelUsed: 'test', data: { edits: [] } };
+    },
+  });
+  assert.equal(result.status, 'passed');
+  assert.equal(calls, 1);
+});
