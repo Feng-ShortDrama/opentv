@@ -977,7 +977,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.equal(await page.$eval(tip, el => el.textContent), label);
     }
     await page.mouse.move(0, 0);
-    await page.focus(jobs);
+    await page.focus('[data-testid="export-settings-btn"]');
     await page.keyboard.press('Tab');
     await page.waitForSelector(tip);
     assert.equal(await page.$eval(tip, el => el.textContent), 'More actions');
