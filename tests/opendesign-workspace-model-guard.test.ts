@@ -760,6 +760,29 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   assert.equal(state.videoSubmissions.length, 2);
 });
 
+test('OPEND-7254: a second click cannot approve a card while its denial checks the active login', async t => {
+  const { studio, state, run, approve, pending } = await chargeFixture(t);
+  const turn = run();
+  const card = await pending(turn);
+  const firstCheck = Promise.withResolvers<void>();
+  const identity = studio.providers.getAgentSessionIdentity.bind(studio.providers);
+  t.mock.method(studio.providers, 'getAgentSessionIdentity', async () => {
+    await firstCheck.promise;
+    return identity();
+  }, { times: 1 });
+  const deny = approve(card.id, 'deny');
+  let duplicate;
+  try {
+    duplicate = await approve(card.id, 'approve');
+  } finally {
+    firstCheck.resolve();
+  }
+  await deny;
+  await turn;
+  assert.equal(duplicate, null);
+  assert.equal(state.videoSubmissions.length, 0);
+});
+
 test('OPEND-7254: a pending card is invalid while account logout is still in progress', async t => {
   const { studio, state, url, run, approve, pending } = await chargeFixture(t);
   const entered = Promise.withResolvers<void>();

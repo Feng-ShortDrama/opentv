@@ -2140,6 +2140,10 @@ ${choiceHint}
     const active = this.activeRuns.get(key);
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
+    // Claim the first decision before checking the login. A slower denial or
+    // timeout must never be overtaken by a later click or an allow-all action.
+    // The abort listener still releases the waiting turn if validation fails.
+    active.pendingApprovals.delete(approvalId);
 
     try {
       await active.guard.checkLogin?.();
@@ -2147,7 +2151,7 @@ ${choiceHint}
       active.abortController.abort();
       return null;
     }
-    if (active.abortController.signal.aborted || !active.pendingApprovals.has(approvalId)) return null;
+    if (active.stopped || active.abortController.signal.aborted) return null;
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
@@ -2155,7 +2159,7 @@ ${choiceHint}
       const paid = mayUseCredits(tool);
       active.guard.blockReason = decision === 'expired' ? 'expired' : paid ? 'chargeDenied' : 'denied';
     }
-    const resolversToRun: Array<{ resolve: (approved: boolean) => void; value: boolean }> = [];
+    const resolversToRun = [{ resolve: resolver, value: approved }];
 
     if (approved && alwaysAllow) {
       session.permissionMode = 'auto';
@@ -2165,8 +2169,6 @@ ${choiceHint}
       }
       session.approvals = [];
     } else {
-      active.pendingApprovals.delete(approvalId);
-      resolversToRun.push({ resolve: resolver, value: approved });
       session.approvals = session.approvals?.filter((a) => a.id !== approvalId);
     }
 
