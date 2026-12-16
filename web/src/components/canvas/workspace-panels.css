@@ -1863,16 +1863,17 @@
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: flex-end;
   gap: var(--od-space-10);
   padding: var(--od-space-14) var(--od-space-2) var(--od-space-6);
-  text-align: center;
+  text-align: left;
 }
 
 .otv-agent-hero-icon {
   width: 36px;
   height: 36px;
+  margin-left: var(--od-space-8);
   border-radius: var(--otv-radius-md);
   background: var(--otv-grad-agent);
   color: var(--otv-on-brand);
@@ -1883,6 +1884,7 @@
 }
 
 .otv-agent-empty-title {
+  margin-left: var(--od-space-8);
   font-size: var(--od-text-md);
   font-weight: 600;
   color: var(--otv-text-1);
@@ -1933,17 +1935,17 @@
   flex: 1 1 auto;
 }
 
-.otv-agent-prompt-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--otv-text-3);
+.otv-agent-prompt-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--otv-text-3);
   flex-shrink: 0;
-  transition: color 120ms ease;
+  transition: background 120ms ease;
 }
 
-.otv-agent-prompt-card:hover .otv-agent-prompt-icon {
-  color: var(--otv-text-1);
+.otv-agent-prompt-card:hover .otv-agent-prompt-dot {
+  background: var(--otv-text-1);
 }
 
 .otv-agent-prompt-arrow {

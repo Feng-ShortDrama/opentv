@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import RiAddCircleLine from 'open-design-ui/icons/add-circle-line';
+import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -1147,24 +1147,7 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
-  if (!activeProjectId) return null;
-
-  if (agentDock === 'closed') {
-    return (
-      <Button
-        variant="primary"
-        size="sm"
-        type="button"
-        className="otv-agent-reopen-pill"
-        onClick={() => setAgentDock('sidebar')}
-        title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
-      >
-        <RiSparkling2Line size={15} />
-        <span>Agent</span>
-        {unreadCount > 0 && <span className="otv-unread-badge">{unreadCount}</span>}
-      </Button>
-    );
-  }
+  if (!activeProjectId || agentDock === 'closed') return null;
 
   const isRunning = activeSession?.state === 'running';
   const pendingApprovals = activeSession?.approvals ?? [];
@@ -1172,7 +1155,10 @@ export const AgentPanel: React.FC = () => {
   const hasPendingApproval = Boolean(activeApproval);
   const queuedMessages = activeSession?.queuedMessages ?? [];
   const hasNonDefaultSettings =
-    currentMode !== 'auto' || currentPermissionMode === 'on-request';
+    currentMode !== 'auto' ||
+    currentPermissionMode === 'on-request' ||
+    Boolean(choices.executionScope) ||
+    Boolean(choices.requiredProviderId);
   const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const sessionScopeLabel =
     currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
@@ -1182,25 +1168,21 @@ export const AgentPanel: React.FC = () => {
       isZh
         ? [
             {
-              icon: <RiFilmLine size={14} />,
               title: '从一句话策划分镜脚本',
               prompt:
                 '策划一部 16:9 赛博古风短片《赛博长安》，先和我分步确认视觉风格、镜头节奏和配音方案，再搭建剧本、角色设定、分镜画面、动态视频与成片剪辑工作流。',
             },
             {
-              icon: <RiUserLine size={14} />,
               title: '创建角色与场景视觉设定',
               prompt:
                 '分析当前项目中的人物与场景，提取核心外观与氛围描述为角色与场景设定卡，确保多镜头画面一致。',
             },
             {
-              icon: <RiMagicLine size={14} />,
               title: '补全画布并批量生成镜头',
               prompt:
                 '检查当前画布缺失的下游分镜与画面提示词，列出清晰步骤并逐步补全画面、视频与配音链路。',
             },
             {
-              icon: <RiFolderOpenLine size={14} />,
               title: '读取本地剧本与素材目录',
               prompt:
                 '整理当前项目目录中的剧本、参考图与音视频素材，梳理可用资产并给出下一步制作方案。',
@@ -1208,25 +1190,21 @@ export const AgentPanel: React.FC = () => {
           ]
         : [
             {
-              icon: <RiFilmLine size={14} />,
               title: 'Plan a storyboard from one idea',
               prompt:
                 'Plan a 16:9 short film workflow — confirm visual style, pacing, and voiceover choices with me first, then build the script, character sheets, keyframes, video clips, and final cut.',
             },
             {
-              icon: <RiUserLine size={14} />,
               title: 'Create character & scene sheets',
               prompt:
                 'Review the project and create reusable character and scene visual cards for consistent multi-shot generation.',
             },
             {
-              icon: <RiMagicLine size={14} />,
               title: 'Complete canvas & generate shots',
               prompt:
                 'Inspect current canvas nodes, outline a clear step-by-step plan, and wire missing image, video, and audio steps.',
             },
             {
-              icon: <RiFolderOpenLine size={14} />,
               title: 'Import local scripts & media',
               prompt:
                 'Inspect local project scripts, reference images, and media assets, then recommend a production workflow.',
@@ -1322,7 +1300,7 @@ export const AgentPanel: React.FC = () => {
               }
               title={isZh ? '新建会话' : 'New session'}
               aria-label={isZh ? '新建会话' : 'New session'}
-              icon={<RiAddCircleLine size={14} />}
+              icon={<RiAddLine size={15} />}
             />
             {activeSession && activeSession.messages.length > 0 && (
               <>
@@ -1433,7 +1411,7 @@ export const AgentPanel: React.FC = () => {
                   onClick={() => void handleSendText(p.prompt, { clearInput: false })}
                 >
                   <span className="otv-agent-prompt-lead">
-                    <span className="otv-agent-prompt-icon" aria-hidden="true">{p.icon}</span>
+                    <span className="otv-agent-prompt-dot" aria-hidden="true" />
                     <span className="otv-agent-prompt-title otv-truncate">{p.title}</span>
                   </span>
                   <RiArrowRightLine size={13} className="otv-agent-prompt-arrow" aria-hidden="true" />
@@ -1872,6 +1850,51 @@ export const AgentPanel: React.FC = () => {
                 </Button>
               </div>
             </div>
+
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '本轮运行范围' : 'Execution scope'}
+              </div>
+              <SelectDropdown
+                size="sm"
+                placement="top-start"
+                testId="agent-scope"
+                value={choices.executionScope ?? ''}
+                disabled={currentMode === 'plan' || sending || updating}
+                ariaLabel={isZh ? '本轮运行范围' : 'Execution scope for this turn'}
+                options={[
+                  { value: '', label: isZh ? '按任务指定节点' : 'Task-specific nodes' },
+                  { value: 'selected', label: isZh ? '仅限选中节点' : 'Selected nodes only', disabled: !selectedNodes.length },
+                  { value: 'all', label: isZh ? '本轮允许整图运行（可能产生费用）' : 'Allow full workflow this turn (may incur charges)', shortLabel: isZh ? '本轮允许整图' : 'Allow all this turn', disabled: currentMode !== 'auto' },
+                ]}
+                onValueChange={(value) => setChoices({ ...choices, executionScope: value === 'all' || value === 'selected' ? value : undefined })}
+              />
+              {canvas && (
+                <p className="otv-composer-settings-hint" data-testid="agent-canvas-scope" title={canvas.id}>
+                  {canvas.name} · {currentMode === 'canvas-only' ? (isZh ? '仅修改画布' : 'Canvas only')
+                    : currentMode === 'plan' ? (isZh ? '仅做规划' : 'Plan only')
+                    : choices.executionScope === 'all' ? (isZh ? '可运行整图' : 'Whole canvas')
+                    : choices.executionScope === 'selected' ? (isZh ? '仅运行选中节点' : 'Selected nodes only')
+                    : (isZh ? '可运行任务指定节点' : 'Task-specific nodes')}
+                </p>
+              )}
+            </div>
+
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '本轮媒体来源' : 'Media provider'}
+              </div>
+              <SelectDropdown
+                size="sm"
+                placement="top-end"
+                testId="agent-media-source"
+                value={choices.requiredProviderId ?? ''}
+                disabled={sending || updating}
+                ariaLabel={isZh ? '本轮媒体来源' : 'Media provider for this turn'}
+                options={[{ value: '', label: isZh ? '默认' : 'Default' }, ...mediaSources]}
+                onValueChange={(value) => setChoices({ ...choices, requiredProviderId: value || undefined })}
+              />
+            </div>
           </PopoverContent>
 
         {/* Active context chips: mode indicators, selected nodes, mentions */}
@@ -1901,6 +1924,36 @@ export const AgentPanel: React.FC = () => {
                     : isZh
                       ? '仅搭画布'
                       : 'Canvas only'}
+                </span>
+              </PopoverTrigger>
+            )}
+            {choices.executionScope && (
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
+                className="otv-mode-status-chip"
+                data-testid="agent-scope-chip"
+                data-value={choices.executionScope}
+                title={isZh ? '点击调整本轮运行范围' : 'Click to adjust execution scope'}
+              >
+                <span>
+                  {choices.executionScope === 'all'
+                    ? isZh
+                      ? '本轮允许整图'
+                      : 'Full workflow'
+                    : isZh
+                      ? '仅限选中节点'
+                      : 'Selected only'}
+                </span>
+              </PopoverTrigger>
+            )}
+            {choices.requiredProviderId && (
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
+                className="otv-mode-status-chip"
+                title={isZh ? '点击调整本轮媒体来源' : 'Click to adjust media provider'}
+              >
+                <span>
+                  {mediaSources.find((s) => s.value === choices.requiredProviderId)?.label ?? choices.requiredProviderId}
                 </span>
               </PopoverTrigger>
             )}
@@ -1964,44 +2017,6 @@ export const AgentPanel: React.FC = () => {
             ))}
           </div>
         )}
-
-        {canvas && (
-          <div className="otv-subtle otv-truncate" data-testid="agent-canvas-scope" title={canvas.id}>
-            {canvas.name} · {currentMode === 'canvas-only' ? (isZh ? '仅修改画布' : 'Canvas only')
-              : currentMode === 'plan' ? (isZh ? '仅做规划' : 'Plan only')
-              : choices.executionScope === 'all' ? (isZh ? '可运行整图' : 'Whole canvas')
-              : choices.executionScope === 'selected' ? (isZh ? '仅运行选中节点' : 'Selected nodes only')
-              : (isZh ? '可运行任务指定节点' : 'Task-specific nodes')}
-          </div>
-        )}
-        <div className="otv-agent-header-row">
-          <SelectDropdown
-            size="sm"
-            placement="top-start"
-            style={{ flex: '1 1 0', minWidth: 0 }}
-            testId="agent-scope"
-            value={choices.executionScope ?? ''}
-            disabled={currentMode === 'plan' || sending || updating}
-            ariaLabel={isZh ? '本轮运行范围' : 'Execution scope for this turn'}
-            options={[
-              { value: '', label: isZh ? '按任务指定节点' : 'Task-specific nodes' },
-              { value: 'selected', label: isZh ? '仅限选中节点' : 'Selected nodes only', disabled: !selectedNodes.length },
-              { value: 'all', label: isZh ? '本轮允许整图运行（可能产生费用）' : 'Allow full workflow this turn (may incur charges)', shortLabel: isZh ? '本轮允许整图' : 'Allow all this turn', disabled: currentMode !== 'auto' },
-            ]}
-            onValueChange={(value) => setChoices({ ...choices, executionScope: value === 'all' || value === 'selected' ? value : undefined })}
-          />
-          <SelectDropdown
-            size="sm"
-            placement="top-end"
-            style={{ flex: '1 1 0', minWidth: 0 }}
-            testId="agent-media-source"
-            value={choices.requiredProviderId ?? ''}
-            disabled={sending || updating}
-            ariaLabel={isZh ? '本轮媒体来源' : 'Media provider for this turn'}
-            options={[{ value: '', label: isZh ? '媒体来源 · 默认' : 'Default media provider' }, ...mediaSources]}
-            onValueChange={(value) => setChoices({ ...choices, requiredProviderId: value || undefined })}
-          />
-        </div>
 
         <div
           className="otv-agent-composer-box"

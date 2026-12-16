@@ -11,7 +11,8 @@ import {
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
-import { buttonClasses, buttonSizes } from 'open-design-ui/button';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { CanvasSubBar } from '../components/chrome/CanvasSubBar';
 import { LazyBoundary, RouteLoadingFallback } from '../components/common/RouteBoundary';
@@ -49,6 +50,7 @@ export function WorkspaceLayout() {
   const activeDrawer = useAppStore((s) => s.activeDrawer);
   const drawerPinned = useAppStore((s) => s.drawerPinned);
   const agentDock = useAppStore((s) => s.agentDock);
+  const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openProject = useAppStore((s) => s.openProject);
   const openCanvas = useAppStore((s) => s.openCanvas);
   const syncWorkspaceView = useAppStore((s) => s.syncWorkspaceView);
@@ -447,6 +449,21 @@ export function WorkspaceLayout() {
           >
             <span className="otv-workspace-splitter-pill" aria-hidden="true" />
           </div>
+        )}
+        {!hostChrome && agentDock === 'closed' && (
+          <Button
+            variant="primary"
+            size="sm"
+            type="button"
+            className="otv-agent-reopen-pill"
+            data-testid="floating-reopen-agent-btn"
+            onClick={() => setAgentDock('sidebar')}
+            title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
+            aria-label={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
+          >
+            <RiSparkling2Line size={15} aria-hidden="true" />
+            <span>Agent</span>
+          </Button>
         )}
         {!hostChrome && agentDock !== 'closed' && (
           <LazyBoundary
