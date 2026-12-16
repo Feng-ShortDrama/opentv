@@ -1098,17 +1098,21 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       preset.category,
       preset.id,
     );
+    const presetById = new Map(allPresets.map((p) => [p.id, p]));
+    const targetSnippet = preset.promptSnippet.trim();
+    const selectedSnippets = (presets: typeof node.data.presets) =>
+      getAllSelectedPresetIds(presets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter((s): s is string => typeof s === 'string' && s.length > 0 && s !== targetSnippet);
     let nextPrompt = node.data.prompt ?? '';
     if (selected) {
-      nextPrompt = appendPresetPromptSnippet(nextPrompt, preset.promptSnippet);
+      nextPrompt = appendPresetPromptSnippet(nextPrompt, preset.promptSnippet, selectedSnippets(node.data.presets));
     } else {
-      const presetById = new Map(allPresets.map((p) => [p.id, p]));
-      const targetSnippet = preset.promptSnippet.trim();
       const stillReferenced = getAllSelectedPresetIds(nextPresets).some(
         (id) => presetById.get(id)?.promptSnippet.trim() === targetSnippet,
       );
       if (!stillReferenced) {
-        nextPrompt = removePresetPromptSnippet(nextPrompt, preset.promptSnippet);
+        nextPrompt = removePresetPromptSnippet(nextPrompt, preset.promptSnippet, selectedSnippets(nextPresets));
       }
     }
 
@@ -1146,10 +1150,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       ),
     ).sort((a, b) => b.length - a.length);
 
+    const protectedSnippets = Array.from(remainingSnippets);
     let nextPrompt = node.data.prompt ?? '';
-    for (const snippet of snippetsToRemove) {
-      nextPrompt = removePresetPromptSnippet(nextPrompt, snippet);
-    }
+    for (const snippet of snippetsToRemove) nextPrompt = removePresetPromptSnippet(nextPrompt, snippet, protectedSnippets);
 
     updateNode(
       node.id,

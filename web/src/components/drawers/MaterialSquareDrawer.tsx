@@ -7,6 +7,7 @@ import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS } from '@shared/mater
 import {
   addNodeStylePreset,
   appendPresetPromptSnippet,
+  getAllSelectedPresetIds,
   supportsVisualPresets,
 } from '@shared/node-presets';
 import type { MaterialCategory, MaterialPreset } from '@shared/types';
@@ -55,7 +56,19 @@ export const MaterialSquareDrawer: React.FC = () => {
         preset.category,
         preset.id,
       );
-      const nextPrompt = appendPresetPromptSnippet(presetTargetNode.data.prompt, preset.promptSnippet);
+      const allPresets = [...OFFICIAL_MATERIAL_PRESETS, ...userPresets];
+      const presetById = new Map(allPresets.map((p) => [p.id, p]));
+      const protectedSnippets = getAllSelectedPresetIds(presetTargetNode.data.presets)
+        .map((id) => presetById.get(id)?.promptSnippet.trim())
+        .filter(
+          (s): s is string =>
+            typeof s === 'string' && s.length > 0 && s !== preset.promptSnippet.trim(),
+        );
+      const nextPrompt = appendPresetPromptSnippet(
+        presetTargetNode.data.prompt,
+        preset.promptSnippet,
+        protectedSnippets,
+      );
 
       updateNode(
         presetTargetNode.id,

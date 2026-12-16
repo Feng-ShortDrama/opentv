@@ -1419,9 +1419,14 @@ export class WorkflowExecutor {
     const existingBlocks = [node.data.prompt?.trim(), ...upstreamPromptParts].filter(
       (p): p is string => Boolean(p && p.length > 0),
     );
-    const missingPresetSnippets = presetSnippets.filter((snippet) => {
+    const missingPresetSnippets = presetSnippets.filter((snippet, index) => {
       const trimmed = snippet.trim();
-      return Boolean(trimmed) && !existingBlocks.some((block) => hasDelimitedPresetSnippet(block, trimmed));
+      if (!trimmed) return false;
+      const protectedSnippets = presetSnippets
+        .filter((_, otherIndex) => otherIndex !== index)
+        .map((other) => other.trim())
+        .filter(Boolean);
+      return !existingBlocks.some((block) => hasDelimitedPresetSnippet(block, trimmed, protectedSnippets));
     });
     return [...existingBlocks, ...missingPresetSnippets].join('\n\n');
   }

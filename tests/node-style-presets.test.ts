@@ -15,6 +15,7 @@ import {
   getCategoryPresetCounts,
   getCategoryPresetIds,
   hasAnySelectedPreset,
+  hasDelimitedPresetSnippet,
   isPresetSelectedInNode,
   normalizeNodeStylePresets,
   removePresetPromptSnippet,
@@ -222,6 +223,114 @@ describe('Node style presets multi-select, counting, and prompt sync (OPEND-7292
     assert.equal(
       removePresetPromptSnippet(`第一行, ${styleA.promptSnippet}\n第二行`, styleA.promptSnippet),
       '第一行\n第二行',
+    );
+  });
+
+  it('protects longer overlapping comma-containing preset snippets when appending or removing shorter snippets', () => {
+    const longSnippet = 'tall man, red coat';
+    const shortSnippet = 'tall man';
+
+    // Adding a shorter snippet must not be skipped just because it appears inside a longer selected snippet.
+    assert.equal(
+      appendPresetPromptSnippet(longSnippet, shortSnippet, [longSnippet]),
+      'tall man, red coat, tall man',
+    );
+    assert.equal(
+      appendPresetPromptSnippet(`${shortSnippet}, ${longSnippet}`, shortSnippet, [longSnippet]),
+      'tall man, tall man, red coat',
+    );
+
+    // Removing the shorter snippet must never delete the matching prefix inside the longer snippet.
+    assert.equal(
+      removePresetPromptSnippet('tall man, red coat, tall man', shortSnippet, [longSnippet]),
+      longSnippet,
+    );
+    assert.equal(
+      removePresetPromptSnippet(`${shortSnippet}, ${longSnippet}`, shortSnippet, [longSnippet]),
+      longSnippet,
+    );
+    assert.equal(removePresetPromptSnippet(longSnippet, shortSnippet, [longSnippet]), longSnippet);
+    assert.equal(
+      hasDelimitedPresetSnippet(longSnippet, shortSnippet, [longSnippet]),
+      false,
+      'Shorter snippet must not be considered present inside a protected longer snippet',
+    );
+  });
+
+  it('deduplicates overlapping comma-containing user presets in WorkflowExecutor.composePrompt', async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-preset-overlap-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const longPreset = await store.createUserMaterial({
+      category: 'style',
+      name: 'Tall Man Red Coat',
+      nameEn: 'Tall Man Red Coat',
+      description: 'Long overlapping snippet',
+      promptSnippet: 'tall man, red coat',
+      tags: ['Custom'],
+    });
+    const shortPreset = await store.createUserMaterial({
+      category: 'style',
+      name: 'Tall Man',
+      nameEn: 'Tall Man',
+      description: 'Short overlapping snippet',
+      promptSnippet: 'tall man',
+      tags: ['Custom'],
+    });
+    const { project, canvas } = await store.createProject({ name: 'Overlapping Preset Exec' });
+    const makeNode = (id: string, prompt: string): CanvasNode => ({
+      id,
+      type: 'image',
+      position: { x: 0, y: 0 },
+      data: {
+        label: id,
+        nodeType: 'image',
+        status: 'idle',
+        mode: 'text-to-image',
+        model: 'google/nano-banana-3/text-to-image',
+        prompt,
+        aspectRatio: '9:16',
+        presets: {
+          styleIds: [longPreset.id, shortPreset.id],
+        },
+      },
+    });
+    const longOnlyNode = makeNode('img-overlap-missing', 'tall man, red coat');
+    const bothNode = makeNode('img-overlap-present', 'tall man, red coat, tall man');
+    await store.updateCanvas(project.id, canvas.id, { nodes: [longOnlyNode, bothNode] });
+
+    const capturedPrompts: Record<string, string> = {};
+    let currentRunId = '';
+    const executor = new WorkflowExecutor(
+      store,
+      makeMockProviders({
+        generateImage: async ({ prompt }) => {
+          capturedPrompts[currentRunId] = prompt;
+          return {
+            outputs: [{ buffer: Buffer.from('png'), mimeType: 'image/png', filename: 'img.png' }],
+            model: 'google/nano-banana-3/text-to-image',
+            costUsd: 0.01,
+          };
+        },
+      }),
+    );
+
+    currentRunId = longOnlyNode.id;
+    const missingRes = await executor.runNode(project.id, canvas.id, longOnlyNode.id);
+    assert.equal(missingRes.node.data.status, 'completed');
+    assert.equal(
+      capturedPrompts[longOnlyNode.id],
+      'tall man, red coat\n\ntall man',
+      'Shorter preset snippet must still be appended when only present inside a longer selected snippet',
+    );
+
+    currentRunId = bothNode.id;
+    const presentRes = await executor.runNode(project.id, canvas.id, bothNode.id);
+    assert.equal(presentRes.node.data.status, 'completed');
+    assert.equal(
+      capturedPrompts[bothNode.id],
+      'tall man, red coat, tall man',
+      'Both overlapping preset snippets must deduplicate when already present',
     );
   });
 

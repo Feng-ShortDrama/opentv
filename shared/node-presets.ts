@@ -232,25 +232,64 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function maskProtectedPresetSnippets(
+  text: string,
+  snippet: string,
+  protectedSnippets?: readonly string[],
+): { masked: string; restore: (value: string) => string } {
+  if (!protectedSnippets || protectedSnippets.length === 0) {
+    return { masked: text, restore: (value) => value };
+  }
+  const targetLength = snippet.trim().length;
+  const uniqueProtected = Array.from(
+    new Set(
+      protectedSnippets
+        .map((candidate) => (typeof candidate === 'string' ? candidate.trim() : ''))
+        .filter((candidate) => candidate.length > targetLength),
+    ),
+  ).sort((a, b) => b.length - a.length || a.localeCompare(b));
+
+  const replacements: Array<{ token: string; value: string }> = [];
+  let masked = text;
+  for (const value of uniqueProtected) {
+    if (!masked.includes(value)) continue;
+    // Private-use placeholder: never contains commas, newlines, or ASCII preset text.
+    const token = `\uE000${String.fromCharCode(0xE100 + replacements.length)}\uE001`;
+    masked = masked.split(value).join(token);
+    replacements.push({ token, value });
+  }
+  return {
+    masked,
+    restore: (value) =>
+      replacements.reduce(
+        (restored, { token, value: protectedValue }) => restored.split(token).join(protectedValue),
+        value,
+      ),
+  };
+}
+
 export function hasDelimitedPresetSnippet(
   prompt: string | undefined,
   snippet: string,
+  protectedSnippets?: readonly string[],
 ): boolean {
   const raw = prompt ?? '';
   const trimmedSnippet = snippet.trim();
   if (!trimmedSnippet || !raw) return false;
+  const { masked } = maskProtectedPresetSnippets(raw, trimmedSnippet, protectedSnippets);
   const escaped = escapeRegExp(trimmedSnippet);
-  return new RegExp(`(?:^|[,，\\n])[ \\t]*${escaped}[ \\t]*(?=$|[,，\\n])`).test(raw);
+  return new RegExp(`(?:^|[,，\\n])[ \\t]*${escaped}[ \\t]*(?=$|[,，\\n])`).test(masked);
 }
 
 export function appendPresetPromptSnippet(
   prompt: string | undefined,
   snippet: string,
+  protectedSnippets?: readonly string[],
 ): string {
   const trimmedPrompt = (prompt ?? '').trim();
   const trimmedSnippet = snippet.trim();
   if (!trimmedSnippet) return trimmedPrompt;
-  if (hasDelimitedPresetSnippet(trimmedPrompt, trimmedSnippet)) return trimmedPrompt;
+  if (hasDelimitedPresetSnippet(trimmedPrompt, trimmedSnippet, protectedSnippets)) return trimmedPrompt;
   if (!trimmedPrompt) return trimmedSnippet;
   const base = trimmedPrompt.replace(/[ \t]*[,，][ \t]*$/, '');
   return base ? `${base}, ${trimmedSnippet}` : trimmedSnippet;
@@ -259,12 +298,14 @@ export function appendPresetPromptSnippet(
 export function removePresetPromptSnippet(
   prompt: string | undefined,
   snippet: string,
+  protectedSnippets?: readonly string[],
 ): string {
   const raw = prompt ?? '';
   const trimmedSnippet = snippet.trim();
-  if (!trimmedSnippet || !hasDelimitedPresetSnippet(raw, trimmedSnippet)) return raw;
+  if (!trimmedSnippet || !hasDelimitedPresetSnippet(raw, trimmedSnippet, protectedSnippets)) return raw;
+  const { masked, restore } = maskProtectedPresetSnippets(raw, trimmedSnippet, protectedSnippets);
   const escaped = escapeRegExp(trimmedSnippet);
-  let next = raw.replace(
+  let next = masked.replace(
     new RegExp(`[ \\t]*[,，][ \\t]*${escaped}(?=[ \\t]*(?:[,，\\n]|$))`, 'g'),
     '',
   );
@@ -284,5 +325,5 @@ export function removePresetPromptSnippet(
     new RegExp(`^[ \\t]*${escaped}[ \\t]*$`),
     '',
   );
-  return next.trim();
+  return restore(next).trim();
 }

@@ -870,8 +870,51 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     const waitPopoverClosed = () =>
       page.waitForFunction(() => !document.querySelector('[data-testid="dock-presets-popover"]'), { timeout: 5_000 });
 
+    const waitForStablePresetsButton = () =>
+      page.evaluate(async () => {
+        const selector = '[data-testid="dock-presets-btn"]';
+        const nextFrame = () =>
+          new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const read = () => {
+          const el = document.querySelector<HTMLElement>(selector);
+          if (!el) return null;
+          const rect = el.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          const hit = el.contains(document.elementFromPoint(x, y));
+          return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, hit };
+        };
+        const started = performance.now();
+        let prev = read();
+        let stableFrames = 0;
+        while (performance.now() - started < 5_000) {
+          await nextFrame();
+          const cur = read();
+          if (!cur || !cur.hit || cur.width <= 0 || cur.height <= 0) {
+            prev = cur;
+            stableFrames = 0;
+            continue;
+          }
+          if (
+            prev &&
+            Math.abs(cur.left - prev.left) < 0.01 &&
+            Math.abs(cur.top - prev.top) < 0.01 &&
+            Math.abs(cur.width - prev.width) < 0.01 &&
+            Math.abs(cur.height - prev.height) < 0.01
+          ) {
+            stableFrames += 1;
+            if (stableFrames >= 4) return cur;
+          } else {
+            stableFrames = 0;
+          }
+          prev = cur;
+        }
+        throw new Error('dock-presets-btn did not stabilize');
+      });
+
     const openPresets = async () => {
-      await page.click('[data-testid="dock-presets-btn"]');
+      const box = await waitForStablePresetsButton();
+      await page.mouse.click(box.left + box.width / 2, box.top + box.height / 2);
       await waitPopoverOpen();
     };
 
@@ -1005,6 +1048,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     await page.waitForSelector('[data-id="node-script-1"]');
     await page.click('[data-id="node-script-1"]');
     await page.waitForSelector('[data-testid="dock-presets-btn"]');
+    await waitForStablePresetsButton();
     assert.equal(await readBadge(), '3', 'Badge count must persist identically across reload');
 
     // 7. Clear current tab ("style") then clear all, then verify Undo & Redo
