@@ -76,6 +76,8 @@ import { hasConfiguredRemoteProvider } from '../../utils/providerReadiness';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
+import { PortalContainer } from '../../productRoot';
 import { AgentModelPicker } from './AgentModelPicker';
 import {
   ApprovalCard,
@@ -219,6 +221,7 @@ export const AgentPanel: React.FC = () => {
   const [mentionTab, setMentionTab] = useState<MentionTab>('node');
   const [slashOpen, setSlashOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const portalContainer = React.use(PortalContainer);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(true);
   const [followUpMode, setFollowUpMode] = useState<AgentFollowUpMode>('queue');
@@ -288,7 +291,7 @@ export const AgentPanel: React.FC = () => {
     if (currentAgentId === 'opentv-native') {
       return {
         id: 'opentv-native',
-        label: isZh ? 'OpenTV 智能导演' : 'OpenTV Native',
+        label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
         bin: 'builtin',
         installed: true,
         builtin: true,
@@ -307,7 +310,7 @@ export const AgentPanel: React.FC = () => {
     if (currentAgentId !== 'opentv-native') {
       alts.push({
         id: 'opentv-native',
-        label: isZh ? 'OpenTV 智能导演' : 'OpenTV Native',
+        label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
       });
     }
     for (const ag of discoveredAgents) {
@@ -468,12 +471,11 @@ export const AgentPanel: React.FC = () => {
 
   // Dismiss composer popovers on outside click or Escape
   useEffect(() => {
-    if (!mentionOpen && !slashOpen && !settingsOpen && !attachOpen && !drawerOpen) return;
+    if (!mentionOpen && !slashOpen && !attachOpen && !drawerOpen) return;
     const onDown = (e: MouseEvent) => {
       if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
         setMentionOpen(false);
         setSlashOpen(false);
-        setSettingsOpen(false);
         setAttachOpen(false);
       }
     };
@@ -481,7 +483,6 @@ export const AgentPanel: React.FC = () => {
       if (e.key === 'Escape') {
         setMentionOpen(false);
         setSlashOpen(false);
-        setSettingsOpen(false);
         setAttachOpen(false);
         setDrawerOpen(false);
       }
@@ -492,7 +493,7 @@ export const AgentPanel: React.FC = () => {
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [mentionOpen, slashOpen, settingsOpen, attachOpen, drawerOpen]);
+  }, [mentionOpen, slashOpen, attachOpen, drawerOpen]);
 
   const unreadCount = useMemo(() => {
     const curProjectTasks = sessions.map((s) => summarizeAgentSession(s, activeProject?.name));
@@ -731,8 +732,8 @@ export const AgentPanel: React.FC = () => {
       const nextAgentLabel =
         next.agentId === 'opentv-native'
           ? ctx.isZh
-            ? 'OpenTV 智能导演'
-            : 'OpenTV Native'
+            ? 'OpenDesign TV 智能导演'
+            : 'OpenDesign TV Native'
           : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
       if (ctx.activeProjectId && ctx.activeCanvasId) {
@@ -1237,7 +1238,7 @@ export const AgentPanel: React.FC = () => {
   return (
     <aside
       className={panelClass}
-      aria-label="OpenTV Agent"
+      aria-label="OpenDesign TV Agent"
       data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}
       onDragEnter={(e) => {
@@ -1760,11 +1761,26 @@ export const AgentPanel: React.FC = () => {
           </div>
         )}
 
-        {/* Agent settings popover (Execution mode + Step approval + Follow-up policy) */}
-        {settingsOpen && (
-          <div
+        <Popover
+          open={settingsOpen}
+          onOpenChange={(open) => {
+            setSettingsOpen(open);
+            if (open) {
+              setAttachOpen(false);
+              setMentionOpen(false);
+              setSlashOpen(false);
+            }
+          }}
+        >
+          <PopoverContent
+            container={portalContainer}
+            anchor={composerRef}
+            placement="top"
+            collisionAvoidance={{ side: 'none', align: 'shift' }}
+            sideOffset={8}
+            arrow={false}
+            positionerClassName="otv-od-positioner"
             className="otv-composer-settings-popover"
-            role="dialog"
             aria-label={isZh ? '执行与确认设置' : 'Execution & confirmation settings'}
           >
             <div className="otv-composer-settings-group">
@@ -1856,30 +1872,25 @@ export const AgentPanel: React.FC = () => {
                 </Button>
               </div>
             </div>
-          </div>
-        )}
+          </PopoverContent>
 
         {/* Active context chips: mode indicators, selected nodes, mentions */}
         {(mentions.length > 0 || selectedNodes.length > 0 || hasNonDefaultSettings) && (
           <div className="otv-agent-chips-row">
             {currentPermissionMode === 'on-request' && (
-              <Button
-                variant="plain"
-                type="button"
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
                 className="otv-mode-status-chip is-confirm"
-                onClick={() => setSettingsOpen((v) => !v)}
                 title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
               >
                 <RiShieldCheckLine size={11} />
                 <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
-              </Button>
+              </PopoverTrigger>
             )}
             {currentMode !== 'auto' && (
-              <Button
-                variant="plain"
-                type="button"
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
                 className="otv-mode-status-chip"
-                onClick={() => setSettingsOpen((v) => !v)}
                 title={isZh ? '点击切换工作模式' : 'Click to change mode'}
               >
                 <span>
@@ -1891,7 +1902,7 @@ export const AgentPanel: React.FC = () => {
                       ? '仅搭画布'
                       : 'Canvas only'}
                 </span>
-              </Button>
+              </PopoverTrigger>
             )}
             {selectedNodes.length > 0 && (
               <span className="otv-user-mention-tag">
@@ -2158,28 +2169,26 @@ export const AgentPanel: React.FC = () => {
                 isZh={isZh}
                 testId="agent-composer-model-picker"
                 disabled={sending || updating}
+                onOpen={() => {
+                  setAttachOpen(false);
+                  setMentionOpen(false);
+                  setSlashOpen(false);
+                  setSettingsOpen(false);
+                }}
                 onSelect={handleModelPickerSelect}
               />
             </div>
 
             <div className="otv-agent-composer-right">
-              <Button
-                variant="plain"
-                type="button"
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
                 className={`otv-composer-settings-btn ${settingsOpen ? 'is-open' : ''}`}
                 data-has-badge={hasNonDefaultSettings || undefined}
-                onClick={() => {
-                  setSettingsOpen((v) => !v);
-                  setAttachOpen(false);
-                  setMentionOpen(false);
-                  setSlashOpen(false);
-                }}
                 title={isZh ? '确认策略与工作模式' : 'Confirmation & workflow settings'}
                 aria-label={isZh ? '确认策略与工作模式' : 'Confirmation & workflow settings'}
-                aria-expanded={settingsOpen}
               >
                 <RiEqualizerLine size={13} />
-              </Button>
+              </PopoverTrigger>
 
               {isRunning && !input.trim() && attachments.length === 0 ? (
                 <Button
@@ -2222,6 +2231,7 @@ export const AgentPanel: React.FC = () => {
             </div>
           </div>
         </div>
+        </Popover>
       </div>
       )}
 

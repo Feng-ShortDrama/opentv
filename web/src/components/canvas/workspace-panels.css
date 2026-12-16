@@ -1103,7 +1103,7 @@
   min-width: 0;
 }
 
-/* ==================== LibTV-Style Spacious Floating Node Param Dock ==================== */
+/* ==================== Floating Node Param Dock ==================== */
 .otv-param-dock-wrap {
   position: absolute;
   left: 50%;
@@ -1115,31 +1115,28 @@
 }
 
 .otv-param-dock {
+  --dock-outline: var(--otv-border);
+  container: prompt-dock / inline-size;
   max-height: var(--otv-dock-max-h, none);
   overflow-y: auto;
-  background: var(--otv-elevated);
-  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-composer-bg);
+  border: var(--od-space-4) solid var(--otv-elevated);
   border-radius: var(--od-radius-step-20);
-  box-shadow: var(--otv-shadow-lg);
-  padding: var(--od-space-16) var(--od-space-18);
+  box-shadow: inset 0 0 0 1px var(--dock-outline), var(--otv-shadow-lg);
+  padding: var(--od-space-10) var(--od-space-10) var(--od-space-8);
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-12);
+  gap: var(--od-space-4);
+}
+
+.otv-param-dock:focus-within {
+  --dock-outline: color-mix(in srgb, var(--otv-text-1) 24%, var(--otv-border));
 }
 
 .otv-dock-composer-box {
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-8);
-  padding: var(--od-space-12) var(--od-space-14) var(--od-space-10);
-  border-radius: var(--od-radius-step-14);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
-  transition: border-color 140ms ease;
-}
-
-.otv-dock-composer-box:focus-within {
-  border-color: var(--otv-border);
+  gap: var(--od-space-6);
 }
 
 .otv-dock-top-strip {
@@ -1281,9 +1278,9 @@
 
 .otv-dock-prompt-input {
   width: 100%;
-  min-height: 76px;
-  max-height: 156px;
-  padding: var(--od-space-4) var(--od-space-2) var(--od-space-16);
+  min-height: 60px;
+  max-height: 140px;
+  padding: var(--od-space-4) var(--od-space-2) 0;
   border: 0;
   background: transparent;
   color: var(--otv-text-1);
@@ -1294,21 +1291,21 @@
   box-sizing: border-box;
 }
 
-.otv-dock-estimate-note {
-  display: block;
-  padding-top: var(--od-space-4);
-  padding-right: var(--od-space-64);
+.otv-dock-prompt-meta {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--od-space-6);
+  flex: none;
+  padding-inline: var(--od-space-2);
   font-size: var(--od-text-xs);
+  line-height: 16px;
   color: var(--otv-description);
 }
 
 .otv-dock-char-count {
-  position: absolute;
-  right: var(--od-space-2);
-  bottom: var(--od-space-2);
-  font-size: var(--od-text-xs);
-  color: var(--otv-description);
-  pointer-events: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .otv-dock-footer-bar {
@@ -1316,7 +1313,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-10);
-  padding-top: var(--od-space-2);
   flex-wrap: wrap;
 }
 
@@ -1640,13 +1636,6 @@
 }
 
 @container canvas-stage (max-width: 620px) {
-  .otv-param-dock {
-    padding: var(--od-space-12) var(--od-space-14);
-    gap: var(--od-space-10);
-  }
-  .otv-dock-composer-box {
-    padding: var(--od-space-10) var(--od-space-12) var(--od-space-8);
-  }
   .otv-dock-inline-btn {
     padding: 0 var(--od-space-6);
     font-size: var(--od-text-sm);
@@ -1666,13 +1655,6 @@
     bottom: var(--od-space-56);
     width: calc(100% - var(--od-space-16));
   }
-  .otv-param-dock {
-    padding: var(--od-space-8) var(--od-space-10);
-    gap: var(--od-space-6);
-  }
-  .otv-dock-composer-box {
-    padding: var(--od-space-8) var(--od-space-10);
-  }
   .otv-dock-inline-btn {
     padding-inline: var(--od-space-4);
   }
@@ -1686,17 +1668,15 @@
 }
 
 .otv-dock-prompt-area {
-  position: relative;
+  min-height: 76px;
 }
 
 /* Reserve both action rows. The canvas anchor can cap the height during a manual pan. */
 .otv-visual-dock {
-  container: visual-dock / inline-size;
-  height: 264px;
+  height: 224px;
   display: grid;
   grid-template-rows: 28px minmax(0, 1fr) 36px;
-  padding-block: var(--od-space-12);
-  gap: var(--od-space-8);
+  gap: var(--od-space-6);
 }
 
 .otv-visual-dock .otv-dock-body {
@@ -1711,8 +1691,6 @@
 .otv-visual-dock .otv-dock-composer-box {
   flex: 1 0 94px;
   min-height: 0;
-  gap: var(--od-space-4);
-  padding-block: var(--od-space-8);
 }
 
 .otv-visual-dock .otv-dock-composer-box:has(> input) {
@@ -1741,11 +1719,6 @@
   overscroll-behavior: contain;
 }
 
-.otv-visual-dock .otv-dock-char-count {
-  position: static;
-  align-self: flex-end;
-}
-
 .otv-visual-dock .otv-dock-status-banner {
   flex-direction: row;
   align-items: center;
@@ -1762,7 +1735,6 @@
 .otv-visual-dock .otv-dock-footer-controls {
   flex-wrap: nowrap;
   min-width: 0;
-  padding-top: 0;
 }
 
 .otv-visual-dock .otv-dock-footer-controls .otv-popover-anchor,
@@ -1775,7 +1747,7 @@
   text-overflow: ellipsis;
 }
 
-@container visual-dock (max-width: 480px) {
+@container prompt-dock (max-width: 480px) {
   .otv-dock-sep,
   .otv-dock-inline-btn > .otv-subtle {
     display: none;
@@ -1801,8 +1773,8 @@
 }
 
 /* A side dock beside a zoomed card can be narrower than the combined labels. */
-@container visual-dock (max-width: 300px) {
-  .otv-dock-footer-controls,
+@container prompt-dock (max-width: 300px) {
+  .otv-visual-dock .otv-dock-footer-controls,
   .otv-dock-visual-strip {
     overflow-x: auto;
     scrollbar-width: none;
@@ -1825,10 +1797,7 @@
 }
 
 .otv-param-dock-wrap[data-embedded="true"] .otv-param-dock {
-  box-shadow: none;
-  background: var(--otv-surface-1);
-  border: 1px solid var(--otv-border-subtle);
-  border-radius: var(--otv-radius-md);
+  box-shadow: inset 0 0 0 1px var(--dock-outline);
 }
 
 /* ==================== Storyboard View (Layout rules moved to storyboard-browser.css) ==================== */

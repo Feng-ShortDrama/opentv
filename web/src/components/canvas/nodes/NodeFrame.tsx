@@ -1,4 +1,5 @@
 import { mediaLimitMessage } from '@shared/media-limit';
+import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
@@ -60,6 +61,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   retryPreview,
   children,
 }) => {
+  const displayLabel = displayNodeLabel(data);
   const locale = useAppStore((s) => s.locale);
   const activeCanvas = useAppStore((s) =>
     s.activeProjectId && s.activeCanvasId
@@ -212,7 +214,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     onPortQuickAdd({
       nodeId: id,
       nodeType,
-      nodeLabel: data.label,
+      nodeLabel: displayLabel,
       nodeMode: portMode,
       direction,
       handleId: port.id,
@@ -242,8 +244,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           <span className="otv-node-eyebrow-icon">
             {isRunning || isUploading ? <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
-          <span className="otv-node-eyebrow-title" title={data.label}>
-            {data.label}
+          <span className="otv-node-eyebrow-title" title={displayLabel}>
+            {displayLabel}
           </span>
         </div>
 
@@ -344,7 +346,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {isError && (
-        <div role="alert" className="otv-node-error-strip nodrag" title={errorSummary}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage || errorSummary}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
