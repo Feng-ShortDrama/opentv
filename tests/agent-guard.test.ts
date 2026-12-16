@@ -192,16 +192,26 @@ test('OPEND-7137 on B only the bound revision and matching edge are editable, no
 
 test('OPEND-7137 Studio shows a creation receipt and previews only text, preserving A and B drafts', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  const { server, providers, send, projectId, canvasId, session, store } = await templateFixture(t);
+  const { server, providers, send, projectId, canvasId, store } = await templateFixture(t);
+  // Bind the original conversation to a configured local recipient, not a legacy unbound session.
+  const modelId = 'byok:mock:test';
+  await providers.upsertProvider({
+    id: 'mock', kind: 'openai-compatible', baseUrl: 'http://127.0.0.1:1', apiKey: 'mock', defaultTextModel: 'test',
+  });
+  t.mock.method(providers, 'listModelsWithWarnings', async () => ({
+    models: [{ id: modelId, name: 'Test', modality: 'text', providerId: 'mock', providerKind: 'openai-compatible' }],
+    warnings: [],
+  }));
+  const session = await server.agentRuntime.createSession(projectId, { agentId: 'opentv-native', modelId });
   let requests = 0;
   t.mock.method(providers, 'generateText', async () => ({
-    modelId: 'test', content: requests ? 'ok' : '',
+    modelId, content: requests ? 'ok' : '',
     toolCalls: requests++ ? [] : [{ id: 'create', type: 'function', function: {
       name: 'instantiate_template', arguments: JSON.stringify({ templateId: 'tpl-short-drama-9x16', name: 'B' }),
     } }],
   }));
   const response = await send({ content: '调整镜头 @node:one', selectedNodeIds: [],
-    explicitSettings: { executionScope: 'all' } });
+    explicitSettings: { executionScope: 'all' } }, session.id);
   assert.equal(response.status, 200);
   const saved = await server.agentRuntime.getSession(projectId, session.id);
   const receipt = saved?.messages[0].canvasReceipt;
