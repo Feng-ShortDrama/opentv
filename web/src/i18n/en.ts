@@ -381,7 +381,7 @@ export const en = {
   remake: {
     studio: {
       title: 'Drama adaptation',
-      subtitle: 'Explore the plot and characters of a video or story, then choose a direction for your own short drama.',
+      subtitle: 'Turn a video or story into a short drama.',
       sources: 'Source material',
       kind: { url: 'Video link', story: 'Story', sample: 'Samples', upload: 'Upload' },
       urlHint: 'Paste a video link or share text from Douyin, Bilibili, YouTube or Xiaohongshu',

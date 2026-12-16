@@ -390,6 +390,16 @@
   text-align: center;
 }
 
+/* Sample buttons provide their own hover and keyboard focus states. */
+.adp-composer-card:has(.adp-samples)::before {
+  content: none;
+}
+
+.adp-composer-card:has(.adp-samples):focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
 .adp-samples {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -410,17 +420,26 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition:
-    background-color var(--od-duration-fast) var(--od-ease-out),
-    box-shadow var(--od-duration-fast) var(--od-ease-out);
+  transition: background-color var(--od-duration-fast) var(--od-ease-out);
 }
 
 .adp-sample:hover {
   background: var(--od-hover);
 }
 
-.adp-sample[data-selected='true'] {
-  box-shadow: inset 0 0 0 1.5px var(--od-strong);
+.adp-sample:focus-visible {
+  outline: 1px solid var(--otv-focus);
+  outline-offset: var(--od-space-2);
+}
+
+.adp-sample-check {
+  flex: none;
+  color: var(--od-strong);
+}
+
+/* Keep the text width stable when the selection moves. */
+.adp-sample[aria-pressed='false'] .adp-sample-check {
+  visibility: hidden;
 }
 
 .adp-sample-thumb {

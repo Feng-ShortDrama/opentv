@@ -1857,11 +1857,7 @@ export function AdaptStudio() {
                               {s.aspectRatio} · {formatCopy(t.duration, { count: Math.round(s.durationSec) })} · {isZh ? s.subtitle : s.subtitleEn}
                             </span>
                           </span>
-                          {selected && (
-                            <span className="adp-check">
-                              <Check size={11} aria-hidden="true" />
-                            </span>
-                          )}
+                          <Check className="adp-sample-check" size={14} aria-hidden="true" />
                         </Button>
                       );
                     })}
