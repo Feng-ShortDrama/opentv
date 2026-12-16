@@ -3,6 +3,6 @@ self-hosted-runner:
 
 # actionlint 1.7.12 predates GitHub's queue: max. Keep checks for all other keys.
 paths:
-  .github/workflows/{desktop-candidate,release-sync}.yml:
+  .github/workflows/{desktop-candidate,desktop-release,release-sync}.yml:
     ignore:
       - '^unexpected key "queue" for "concurrency" section\.'

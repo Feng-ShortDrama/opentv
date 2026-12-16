@@ -16,6 +16,7 @@ const snapshot = join(dir, 'github.json');
 const prune = env.PRUNE_GITHUB === 'true';
 const card = join(dir, 'card.json');
 const dryRun = env.DRY_RUN !== 'false';
+const replaceExisting = env.REPLACE_EXISTING === 'true';
 const percentage = stagingPercentage(env.STAGING_PERCENTAGE);
 
 function summary(message: string) {
@@ -74,7 +75,7 @@ switch (process.argv[2]) {
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `latest_release=${latestRelease}\n`);
     if (latestRelease) {
       const { copies, feeds } = channelObjects(manifest, files, percentage);
-      if (!recovered.length) summary(`If R2 already lists ${manifest.version} as current, changed versioned objects will be replaced using their ETags.`);
+      if (replaceExisting && !recovered.length) summary(`If R2 already lists ${manifest.version} as current, changed versioned objects will be replaced using their ETags.`);
       showPlan(manifest, { copies, feeds }, false);
     } else {
       summary('Skipping channel pointers because GitHub has a newer release.');
@@ -93,6 +94,9 @@ switch (process.argv[2]) {
     if (dryRun) throw new Error('Upload disabled in dry run');
     const { BUCKET, ENDPOINT, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY } = env;
     if (!BUCKET || !ENDPOINT || !AWS_ACCESS_KEY_ID || !AWS_SECRET_ACCESS_KEY) {
+      if (env.REQUIRE_SYNC === 'true') {
+        throw new Error('Missing R2 configuration for automatic sync. Fix it and retry release-sync.yml for this tag.');
+      }
       summary('R2 skipped — missing CLOUDFLARE_R2_RELEASES_AK/SK credentials or CLOUDFLARE_R2_RELEASES_BUCKET/URL configuration. Using GitHub downloads.');
       break;
     }
@@ -101,7 +105,7 @@ switch (process.argv[2]) {
     const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
     // A cached public response must never replace newer bytes in the bucket.
     const completeGithub = manifest.files.length === release.assets.length;
-    const status = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, completeGithub);
+    const status = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, replaceExisting && completeGithub);
     summary(`R2 synchronized. ${status}.`);
     appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\n');
     break;

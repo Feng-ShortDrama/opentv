@@ -43,7 +43,7 @@ if (import.meta.main) {
   const api = (path: string) => execFileSync('gh', ['api', `repos/${repo}/${path}`], { encoding: 'utf8' });
   const run: Run = JSON.parse(api(`actions/runs/${id}`));
   const sha = candidateCommit(run, repo, id);
-  if (env.PUBLISH_AND_SYNC === 'true') {
+  if (env.PRERELEASE !== 'true' || env.PUBLISH_AND_SYNC === 'true') {
     const { jobs } = JSON.parse(api(`actions/runs/${id}/jobs?per_page=100`));
     checkPublication(run, jobs, env.GITHUB_REF!, env.DRY_RUN === 'true');
   }

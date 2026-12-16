@@ -35,7 +35,10 @@ permissions:
   actions: read
   contents: write
 
-concurrency: desktop-release-${{ inputs.dry_run && github.run_id || inputs.tag }}
+# Both spellings of a version must share the same check-and-create lock.
+concurrency:
+  group: desktop-release-${{ inputs.dry_run && github.run_id || 'write' }}
+  queue: max
 
 jobs:
   release:
@@ -78,12 +81,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
         run: |
-          # GitHub ignores --target for existing tags. Never silently reuse one.
-          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG")
-          if jq -e --arg tag "refs/tags/$RELEASE_TAG" 'any(.[]; .ref == $tag)' <<< "$refs"; then
-            echo "::error::Tag $RELEASE_TAG already exists"
-            exit 1
-          fi
+          # GitHub ignores --target for existing tags. Drafts may not have a tag ref yet.
+          version=${RELEASE_TAG#v}
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          for tag in "$version" "v$version"; do
+            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+            exists=$(jq -r --arg tag "refs/tags/$tag" 'any(.[]; .ref == $tag)' <<< "$refs")
+            if [[ "$exists" == true ]] || grep -Fxq "$tag" <<< "$releases"; then
+              echo "::error::Tag or release $tag already exists for version $version"
+              exit 1
+            fi
+          done
           notes=()
           if [[ -n "$NOTES_PATH" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           # With assets, gh creates a draft, uploads, then publishes by ID unless --draft is set.
@@ -104,6 +112,8 @@ jobs:
       dry_run: false
       prune_github: true
       notify: true
+      replace_existing: ${{ inputs.replace_existing }}
+      require_sync: true
     secrets:
       CLOUDFLARE_R2_RELEASES_AK: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
       CLOUDFLARE_R2_RELEASES_SK: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}

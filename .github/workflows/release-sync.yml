@@ -8,6 +8,12 @@ on:
       tag:
         type: string
         required: true
+      replace_existing:
+        type: boolean
+        default: false
+      require_sync:
+        type: boolean
+        default: true
       dry_run:
         type: boolean
         default: true
@@ -31,6 +37,10 @@ on:
       tag:
         description: Published GitHub tag, or current R2 tag for feeds_only (leave empty for rollback)
         type: string
+      replace_existing:
+        description: Allow an approved same-version replacement from complete GitHub assets
+        type: boolean
+        default: false
       staging_percentage:
         description: Updater rollout percentage (1-100). Leave empty for full availability.
         type: string
@@ -75,6 +85,8 @@ jobs:
     timeout-minutes: 40
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
+      REQUIRE_SYNC: ${{ inputs.require_sync || github.event_name == 'release' }}
+      REPLACE_EXISTING: ${{ inputs.replace_existing || false }}
       PRUNE_GITHUB: ${{ vars.DESKTOP_RELEASE_PRUNE != 'false' && (github.event_name == 'release' || inputs.prune_github) }}
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
@@ -119,6 +131,12 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
         run: node scripts/release/sync.ts ${{ env.POINTERS_ONLY == 'true' && 'pointers' || 'upload' }}
+
+      - name: Require confirmation of automatic R2 sync
+        if: env.DRY_RUN == 'false' && env.REQUIRE_SYNC == 'true' && steps.upload.outputs.synced != 'true'
+        run: |
+          echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
+          exit 1
 
       - name: Keep only installers on GitHub
         if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
