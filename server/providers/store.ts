@@ -88,6 +88,7 @@ import {
   generateOpenDesignText,
   generateOpenDesignVideo,
   recoverOpenDesignVideo,
+  type BeforeVideoDispatch,
   type VideoReceipt,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
@@ -163,7 +164,7 @@ export interface ImageGenerationRequest {
 }
 
 export interface VideoGenerationRequest {
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: BeforeVideoDispatch;
   requiredProviderId?: string;
   onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model?: string;
@@ -3189,7 +3190,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
 
     recoverVideo: service.recoverVideo.bind(service),
     async generateVideo(input: {
-      beforeDispatch?: () => Promise<void>;
+      beforeDispatch?: BeforeVideoDispatch;
       requiredProviderId?: string;
       onReceipt?: VideoGenerationRequest['onReceipt'];
       model?: string;

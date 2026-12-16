@@ -41,7 +41,7 @@ import type {
   WorkflowJob,
   VideoOrder,
 } from '../../shared/types.ts';
-import { OpenDesignMediaError, type VideoReceipt } from '../providers/opendesign.ts';
+import { OpenDesignMediaError, type BeforeVideoDispatch, type VideoReceipt } from '../providers/opendesign.ts';
 import { emitEvent } from '../events.ts';
 import {
   buildSrtFromShots,
@@ -146,7 +146,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
 
   recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
   generateVideo(input: {
-    beforeDispatch?: () => Promise<void>;
+    beforeDispatch?: BeforeVideoDispatch;
     requiredProviderId?: string;
     onReceipt?: (receipt: VideoReceipt) => Promise<void>;
     model?: string;
@@ -196,6 +196,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
 }
 
 export interface RunNodeOptions extends ExecutionOptions {
+  workflowJobId?: string;
   jobId?: string;
   conversationKey?: string;
   idempotencyKey?: string;
@@ -372,6 +373,12 @@ function parseShotsFromLlm(raw: string): {
 
 export { NodeValidationError };
 
+function cancellationMessage(job?: WorkflowJob) {
+  return job?.videoTask || job?.videoDispatch
+    ? '仅停止本地等待，仍可能扣费 / Stopped locally. Charges may still apply.'
+    : '已取消';
+}
+
 export interface JobRetention {
   ttlMs?: number;
   maxFinished?: number;
@@ -416,6 +423,10 @@ export class WorkflowExecutor {
     if (!job || job.cancellable === false || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
       return false;
     }
+    const video = job.kind === 'workflow'
+      ? [...this.jobs.values()].find(child => child.workflowJobId === jobId && !child.finishedAt &&
+          (child.videoDispatch || child.videoTask))
+      : job;
     this.cancelledJobs.add(jobId);
     const controller = this.abortControllers.get(jobId);
     if (controller && !controller.signal.aborted) {
@@ -425,9 +436,9 @@ export class WorkflowExecutor {
       ...job,
       status: 'cancelled',
       finishedAt: new Date().toISOString(),
-      message: job.videoTask
-        ? '仅停止本地等待，仍可能扣费 / Stopped locally. Charges may still apply.'
-        : '已取消',
+      videoTask: video?.videoTask,
+      videoDispatch: video?.videoDispatch && { ...video.videoDispatch, status: 'stopped' },
+      message: cancellationMessage(video),
     };
     this.jobs.set(jobId, updated);
     emitEvent({
@@ -1503,8 +1514,13 @@ export class WorkflowExecutor {
     const project = await this.store.getProject(projectId);
     const order = project.videoOrders?.find(item => item.id === orderId);
     if (!order || !this.providers.recoverVideo) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
-    if (order.status === 'saved' || order.status === 'failed') return { status: order.status };
     const { canvasId, nodeId } = order;
+    const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
+    if (order.status === 'saved' || order.status === 'failed') {
+      if (order.status === 'failed') await receipt.clearIfPending(order.id);
+      else await receipt.finishRecovered(order.id, order.completionDigest);
+      return { status: order.status };
+    }
     const key = this.nodeExecutionKey(project.id, canvasId, nodeId);
     if (this.activeNodeJobs.has(key)) throw new NodeValidationError('Video node busy / 视频节点正在运行');
     this.activeNodeJobs.set(key, order.id);
@@ -1532,7 +1548,6 @@ export class WorkflowExecutor {
         canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新')).canvas;
         emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
       }
-      const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
       await receipt.finishRecovered(order.id, order.completionDigest);
       await this.recordVideoOrder(projectId, { ...order, status: 'saved' });
       return { status: 'saved', canvas };
@@ -1630,6 +1645,7 @@ export class WorkflowExecutor {
       projectId: project.id,
       canvasId: canvas.id,
       nodeId,
+      workflowJobId: options.workflowJobId,
       kind: targetNode.type === 'director' ? 'director' : targetNode.type === 'editor' ? 'stitch' : 'node',
       status: 'running',
       progress: 10,
@@ -1644,9 +1660,10 @@ export class WorkflowExecutor {
       await revision.check(readCanvas);
       controller.signal.throwIfAborted();
     };
-    const beforeDispatch = async () => {
+    const beforeDispatch: BeforeVideoDispatch = async submission => {
       await checkCurrent();
       dispatched = true;
+      if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
     };
     try {
       if (guarded) {
@@ -1894,7 +1911,7 @@ export class WorkflowExecutor {
               prompt: combinedPrompt, aspectRatio, durationSec, resolution: effectiveNode.data.resolution,
               costUsd: actualCostUsd ?? estimatedCostUsd,
             };
-            job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
+            job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
             await setVideoOrder({
               ...task, id: jobId, canvasId: canvas.id, nodeId, take,
               completionDigest: guarded ? receipt.completionDigest : undefined,
@@ -2203,8 +2220,11 @@ export class WorkflowExecutor {
     } catch (error) {
       const isCancelled =
         this.cancelledJobs.has(jobId) || controller.signal.aborted;
+      if (job.videoDispatch) {
+        job = this.upsertJob({ ...job, videoDispatch: isCancelled ? { ...job.videoDispatch, status: 'stopped' } : undefined });
+      }
       const msg = isCancelled
-        ? '已取消'
+        ? cancellationMessage(job)
         : error instanceof Error
           ? error.message
           : String(error);
@@ -2723,6 +2743,7 @@ export class WorkflowExecutor {
                 autoCreateWorkflow: false,
                 signal,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
+                workflowJobId: jobId,
                 beginStitchCommit,
               }, revision),
             ),

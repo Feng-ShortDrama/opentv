@@ -203,6 +203,7 @@ async function createTv104Fixture(t: TestContext) {
     running?: boolean;
     terminalStatus?: 'failed' | 'expired' | 'cancelled';
     videoCost?: number | string;
+    rejectSubmit?: boolean;
     holdSubmit?: Promise<void>;
     submitStarted?: boolean;
     submitClosed?: boolean;
@@ -345,6 +346,7 @@ async function createTv104Fixture(t: TestContext) {
       state.submitStarted = true;
       await state.holdSubmit;
       if (res.destroyed) return;
+      if (state.rejectSubmit) return json({}, 503);
       state.videoSubmissions.push({
         model: String(body.model ?? ''),
         workspaceId: wsHeader,
@@ -1436,14 +1438,45 @@ test('OPEND-7233: stopping before acceptance leaves no receipt or charge', async
   state.holdSubmit = hold.promise;
   const { jobId } = await (await run(false)).json();
   await t.waitFor(() => assert.ok(state.submitStarted), { timeout: 10000 });
+  assert.deepEqual(studio.executor.getJob(jobId)?.videoDispatch, { status: 'submitting', workspaceId: 'ws_plus' });
   const { job } = await (await cancel(jobId)).json();
   assert.equal(job.videoTask, undefined);
+  assert.deepEqual(job.videoDispatch, { status: 'stopped', workspaceId: 'ws_plus' });
+  assert.match(job.message, /Stopped locally.*Charges may still apply/);
   await t.waitFor(() => assert.ok(state.submitClosed), { timeout: 10000 });
   hold.resolve();
   await t.waitFor(() => assert.ok(!studio.executor.isNodeRunning(job.projectId, job.canvasId, 'video')));
   assert.equal(state.videoSubmissions.length, 0);
   assert.equal((await read()).videoOrders, undefined);
   assert.equal((await read()).totalCostUsd, 0);
+});
+
+test('OPEND-7233: workflow cancellation warns while a child video is submitting', async t => {
+  const { studio, state, read, cancel } = await videoOrderFixture(t);
+  const { id, activeCanvasId } = await read();
+  const hold = Promise.withResolvers<void>();
+  state.holdSubmit = hold.promise;
+  let workflow = '';
+  const stopped = assert.rejects(studio.executor.runWorkflow(id, activeCanvasId, {
+    all: true, onWorkflowStarted: jobId => { workflow = jobId; },
+  }), /cancel/i);
+  await t.waitFor(() => assert.ok(state.submitStarted), { timeout: 10000 });
+  const { job } = await (await cancel(workflow)).json();
+  await stopped;
+  hold.resolve();
+  assert.deepEqual(job.videoDispatch, { status: 'stopped', workspaceId: 'ws_plus' });
+  assert.match(job.message, /Stopped locally/);
+  assert.equal((await read()).videoOrders, undefined);
+});
+
+test('OPEND-7233: a rejected submission clears the in-flight warning', async t => {
+  const { studio, state, run, read } = await videoOrderFixture(t);
+  state.rejectSubmit = true;
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(() => assert.equal(studio.executor.getJob(jobId)?.status, 'error'), { timeout: 10000 });
+  assert.ok(state.submitStarted);
+  assert.equal(studio.executor.getJob(jobId)?.videoDispatch, undefined);
+  assert.equal((await read()).videoOrders, undefined);
 });
 
 test('OPEND-7233: cancellation after acceptance retains a queryable order', async t => {
@@ -1453,6 +1486,7 @@ test('OPEND-7233: cancellation after acceptance retains a queryable order', asyn
   await t.waitFor(() => assert.ok(state.videoReads.length > 0), { timeout: 10000 });
   const { ok, job } = await (await cancel(jobId)).json();
   assert.equal(ok, true);
+  assert.equal(job.videoDispatch, undefined);
   assert.equal(job.videoTask.taskId, 'vid-task-1');
   assert.equal(job.videoTask.workspaceId, 'ws_plus');
   assert.match(job.message, /locally/);
@@ -1517,11 +1551,34 @@ test('OPEND-7232: recovering a guarded run completes only its matching execution
   const newer = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'newer-operation');
   await newer.claim('job-newer');
   const original = (await read()).videoOrders![0];
+  assert.equal((await (await recover()).json()).status, 'saved');
   await newer.finishRecovered(original.id, original.completionDigest);
   assert.equal(await newer.pendingJob(), 'job-newer');
 });
 
 for (const terminalStatus of ['failed', 'expired', 'cancelled'] as const) {
+  test(`OPEND-7233: direct polling releases the guarded receipt on ${terminalStatus}`, async t => {
+    const { studio, state, read, recover } = await videoOrderFixture(t);
+    const { id, rootDir, activeCanvasId } = await read();
+    const receipt = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'guarded');
+    state.terminalStatus = terminalStatus;
+    await assert.rejects(studio.executor.runNode(id, activeCanvasId, 'video', {
+      guarded: true, idempotencyKey: 'guarded', requiredProviderId: 'opendesign-account',
+    }), new RegExp('OpenDesign task ' + terminalStatus));
+    const order = (await read()).videoOrders![0];
+    assert.equal(order.status, 'failed');
+    await receipt.check();
+    // Simulate interruption between persistence of terminal status and marker cleanup.
+    await receipt.claim(order.id);
+    assert.equal((await (await recover()).json()).status, 'failed');
+    await receipt.check();
+    await receipt.claim('job-newer');
+    assert.equal((await (await recover()).json()).status, 'failed');
+    assert.equal(await receipt.pendingJob(), 'job-newer');
+    assert.equal(state.videoSubmissions.length, 1);
+    assert.equal(state.videoReads.length, 1);
+  });
+
   test(`OPEND-7233: release interrupted guarded orders only after confirming ${terminalStatus}`, async t => {
     const { studio, state, read, recover, takes } = await videoOrderFixture(t);
     const { id, rootDir, activeCanvasId } = await read();

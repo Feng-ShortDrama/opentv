@@ -724,6 +724,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       )}
                     </div>
                   </div>
+                  {j.videoDispatch?.status === 'submitting' && (
+                    <span className="otv-muted">{j.videoDispatch.workspaceId || videoCopy.original} · {videoCopy.cancelRisk}</span>
+                  )}
                   {j.videoTask && (
                     <span style={{ fontSize: 'var(--od-text-xs)', overflowWrap: 'anywhere' }}>
                       {j.videoTask.workspaceId || videoCopy.original} · {j.videoTask.taskId}
@@ -733,9 +736,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   )}
                   {j.message && (
                     <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      {j.videoTask && j.status === 'cancelled'
-                        ? videoCopy.stopped
-                        : j.message}
+                      {j.videoDispatch?.status === 'stopped'
+                        ? videoCopy.stoppedDuringSubmit(j.videoDispatch.workspaceId || videoCopy.original)
+                        : j.videoTask && j.status === 'cancelled' ? videoCopy.stopped : j.message}
                     </span>
                   )}
                 </div>

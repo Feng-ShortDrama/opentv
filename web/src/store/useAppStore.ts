@@ -1328,6 +1328,14 @@ function createAppStore(
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
   }
 
+  function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
+    const state = store.getState();
+    const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
+      order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
+      targets.some(node => node.type === 'video' && node.id === order.nodeId));
+    return !outstanding || window.confirm(videoOrders[state.locale].regenerate);
+  }
+
   // A send and a local run share the same precondition. Do not let a newer edit
   // silently change the target after the user clicked the button.
   async function prepareCanvas(projectId: string, canvasId: string, action: 'send' | 'run' | 'take' = 'send') {
@@ -3221,10 +3229,6 @@ function createAppStore(
     // saving canvas, optimistic running state, or creating any job.
     const activeEntities = get().getActiveProject()?.entities;
     const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-    const outstanding = get().getActiveProject()?.videoOrders?.some(order =>
-      order.canvasId === activeCanvasId && order.nodeId === nodeId &&
-      (order.status === 'succeeded' || order.status === 'pending'));
-    if (outstanding && !window.confirm(videoOrders[locale].regenerate)) return;
     if (targetNode) {
       const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
         overrides,
@@ -3313,7 +3317,7 @@ function createAppStore(
     if (!stillOnCanvas(currentCanvas)) return;
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision) return;
+    if (!revision || (targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
     if (onTarget()) get().updateNode(
       nodeId,
@@ -3491,7 +3495,7 @@ function createAppStore(
     }
     if (!stillOnCanvas(canvas)) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision) return;
+    if (!revision || !confirmVideoRegeneration(activeCanvasId, targetNodes)) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope);
       if (res.canvas) {
@@ -3635,10 +3639,11 @@ function createAppStore(
         }));
       }
       if (!res.ok) return;
-      const task = res.job?.videoTask ?? (job.kind === 'workflow' && get().jobs.find(child =>
-        child.projectId === job.projectId && child.canvasId === job.canvasId && child.videoTask && !child.finishedAt)?.videoTask);
-      if (task) {
-        const copy = videoOrders[get().locale];
+      const copy = videoOrders[get().locale];
+      const task = res.job?.videoTask;
+      if (res.job?.videoDispatch?.status === 'stopped') {
+        get().pushToast(copy.stoppedDuringSubmit(res.job.videoDispatch.workspaceId || copy.original), 'warning');
+      } else if (task) {
         get().pushToast(copy.stoppedToast(task.workspaceId || copy.original), 'warning');
         void get().refreshProjects();
       } else {

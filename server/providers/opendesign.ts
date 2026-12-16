@@ -2488,8 +2488,10 @@ export async function recoverOpenDesignVideo(
   return downloadVideo(taskUrl, auth);
 }
 
+export type BeforeVideoDispatch = (submission?: { workspaceId?: string }) => Promise<void>;
+
 export async function generateOpenDesignVideo(opts: {
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: BeforeVideoDispatch;
   onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model: string;
   mode?: string;
@@ -2615,7 +2617,7 @@ export async function generateOpenDesignVideo(opts: {
     modelDesc,
   );
 
-  await opts.beforeDispatch?.();
+  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId });
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
