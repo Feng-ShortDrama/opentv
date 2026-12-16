@@ -158,31 +158,32 @@ a tolerance of four levels for H.264 compression.
 
 ## Updates
 
-After the first window loads, installed NSIS, AppImage and Developer ID
-Mac builds check the stable R2 feed. They check again every four hours
-and 30 seconds after waking from sleep. Background failures are silent.
-Choosing Later suppresses further background prompts for that version
-until the next launch. A staged Mac update is reused on repeat checks. Portable Windows and unpacked
-Linux skip checks.
+Production builds check the stable R2 feed after the first window loads,
+every four hours and 30 seconds after waking from sleep. Background failures
+are silent. Development and test-environment builds never check the feed.
+
+- Developer ID signed Macs and installed Windows NSIS builds download
+  updates in the background. A silent notification appears once per
+  version when ready. Quit normally to install the update, or click the
+  notification to restart now. Both paths use the existing canvas save
+  and sidecar shutdown sequence. Closing the last Mac window leaves the
+  app running, so use **Quit** to install.
+- OpenTV checks the running Mac app with `codesign` and waits for Squirrel
+  to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+- The per-user Windows installer runs silently on exit. Until publisher
+  verification is configured, Windows trusts the stable HTTPS feed and
+  checks the installer against its SHA-512 digest. Anyone able to replace
+  both the feed and installer can distribute a matching update.
+- Portable Windows and Linux AppImage builds only prompt. Opening the
+  fixed R2 installer link, deferring, or skipping a version does not
+  trigger automatic installation. Unpacked Linux builds skip checks.
 
 Select **Check for Updates…** below About in the macOS application menu
 or in Help on Windows and Linux. Settings → About also offers **Check for
 Updates** on desktop. A manual check shares any pending background request,
-reports the current version or a brief failure reason, and shows available
-releases even if previously skipped. It follows the same download and
-installation rules as startup. Development and candidate builds never
-contact the release feed.
-
-- Windows NSIS and Linux AppImage only announce new versions. They never
-  download or install updates automatically. Users can open the fixed R2
-  installer URL in their browser, defer, or skip this version across launches. A newer version
-  prompts again. Automatic installation requires a future trusted publisher
-  or signed manifest verification.
-- Mac builds with a valid Developer ID signature download updates automatically,
-  with or without notarization. OpenTV checks the running app with `codesign`.
-  A completed download prompts for restart. Accepting stops the sidecar before handing
-  control to Squirrel. Later retries next launch. Unsigned and ad-hoc Mac
-  builds skip checks and require manual replacement.
+reports the current version or a brief failure reason, and offers **Restart
+now** when an update is ready. Prompt-only builds show available releases
+even if previously skipped.
 
 Run `npm --prefix desktop run test:updates` for offline simulations.
 The candidate builds never publish. For future release testing, retain the
@@ -195,7 +196,7 @@ controlled feed before enabling public distribution.
 
 After native media preparation run `npm --prefix desktop run pack:win`.
 This builds assisted NSIS with a stable app ID and a distinct setup name.
-The optional portable target has its own filename and skips the updater.
+The optional portable target has its own filename and only prompts for updates.
 
 - Check an unsigned installer in a clean VM. Record any SmartScreen or
   unknown-publisher warning. Install as a standard user into a writable

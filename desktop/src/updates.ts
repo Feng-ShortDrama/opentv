@@ -1,20 +1,12 @@
+import type { AppUpdater } from 'electron-updater';
+import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-interface Updater {
-  autoDownload: boolean;
-  autoInstallOnAppQuit: boolean;
-  on(event: 'error', listener: (error: Error) => void): unknown;
-  checkForUpdates(): Promise<{
-    isUpdateAvailable: boolean;
-    downloadPromise?: Promise<string[]> | null;
-    updateInfo: { version: string };
-  } | null>;
-  downloadUpdate(): Promise<string[]>;
-  quitAndInstall(): void;
-}
+type Updater = Pick<AppUpdater, 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
+  'isUpdateSupported' | 'setFeedURL' | 'on' | 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall'>;
 
 export function createShutdown(stop: () => Promise<void>, quit: () => void, showInstallError: () => void) {
   let state: 'running' | 'stopping' | 'stopped' = 'running';
@@ -45,7 +37,8 @@ export function createShutdown(stop: () => Promise<void>, quit: () => void, show
     try {
       // Squirrel can report an error after quitAndInstall returns.
       updater.on('error', fail);
-      await updater.quitAndInstall();
+      // NSIS needs silent mode plus explicit relaunch. Squirrel ignores both arguments.
+      updater.quitAndInstall(true, true);
     } catch {
       fail();
     }
@@ -82,7 +75,28 @@ async function hasDeveloperId(): Promise<boolean> {
   }
 }
 
-const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/latest/';
+const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/';
+
+// isUpdateSupported runs before autoDownload. Only accept version-relative
+// artifacts from the packaged generic feed. electron-updater verifies SHA-512
+// and, once configured in app-update.yml, the NSIS publisher signature.
+function restrictDownloads(updater: Updater, platform: NodeJS.Platform) {
+  const supported = updater.isUpdateSupported;
+  updater.disableWebInstaller = true;
+  updater.isUpdateSupported = info => {
+    const { version, files } = info;
+    const prefix = `${version}/OpenTV-${version}-`;
+    const allowed = platform === 'win32' ? ['win-x64-setup.exe'] :
+      ['mac-arm64.zip', 'mac-x64.zip', 'mac-arm64.dmg', 'mac-x64.dmg'];
+    if (!displayVersion(version) || 'packages' in info || !Array.isArray(files) || !files.length ||
+        !files.every(file => allowed.some(name => file.url === prefix + name) &&
+          typeof file.sha512 === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(file.sha512) &&
+          !file.isAdminRightsRequired)) {
+      throw new Error('Invalid desktop update metadata');
+    }
+    return supported(info);
+  };
+}
 
 type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
 
@@ -93,6 +107,8 @@ interface UpdateOptions {
   userData: string;
   promptRelease: (version: string) => Promise<'open' | 'skip' | 'later'>;
   openExternal: (url: string) => Promise<void>;
+  nativeMacUpdater: NodeJS.EventEmitter;
+  showReady: (version: string, restart: () => void) => void;
   confirmRestart: (version: string) => Promise<boolean | undefined>;
   restartAndInstall: (updater: Updater) => Promise<void>;
   platform?: NodeJS.Platform;
@@ -103,35 +119,48 @@ interface UpdateOptions {
 
 export function createDesktopUpdates({
   packaged, candidate = false, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
+  showReady, nativeMacUpdater,
   platform = process.platform, env = process.env, signed = hasDeveloperId,
-  load = async () => (await import('electron-updater')).default.autoUpdater,
+  load = async () => {
+    const { autoUpdater } = (await import('electron-updater')).default;
+    // The updater uses its own Electron session. Keep redirects on the stable feed too.
+    autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => {
+      done({ cancel: !url.startsWith(RELEASES) });
+    });
+    return autoUpdater;
+  },
 }: UpdateOptions) {
   let updater: Updater | undefined;
   let pending: Promise<void> | undefined;
   let manual = false;
   let downloaded: string | undefined;
+  let macReady: Promise<boolean> | undefined;
   const prompted = new Set<string>();
   const enabled = packaged && !candidate;
 
   async function run(): Promise<UpdateNotice | void> {
     if (!enabled) return 'development';
-    const canInstall = platform === 'darwin' && await signed();
-    if (!canInstall) {
-      // Until NSIS has a trusted publisher and AppImage verifies a signed
-      // manifest, only inspect metadata. Never use release-provided URLs.
-      const nsis = platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE;
-      const appImage = platform === 'linux' && Boolean(env.APPIMAGE);
-      if (!nsis && !appImage) return 'unsupported';
-    }
+    const portable = platform === 'win32' && Boolean(env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR);
+    const canInstall = (platform === 'darwin' && await signed()) || (platform === 'win32' && !portable);
+    if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return 'unsupported';
 
     if (!updater) {
       updater = await load();
-      // electron-updater also emits errors for rejected checks and downloads.
       updater.on('error', () => {});
-      updater.autoInstallOnAppQuit = false;
+      updater.autoInstallOnAppQuit = canInstall;
+      if (canInstall) restrictDownloads(updater, platform);
+      // The standalone portable target can omit app-update.yml.
+      if (portable) updater.setFeedURL(RELEASES);
+      if (platform === 'darwin') {
+        // MacUpdater emits before handing the ZIP to Squirrel. Its download
+        // promise only confirms the local transfer, not native verification.
+        updater.on('update-downloaded', () => {
+          macReady = once(nativeMacUpdater, 'update-downloaded', { signal: AbortSignal.timeout(120_000) })
+            .then(() => true, () => false);
+        });
+      }
     }
-    // Once Squirrel has a staged update, inspect metadata before downloading
-    // again. A newer version still gets the normal signed Mac download.
+    // Reuse a staged update, but keep checking for newer releases.
     updater.autoDownload = canInstall && !downloaded;
     const result = await updater.checkForUpdates();
     if (!result) return 'failed';
@@ -141,10 +170,14 @@ export function createDesktopUpdates({
       try {
         const download = downloaded ? updater.downloadUpdate() : result.downloadPromise;
         if (!download) return 'download';
+        downloaded = undefined;
         await download;
+        if (platform === 'darwin' && !await macReady) return 'download';
         downloaded = version;
       } catch {
         return 'download';
+      } finally {
+        macReady = undefined;
       }
     }
     if (!version) return 'failed';
@@ -160,7 +193,7 @@ export function createDesktopUpdates({
       if (choice === 'open') {
         const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
         try {
-          await openExternal(RELEASES + installer);
+          await openExternal(RELEASES + 'latest/' + installer);
         } catch {
           return 'open';
         }
@@ -168,6 +201,13 @@ export function createDesktopUpdates({
       return;
     }
 
+    if (!manual) {
+      prompted.add(version);
+      showReady(version, () => {
+        if (updater && downloaded === version) void restartAndInstall(updater);
+      });
+      return;
+    }
     const restart = await confirmRestart(version);
     if (restart !== undefined) prompted.add(version);
     if (restart) await restartAndInstall(updater);

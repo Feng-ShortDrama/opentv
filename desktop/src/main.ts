@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -23,6 +23,7 @@ const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
 
 app.setName('OpenTV');
+if (platform === 'win32' && app.isPackaged) app.setAppUserModelId('io.opentv.desktop');
 
 function resolveAppRoot(): string {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -585,13 +586,26 @@ function createUpdates() {
       if (response === 0) return 'open';
       return response === 2 ? 'skip' : 'later';
     },
+    nativeMacUpdater: autoUpdater,
+    showReady(version, restart) {
+      if (shutdown.active || !Notification.isSupported()) return;
+      const notification = new Notification({
+        title: zh ? `OpenDesign TV ${version} 已准备好` : `OpenDesign TV ${version} is ready`,
+        body: zh ? '退出时将自动更新。点击此通知立即重启。' : 'Updates automatically when you quit. Click to restart now.',
+        silent: true,
+        ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: zh ? '立即重启' : 'Restart now' }] } : {}),
+      });
+      notification.once('click', restart);
+      notification.once('action', restart);
+      notification.show();
+    },
     async confirmRestart(version) {
-      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
+      if (shutdown.active) return;
       const result = await show({
         type: 'info',
         message: zh ? `OpenDesign TV ${version} 已下载，是否重启安装？` : `Restart to install OpenDesign TV ${version}?`,
-        detail: zh ? '请先保存工作。选择稍后将在下次启动时重新检查。' : 'Save your work first. Choose Later to check again at the next launch.',
-        buttons: zh ? ['重启安装', '稍后'] : ['Restart and install', 'Later'],
+        detail: zh ? '选择稍后，退出应用时将自动更新。' : 'Choose Later to update automatically when you quit.',
+        buttons: zh ? ['立即重启', '稍后'] : ['Restart now', 'Later'],
         defaultId: 1,
         cancelId: 1,
       });
