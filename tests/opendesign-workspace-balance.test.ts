@@ -1331,24 +1331,36 @@ test('OPEND-7175: returning to home synchronizes the account, plan and balance w
     return expected.every(value => text?.includes(value));
   }, {}, values);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  await expectSidebar('Amy Shang', 'Go 套餐', '$0.4345');
+  const identity = await page.$eval('[data-testid="sidebar-user-btn"]', button => {
+    const name = button.querySelector('.otv-sidebar-name')!.getBoundingClientRect();
+    const plan = button.querySelector('.otv-sidebar-plan')!.getBoundingClientRect();
+    const usage = document.querySelector('[data-testid="account-usage"]')!.getBoundingClientRect();
+    return {
+      afterName: plan.left > name.right && plan.top < name.bottom && plan.bottom > name.top,
+      aboveUsage: plan.bottom <= usage.top,
+      inside: plan.right <= button.getBoundingClientRect().right,
+    };
+  });
+  assert.deepEqual(identity, { afterName: true, aboveUsage: true, inside: true });
   await capture('01-amy');
   const other = await browser.newPage();
   await other.bringToFront();
   await signInAs('bob');
   await page.bringToFront();
-  await expectSidebar('Bob', 'PRO', '$9.50');
+  await expectSidebar('Bob', 'Pro 套餐', '$9.50');
   await capture('02-bob');
   await other.bringToFront();
   await signOut();
   await page.bringToFront();
   await page.waitForSelector('[data-testid="sidebar-quick-signin-btn"]');
   assert.doesNotMatch(await page.$eval('[data-testid="account-usage"]', el => el.textContent ?? ''), /\$/);
+  assert.equal(await page.$('.otv-sidebar-plan'), null);
   await capture('03-signed-out');
   await other.bringToFront();
   await signInAs('amy');
   await page.bringToFront();
-  await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  await expectSidebar('Amy Shang', 'Go 套餐', '$0.4345');
   await capture('04-amy');
 });
 
