@@ -1,9 +1,9 @@
-<p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenTV"></p>
+<p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
 <p align="center"><strong>Open-Source Alternative to Higgsfield &amp; LibTV — Cut AI Video Cost 10×, Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
 
 <p align="center">
-  <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenTV — Open-Source Alternative to Higgsfield & LibTV. Direct 9:16 short dramas, motion comics, and AI films on an infinite canvas with 22 local AI agents and 1/10-cost multimodal models.">
+  <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenDesign TV — Open-Source Alternative to Higgsfield & LibTV. Direct 9:16 short dramas, motion comics, and AI films on an infinite canvas with 22 local AI agents and 1/10-cost multimodal models.">
 </p>
 
 <p align="center">
@@ -14,13 +14,13 @@
 
 <p align="center">
   <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opentv&amp;utm_content=readme_en"><img src="docs/assets/readme/badges/opendesign-go.svg" alt="OpenDesign Go model subscriptions" /></a>
-  <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="Join the OpenTV Discord" /></a>
+  <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="Join the OpenDesign TV Discord" /></a>
   <a href="https://x.com/OpenDesignHQ"><img src="docs/assets/readme/badges/x-opendesignhq.svg" alt="OpenDesign on X (@OpenDesignHQ)" /></a>
   <a href="https://x.com/OpenDesignDevs"><img src="docs/assets/readme/badges/x-opendesigndevs.svg" alt="OpenDesign Developers on X (@OpenDesignDevs)" /></a>
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign on YouTube" /></a>
 </p>
 
-<p align="center"><a href="#quick-start">Quick Start</a> · <a href="#agent-wall">Agents</a> · <a href="#showcase">Showcase</a> · <a href="#features">Why OpenTV</a> · <a href="#publish-monetize">Platforms &amp; Roadmap</a> · <a href="#technical-guide">Setup &amp; MCP</a> · <a href="#community">Community</a></p>
+<p align="center"><a href="#quick-start">Quick Start</a> · <a href="#agent-wall">Agents</a> · <a href="#showcase">Showcase</a> · <a href="#features">Why OpenDesign TV</a> · <a href="#publish-monetize">Platforms &amp; Roadmap</a> · <a href="#technical-guide">Setup &amp; MCP</a> · <a href="#community">Community</a></p>
 
 <div align="center">
 
@@ -28,9 +28,9 @@
 
 </div>
 
-# Introducing OpenTV
+# Introducing OpenDesign TV
 
-OpenTV is the **open-source, local-first alternative to Higgsfield & LibTV** — and the **best open-source tool to both make and watch hit short dramas & motion comics** for **ReelShort, DramaBox, PineDrama, and Hongguo Short Drama** at **1/10 the production cost**.
+OpenDesign TV is the **open-source, local-first alternative to Higgsfield & LibTV** — and the **best open-source tool to both make and watch hit short dramas & motion comics** for **ReelShort, DramaBox, PineDrama, and Hongguo Short Drama** at **1/10 the production cost**.
 
 - 🚀 **Native BYOA — Direct Full Dramas with Your Coding Agent.** Drive script breakdown, infinite-canvas DAGs, keyframes, video, lip-sync, and FFmpeg mastering straight from **GPT-6.3 Astra** (frame reading / 3D / subtitles), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity**, or **WorkBuddy** over **41 Headless MCP tools**.
 - 🎬 **One-Click Remixable Drama Workflows.** Start from built-in drama, motion comic, lip-sync ad, and A/B templates — swap cast, art style, voices, and languages in minutes.
@@ -65,7 +65,7 @@ npm run mcp:check
 Then prompt your agent directly:
 
 ```text
-Use OpenTV MCP tools and opentv://skills/short-drama to create a 9:16 cyberpunk mystery short drama with locked character & style consistency, render shots with MiniMax H3 and HappyWan, voice with Gemini TTS, and stitch final.mp4 with embedded SRT subtitles via FFmpeg.
+Use OpenDesign TV MCP tools and opentv://skills/short-drama to create a 9:16 cyberpunk mystery short drama with locked character & style consistency, render shots with MiniMax H3 and HappyWan, voice with Gemini TTS, and stitch final.mp4 with embedded SRT subtitles via FFmpeg.
 ```
 
 ### 3. Built-in Production Skills
@@ -122,21 +122,21 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenTV Infinite Canvas DAG"><br>
+<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV Infinite Canvas DAG"><br>
 <strong>Infinite Canvas DAG</strong> · 7 node types, A/B branches, v1/v2 takes &amp; live per-node spend.
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenTV Storyboard Mode"><br>
+<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV Storyboard Mode"><br>
 <strong>Storyboard &amp; Locks</strong> · Lock character/style across shots; export 1080p + SRT via local FFmpeg.
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenTV BYOA Agent Panel"><br>
+<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent Panel"><br>
 <strong>BYOA Agent Copilot</strong> · <code>@model / @node / @asset</code> mentions in docked or floating modes.
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenTV Floating Parameter Dock"><br>
+<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV Floating Parameter Dock"><br>
 <strong>Floating Parameter Dock</strong> · Tune model, aspect, duration, lip-sync, Ref2V &amp; live cost.
 </td>
 </tr>
@@ -171,11 +171,11 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 
 <a id="features"></a>
 
-## ✨ Why OpenTV
+## ✨ Why OpenDesign TV
 
 ### 1. Compared to Closed SaaS Studios (LibTV / Higgsfield / OpenArt)
 
-| Dimension | Closed SaaS Studios | OpenTV |
+| Dimension | Closed SaaS Studios | OpenDesign TV |
 | --- | --- | --- |
 | **Agent Architecture** | Closed built-in assistant | **Native BYOA + 41 Headless MCP Tools** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
 | **Concurrency** | Single-job cloud queues (`HTTP 429`) | **Uncapped local scheduling** + multi-provider BYOK + SHA-256 optimistic locks |
@@ -234,9 +234,9 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 | **Global Cloud Flagships** (ref) | Artlist / Runway | `~$0.37 – $0.50/s` | `$25 – $50+` |
 | **Closed Canvas Studios** (ref) | Higgsfield / OpenArt / LibTV | `~$0.12 – $0.265/s` | `$15 – $25+` |
 | **Flagship API Baseline** | `bytedance/seedance-2.5` | `$0.125/s` | `~$8.50` |
-| **OpenTV Standard Mix** | `happywan` · `magi-2` | **`$0.045 – $0.080/s`** | **`~$3.00 – $5.10`** |
-| **OpenTV 1/10-Cost Mix** | `minimax/h3-developer` · `nano-banana-3` | **`$0.015/s` · `$0.017/img`** | **`~$1.50 – $3.50`** |
-| **OpenTV Local H3** (Roadmap) | One-click desktop local MiniMax H3 | **`$0/s`** | **`$0` inference** |
+| **OpenDesign TV Standard Mix** | `happywan` · `magi-2` | **`$0.045 – $0.080/s`** | **`~$3.00 – $5.10`** |
+| **OpenDesign TV 1/10-Cost Mix** | `minimax/h3-developer` · `nano-banana-3` | **`$0.015/s` · `$0.017/img`** | **`~$1.50 – $3.50`** |
+| **OpenDesign TV Local H3** (Roadmap) | One-click desktop local MiniMax H3 | **`$0/s`** | **`$0` inference** |
 
 <details>
 <summary><strong>Expand 52 curated models &amp; aliases (<code>shared/model-presets.ts</code>)</strong></summary>
@@ -255,7 +255,7 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 </details>
 
-> OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
+> OpenDesign TV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
 
 ### 3. Automated Production Loop
 
@@ -269,7 +269,7 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 ## 🚀 Make One Drama, Monetize Globally
 
-Build the script and storyboard once — use OpenTV to spin out localized multi-language dubs, lip-sync, and subtitles to launch across top-grossing drama apps and ad networks simultaneously for your first **$100K hit series**:
+Build the script and storyboard once — use OpenDesign TV to spin out localized multi-language dubs, lip-sync, and subtitles to launch across top-grossing drama apps and ad networks simultaneously for your first **$100K hit series**:
 
 ### Global Monetization Platforms
 
@@ -280,7 +280,7 @@ Build the script and storyboard once — use OpenTV to spin out localized multi-
 | **🇨🇳 Mainland China** | **Hongguo (红果短剧)**, **Douyin**, **Kuaishou**, **Xiaohongshu**, **Bilibili** | **Ad-Revenue Split & Paid Episodes**: 9:16 viral dramas & serialized motion comics |
 | **🇯🇵🇰🇷 Japan & South Korea** | **NetShort**, **DramaBox**, **DramaWave**, **BUMP**, **Million**, **Vigloo** | **High-ARPU Subscription Markets**: localized anime/comic dramas & vertical thrillers |
 | **🇮🇩🇮🇳 Southeast Asia & India** | **Melolo**, **PineDrama**, **FreeReels**, **Story TV**, **QuickTV**, **Kuku TV** | **High-Growth Scale**: 1/10-cost batch localization for rapid emerging-market reach |
-| **🌍 Global Social & Ads** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | **Performance Ad & UA Revenue**: 3s-hook UGC ads + **OpenTV × OpenGame** playable ad loops |
+| **🌍 Global Social & Ads** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | **Performance Ad & UA Revenue**: 3s-hook UGC ads + **OpenDesign TV × OpenGame** playable ad loops |
 
 ### Shipped Today vs. Roadmap
 
@@ -291,7 +291,7 @@ Build the script and storyboard once — use OpenTV to spin out localized multi-
 | **VLM & 3D Blockout Previz** | Dedicated `text`, `script`, and `director` LLM nodes | **GPT-6.3 Astra frame reading & auto-subtitling** + **Computer Use Blender / pure-Rust 3D (`Sculta`)** blockout rendering for another 10× cost drop |
 | **Local `$0/s` GPU Runtime** | Dual-mode gateway (OpenDesign Go + BYOK) + Electron app | **One-click desktop local MiniMax H3 / ComfyUI** for unlimited `$0/s` local generation |
 | **Plugins & Skill Marketplace** | 3 built-in Skills + MCP Resources | **Feishu / Notion / Web-Novel Plugins** (pull scripts straight to canvas) + **Skill Marketplace** |
-| **UA Loop & Video Arena** | Lip-sync ad template + same-shot A/B branching | **OpenTV × [OpenGame](https://github.com/nexu-io/opengame)** acquisition dramas + playable ads & **Live Video Arena** |
+| **UA Loop & Video Arena** | Lip-sync ad template + same-shot A/B branching | **OpenDesign TV × [OpenGame](https://github.com/nexu-io/opengame)** acquisition dramas + playable ads & **Live Video Arena** |
 
 <a id="technical-guide"></a>
 
@@ -381,13 +381,13 @@ Exposes full headless control via managed Stdio (`~/.opentv/run-mcp.mjs`) or Str
 
 <a id="community"></a>
 
-## 🤝 Build OpenTV Together
+## 🤝 Build OpenDesign TV Together
 
 Contributions welcome across drama/ad templates ([`server/projects/templates.ts`](server/projects/templates.ts)), craft Skills ([`skills/`](skills/)), local GPU / BYOK adapters ([`server/providers/`](server/providers/)), and Feishu / Notion / 3D bridge plugins.
 
 [Open an Issue](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
-**OpenDesign Open-Source Family:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
+**OpenDesign Open-Source Family:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
 <a id="acknowledgements"></a>
 
@@ -402,7 +402,7 @@ Contributions welcome across drama/ad templates ([`server/projects/templates.ts`
 ## Contributors
 
 <a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV Contributors" />
+  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
 </a>
 
 ## Star History
@@ -411,7 +411,7 @@ Contributions welcome across drama/ad templates ([`server/projects/templates.ts`
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenTV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
   </picture>
 </a>
 

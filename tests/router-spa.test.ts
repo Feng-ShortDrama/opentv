@@ -939,6 +939,66 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('aligns the sidebar, resets section scroll and exposes project import help without motion', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-home-navigation-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    t.after(() => handle.close());
+    for (let i = 0; i < 6; i++) await handle.store.createProject({ name: 'Example ' + i });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewport({ width: 928, height: 500 });
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.otv-recent-project');
+    const layout = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return {
+        divider: rect('.otv-row1-start').right === rect('.otv-home-sidebar').right,
+        logo: rect('.otv-brand-lockup-mark').left === rect('[data-testid="nav-home"] svg').left,
+        animation: getComputedStyle(document.querySelector('.otv-home-hero-grid')!).animationName,
+      };
+    });
+    assert.deepEqual(layout, { divider: true, logo: true, animation: 'none' });
+    const rail = '.otv-composer-rail-track';
+    await page.waitForSelector(rail + '[data-fade-right]');
+    assert.equal(await page.$('[data-testid^="home-query-rail-"]'), null);
+    await page.hover(rail);
+    await page.mouse.wheel({ deltaY: 240 });
+    await page.waitForSelector(rail + '[data-fade-left]');
+    assert.ok(await page.$eval(rail, el => el.scrollLeft > 0));
+    await page.mouse.wheel({ deltaX: -480 });
+    await page.waitForFunction(selector => document.querySelector(selector)?.scrollLeft === 0, {}, rail);
+    await page.$eval('.otv-home-main', el => { el.scrollTop = 180; });
+    assert.ok(await page.$eval('.otv-home-main', el => el.scrollTop > 0));
+    await page.click('[data-testid="nav-projects"]');
+    await page.waitForSelector('.otv-project-open');
+    assert.equal(await page.$eval('.otv-home-main', el => el.scrollTop), 0);
+
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.focus('[data-testid="projects-new-btn"]');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Tab');
+    await page.keyboard.up('Shift');
+    await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('.opentv.zip'), {}, tip);
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Import');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$(tip), null);
+  });
+
   it('shows canvas tooltips for collapsed labels and hides them when labels return', async (t) => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
@@ -978,8 +1038,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.equal(await page.$eval(tip, el => el.textContent), label);
     }
     await page.mouse.move(0, 0);
-    await page.focus(jobs);
+    // Export immediately precedes More in the standalone canvas toolbar.
+    await page.focus('[data-testid="export-settings-btn"]');
     await page.keyboard.press('Tab');
+    assert.equal(await page.$eval(moreBtn, el => el === document.activeElement), true);
     await page.waitForSelector(tip);
     assert.equal(await page.$eval(tip, el => el.textContent), 'More actions');
     await page.keyboard.press('Escape');

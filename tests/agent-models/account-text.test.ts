@@ -563,6 +563,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   page.setDefaultTimeout(10_000);
   const capture = async (name: string) => {
     if (!screenshots) return;
@@ -883,6 +884,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   page.setDefaultTimeout(10_000);
   await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.agent.favorites.v1',
     JSON.stringify([{ agentId: 'codex', modelId: 'obsolete' }])));
@@ -949,6 +951,10 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.keyboard.type('draft');
   await page.keyboard.press('Enter');
   assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');
+
+  const warning = '.otv-toast[data-variant="warning"]';
+  await page.locator(`${warning} [data-slot="alert-close"]`).click();
+  await page.waitForSelector(warning, { hidden: true });
 
   catalog = 'newer';
   await page.click('[data-testid="agent-composer-model-picker"]');
