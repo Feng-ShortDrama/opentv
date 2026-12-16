@@ -344,7 +344,10 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {isError && (() => {
-        const mediaLimitErr = mediaLimitMessage(data.errorCode, isZh);
+        const mediaLimitErr =
+          data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade
+            ? undefined
+            : mediaLimitMessage(data.errorCode, isZh);
         const displayError =
           mediaLimitErr ??
           formatUserError(errorMessage, isZh ? 'zh-CN' : 'en-US', {

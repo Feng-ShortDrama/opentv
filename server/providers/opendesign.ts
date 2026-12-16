@@ -2842,7 +2842,7 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
     res = await download();
   }
   if (!res.ok) {
-    if (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429) {
+    if (res.status === 401 || res.status === 402 || res.status === 429) {
       const errText = await res.text().catch(() => '');
       throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
     }
