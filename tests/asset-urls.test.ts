@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import JSZip from 'jszip';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { storedAsset } from '../server/projects/asset-paths.ts';
 import { buildAssetUrl, isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import type { AssetRef, CanvasNode } from '../shared/types.ts';
