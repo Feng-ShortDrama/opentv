@@ -20,6 +20,7 @@ import { createSessionHealth } from './sessionHealth.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
+import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -178,8 +179,12 @@ function readDesktopPreferences() {
 const startupPreferences = readDesktopPreferences();
 let nativeLocale: UiLocale = startupPreferences.locale ?? 'zh-CN';
 
+function currentLocale() {
+  return resolveNativeLocale(nativeLocale, () => app.getLocale());
+}
+
 function strings() {
-  return nativeStrings[resolveNativeLocale(nativeLocale, () => app.getLocale())];
+  return nativeStrings[currentLocale()];
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -203,7 +208,7 @@ async function navigateTo(win: BrowserWindow, route: string) {
   focusMainWindow(win);
   let loading: Promise<void> | undefined;
   await afterCanvasSave('reload', () => {
-    if (!win.isDestroyed()) loading = win.loadURL(sidecarAppUrl + route);
+    if (!win.isDestroyed() && sidecarAppUrl) loading = win.loadURL(sidecarAppUrl + route);
   });
   await loading;
 }
@@ -246,12 +251,19 @@ app.on('quit', () => health?.end());
 const updateTracking = tracker && !candidate && updateChannel === 'stable'
   ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
   : undefined;
+const recovery = desktopRecovery({
+  app, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
+  locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
+  rendererGone: reason => { health?.rendererGone(reason); },
+  publish: url => { sidecarAppUrl = url; },
+  ready: () => { void drainActivations(); },
+});
 const shutdown = createShutdown(
   () => {
     // Shutdown has been approved. Stopping the sidecar can reject startup
     // before Electron emits quit, while the final telemetry flush is pending.
     health?.cancelLaunch();
-    return sidecar.stop();
+    return recovery.stop();
   },
   () => app.quit(),
   reason => {
@@ -336,8 +348,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
-    const win = mainWindow;
-    void afterCanvasSave('reload', () => win.webContents.reload());
+    recovery.reload();
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -396,7 +407,7 @@ function registerIpc(): void {
     if (command !== 'clean') throw new Error('Invalid storage command');
     await inventory.clean(group, async bytes => {
       if (!trusted()) return false;
-      const locale = resolveNativeLocale(nativeLocale, () => app.getLocale());
+      const locale = currentLocale();
       const t = storageText[locale];
       const action = group === 'models' ? t.remove : t.clean;
       const result = await dialog.showMessageBox(win, {
@@ -617,8 +628,8 @@ function installMenu(): void {
   menuStrings = t;
 }
 
-function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
-  return opening ??= createMainWindow(preferences).then(() => {
+function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
+  return opening ??= createMainWindow(preferences, initial).then(() => {
     opening = undefined;
     void drainActivations();
   }, error => {
@@ -627,12 +638,8 @@ function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   });
 }
 
-async function createMainWindow(preferences: typeof startupPreferences): Promise<void> {
+async function createMainWindow(preferences: typeof startupPreferences, initial: boolean): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
-  const started = await sidecar.start();
-  if (shutdown.active) return;
-  health?.sidecarReady();
-  sidecarAppUrl = started.appUrl;
 
   const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
@@ -647,21 +654,14 @@ async function createMainWindow(preferences: typeof startupPreferences): Promise
   nativeTheme.themeSource = startupTheme.themeSource;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
-  const uiOrigin = new URL(started.appUrl).origin;
-  win.webContents.on('will-navigate', event => {
-    if (new URL(event.url).origin !== uiOrigin) event.preventDefault();
-  });
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
-  win.webContents.on('render-process-gone', (_event, details) => {
-    const error = health?.rendererGone(details.reason);
-    if (error) void failStartup(error);
-  });
+  let closing = false;
   win.on('session-end', () => health?.end());
   win.once('ready-to-show', () => {
-    if (startupFailed || shutdown.active) return;
+    if (closing || startupFailed || shutdown.active) return;
     win.show();
     health?.windowRevealed();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
@@ -675,10 +675,12 @@ async function createMainWindow(preferences: typeof startupPreferences): Promise
 
   // On macOS closing a window can abort navigation before 'closed' without
   // quitting the app. A cancelled save prompt must leave startup untouched.
-  let closing = false;
-  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win), () => {
-    closing = true;
-    health?.cancelLaunch();
+  afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win), {
+    canFlush: recovery.canFlush,
+    onCloseApproved() {
+      closing = true;
+      health?.cancelLaunch();
+    },
   });
 
   win.on('closed', () => {
@@ -695,16 +697,19 @@ async function createMainWindow(preferences: typeof startupPreferences): Promise
     return { action: 'deny' };
   });
 
-  const initialUrl = pendingOpenTarget
-    ? new URL(desktopTargetRoute(pendingOpenTarget), started.appUrl).href
-    : started.appUrl;
-  pendingOpenTarget = null;
-  try {
-    await win.loadURL(initialUrl);
-  } catch (error) {
-    if (closing || win.isDestroyed()) return;
-    throw error;
-  }
+  await recovery.open(win, afterCanvasSave, {
+    closing: () => closing,
+    initialUrl(origin) {
+      const target = pendingOpenTarget;
+      pendingOpenTarget = null;
+      return target ? new URL(desktopTargetRoute(target), origin).href : origin;
+    },
+    launch: initial ? {
+      sidecarReady: () => health?.sidecarReady(),
+      loaded: () => health?.loaded(),
+      failed: failStartup,
+    } : undefined,
+  });
 }
 
 app.on('open-url', (event, url) => {
@@ -974,13 +979,12 @@ void app.whenReady().then(async () => {
   updates = createUpdates();
   registerIpc();
   installMenu();
-  await openMainWindow(startupPreferences);
+  await openMainWindow(startupPreferences, true);
   if (startupFailed || shutdown.active) return;
   app.on('browser-window-focus', () => sidecar.refreshProjects());
   powerMonitor.on('resume', () => sidecar.refreshProjects());
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
-  health?.loaded();
 }).catch(failStartup);
 
 // A renderer crash can also reject loadURL, or arrive after it resolves but

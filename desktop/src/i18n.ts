@@ -1,6 +1,6 @@
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 
-type NativeLocale = Exclude<UiLocale, 'system'>;
+export type NativeLocale = Exclude<UiLocale, 'system'>;
 
 export function resolveNativeLocale(locale: UiLocale, system: () => string): NativeLocale {
   if (locale !== 'system') return locale;
@@ -14,6 +14,17 @@ export function resolveNativeLocale(locale: UiLocale, system: () => string): Nat
 
 export const nativeStrings = {
   'en-US': {
+    serviceUnavailable: 'Local service unavailable',
+    workspaceUnavailable: 'Workspace unavailable',
+    lowMemory: 'Memory ran low. Close other apps and try again.',
+    recoveryPaused: 'Automatic recovery paused. Try again or export diagnostics for support.',
+    restartService: 'Restart service',
+    reloadWorkspace: 'Reload workspace',
+    exportDiagnostics: 'Export diagnostics',
+    actionFailed: 'Action failed. Please try again.',
+    unresponsive: 'Workspace is not responding',
+    largeCanvas: 'Large canvases may need more time to finish processing.',
+    keepWaiting: 'Keep waiting',
     withdrawn: 'This update was withdrawn or replaced. Check for updates again.',
     offline: 'Could not verify the update online. Reconnect and try again.',
     verificationFailed: 'Could not verify the installer. Check again or download it manually.',
@@ -92,6 +103,17 @@ export const nativeStrings = {
     startFailed: (value: string) => `Unable to start OpenDesign TV: ${value}`,
   },
   'zh-CN': {
+    serviceUnavailable: '本地服务无法连接',
+    workspaceUnavailable: '无法显示工作区',
+    lowMemory: '内存不足。请关闭其他应用后重试。',
+    recoveryPaused: '自动恢复已暂停。可以手动重试，或导出诊断包以便排查。',
+    restartService: '重启本地服务',
+    reloadWorkspace: '重新加载',
+    exportDiagnostics: '导出诊断包',
+    actionFailed: '操作失败，请重试。',
+    unresponsive: '工作区未响应',
+    largeCanvas: '处理大型画布可能需要一些时间。',
+    keepWaiting: '继续等待',
     withdrawn: '此更新已撤回或已更换。请重新检查更新。',
     offline: '无法联网确认更新。请连接网络后重试。',
     verificationFailed: '无法验证安装包。请重新检查更新或手动下载。',
@@ -170,6 +192,17 @@ export const nativeStrings = {
     startFailed: (value: string) => `无法启动 OpenDesign TV：${value}`,
   },
   'ja-JP': {
+    serviceUnavailable: 'ローカルサービスに接続できません',
+    workspaceUnavailable: 'ワークスペースを表示できません',
+    lowMemory: 'メモリが不足しています。他のアプリを閉じてからもう一度お試しください。',
+    recoveryPaused: '自動復旧を一時停止しました。もう一度試すか、サポート用の診断情報をエクスポートしてください。',
+    restartService: 'サービスを再起動',
+    reloadWorkspace: 'ワークスペースを再読み込み',
+    exportDiagnostics: '診断情報をエクスポート',
+    actionFailed: '操作に失敗しました。もう一度お試しください。',
+    unresponsive: 'ワークスペースが応答していません',
+    largeCanvas: '大きなキャンバスの処理には時間がかかることがあります。',
+    keepWaiting: '引き続き待つ',
     withdrawn: 'このアップデートは取り下げられたか、差し替えられました。もう一度確認してください。',
     offline: 'オンラインでアップデートを確認できませんでした。再接続してお試しください。',
     verificationFailed: 'インストーラを検証できませんでした。再確認するか、手動でダウンロードしてください。',
@@ -248,6 +281,17 @@ export const nativeStrings = {
     startFailed: (value: string) => `OpenDesign TV を起動できません：${value}`,
   },
   'ko-KR': {
+    serviceUnavailable: '로컬 서비스에 연결할 수 없습니다',
+    workspaceUnavailable: '작업 공간을 표시할 수 없습니다',
+    lowMemory: '메모리가 부족합니다. 다른 앱을 닫고 다시 시도하세요.',
+    recoveryPaused: '자동 복구가 일시 중지되었습니다. 다시 시도하거나 지원팀에 보낼 진단 정보를 내보내세요.',
+    restartService: '서비스 다시 시작',
+    reloadWorkspace: '작업 공간 새로고침',
+    exportDiagnostics: '진단 정보 내보내기',
+    actionFailed: '작업에 실패했습니다. 다시 시도하세요.',
+    unresponsive: '작업 공간이 응답하지 않습니다',
+    largeCanvas: '큰 캔버스를 처리하는 데 시간이 더 걸릴 수 있습니다.',
+    keepWaiting: '계속 대기',
     withdrawn: '업데이트가 철회되었거나 교체되었습니다. 업데이트를 다시 확인하세요.',
     offline: '온라인으로 업데이트를 확인할 수 없습니다. 다시 연결한 후 시도하세요.',
     verificationFailed: '설치 파일을 확인할 수 없습니다. 다시 확인하거나 직접 다운로드하세요.',

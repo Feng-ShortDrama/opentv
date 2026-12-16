@@ -8,6 +8,8 @@ declare global {
 
 declare module 'electron' {
   export interface BrowserWindowConstructorOptions {
+    parent?: BrowserWindow;
+    modal?: boolean;
     width?: number;
     height?: number;
     minWidth?: number;
@@ -38,11 +40,13 @@ declare module 'electron' {
       mainFrame: { url: string };
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
+      getURL(): string;
+      forcefullyCrashRenderer(): void;
+      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string; exitCode: number }) => void): void;
       focus?(): void;
       executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
-      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string }) => void): void;
       on(event: 'will-prevent-unload', listener: (event: { preventDefault(): void }) => void): void;
       on(event: 'will-navigate', listener: (event: { url: string; preventDefault(): void }) => void): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
@@ -89,6 +93,7 @@ declare module 'electron' {
     exit(exitCode?: number): void;
     hide(): void;
     focus?(options?: { steal?: boolean }): void;
+    on(event: 'child-process-gone', listener: (event: unknown, details: { type: string; reason: string; exitCode: number }) => void): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
     on(event: 'open-file' | 'open-url', listener: (event: { preventDefault(): void }, path: string) => void): void;
     on(event: 'second-instance', listener: (event: unknown, argv: string[], cwd: string) => void): void;
@@ -102,6 +107,7 @@ declare module 'electron' {
   export const dialog: {
     showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>;
     showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
+    showSaveDialog(window: BrowserWindow, options: { defaultPath: string }): Promise<{ canceled: boolean; filePath?: string }>;
     showErrorBox(title: string, content: string): void;
     showOpenDialog(
       window: BrowserWindow,
