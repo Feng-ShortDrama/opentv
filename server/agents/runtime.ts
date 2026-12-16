@@ -66,7 +66,7 @@ import type {
   StoryEntity,
 } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
-import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveExternalNodeRuntime } from '../mcp/hosts.ts';
+import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mcp/hosts.ts';
 import { mcpArgs } from '../paths.ts';
 import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
@@ -1278,8 +1278,22 @@ export interface BuildAcpMcpServersOptions {
   args?: string[];
 }
 
+function resolveAcpMcpNodeRuntime(): { command: string; env?: Record<string, string> } {
+  const runningInElectron = Boolean(
+    (process.versions as Record<string, string | undefined>).electron ||
+      process.env.ELECTRON_RUN_AS_NODE === '1',
+  );
+  if (runningInElectron) {
+    return {
+      command: resolveElectronHelperBinary(),
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    };
+  }
+  return { command: process.execPath };
+}
+
 export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpServerEntry[] {
-  const nodeRuntime = options.nodeRuntime ?? resolveExternalNodeRuntime();
+  const nodeRuntime = options.nodeRuntime ?? resolveAcpMcpNodeRuntime();
   const envMap: Record<string, string> = {
     ...(nodeRuntime.env ?? {}),
     OPENTV_PROJECTS_DIR: options.projectsDir,

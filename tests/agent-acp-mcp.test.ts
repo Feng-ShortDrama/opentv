@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import type { AcpMcpServerEntry } from '../server/agents/adapters.ts';
 import { clearAgentDiscoveryCache, waitForAgentDiscoveryIdle } from '../server/agents/discovery.ts';
 import { buildAcpMcpServers } from '../server/agents/runtime.ts';
-import { resolveExternalNodeRuntime } from '../server/mcp/hosts.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 
@@ -22,6 +21,7 @@ async function captureAcpMcpServers(
   options: {
     bundleMode: boolean;
     envOverrides?: Record<string, string | undefined>;
+    prependPath?: string[];
   },
 ): Promise<{
   mcpServers: AcpMcpServerEntry[];
@@ -77,7 +77,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   loadLocalEnvOnce(dir);
   const nextEnv: NodeJS.ProcessEnv = {
     HOME: dir,
-    PATH: binDir,
+    PATH: [...(options.prependPath ?? []), binDir].join(path.delimiter),
     OPENTV_HOME: dir,
     OPENTV_TELEMETRY: '0',
     OPENTV_CONFIG_PATH: configPath,
@@ -137,25 +137,67 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   return { mcpServers, repoRoot, projectsRoot, configPath };
 }
 
+async function writeFakeOldNode(binDir: string): Promise<string> {
+  await mkdir(binDir, { recursive: true });
+  const exeName = process.platform === 'win32' ? 'node.exe' : 'node';
+  const fakeNode = path.join(binDir, exeName);
+  await writeFile(
+    fakeNode,
+    '#!/bin/sh\necho "v18.20.4" >&2\nexit 1\n',
+    { mode: 0o755 },
+  );
+  return fakeNode;
+}
+
 test(
   'ACP session/new launches bundled mcp/index.mjs with ELECTRON_RUN_AS_NODE=1 for Electron runtimes',
   { skip: process.platform === 'win32' },
   async (t) => {
-    const electronHelper =
-      '/Applications/OpenTV.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper';
     const { mcpServers, repoRoot, projectsRoot, configPath } = await captureAcpMcpServers(t, {
       bundleMode: true,
       envOverrides: {
-        OPENTV_NODE_BINARY: electronHelper,
+        ELECTRON_RUN_AS_NODE: '1',
       },
     });
 
     assert.equal(mcpServers.length, 1);
     const [entry] = mcpServers;
     assert.equal(entry.name, 'opentv');
-    assert.equal(entry.command, electronHelper);
+    assert.equal(entry.command, process.execPath);
     assert.deepEqual(entry.args, [path.join(repoRoot, 'mcp', 'index.mjs')]);
     assert.equal(entry.args.includes('--experimental-strip-types'), false);
+    assert.equal(existsSync(entry.args[0]!), true);
+
+    const envMap = Object.fromEntries(entry.env.map((item) => [item.name, item.value]));
+    assert.equal(envMap.ELECTRON_RUN_AS_NODE, '1');
+    assert.equal(envMap.OPENTV_PROJECTS_DIR, projectsRoot);
+    assert.equal(envMap.OPENTV_CONFIG_PATH, configPath);
+    assert.match(envMap.OPENTV_MCP_URL ?? '', /^http:\/\/127\.0\.0\.1:41730\/mcp\?turn=/);
+  },
+);
+
+test(
+  'ACP session/new ignores an older node on PATH and keeps the current Electron runtime',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const fakeBinDir = await mkdtemp(path.join(tmpdir(), 'opentv-fake-old-node-'));
+    t.after(() => rm(fakeBinDir, { recursive: true, force: true }));
+    const fakeOldNode = await writeFakeOldNode(fakeBinDir);
+
+    const { mcpServers, repoRoot, projectsRoot, configPath } = await captureAcpMcpServers(t, {
+      bundleMode: true,
+      prependPath: [fakeBinDir],
+      envOverrides: {
+        ELECTRON_RUN_AS_NODE: '1',
+      },
+    });
+
+    assert.equal(mcpServers.length, 1);
+    const [entry] = mcpServers;
+    assert.equal(entry.name, 'opentv');
+    assert.notEqual(entry.command, fakeOldNode);
+    assert.equal(entry.command, process.execPath);
+    assert.deepEqual(entry.args, [path.join(repoRoot, 'mcp', 'index.mjs')]);
     assert.equal(existsSync(entry.args[0]!), true);
 
     const envMap = Object.fromEntries(entry.env.map((item) => [item.name, item.value]));
@@ -192,7 +234,7 @@ test(
   },
 );
 
-test('buildAcpMcpServers merges Electron fallback env, prefers system node when available, and supports source defaults', async (t) => {
+test('buildAcpMcpServers reuses the current runtime instead of PATH node, resolves Electron Helper, and supports overrides', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-acp-mcp-unit-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -200,75 +242,141 @@ test('buildAcpMcpServers merges Electron fallback env, prefers system node when 
   const sourceRoot = path.join(dir, 'source-repo');
   const projectsDir = path.join(dir, 'projects');
   const configPath = path.join(dir, 'config.json');
+  const fakeNodeDir = path.join(dir, 'old-node-bin');
   const mcpUrl = 'http://127.0.0.1:41730/mcp?turn=00000000-0000-0000-0000-000000000001';
 
   await mkdir(path.join(bundleRoot, 'mcp'), { recursive: true });
   await writeFile(path.join(bundleRoot, 'mcp', 'index.mjs'), '// bundled mcp\n', 'utf8');
   await mkdir(path.join(sourceRoot, 'mcp'), { recursive: true });
   await writeFile(path.join(sourceRoot, 'mcp', 'index.ts'), '// source mcp\n', 'utf8');
+  const fakeOldNode = await writeFakeOldNode(fakeNodeDir);
 
-  // 1. Packaged Electron without system node falls back to macOS Helper.app with ELECTRON_RUN_AS_NODE=1
-  const macHelper = '/Applications/OpenTV.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper';
-  const electronFallback = resolveExternalNodeRuntime({
-    isElectron: true,
-    platform: 'darwin',
-    execPath: '/Applications/OpenTV.app/Contents/MacOS/OpenTV',
-    env: { PATH: '' },
-    exists: (candidate) => candidate === macHelper,
-  });
-  const [bundledElectron] = buildAcpMcpServers({
+  const fakeMainApp = path.join(dir, 'OpenTV.app', 'Contents', 'MacOS', 'OpenTV');
+  const fakeMacHelper = path.join(
+    dir,
+    'OpenTV.app',
+    'Contents',
+    'Frameworks',
+    'OpenTV Helper.app',
+    'Contents',
+    'MacOS',
+    'OpenTV Helper',
+  );
+  await mkdir(path.dirname(fakeMainApp), { recursive: true });
+  await writeFile(fakeMainApp, '', 'utf8');
+  await mkdir(path.dirname(fakeMacHelper), { recursive: true });
+  await writeFile(fakeMacHelper, '', 'utf8');
+
+  const originalEnv = process.env;
+  const originalExecPath = process.execPath;
+  const originalElectronVersion = (process.versions as Record<string, string | undefined>).electron;
+
+  // 1. Packaged Electron (ELECTRON_RUN_AS_NODE=1) ignores older node on PATH and resolves macOS Helper.app
+  try {
+    process.env = {
+      ...originalEnv,
+      PATH: fakeNodeDir,
+      ELECTRON_RUN_AS_NODE: '1',
+    };
+    process.execPath = fakeMainApp;
+    const [bundledElectron] = buildAcpMcpServers({
+      repoRoot: bundleRoot,
+      projectsDir,
+      mcpUrl,
+      configPath,
+      args: [path.join(bundleRoot, 'mcp', 'index.mjs')],
+    });
+    assert.equal(bundledElectron.name, 'opentv');
+    assert.notEqual(bundledElectron.command, fakeOldNode);
+    assert.equal(bundledElectron.command, process.platform === 'darwin' ? fakeMacHelper : fakeMainApp);
+    assert.deepEqual(bundledElectron.args, [path.join(bundleRoot, 'mcp', 'index.mjs')]);
+    assert.equal(bundledElectron.args.includes('--experimental-strip-types'), false);
+    assert.equal(existsSync(bundledElectron.args[0]!), true);
+    assert.deepEqual(Object.fromEntries(bundledElectron.env.map((e) => [e.name, e.value])), {
+      ELECTRON_RUN_AS_NODE: '1',
+      OPENTV_PROJECTS_DIR: projectsDir,
+      OPENTV_MCP_URL: mcpUrl,
+      OPENTV_CONFIG_PATH: configPath,
+    });
+  } finally {
+    process.execPath = originalExecPath;
+    process.env = originalEnv;
+  }
+
+  // 2. Packaged Electron detected via process.versions.electron (without ELECTRON_RUN_AS_NODE in parent env)
+  try {
+    const envWithoutFlag: NodeJS.ProcessEnv = { ...originalEnv, PATH: fakeNodeDir };
+    delete envWithoutFlag.ELECTRON_RUN_AS_NODE;
+    process.env = envWithoutFlag;
+    process.execPath = fakeMacHelper;
+    (process.versions as Record<string, string | undefined>).electron = '43.9.2';
+
+    const [bundledViaVersions] = buildAcpMcpServers({
+      repoRoot: bundleRoot,
+      projectsDir,
+      mcpUrl,
+      args: [path.join(bundleRoot, 'mcp', 'index.mjs')],
+    });
+    assert.notEqual(bundledViaVersions.command, fakeOldNode);
+    assert.equal(bundledViaVersions.command, fakeMacHelper);
+    assert.deepEqual(Object.fromEntries(bundledViaVersions.env.map((e) => [e.name, e.value])), {
+      ELECTRON_RUN_AS_NODE: '1',
+      OPENTV_PROJECTS_DIR: projectsDir,
+      OPENTV_MCP_URL: mcpUrl,
+    });
+  } finally {
+    if (originalElectronVersion === undefined) {
+      delete (process.versions as Record<string, string | undefined>).electron;
+    } else {
+      (process.versions as Record<string, string | undefined>).electron = originalElectronVersion;
+    }
+    process.execPath = originalExecPath;
+    process.env = originalEnv;
+  }
+
+  // 3. Plain Node source mode uses current process.execPath without ELECTRON_RUN_AS_NODE and ignores PATH node
+  try {
+    const envWithoutFlag: NodeJS.ProcessEnv = { ...originalEnv, PATH: fakeNodeDir };
+    delete envWithoutFlag.ELECTRON_RUN_AS_NODE;
+    process.env = envWithoutFlag;
+    delete (process.versions as Record<string, string | undefined>).electron;
+
+    const [sourceEntry] = buildAcpMcpServers({
+      repoRoot: sourceRoot,
+      projectsDir,
+      mcpUrl,
+    });
+    assert.notEqual(sourceEntry.command, fakeOldNode);
+    assert.equal(sourceEntry.command, originalExecPath);
+    assert.deepEqual(sourceEntry.args, ['--experimental-strip-types', path.join(sourceRoot, 'mcp', 'index.ts')]);
+    assert.equal(existsSync(sourceEntry.args[1]!), true);
+    assert.deepEqual(Object.fromEntries(sourceEntry.env.map((e) => [e.name, e.value])), {
+      OPENTV_PROJECTS_DIR: projectsDir,
+      OPENTV_MCP_URL: mcpUrl,
+    });
+  } finally {
+    if (originalElectronVersion !== undefined) {
+      (process.versions as Record<string, string | undefined>).electron = originalElectronVersion;
+    }
+    process.execPath = originalExecPath;
+    process.env = originalEnv;
+  }
+
+  // 4. Explicit nodeRuntime and args injection overrides are preserved
+  const [injectedEntry] = buildAcpMcpServers({
     repoRoot: bundleRoot,
     projectsDir,
     mcpUrl,
-    configPath,
-    nodeRuntime: electronFallback,
+    nodeRuntime: {
+      command: '/custom/runtime/node',
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    },
     args: [path.join(bundleRoot, 'mcp', 'index.mjs')],
   });
-  assert.equal(bundledElectron.name, 'opentv');
-  assert.equal(bundledElectron.command, macHelper);
-  assert.deepEqual(bundledElectron.args, [path.join(bundleRoot, 'mcp', 'index.mjs')]);
-  assert.equal(bundledElectron.args.includes('--experimental-strip-types'), false);
-  assert.equal(existsSync(bundledElectron.args[0]!), true);
-  assert.deepEqual(Object.fromEntries(bundledElectron.env.map((e) => [e.name, e.value])), {
+  assert.equal(injectedEntry.command, '/custom/runtime/node');
+  assert.deepEqual(injectedEntry.args, [path.join(bundleRoot, 'mcp', 'index.mjs')]);
+  assert.deepEqual(Object.fromEntries(injectedEntry.env.map((e) => [e.name, e.value])), {
     ELECTRON_RUN_AS_NODE: '1',
-    OPENTV_PROJECTS_DIR: projectsDir,
-    OPENTV_MCP_URL: mcpUrl,
-    OPENTV_CONFIG_PATH: configPath,
-  });
-
-  // 2. Packaged Electron with system node uses that node without ELECTRON_RUN_AS_NODE
-  const expectedSystemNode = path.join('/opt/homebrew/bin', 'node');
-  const systemNode = resolveExternalNodeRuntime({
-    isElectron: true,
-    platform: 'darwin',
-    execPath: macHelper,
-    env: { PATH: '/opt/homebrew/bin' },
-    exists: (candidate) => candidate === expectedSystemNode,
-  });
-  const [bundledSystemNode] = buildAcpMcpServers({
-    repoRoot: bundleRoot,
-    projectsDir,
-    mcpUrl,
-    nodeRuntime: systemNode,
-    args: [path.join(bundleRoot, 'mcp', 'index.mjs')],
-  });
-  assert.equal(bundledSystemNode.command, expectedSystemNode);
-  assert.deepEqual(Object.fromEntries(bundledSystemNode.env.map((e) => [e.name, e.value])), {
-    OPENTV_PROJECTS_DIR: projectsDir,
-    OPENTV_MCP_URL: mcpUrl,
-  });
-
-  // 3. Source mode defaults to mcp/index.ts with --experimental-strip-types
-  const [sourceEntry] = buildAcpMcpServers({
-    repoRoot: sourceRoot,
-    projectsDir,
-    mcpUrl,
-    nodeRuntime: { command: '/usr/local/bin/node' },
-  });
-  assert.equal(sourceEntry.command, '/usr/local/bin/node');
-  assert.deepEqual(sourceEntry.args, ['--experimental-strip-types', path.join(sourceRoot, 'mcp', 'index.ts')]);
-  assert.equal(existsSync(sourceEntry.args[1]!), true);
-  assert.deepEqual(Object.fromEntries(sourceEntry.env.map((e) => [e.name, e.value])), {
     OPENTV_PROJECTS_DIR: projectsDir,
     OPENTV_MCP_URL: mcpUrl,
   });
