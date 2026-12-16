@@ -206,13 +206,14 @@ The optional portable target has its own filename and skips the updater.
 
 Desktop candidates runs only via workflow_dispatch. It creates Actions
 artifacts for Apple silicon and Windows x64 NSIS by default. Enable
-`include_mac_intel` for Intel Macs or `include_linux` for the Linux x64
+`include_mac_x64` for Intel Macs or `include_linux` for the Linux x64
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Stable releases require `include_mac_intel`, `sign` and `notarize` enabled.
-Prereleases may omit Intel. Enable signing only on trusted revisions.
-`sign` and `notarize` affect macOS packaging only and default to false.
+Stable releases require `include_mac_x64`, `sign` and `notarize` enabled.
+Prereleases may omit Intel. Both `sign` and `notarize` default to true, including
+for test builds. They affect only macOS. Run signed builds only on trusted
+revisions. For an unsigned internal build, turn off both options.
 Without notarization, the macOS job summary includes first-launch instructions
 for internal testers.
 

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { parse } from 'yaml';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
 import { plan, sums, verify } from '../scripts/release/manifest.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
@@ -31,6 +32,15 @@ function temp(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('desktop candidates default to signed and notarized Mac builds with Intel and Linux opt-in', () => {
+  const workflow = new URL('../.github/workflows/desktop-candidate.yml', import.meta.url);
+  const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
+  assert.equal(inputs.sign.default, true);
+  assert.equal(inputs.notarize.default, true);
+  assert.equal(inputs.include_mac_x64.default, false);
+  assert.equal(inputs.include_linux.default, false);
+});
 
 test('uses the tag for paths and the original filenames for every verified asset', async t => {
   const dir = temp(t);
