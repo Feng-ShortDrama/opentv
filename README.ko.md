@@ -151,27 +151,6 @@ OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·
 </tr>
 </table>
 
-### 실제 완성 사례
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — 9:16 사이버펑크 숏드라마"></picture><br>
-<strong>Neon Rain (네온 레인)</strong> · <code>9:16 숏드라마 · $0.338 · 76% 절감</code><br>
-<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg.<br>
-<a href="examples/short-drama-neon-rain/final.mp4">final.mp4 보기</a> · <a href="examples/short-drama-neon-rain/cost-report.json">비용 리포트 →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — 16:9 모션 코믹"></picture><br>
-<strong>Cyber Chang’an (사이버 장안)</strong> · <code>16:9 모션 코믹 · $0.614 · Codex CLI</code><br>
-로컬 <strong>Codex CLI</strong> 자동 연출: <code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg.<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 보기</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">비용 리포트 →</a>
-</td>
-</tr>
-</table>
-
-> 추가로 **[Last Ferry](examples/last-ferry/README.md)**(즉시 임포트 가능한 3D 서스펜스 `.opentv.zip`), **[GPU 불필요 Rust Sculta 3D 세트 5종](examples/sets/README.md)**, **[16종 내장 디렉터 Skills](skills/catalog.json)**도 함께 제공됩니다.
-
 <a id="features"></a>
 
 ## ✨ 핵심 기능
