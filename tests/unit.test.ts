@@ -23,7 +23,7 @@ import {
 } from '../server/diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { pollJob } from '../web/src/api/job-poll.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   getMediaToolStatus,
@@ -483,7 +483,7 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
     });
     const response = await handle.app.request(
       `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run?wait=1`,
-      { method: 'POST' },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(response.status, 400);
     assert.equal((await response.json()).code, 'missing_provider_credentials');

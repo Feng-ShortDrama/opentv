@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { AgentRuntime, SessionProviderMismatchError } from '../server/agents/runtime.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
