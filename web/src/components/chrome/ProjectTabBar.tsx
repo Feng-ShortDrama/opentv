@@ -17,6 +17,7 @@ import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../rou
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { OpenTvMark } from '../common/OpenTvMark';
+import { GlobalAccountMenu } from './GlobalAccountMenu';
 import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -54,7 +55,7 @@ function GitHubStarLink() {
     return () => { active = false; };
   }, [mounted]);
 
-  const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenTV 点 Star' : 'Star OpenTV on GitHub';
+  const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenDesign TV 点 Star' : 'Star OpenDesign TV on GitHub';
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
@@ -120,16 +121,19 @@ export function ProjectTabBar() {
         <div
           className="otv-row1-start"
           style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
+          // Window controls share this row when the announcement is closed; the full
+          // "OpenDesign TV" wordmark no longer fits, so only the mark is shown.
+          data-window-inset={(!showAnnouncement && Boolean(windowInsets?.paddingLeft)) || undefined}
         >
           {homeTab ? (
             <Link
               to="/"
               className="otv-brand-lockup"
-              aria-label="OpenTV"
+              aria-label="OpenDesign TV"
               data-testid="sidebar-brand-link"
             >
               <OpenTvMark size={20} className="otv-brand-lockup-mark" />
-              <span className="otv-wordmark">OpenTV</span>
+              <span className="otv-wordmark">OpenDesign TV</span>
             </Link>
           ) : (
             <IconButton
@@ -144,9 +148,6 @@ export function ProjectTabBar() {
             />
           )}
         </div>
-        {!homeTab && (
-          <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
-        )}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {
@@ -227,14 +228,19 @@ export function ProjectTabBar() {
         {isHome && <GitHubStarLink />}
 
         {parsedWorkspace && (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => openModal('settings', 'feedback')}
-            aria-label={t.app.feedback}
-            icon={<RiChat3Line size={14} aria-hidden="true" />}
-          />
+          <>
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => openModal('settings', 'feedback')}
+              title={t.app.feedback}
+              aria-label={t.app.feedback}
+              icon={<RiChat3Line size={14} aria-hidden="true" />}
+            />
+            <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
+            <GlobalAccountMenu />
+          </>
         )}
       </div>
     </header>

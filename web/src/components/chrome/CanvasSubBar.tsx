@@ -1,5 +1,4 @@
 import { videoOrders } from '../../i18n/video-orders';
-import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -8,27 +7,17 @@ import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
 import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
-import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
-import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
-import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
-import RiMoneyDollarCircleLine from 'open-design-ui/icons/money-dollar-circle-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiPulseLine from 'open-design-ui/icons/pulse-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
-import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
-import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
-import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
-import { Avatar } from 'open-design-ui/avatar';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import { Divider } from 'open-design-ui/divider';
 import {
   Dropdown,
   DropdownContent,
@@ -40,21 +29,12 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
-import { flushCanvasSaves } from '../../store/canvasSaves';
-import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
-import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
-import {
-  formatCompactUsd,
-  formatPlanTierLabel,
-  formatUsd,
-  formatWorkspaceOptionLabel,
-  formatWorkspaceScope,
-} from '../../utils/accountBilling';
 import { RenameCanvasDialog } from './RenameCanvasDialog';
 import './canvas-subbar.css';
 
@@ -99,8 +79,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
-  const accountStatus = useAppStore((s) => s.accountStatus);
-  const accountAction = useAppStore(showAccountAction);
   const agentDock = useAppStore((s) => s.agentDock);
   const waitingSession = useAppStore(s => agentDock === 'closed' && project && activeCanvasId
     ? s.sessions[project.id]?.find(session => session.canvasId === activeCanvasId && session.approvals?.length)?.id
@@ -121,25 +99,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
-  const pricing = useAppStore(showPricing);
-  const standalone = useAppStore(s => s.standalone);
-  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
-  const refreshAccount = useAppStore((s) => s.refreshAccount);
-  const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
-  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
-  const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
-  const pushToast = useAppStore((s) => s.pushToast);
   const portalContainer = use(PortalContainer);
 
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
   const [creatingCanvas, setCreatingCanvas] = useState(false);
   const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
-  const [billingMenuOpen, setBillingMenuOpen] = useState(false);
-  const [billingBusy, setBillingBusy] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [moreMenuWidth, setMoreMenuWidth] = useState(1440);
-  const [overflowAnchor, setOverflowAnchor] = useState<'jobs' | 'billing' | 'template' | null>(null);
+  const [overflowAnchor, setOverflowAnchor] = useState<'jobs' | null>(null);
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
@@ -220,48 +188,16 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
   const isZh = locale === 'zh-CN';
-  const avatarInitial = accountStatus?.signedIn
-    ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
-    : 'L';
   const syncLabel = syncState === 'error' ? t.workspace.syncFailed
     : syncState === 'syncing' ? t.workspace.syncing : t.workspace.synced;
-  const jobsLabel = isZh ? '任务队列' : 'Jobs';
+  const jobsLabel = t.workspace.activityLabel;
   const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
-  const scope = formatWorkspaceScope(accountStatus, isZh);
-  const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
-  const cloudBilling = standalone ? accountStatus?.billing : undefined;
-  const workspaces = accountStatus?.workspaces ?? [];
-  const activeWorkspaceId =
-    accountStatus?.workspaceId ??
-    accountStatus?.activeWorkspace?.workspaceId ??
-    workspaces[0]?.workspaceId ??
-    '';
-  const projectSpendUsd = project.totalCostUsd ?? 0;
-  const avatarTitle = accountStatus?.signedIn
-    ? !standalone ? accountStatus.email ?? accountStatus.displayName ?? t.app.signedIn
-    : `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${cloudBilling ? ` (${formatUsd(cloudBilling.balanceUsd)})` : ''}`
-    : t.app.byokMode;
-  const anyPopoverOpen = canvasMenuOpen || jobsMenuOpen || billingMenuOpen || saveTemplateOpen;
+  const anyPopoverOpen = canvasMenuOpen || jobsMenuOpen || saveTemplateOpen;
 
   const showSyncInMore = moreMenuWidth <= SUBBAR_BP.COMPACT_ACTIONS && saveStatus !== 'error';
   const showUndoRedoInMore = moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
   const showJobsInMore = moreMenuWidth <= SUBBAR_BP.ULTRA_NARROW && totalRunningCount === 0;
-  const showModelsInMore = moreMenuWidth <= SUBBAR_BP.COMPACT_CHROME;
-  const showBillingInMore = moreMenuWidth <= SUBBAR_BP.OVERFLOW_SECONDARY;
-  const showSaveTemplateInMore = moreMenuWidth <= SUBBAR_BP.OVERFLOW_SECONDARY;
   const showShareInMore = !hostChrome && moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
-  const showSignInInMore = !hostChrome && !accountStatus?.signedIn && moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
-
-  const hasWorkspaceMoreItems =
-    showJobsInMore || showModelsInMore || showBillingInMore || showSaveTemplateInMore || showShareInMore;
-
-  const billingSummaryLabel = accountStatus?.signedIn && cloudBilling
-    ? isZh
-      ? `云端余额 · ${formatCompactUsd(cloudBilling.balanceUsd)}`
-      : `Balance · ${formatCompactUsd(cloudBilling.balanceUsd)}`
-    : isZh
-      ? `项目估算 · $${projectSpendUsd.toFixed(4)}`
-      : `Est. spend · $${projectSpendUsd.toFixed(4)}`;
 
   return (
     <div
@@ -276,10 +212,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         {!hostChrome && (
         <div
           className="otv-brand-emblem"
-          title="OpenTV Studio"
+          title="OpenDesign TV Studio"
           style={{ padding: 0, border: 'none', background: 'transparent', color: 'var(--otv-text-1)' }}
         >
-          <OpenTvMark size={24} decorative={false} title="OpenTV" style={{ display: 'block' }} />
+          <OpenTvMark size={24} decorative={false} title="OpenDesign TV" style={{ display: 'block' }} />
         </div>
         )}
 
@@ -318,8 +254,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             />
           </div>
         )}
-
-        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
         {currentCanvas && (
           <div className="otv-current-canvas" title={currentCanvas.name}>
@@ -493,7 +427,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Button>
         ) : (
           <span
-            className={`otv-badge otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+            className={cn(
+              'otv-subbar-sync-pill',
+              syncState === 'syncing' && 'is-syncing',
+              syncState === 'error' && 'is-error',
+            )}
             role="status"
             aria-label={syncLabel}
             data-icon-tooltip={syncLabel}
@@ -713,299 +651,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </PopoverContent>
         </Popover>
 
-        <Button
-          type="button"
-          variant="plain"
-          className="otv-badge otv-badge-cyan otv-subbar-icon-pill otv-subbar-models-pill"
-          onClick={() => openModal('settings', 'models')}
-          title={t.settings.modelManager}
-          aria-label={t.settings.modelManager}
-        >
-          <RiSparkling2Line size={12} aria-hidden="true" />
-          <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
-        </Button>
-
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
-          icon={<RiVipDiamondLine size={14} aria-hidden="true" />}
-          onClick={() =>
-            openModal(
-              standalone ? 'settings' : 'pricing',
-              standalone ? 'account' : undefined,
-              'canvas_header_pricing',
-            )
-          }
-          disabled={!pricing}
-          title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
-          aria-label={t.workspace.openMembership}
-          data-testid="open-pricing-btn"
-        >
-          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
-        </Button>
-
-        <Popover
-          open={billingMenuOpen}
-          onOpenChange={(nextOpen) => {
-            setBillingMenuOpen(nextOpen);
-            if (!nextOpen && overflowAnchor === 'billing') {
-              setOverflowAnchor(null);
-            }
-          }}
-        >
-          <PopoverTrigger
-            render={
-              <Button
-                type="button"
-                variant="plain"
-                className={cn(
-                  'otv-badge otv-badge-btn otv-subbar-cost-pill',
-                  accountStatus?.signedIn && scope.isTeam && 'otv-badge-accent',
-                )}
-                data-testid="canvas-cost-pill"
-                title={
-                  accountStatus?.signedIn && hostBalance
-                    ? `${t.app.balance} · ${hostBalance}`
-                    : accountStatus?.signedIn && cloudBilling
-                    ? isZh
-                      ? `OpenDesign 云端余额（${scope.kindLabel}：${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}）· 本项目预估花费 ${formatUsd(projectSpendUsd)}`
-                      : `OpenDesign Cloud Balance (${scope.kindLabel}: ${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}) · Est. project spend ${formatUsd(projectSpendUsd)}`
-                    : isZh
-                      ? `本项目本地估算花费 ${formatUsd(projectSpendUsd)}（非云端余额）`
-                      : `Estimated local project spend ${formatUsd(projectSpendUsd)} (not cloud balance)`
-                }
-                aria-label={
-                  accountStatus?.signedIn && hostBalance
-                    ? `${t.app.balance} · ${hostBalance}`
-                    : accountStatus?.signedIn && cloudBilling
-                    ? isZh
-                      ? '查看 OpenDesign 云端余额与工作区'
-                      : 'Inspect OpenDesign cloud balance and workspace'
-                    : isZh
-                      ? '查看本项目预估花费'
-                      : 'Inspect estimated project spend'
-                }
-              >
-                {accountStatus?.signedIn && hostBalance ? (
-                  <><RiWallet3Line size={12} aria-hidden="true" /><span>{hostBalance}</span></>
-                ) : accountStatus?.signedIn && cloudBilling ? (
-                  <>
-                    <RiWallet3Line size={12} aria-hidden="true" />
-                    <span
-                      style={{
-                        maxWidth: 96,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {scope.isTeam ? scope.shortBadge : isZh ? '余额' : 'Bal'}
-                    </span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {formatCompactUsd(cloudBilling.balanceUsd)}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <RiMoneyDollarCircleLine size={12} aria-hidden="true" />
-                    <span>{isZh ? '项目估算' : 'Est.'}</span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {projectSpendUsd.toFixed(4)}
-                    </span>
-                  </>
-                )}
-              </Button>
-            }
-          />
-          <PopoverContent
-            placement="bottom-end"
-            arrow={false}
-            sideOffset={6}
-            anchor={overflowAnchor === 'billing' ? moreBtnRef : undefined}
-            container={row2El}
-            positionerClassName="otv-od-positioner"
-            className="otv-popover"
-            data-testid="canvas-billing-popover"
-            style={{
-              width: 'min(320px, calc(100vw - 24px))',
-              padding: 'var(--od-space-12)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--od-space-10)',
-            }}
-          >
-            {!standalone && accountStatus?.signedIn && (
-              <HostedBillingSummary balanceTestId="canvas-popover-cloud-balance" />
-            )}
-            {standalone && accountStatus?.signedIn && (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
-                    <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
-                      {isZh ? 'OpenDesign 云端余额' : 'OpenDesign Cloud Balance'}
-                    </PopoverTitle>
-                    {planLabel && <span className="otv-badge">{planLabel}</span>}
-                  </div>
-                  <IconButton
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={billingBusy}
-                    data-testid="canvas-refresh-balance-btn"
-                    title={isZh ? '刷新工作区与余额' : 'Refresh workspace & balance'}
-                    aria-label={isZh ? '刷新工作区与余额' : 'Refresh workspace & balance'}
-                    icon={<RiRefreshLine size={12} aria-hidden="true" />}
-                    onClick={async () => {
-                      setBillingBusy(true);
-                      await refreshAccount(true);
-                      setBillingBusy(false);
-                    }}
-                  />
-                </div>
-
-                <div
-                  style={{
-                    padding: 'var(--od-space-10)',
-                    borderRadius: 'var(--otv-radius-sm)',
-                    background: 'var(--otv-surface-2)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 'var(--od-space-6)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
-                    <span
-                      className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
-                      data-testid="canvas-popover-workspace-badge"
-                    >
-                      <RiBuilding2Line size={11} aria-hidden="true" />
-                      <span>
-                        {scope.isTeam
-                          ? isZh
-                            ? `团队 · ${scope.displayName}`
-                            : `Team · ${scope.displayName}`
-                          : scope.kindLabel}
-                      </span>
-                    </span>
-                    <span
-                      data-testid="canvas-popover-cloud-balance"
-                      style={{
-                        fontSize: 'var(--od-text-lg)',
-                        fontWeight: 600,
-                        fontVariantNumeric: 'tabular-nums',
-                        color: 'var(--otv-text-1)',
-                      }}
-                    >
-                      {cloudBilling ? formatUsd(cloudBilling.balanceUsd) : '—'}
-                    </span>
-                  </div>
-                  <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {accountStatus.workspaceConfirmationRequired ? <ConfirmBillingWorkspace disabled={billingBusy} /> : cloudBilling
-                      ? cloudBilling.subscriptionCreditsUsd !== undefined ||
-                        cloudBilling.rechargeCreditsUsd !== undefined
-                        ? isZh
-                          ? `套餐 ${formatUsd(cloudBilling.subscriptionCreditsUsd ?? 0)} · 非订阅/充值 ${formatUsd(cloudBilling.rechargeCreditsUsd ?? 0)}`
-                          : `Plan ${formatUsd(cloudBilling.subscriptionCreditsUsd ?? 0)} · Credits ${formatUsd(cloudBilling.rechargeCreditsUsd ?? 0)}`
-                        : isZh
-                          ? `当前扣费归属：${scope.kindLabel}「${scope.displayName}」`
-                          : `Billed to: ${scope.kindLabel} “${scope.displayName}”`
-                      : isZh
-                        ? '云端余额暂未同步，请点击右上角刷新重试'
-                        : 'Cloud balance unavailable — click refresh to retry'}
-                  </div>
-
-                  {workspaces.length > 1 && (
-                    <SelectDropdown
-                      size="md"
-                      placement="bottom-start"
-                      disabled={billingBusy}
-                      value={activeWorkspaceId}
-                      testId="canvas-workspace-select"
-                      ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
-                      onValueChange={async (nextWorkspaceId) => {
-                        if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
-                        setBillingBusy(true);
-                        const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
-                        setBillingBusy(false);
-                        if (updated) {
-                          const nextScope = formatWorkspaceScope(updated, isZh);
-                          const balText = updated.billing
-                            ? ` (${formatUsd(updated.billing.balanceUsd)})`
-                            : '';
-                          pushToast(
-                            isZh
-                              ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
-                              : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
-                            'success',
-                          );
-                        }
-                      }}
-                      options={workspaces.map((ws) => ({
-                        value: ws.workspaceId,
-                        label: formatWorkspaceOptionLabel(ws, isZh),
-                      }))}
-                    />
-                  )}
-                </div>
-
-                <Divider hairline="subtle" />
-              </>
-            )}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
-                <span style={{ fontSize: 'var(--od-text-sm)', fontWeight: 500 }}>
-                  {isZh ? '本项目预估花费' : 'Project spend (local est.)'}
-                </span>
-                <span
-                  data-testid="canvas-popover-project-spend"
-                  style={{
-                    fontSize: 'var(--od-text-sm)',
-                    fontWeight: 600,
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
-                >
-                  {formatUsd(projectSpendUsd)}
-                </span>
-              </div>
-              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                {isZh
-                  ? '根据当前项目画布节点模型估算累计，与 OpenDesign 云端实时余额独立统计。'
-                  : 'Estimated from local canvas node runs, tracked separately from cloud balance.'}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                style={{ flex: 1 }}
-                onClick={() => {
-                  setBillingMenuOpen(false);
-                  openModal('settings', 'usage');
-                }}
-              >
-                <span>{isZh ? '订阅与用量' : 'Usage & billing'}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                style={{ flex: 1 }}
-                onClick={() => {
-                  setBillingMenuOpen(false);
-                  openModal('settings', 'account');
-                }}
-              >
-                <span>{isZh ? '账号与工作区' : 'Account'}</span>
-              </Button>
-            </div>
-          </PopoverContent>
-        </Popover>
-
         {!hostChrome && agentDock === 'closed' && (
           <Button
             type="button"
@@ -1025,124 +670,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Button>
         )}
 
-        {!hostChrome && !accountStatus?.signedIn && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="otv-subbar-signin-btn"
-            icon={<RiLoginBoxLine size={13} aria-hidden="true" />}
-            disabled={!accountAction}
-            title={accountAction ? (locale === 'zh-CN' ? '登录' : 'Sign in') : t.app.hostSignInUnavailable}
-            aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
-            data-testid="canvas-header-signin-btn"
-            onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
-          >
-            <span className="otv-subbar-label-actions">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
-          </Button>
-        )}
-
-        {!hostChrome && (
-        <Dropdown>
-          <DropdownTrigger
-            render={
-              <Avatar
-                interactive
-                size={28}
-                variant="accent"
-                fallback={avatarInitial}
-                title={avatarTitle}
-                data-icon-tooltip={t.workspace.accountMenu}
-                aria-label={t.workspace.accountMenu}
-              />
-            }
-          />
-          <DropdownContent
-            container={portalContainer}
-            placement="bottom-end"
-            positionerClassName="otv-od-positioner"
-            style={{ width: 240 }}
-          >
-            <div style={{ padding: 'var(--od-space-6) var(--od-space-8)' }}>
-              <div style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>
-                {accountStatus?.signedIn
-                  ? accountStatus.displayName || accountStatus.email
-                  : t.app.byokMode}
-              </div>
-              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                {accountStatus?.signedIn ? accountStatus.email : 'AtlasCloud / Local Keys'}
-              </div>
-              {accountStatus?.signedIn && (
-                <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginTop: 'var(--od-space-2)' }}>
-                  {!standalone ? t.app.balance : scope.isTeam
-                    ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
-                    : scope.kindLabel}
-                  {hostBalance ? ` · ${hostBalance}` : cloudBilling ? ` · ${formatUsd(cloudBilling.balanceUsd)}` : ''}
-                </div>
-              )}
-            </div>
-            <DropdownSeparator />
-            <DropdownItem
-              icon={<RiBuilding2Line size={14} aria-hidden="true" />}
-              onClick={() => openModal('settings', 'account')}
-            >
-              {isZh ? '账号与工作区' : 'Account & workspace'}
-            </DropdownItem>
-            <DropdownItem
-              icon={<RiSettings3Line size={14} aria-hidden="true" />}
-              onClick={() => openModal('settings', 'models')}
-            >
-              {t.app.settings}
-            </DropdownItem>
-            {accountAction && (accountStatus?.signedIn ? (
-              <DropdownItem
-                icon={<RiLogoutBoxRLine size={14} aria-hidden="true" />}
-                onClick={() => void logoutOpenDesign()}
-              >
-                {t.app.signOut}
-              </DropdownItem>
-            ) : (
-              <DropdownItem
-                icon={<RiLoginBoxLine size={14} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
-              >
-                {t.app.signIn}
-              </DropdownItem>
-            ))}
-          </DropdownContent>
-        </Dropdown>
-        )}
-
-        <Popover
-          open={saveTemplateOpen}
-          onOpenChange={(nextOpen) => {
-            if (nextOpen) {
-              setTemplateName(`${project.name} 模板`);
-              setTemplateDesc(project.description ?? '');
-            } else if (overflowAnchor === 'template') {
-              setOverflowAnchor(null);
-            }
-            setSaveTemplateOpen(nextOpen);
-          }}
-        >
-          <PopoverTrigger
-            render={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="otv-subbar-save-template-btn"
-                data-testid="save-template-btn"
-              >
-                <span>{t.workspace.saveTemplate}</span>
-              </Button>
-            }
-          />
+        <Popover open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
           <PopoverContent
             placement="bottom-end"
             arrow={false}
             sideOffset={6}
-            anchor={overflowAnchor === 'template' ? moreBtnRef : undefined}
+            anchor={moreBtnRef}
             container={row2El}
             positionerClassName="otv-od-positioner"
             className="otv-popover"
@@ -1204,13 +737,26 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             className="otv-subbar-share-btn"
             onClick={() => openModal('export', 'bundle')}
-            title={t.workspace.shareBundle}
-            aria-label={t.workspace.shareBundle}
+            title={t.modals.exportTitle}
+            aria-label={t.modals.exportTitle}
             data-testid="share-bundle-btn"
           >
-            {t.workspace.shareBundle}
+            {t.modals.exportTitle}
           </Button>
         )}
+
+        <Button
+          type="button"
+          variant="primary"
+          size={hostChrome ? 'xs' : 'sm'}
+          className="otv-subbar-export-btn"
+          onClick={() => openModal('export', 'video')}
+          title={t.workspace.exportSettings}
+          aria-label={t.workspace.exportSettings}
+          data-testid="export-settings-btn"
+        >
+          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
+        </Button>
 
         <Dropdown
           open={moreMenuOpen}
@@ -1229,8 +775,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="ghost"
                 size="sm"
                 className="otv-subbar-more-btn"
-                title={isZh ? '更多操作' : 'More actions'}
-                aria-label={isZh ? '更多操作' : 'More actions'}
+                title={t.workspace.moreActions}
+                aria-label={t.workspace.moreActions}
                 data-testid="canvas-subbar-more-btn"
                 icon={<RiMoreLine size={15} aria-hidden="true" />}
               />
@@ -1244,17 +790,17 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             data-testid="canvas-subbar-more-menu"
           >
             {showSyncInMore && (
-              <div className="otv-subbar-more-status" title={project.rootDir}>
-                <Badge
-                  dot
-                  size="sm"
-                  variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
-                />
-                <span>{syncLabel}</span>
-              </div>
-            )}
-            {showSyncInMore && (showUndoRedoInMore || hasWorkspaceMoreItems || showSignInInMore) && (
-              <DropdownSeparator />
+              <>
+                <div className="otv-subbar-more-status" title={project.rootDir}>
+                  <Badge
+                    dot
+                    size="sm"
+                    variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+                  />
+                  <span>{syncLabel}</span>
+                </div>
+                <DropdownSeparator />
+              </>
             )}
 
             {showUndoRedoInMore && (
@@ -1281,10 +827,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 >
                   {t.workspace.redo}
                 </DropdownItem>
+                <DropdownSeparator />
               </>
-            )}
-            {showUndoRedoInMore && (hasWorkspaceMoreItems || showSignInInMore) && (
-              <DropdownSeparator />
             )}
 
             {showJobsInMore && (
@@ -1300,46 +844,18 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 {jobsTitle}
               </DropdownItem>
             )}
-            {showModelsInMore && (
-              <DropdownItem
-                icon={<RiSparkling2Line size={14} aria-hidden="true" />}
-                data-testid="more-menu-models"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  openModal('settings', 'models');
-                }}
-              >
-                {t.settings.modelManager}
-              </DropdownItem>
-            )}
-            {showBillingInMore && (
-              <DropdownItem
-                icon={accountStatus?.signedIn && cloudBilling ? <RiWallet3Line size={14} aria-hidden="true" /> : <RiMoneyDollarCircleLine size={14} aria-hidden="true" />}
-                data-testid="more-menu-billing"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  setOverflowAnchor('billing');
-                  setBillingMenuOpen(true);
-                }}
-              >
-                {billingSummaryLabel}
-              </DropdownItem>
-            )}
-            {showSaveTemplateInMore && (
-              <DropdownItem
-                icon={<RiBookmark2Line size={14} aria-hidden="true" />}
-                data-testid="more-menu-save-template"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  setTemplateName(`${project.name} 模板`);
-                  setTemplateDesc(project.description ?? '');
-                  setOverflowAnchor('template');
-                  setSaveTemplateOpen(true);
-                }}
-              >
-                {t.workspace.saveTemplate}
-              </DropdownItem>
-            )}
+            <DropdownItem
+              icon={<RiBookmark2Line size={14} aria-hidden="true" />}
+              data-testid="more-menu-save-template"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                setTemplateName(`${project.name} 模板`);
+                setTemplateDesc(project.description ?? '');
+                setSaveTemplateOpen(true);
+              }}
+            >
+              {t.workspace.saveTemplate}
+            </DropdownItem>
             {showShareInMore && (
               <DropdownItem
                 icon={<RiShareLine size={14} aria-hidden="true" />}
@@ -1349,38 +865,21 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   openModal('export', 'bundle');
                 }}
               >
-                {t.workspace.shareBundle}
+                {t.modals.exportTitle}
               </DropdownItem>
             )}
-            {hasWorkspaceMoreItems && showSignInInMore && <DropdownSeparator />}
-
-            {showSignInInMore && (
-              <DropdownItem
-                icon={<RiLoginBoxLine size={14} aria-hidden="true" />}
-                data-testid="more-menu-signin"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  void loginOpenDesign({ hookId: 'canvas_avatar_signin' });
-                }}
-              >
-                {isZh ? '登录' : 'Sign in'}
-              </DropdownItem>
-            )}
+            <DropdownItem
+              icon={<RiSparkling2Line size={14} aria-hidden="true" />}
+              data-testid="more-menu-models"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                openModal('settings', 'models');
+              }}
+            >
+              {t.settings.modelManager}
+            </DropdownItem>
           </DropdownContent>
         </Dropdown>
-
-        <Button
-          type="button"
-          variant="primary"
-          size={hostChrome ? 'xs' : 'sm'}
-          className="otv-subbar-export-btn"
-          onClick={() => openModal('export', 'video')}
-          title={t.workspace.exportSettings}
-          aria-label={t.workspace.exportSettings}
-          data-testid="export-settings-btn"
-        >
-          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
-        </Button>
       </div>
       </div>
 
