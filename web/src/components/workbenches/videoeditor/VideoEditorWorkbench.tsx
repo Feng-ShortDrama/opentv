@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -1093,9 +1094,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                         <div key={`${item.node.id}-${item.asset.id}`} className="otv-ve-media-card">
                           <div className="otv-ve-media-thumb">
                             {item.asset.kind === 'image' && thumbUrl ? (
-                              <img src={thumbUrl} alt={item.node.data.label} />
+                              <MediaThumbnail src={thumbUrl} alt={item.node.data.label} />
                             ) : item.asset.kind === 'video' && thumbUrl ? (
-                              <video src={thumbUrl} muted preload="metadata" />
+                              <MediaThumbnail src={thumbUrl} kind="video" />
                             ) : item.asset.kind === 'audio' ? (
                               <RiMusic2Line size={18} aria-hidden="true" />
                             ) : (
@@ -1208,9 +1209,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                         <div key={asset.id} className="otv-ve-media-card">
                           <div className="otv-ve-media-thumb">
                             {asset.kind === 'image' && thumbUrl ? (
-                              <img src={thumbUrl} alt={asset.name} />
+                              <MediaThumbnail src={thumbUrl} alt={asset.name} />
                             ) : asset.kind === 'video' && thumbUrl ? (
-                              <video src={thumbUrl} muted preload="metadata" />
+                              <MediaThumbnail src={thumbUrl} kind="video" />
                             ) : asset.kind === 'audio' ? (
                               <RiMusic2Line size={18} aria-hidden="true" />
                             ) : (

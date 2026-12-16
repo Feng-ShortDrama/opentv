@@ -45,6 +45,7 @@ import type {
   ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { removeAssetThumbnails } from '../media/thumbnails.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import {
   probeImageBufferDimensions,
@@ -2006,6 +2007,7 @@ export class ProjectStore {
     await this.updateAssetIndex(project, async (index) => {
       this.notifyWrite(project.id);
       await rm(absPath, { force: true });
+      await removeAssetThumbnails(project.rootDir, normalizedRel);
       delete index[normalizedRel];
     });
   }

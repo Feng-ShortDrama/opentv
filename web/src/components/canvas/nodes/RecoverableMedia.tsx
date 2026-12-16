@@ -67,9 +67,9 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
     return () => window.clearTimeout(timer);
   }, [state, previewKey, onReady]);
 
-  async function check(retry: boolean, file?: File) {
+  async function check(retry: boolean, file?: File, posterFailed = false) {
     if (!local) {
-      setState(retry ? 'loading' : 'failed');
+      setState(posterFailed ? 'ready' : retry ? 'loading' : 'failed');
       return;
     }
     current.current?.abort();
@@ -78,12 +78,14 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
     setCandidate(undefined);
     // A browser may report a network error when the server cancels an upload mid-transfer.
     if (file && asset.sizeBytes != null && file.size > asset.sizeBytes) return setState('wrong');
-    setState(file ? 'restoring' : 'checking');
+    if (!posterFailed) setState(file ? 'restoring' : 'checking');
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(file ? 120_000 : 15_000)]);
       const result = await api.recoverAsset(projectId, { ...asset, relativePath: location.relativePath }, file, signal);
       if (controller.signal.aborted) return;
       if (result === 'ready' || result === 'unverified') {
+        // A missing encoder must not prevent playing a readable original.
+        if (posterFailed) return setState('ready');
         // A readable file can still fail to decode. Only a deliberate retry may remount it.
         if (!retry) return setState('failed');
         retryPreview();
@@ -105,9 +107,13 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
       <div
         className="otv-original-preview"
         inert={loading}
-        onLoadCapture={event => { if (event.target instanceof HTMLImageElement) setState('ready'); }}
+        onLoadCapture={event => { if (event.target instanceof HTMLImageElement && !event.target.dataset.posterFailed) setState('ready'); }}
         onLoadedMetadataCapture={() => setState('ready')}
-        onErrorCapture={() => void check(false)}
+        onErrorCapture={event => {
+          const thumb = event.target instanceof HTMLImageElement && event.target.dataset.thumbnail;
+          // Image thumbnails retry the original. Only its failure needs recovery.
+          if (thumb !== 'image') void check(false, undefined, thumb === 'video');
+        }}
       >
         {children}
         {loading && <span role="status">{zh ? '加载素材中…' : 'Loading asset…'}</span>}

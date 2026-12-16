@@ -252,9 +252,12 @@ test('OPEND-7136: canvas isolates broken previews and recovers local media witho
   for (const id of ['image', 'video']) await page.locator(selector(id) + '.otv-asset-recovery button').click();
   await page.waitForFunction(() => {
     const image = document.querySelector<HTMLImageElement>('.otv-media-stage img');
-    const video = document.querySelector<HTMLVideoElement>('.otv-media-stage video');
-    return image?.naturalWidth && video?.readyState && document.querySelector('.otv-original-preview small')?.textContent?.includes('unverified');
+    const poster = document.querySelector<HTMLImageElement>('.otv-video-stage img');
+    return image?.naturalWidth && poster?.naturalWidth && document.querySelector('.otv-original-preview small')?.textContent?.includes('unverified');
   });
+  assert.ok(!await page.$('.otv-video-stage video'));
+  await page.click('.otv-video-stage img');
+  await page.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
   if (screenshots) await page.screenshot({ path: path.join(screenshots, 'media-restored.png') });
   // A slow request is not evidence of a missing file. Never offer replacement on timeout.
   await page.setCacheEnabled(false);
@@ -262,7 +265,7 @@ test('OPEND-7136: canvas isolates broken previews and recovers local media witho
   let block = true;
   page.on('request', request => {
     const requested = new URL(request.url());
-    if (block && requested.pathname.endsWith('/assets/file') && requested.searchParams.get('path')?.endsWith('.png')) return;
+    if (block && /\/assets\/(file|thumb)$/.test(requested.pathname) && requested.searchParams.get('path')?.endsWith('.png')) return;
     void request.continue();
   });
   await page.reload({ waitUntil: 'domcontentloaded' });

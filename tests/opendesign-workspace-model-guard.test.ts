@@ -2931,7 +2931,7 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   const settings = await page.$eval('[data-testid="dock-params-btn"]', el => el.textContent ?? '');
   assert.match(settings, /16:9.*1080P.*8s/);
   await page.$eval('.otv-bar-run-btn', button => (button as HTMLElement).click());
-  await page.waitForSelector('.otv-video-stage video');
+  await page.waitForSelector('.otv-video-stage img');
   assert.match(messages[1] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
   assert.equal(state.videoSubmissions.length, 1);
   assert.equal((await reopen()).takeHistory?.[0].resolution, '480p');
@@ -2941,6 +2941,8 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   await studio.store.updateNode(project.id, canvas.id, 'legacy', { data: { durationSec: 5, resolution: '720p' } });
   const reopened = await browser.newPage();
   await reopened.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await reopened.waitForSelector('.otv-video-stage img', { visible: true });
+  await reopened.click('.otv-video-stage img');
   await reopened.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
   await reopened.$eval('.otv-video-stage', stage => stage.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
   await reopened.waitForSelector('.otv-lightbox-bar .otv-subtle');
