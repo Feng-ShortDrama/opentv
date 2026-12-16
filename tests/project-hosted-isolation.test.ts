@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hostedApiPrefix } from '../shared/api-prefix.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { exportProjectZip } from '../server/projects/archive.ts';
 import { AdaptService } from '../server/remake/adapt.ts';
@@ -86,7 +86,7 @@ test('hosted ZIP imports always allocate a fresh ID, even without a collision', 
   const { buffer } = await exportProjectZip(store, 'original');
   for (const present of [true, false]) {
     if (!present) await store.deleteProject('original');
-    const res = await app.request('/api/projects/import?wait=1', { method: 'POST', body: new Uint8Array(buffer) });
+    const res = await app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: new Uint8Array(buffer) });
     assert.equal(res.status, 201);
     const { project, canvas } = await res.json();
     assert.notEqual(project.id, 'original');
@@ -98,7 +98,7 @@ test('hosted import and template creation do not require registration of route n
   const { store, app, request, templateStore } = await fixture(t);
   await store.createProject({ id: 'original', name: 'Copy' });
   const { buffer } = await exportProjectZip(store, 'original');
-  const res = await app.request('/api/projects/import?wait=1', { method: 'POST', body: new Uint8Array(buffer) });
+  const res = await app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: new Uint8Array(buffer) });
   assert.equal(res.status, 201);
   const template = BUILTIN_WORKFLOW_TEMPLATES[0];
   t.mock.method(templateStore, 'getTemplate', async () => template);
@@ -115,7 +115,7 @@ test('failed hosted archive extraction leaves no partial project directory', asy
   const { buffer } = await exportProjectZip(store, 'original');
   const before = await readdir(store.projectsRoot);
   t.mock.method(store, 'ensureProjectLayout', async () => { throw Error('disk error'); });
-  const res = await app.request('/api/projects/import?wait=1', { method: 'POST', body: new Uint8Array(buffer) });
+  const res = await app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: new Uint8Array(buffer) });
   assert.equal(res.ok, false);
   assert.deepEqual(await readdir(store.projectsRoot), before);
 });

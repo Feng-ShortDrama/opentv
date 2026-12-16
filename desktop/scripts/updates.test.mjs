@@ -569,7 +569,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
-      mainFrame: {},
+      mainFrame: { url: 'http://localhost/projects/one' },
       async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
@@ -784,6 +784,21 @@ describe('desktop update entry points', () => {
         ['desktop_launch_finished', fail ? 'failure' : 'success', fail ? 'window' : undefined],
       ]);
       assert.deepEqual(f.actions, fail ? ['error', 'quit'] : []);
+    }
+  });
+
+  test('desktop IPC has no path opener and only accepts the app main frame', async t => {
+    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    assert.equal(handlers.has('opentv:open-path'), false);
+    assert.equal(bridge.openPath, undefined);
+    for (const [channel, handler] of handlers) {
+      assert.equal(handler({ ...event, sender: {} }), undefined, channel);
+      assert.equal(handler({ ...event, senderFrame: { ...event.senderFrame } }), undefined, channel);
+      assert.equal(handler({ ...event, senderFrame: null }), undefined, channel);
+    }
+    for (const url of ['http://localhost:9999', 'https://other.example', 'about:blank', 'file:///etc/passwd', 'app://localhost']) {
+      event.senderFrame.url = url;
+      for (const [channel, handler] of handlers) assert.equal(handler(event), undefined, channel);
     }
   });
 

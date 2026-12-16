@@ -1,3 +1,4 @@
+import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -197,6 +198,9 @@ export interface ServerOptions {
   // Standalone owns the entire local store. A hosted adapter must supply
   // authorization before sharing a backend between users.
   canAccessProject?: (request: Request, projectId: string) => boolean;
+  // Hosted browser origins, e.g. ['https://studio.example']. When omitted,
+  // the gateway must strip client forwarding headers and set its public authority.
+  trustedOrigins?: readonly string[];
   // Resolve both IDs from an authenticated host session. Missing identity
   // hides private libraries, including unowned standalone data.
   getUserDataScope?: (request: Request) => UserDataScope | undefined;
@@ -292,76 +296,6 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
     attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
   };
-}
-
-function isJsonRequest(req: Request): boolean {
-  const ct = req.headers.get('content-type') || '';
-  return ct.toLowerCase().includes('application/json');
-}
-
-function isLoopbackHostName(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
-}
-
-function isLoopbackRemoteAddress(address: unknown): boolean {
-  if (typeof address !== 'string') return false;
-  const normalized = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (normalized === '::1' || normalized === '127.0.0.1' || normalized === '::ffff:127.0.0.1') {
-    return true;
-  }
-  const ipv4 = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
-  const parts = ipv4.split('.');
-  return (
-    parts.length === 4 &&
-    parts[0] === '127' &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  );
-}
-
-function readPeerRemoteAddress(c: Context): string | undefined {
-  const env = c.env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined;
-  const addr = env?.incoming?.socket?.remoteAddress;
-  return typeof addr === 'string' ? addr : undefined;
-}
-
-function checkLoopbackMutationGuard(
-  c: Context,
-  requireJson: boolean,
-): { ok: true } | { ok: false; status: 403 | 415; error: string } {
-  const req = c.req.raw;
-  if (!isLoopbackRemoteAddress(readPeerRemoteAddress(c))) {
-    return { ok: false, status: 403, error: 'Forbidden: loopback peer address required' };
-  }
-  const hostHeader = req.headers.get('host')?.trim();
-  if (hostHeader) {
-    try {
-      const hostname = new URL(`http://${hostHeader}`).hostname;
-      if (!isLoopbackHostName(hostname)) {
-        return { ok: false, status: 403, error: 'Forbidden: non-loopback Host header' };
-      }
-    } catch {
-      return { ok: false, status: 403, error: 'Forbidden: invalid Host header' };
-    }
-  }
-  const originHeader = req.headers.get('origin')?.trim();
-  if (originHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      if (
-        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-        !isLoopbackHostName(parsed.hostname)
-      ) {
-        return { ok: false, status: 403, error: 'Forbidden: cross-origin mutation rejected' };
-      }
-    } catch {
-      return { ok: false, status: 403, error: 'Forbidden: invalid Origin header' };
-    }
-  }
-  if (requireJson && !isJsonRequest(req)) {
-    return { ok: false, status: 415, error: 'Content-Type must be application/json' };
-  }
-  return { ok: true };
 }
 
 function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
@@ -489,6 +423,8 @@ export async function createServer(
   });
 
   const app = new Hono();
+  // Also covers /api/opentv and the independently mounted billing and remake routes.
+  app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
   const diagnosticsRecorder = new DiagnosticsRecorder(150);
 
@@ -826,14 +762,13 @@ export async function createServer(
   });
 
   api.post('/projects/import', (c, next) => bodyLimit({
-    maxSize: MAX_ARCHIVE_BYTES + (c.req.header('content-type')?.includes('multipart/form-data') ? 1024 * 1024 : 0),
+    maxSize: MAX_ARCHIVE_BYTES + (mediaType(c.req.raw) === 'multipart/form-data' ? 1024 * 1024 : 0),
     onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
   })(c, next), async (c) => {
-    const contentType = c.req.header('content-type') || '';
     let buffer: Buffer;
     let customName: string | undefined;
 
-    if (contentType.includes('multipart/form-data')) {
+    if (mediaType(c.req.raw) === 'multipart/form-data') {
       const form = await c.req.formData();
       const fileEntry = form.get('file');
       if (!fileEntry || typeof fileEntry === 'string') {
@@ -1339,7 +1274,7 @@ export async function createServer(
     let canvasId: string | undefined;
     let nodeId: string | undefined;
 
-    if (contentType.includes('multipart/form-data')) {
+    if (mediaType(c.req.raw) === 'multipart/form-data') {
       const form = await c.req.formData();
       const fileEntry = form.get('file');
       if (!fileEntry || typeof fileEntry === 'string') {
@@ -1374,7 +1309,7 @@ export async function createServer(
           }
         }
       }
-    } else if (contentType.includes('application/json')) {
+    } else if (mediaType(c.req.raw) === 'application/json') {
       const body = (await c.req.json()) as {
         filename?: string;
         name?: string;
@@ -2581,7 +2516,7 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
       (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
@@ -3358,13 +3293,6 @@ export async function createServer(
 
   // ==================== SKILL MARKETPLACE ====================
 
-  const guardSkillMutation = (c: Context, requireJson: boolean, standaloneOnly = false) => {
-    if (standaloneOnly && options.canAccessProject) {
-      return { ok: false as const, status: 403 as const, error: 'Forbidden in hosted mode' };
-    }
-    return checkLoopbackMutationGuard(c, requireJson);
-  };
-
   api.get('/skills', async (c) => {
     const q = c.req.query('q') || undefined;
     const rawCat = c.req.query('category');
@@ -3398,15 +3326,11 @@ export async function createServer(
   });
 
   api.post('/skills/sync', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const result = await skillStore.listCatalog({ refresh: true });
     return c.json(result);
   });
 
   api.post('/skills/import', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const body = (await c.req.json().catch(() => ({}))) as {
       sourceDir?: string;
       id?: string;
@@ -3430,8 +3354,6 @@ export async function createServer(
   });
 
   api.post('/skills/install', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();
@@ -3522,8 +3444,6 @@ export async function createServer(
   });
 
   api.patch('/skills/:id', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
     if (typeof body.enabled !== 'boolean') {
@@ -3534,8 +3454,6 @@ export async function createServer(
   });
 
   api.post('/skills/:id/install', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
@@ -3552,8 +3470,6 @@ export async function createServer(
   });
 
   api.delete('/skills/:id', async (c) => {
-    const guard = guardSkillMutation(c, false, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     await skillStore.deleteCustomSkill(id);
     return c.json({ ok: true });
@@ -3588,9 +3504,6 @@ export async function createServer(
   });
 
   api.post('/mcp/check', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
       mode?: 'both' | 'http' | 'stdio';
@@ -3632,9 +3545,6 @@ export async function createServer(
   });
 
   api.post('/mcp/setup', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
@@ -3673,9 +3583,6 @@ export async function createServer(
   });
 
   api.post('/mcp/uninstall', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
       removeSkills?: boolean;
@@ -3694,9 +3601,6 @@ export async function createServer(
   });
 
   api.post('/mcp/sync', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const sync = await syncInstalledMcpHosts({
       repoRoot: REPO_ROOT,
       projectsDir: store.projectsRoot,
@@ -3726,6 +3630,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
+      peer: peerSocket(c),
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
       store,
@@ -3741,6 +3646,7 @@ export async function createServer(
   });
 
   registerRemakeRoutes(app, {
+    hosted: !!options.canAccessProject,
     store,
     providers,
     remakeService,

@@ -287,18 +287,23 @@ function checkForUpdates() {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('opentv:check-for-updates', event => {
-    const win = mainWindow;
-    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
-        event.senderFrame !== win.webContents.mainFrame) return;
-    return checkForUpdates();
-  });
+  function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
+    ipcMain.handle(channel, (event, ...args: Args) => {
+      const win = mainWindow;
+      const frame = event.senderFrame;
+      if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
+          !frame || frame !== win.webContents.mainFrame) return;
+      const page = URL.parse(frame.url);
+      if (!page || !['http:', 'https:'].includes(page.protocol) || page.origin !== new URL(sidecarAppUrl).origin) return;
+      return run(win, ...args);
+    });
+  }
+
+  handle('opentv:check-for-updates', () => checkForUpdates());
 
   if (candidate) {
-    ipcMain.handle('opentv:switch-api-environment', async (event, next: unknown) => {
-      const win = mainWindow;
-      if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
-          (next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
+    handle('opentv:switch-api-environment', async (win, next: unknown) => {
+      if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
       const zh = usesChinese();
       const { response } = await dialog.showMessageBox(win, {
         title: 'OpenDesign TV',
@@ -319,8 +324,7 @@ function registerIpc(): void {
     });
   }
 
-  ipcMain.handle('opentv:select-folder', async () => {
-    const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  handle('opentv:select-folder', async parent => {
     const zh = usesChinese();
     const options = {
       title: zh ? '连接本地 OpenDesign TV 文件夹' : 'Connect Local OpenDesign TV Folder',
@@ -328,14 +332,12 @@ function registerIpc(): void {
       defaultPath: projectsDir,
       properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
     };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, options)
-      : await dialog.showOpenDialog(options);
+    const result = await dialog.showOpenDialog(parent, options);
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0] ?? null;
   });
 
-  ipcMain.handle('opentv:get-app-info', (): DesktopAppInfo => ({
+  handle('opentv:get-app-info', (): DesktopAppInfo => ({
     isDesktop: true,
     platform,
     arch: process.arch,
@@ -347,10 +349,7 @@ function registerIpc(): void {
     projectsDir,
   }));
 
-  ipcMain.handle('opentv:set-locale', (event, value: unknown) => {
-    const win = mainWindow;
-    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
-        event.senderFrame !== win.webContents.mainFrame) return;
+  handle('opentv:set-locale', (_win, value: unknown) => {
     const next = parseUiLocale(value);
     if (!next || next !== value) return;
     nativeLocale = next;
@@ -358,9 +357,9 @@ function registerIpc(): void {
     if (usesChinese() !== menuUsesChinese) installMenu();
   });
 
-  ipcMain.handle(
+  handle(
     'opentv:set-theme',
-    (_event, theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => {
+    (_win, theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => {
       if (themeSource === 'system') {
         // Restore OS theme tracking before reading shouldUseDarkColors so window chrome matches OS immediately.
         nativeTheme.themeSource = 'system';
@@ -391,7 +390,7 @@ function registerIpc(): void {
     },
   );
 
-  ipcMain.handle('opentv:open-external', async (_event, url: string) => {
+  handle('opentv:open-external', async (_win, url: string) => {
     if (!isAllowedExternalUrl(url)) {
       return { ok: false, error: 'Unsupported external URL protocol' };
     }
@@ -403,25 +402,12 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle('opentv:open-path', async (_event, targetPath: string) => {
-    const err = await shell.openPath(targetPath);
-    if (err) return { ok: false, error: err };
-    return { ok: true };
+  handle('opentv:window-minimize', win => win.minimize());
+  handle('opentv:window-toggle-maximize', win => {
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
   });
-
-  ipcMain.handle('opentv:window-minimize', () => {
-    mainWindow?.minimize();
-  });
-
-  ipcMain.handle('opentv:window-toggle-maximize', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    else mainWindow.maximize();
-  });
-
-  ipcMain.handle('opentv:window-close', () => {
-    mainWindow?.close();
-  });
+  handle('opentv:window-close', win => win.close());
 }
 
 // Preserve the passive restart command across locale changes, including with no open window.
