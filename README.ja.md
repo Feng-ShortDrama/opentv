@@ -45,11 +45,11 @@ OpenTV は、**オープンソース・ローカルファーストの Higgsfield
 
 ### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 
-ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opentv/releases) で順次公開予定）：
+ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases) で順次公開予定）：
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ OpenTV MCP ツールと opentv://skills/short-drama を使って、9:16 サイ�
 ### 4. ソースから Web Studio を起動（ブラウザモード）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY を設定（または設定画面で OpenDesign Go にログイン）
 npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は npm run dev）
 ```
@@ -343,7 +343,7 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ショートドラマ／広告テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）、演出 Skill（[`skills/`](skills/)）、ローカル GPU／BYOK アダプタ（[`server/providers/`](server/providers/)）などのコントリビューションを歓迎します。
 
-[Issue を投稿](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Issue を投稿](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign オープンソースファミリー：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
 
@@ -359,13 +359,13 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ## コントリビューター
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV Contributors" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />

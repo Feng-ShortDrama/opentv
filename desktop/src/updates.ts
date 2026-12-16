@@ -80,7 +80,7 @@ async function hasDeveloperId(): Promise<boolean> {
   }
 }
 
-const RELEASES = 'https://github.com/nexu-io/opentv/releases';
+const RELEASES = 'https://github.com/nexu-io/opendesign-tv/releases';
 
 interface UpdateOptions {
   packaged: boolean;

@@ -1,6 +1,6 @@
 # OpenTV Tracert 埋点上报文档
 
-本文档为 `nexu-io/opentv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
+本文档为 `nexu-io/opendesign-tv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
 
 ---
 

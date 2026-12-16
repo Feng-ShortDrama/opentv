@@ -45,11 +45,11 @@ OpenTV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，也是�
 
 ### 1. 启动原生桌面客户端（macOS / Windows / Linux）
 
-内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opentv/releases)）：
+内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)）：
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ npm run mcp:check
 ### 4. 源码启动 Web Studio（浏览器模式）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # 填入 ATLASCLOUD_API_KEY（或在设置中登录 OpenDesign Go）
 npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新用 npm run dev）
 ```
@@ -385,7 +385,7 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 欢迎贡献短漫剧与广告模板（[`server/projects/templates.ts`](server/projects/templates.ts)）、影视工艺 Skill（[`skills/`](skills/)）、本地 GPU / BYOK 模型适配（[`server/providers/`](server/providers/)）以及飞书 / Notion / 3D 桥接插件。
 
-[提交 Issue](https://github.com/nexu-io/opentv/issues) · [Discord 社区](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[提交 Issue](https://github.com/nexu-io/opendesign-tv/issues) · [Discord 社区](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign 开源家族：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
 
@@ -401,13 +401,13 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 ## 贡献者
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV 贡献者" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV 贡献者" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />

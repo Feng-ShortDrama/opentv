@@ -2834,9 +2834,9 @@ esac
     assert.equal(isAllowedExternalUrl(cursorCfg!.httpDeeplinkUrl!), true);
     assert.equal(isAllowedExternalUrl(vscodeCfg!.stdioDeeplinkUrl!), true);
     assert.equal(isAllowedExternalUrl(vscodeCfg!.httpDeeplinkUrl!), true);
-    assert.equal(isAllowedExternalUrl('https://github.com/nexu-io/opentv'), true);
+    assert.equal(isAllowedExternalUrl('https://github.com/nexu-io/opendesign-tv'), true);
     // Web-only allowlist (setWindowOpenHandler) must reject cursor:/vscode:
-    assert.equal(isAllowedWebExternalUrl('https://github.com/nexu-io/opentv'), true);
+    assert.equal(isAllowedWebExternalUrl('https://github.com/nexu-io/opendesign-tv'), true);
     assert.equal(isAllowedWebExternalUrl(cursorCfg!.stdioDeeplinkUrl!), false);
     assert.equal(isAllowedWebExternalUrl(vscodeCfg!.stdioDeeplinkUrl!), false);
     // Security bypass attempts must all be rejected

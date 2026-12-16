@@ -1530,7 +1530,7 @@ export function SettingsCenter() {
 
             <div className="otv-sc-card">
               <a
-                href="https://github.com/nexu-io/opentv#readme"
+                href="https://github.com/nexu-io/opendesign-tv#readme"
                 target="_blank"
                 rel="noreferrer"
                 className="otv-sc-row"
@@ -1546,7 +1546,7 @@ export function SettingsCenter() {
               </a>
 
               <a
-                href="https://github.com/nexu-io/opentv/issues"
+                href="https://github.com/nexu-io/opendesign-tv/issues"
                 target="_blank"
                 rel="noreferrer"
                 className="otv-sc-row"
