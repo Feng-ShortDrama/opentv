@@ -3331,7 +3331,14 @@ function createAppStore(
       }
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as { code?: string; reason?: string; modality?: ModelDescriptor['modality']; providerId?: string })
+          ? (err.body as {
+              code?: string;
+              reason?: string;
+              modality?: ModelDescriptor['modality'];
+              providerId?: string;
+              providerName?: string;
+              providerDisabled?: boolean;
+            })
           : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       const isModelUnavailable =
@@ -3341,7 +3348,11 @@ function createAppStore(
         void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
       }
       const msg = missing
-        ? (await import('@shared/account-models')).missingAccountModelMessage(missing, locale === 'zh-CN')
+        ? (await import('@shared/account-models')).missingAccountModelMessage(
+            missing,
+            locale === 'zh-CN',
+            detail?.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
+          )
         : err instanceof Error ? err.message : 'Node execution failed';
       if (detail?.code === 'account_changed') void get().refreshAccount(true);
       const isValidationError =
@@ -3480,7 +3491,14 @@ function createAppStore(
       const msg = err instanceof Error ? err.message : 'Workflow failed';
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as { code?: string; reason?: string; providerId?: string })
+          ? (err.body as {
+              code?: string;
+              reason?: string;
+              modality?: ModelDescriptor['modality'];
+              providerId?: string;
+              providerName?: string;
+              providerDisabled?: boolean;
+            })
           : undefined;
       if (err instanceof ApiError && err.status === 409) {
         if (detail?.code === 'account_changed') void get().refreshAccount(true);
@@ -3495,7 +3513,15 @@ function createAppStore(
       }
       if (detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality') {
         void get().refreshModels({ refresh: true });
-        get().pushToast(msg, 'warning');
+        const workflowMsg =
+          detail.code === 'no_account_model_for_modality' && detail.modality
+            ? (await import('@shared/account-models')).missingAccountModelMessage(
+                detail.modality,
+                locale === 'zh-CN',
+                detail.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
+              )
+            : msg;
+        get().pushToast(workflowMsg, 'warning');
         return;
       }
       if (detail?.code === 'missing_provider_credentials') {

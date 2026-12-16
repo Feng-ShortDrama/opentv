@@ -54,7 +54,14 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status: 400, code: 'model_unavailable', modelId: error.modelId };
   }
   if (error instanceof NoAccountModelError) {
-    return { status: 400, code: 'no_account_model_for_modality', modality: error.modality };
+    return {
+      status: 400,
+      code: 'no_account_model_for_modality',
+      modality: error.modality,
+      ...(error.providerId ? { providerId: error.providerId } : {}),
+      ...(error.providerName ? { providerName: error.providerName } : {}),
+      ...(error.providerDisabled ? { providerDisabled: true } : {}),
+    };
   }
   if (error instanceof LinkError) {
     if (error.status === 403 && !error.billing) return { status: 403, code: 'link_forbidden' };

@@ -6,7 +6,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
-import { isArkProvider, missingArkKey } from '../../shared/compatible-provider.ts';
+import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import {
   canonicalizeAudioRequest,
@@ -115,10 +115,29 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
       if (request) {
         const media = select(type, request);
         if (!isModelAvailable(media.entry)) {
-          blockedNodes.push({ nodeId: id, label: data.label, modality: type as ModelModality,
+          const targetProviderId = media.providerId ?? request.providerId;
+          const targetProvider = targetProviderId
+            ? providers.find(provider => provider.id === targetProviderId)
+            : undefined;
+          const isArkAudio = type === 'audio' && isArkProvider(targetProviderId ?? '', targetProvider?.baseUrl ?? '');
+          const compatNeedsKey =
+            !isArkAudio &&
+            targetProvider?.kind === 'openai-compatible' &&
+            requiresCompatibleKey(targetProvider.id, targetProvider.baseUrl ?? '');
+          const missingCompatKey = Boolean(compatNeedsKey && !targetProvider?.hasApiKey);
+          const disabledCompat = Boolean(!isArkAudio && targetProvider?.kind === 'openai-compatible' && !targetProvider.enabled && !missingCompatKey);
+          blockedNodes.push({
+            nodeId: id,
+            label: data.label,
+            modality: type as ModelModality,
             reason: missingArkKey(providers, type, media.model, media.providerId)
               ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
-              : missingMediaModel(media.providerId, type, media.model) });
+              : missingCompatKey && targetProvider
+                ? `${targetProvider.name} API key is missing. 请在模型供应商设置中启用 ${targetProvider.name} 并配置 API Key。`
+                : disabledCompat && targetProvider
+                  ? `${targetProvider.name} is disabled. 请在模型供应商设置中启用 ${targetProvider.name}。`
+                  : missingMediaModel(media.providerId, type, media.model),
+          });
         } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
           const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
           const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
@@ -182,8 +201,24 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
       const missing = missingAccountRequirement(modality, data, models, providers);
       if (!missing) continue;
       const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');
-      blockedNodes.push({ nodeId: id, label: data.label, modality,
-        reason: warning?.message ?? missingAccountModelMessage(missing, false) });
+      const explicitMissingProvider =
+        data.providerId && data.providerId !== 'opendesign-account'
+          ? providers.find(provider => provider.id === data.providerId && (!provider.enabled || !provider.hasApiKey))
+          : undefined;
+      blockedNodes.push({
+        nodeId: id,
+        label: data.label,
+        modality,
+        reason:
+          warning?.message ??
+          missingAccountModelMessage(
+            missing,
+            false,
+            explicitMissingProvider
+              ? { name: explicitMissingProvider.name, disabled: !explicitMissingProvider.enabled && Boolean(explicitMissingProvider.hasApiKey) }
+              : undefined,
+          ),
+      });
     }
     return blockedNodes.length ? { blockedNodes } : {};
   }
