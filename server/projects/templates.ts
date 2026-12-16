@@ -700,7 +700,7 @@ export class TemplateStore {
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
+    opts: { agentSource?: { canvasId: string; revision: string }; name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate; blockedNodes?: BlockedNode[] }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
@@ -713,6 +713,7 @@ export class TemplateStore {
       opts.onPersist?.();
       const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
         name: opts.name?.trim() || template.name,
+        agentSource: opts.agentSource,
       });
       return { canvas, template };
     }
@@ -723,7 +724,7 @@ export class TemplateStore {
       name: opts.name?.trim() || template.name,
       nodes,
       edges,
-      activate: true,
+      agentSource: opts.agentSource,
     });
     return { canvas, template, ...report };
   }

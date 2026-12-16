@@ -255,9 +255,14 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     el.textContent === expected && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight, summary), true);
 
   for (const [id, label] of [['one', 'Deny'], ['two', 'Allow charges for this tool this session']]) {
-    snapshot({ state: 'waiting', approvals: [{ id, target: 'opentv_run_node', title: 'Generate ' + id, detail: 'Test' }] });
+    const charge = id === 'two' ? { workspace: 'Team B', changed: true, videoAudio: [{ id: 'clip', enabled: true }] } : undefined;
+    snapshot({ state: 'waiting', approvals: [{ id, target: 'opentv_run_node', title: 'Generate ' + id, detail: 'Test', charge }] });
     await visible('Generate ' + id);
-    await visible('This action may use credits.');
+    await visible(charge ? 'OpenDesign charges may apply to Team B' : 'This action may use credits.');
+    if (charge) {
+      await visible('Account, workspace or settings changed. Confirm again.');
+      await visible('clip · Audio generation on');
+    }
     await click(label);
     await until(() => decisions.length === (id === 'one' ? 1 : 2));
     await page.waitForSelector(stopButton, { visible: true });

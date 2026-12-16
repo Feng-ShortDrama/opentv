@@ -1,3 +1,5 @@
+import { activeCharge } from './charge.ts';
+import { mayUseCredits } from '../../shared/agent-action.ts';
 import { agentProviderModelId } from '../../shared/agent-model-id.ts';
 import path from 'node:path';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
@@ -82,11 +84,14 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
       if (issue) return deny(issue);
     }
     if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) return deny();
-    if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
-        ctx.authorized?.(toolName, input)) return;
+    if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input))) return;
+    const explicit = !!ctx.authorized?.(toolName, input);
+    const paid = mayUseCredits(toolName);
+    if (!paid && explicit) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
       toolName, title,
+      ...(paid && { charge: { args: input, callId: toolCallId, explicit } }),
       detail: toolName === 'opentv_run_workflow'
         ? JSON.stringify({ all: input.all, nodeIds: input.nodeIds })
         : (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
@@ -127,9 +132,12 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
       // The adapter owns the project write queue, including writes still draining after abort.
       const combined = signal ? AbortSignal.any([context.signal, signal]) : context.signal;
       combined.throwIfAborted();
-      const result = await tool.execute(args, { ...context, callId, signal: combined }, (text) => {
+      const execute = () => tool.execute(args, { ...context, callId, signal: combined }, (text) => {
         update?.({ content: [{ type: 'text', text }], details: {} });
       });
+      const charge = context.takeCharge?.(callId);
+      if (mayUseCredits(tool.name) && charge?.tool !== tool.name) throw new Error('Missing charge approval');
+      const result = await (charge ? activeCharge.run(charge, execute) : execute());
       if (result.canvasChanged) {
         const { projectId, canvasId } = context;
         const canvas = await deps.projectStore.getCanvas(projectId, canvasId);
@@ -247,20 +255,20 @@ async function executeTurn(turn: PiTurn): Promise<void> {
         throw new AgentTurnError('model_unavailable', 'The text endpoint changed.');
       }
       applyOpenCodeSession(url, headers, deps.conversationKey);
-      // This hook runs again for every tool continuation, with the exact route and credential used by Pi.
-      await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
-      await deps.turn?.checkLogin?.();
-      if (source.id === 'opentv-vela') {
-        try {
+      try {
+        // Revalidate the recipient and workspace on every tool continuation.
+        await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
+        await deps.turn?.checkLogin?.();
+        if (source.id === 'opentv-vela') {
           const current = await deps.providers.getAgentLinkProfile('dispatch');
           if (!current || current.runtimeKey !== key || current.workspaceId !== workspaceId) {
             throw new WorkspaceUnavailableError();
           }
-        } catch (error) {
-          if (!(error instanceof WorkspaceUnavailableError)) throw error;
-          failure = new AgentTurnError(error.code, error.message);
-          throw failure;
         }
+      } catch (error) {
+        if (!(error instanceof WorkspaceUnavailableError)) throw error;
+        failure = new AgentTurnError(error.code, error.message);
+        throw failure;
       }
       signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
