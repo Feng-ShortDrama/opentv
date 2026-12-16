@@ -1,12 +1,11 @@
-import {
-  computeEstimatedCostUsd,
-  FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC,
-} from '../../shared/model-presets.ts';
+import { FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '../../shared/model-presets.ts';
 import type {
   CanvasNode,
   NodeTake,
+  ProjectMetadata,
   TakeUsage,
   UsageAnalyticsSummary,
+  UsageCostSources,
 } from '../../shared/types.ts';
 import type { ProjectStore } from './store.ts';
 
@@ -48,50 +47,66 @@ export function takeUsage(node: CanvasNode, take: NodeTake): TakeUsage {
 export async function computeUsageAnalytics(
   store: ProjectStore,
 ): Promise<UsageAnalyticsSummary> {
-  const projects = await store.listProjects();
+  // Older project files have no order history. Only explicit receipt amounts establish settlement.
+  type UsageOrder = { status: string; take: NodeTake; actualCostUsd?: number };
+  const projects: Array<ProjectMetadata & { videoOrders?: UsageOrder[] }> = await store.listProjects();
   const byProject: UsageAnalyticsSummary['byProject'] = [];
-  const byModality: Record<string, { costUsd: number; count: number }> = {};
-  const modelMap = new Map<string, { costUsd: number; count: number }>();
+  type Group = UsageAnalyticsSummary['byModality'][string];
+  const byModality: Record<string, Group> = {};
+  const modelMap = new Map<string, Group>();
+  const sources: UsageCostSources = {};
 
   let totalCostUsd = 0;
   let totalGenerations = 0;
   let estimatedSeedanceBaselineUsd = 0;
-
-  const addModality = (modality: string, cost: number, count: number) => {
-    const entry = byModality[modality] ?? { costUsd: 0, count: 0 };
-    entry.costUsd = Number((entry.costUsd + cost).toFixed(5));
-    entry.count += count;
-    byModality[modality] = entry;
-  };
-
-  const addModel = (modelId: string | undefined, cost: number, count: number) => {
-    const id = modelId?.trim();
-    if (!id && cost <= 0) {
-      return;
-    }
-    const key = id || 'custom';
-    const entry = modelMap.get(key) ?? { costUsd: 0, count: 0 };
-    entry.costUsd = Number((entry.costUsd + cost).toFixed(5));
-    entry.count += count;
-    modelMap.set(key, entry);
-  };
 
   for (const project of projects) {
     const canvasRefs = await store.listCanvases(project.id).catch(() => []);
     let projNodeCost = 0;
     let projGenerations = 0;
     const recorded = new Set<string>();
+    const projectSources: UsageCostSources = {};
+    const orders = Array.isArray(project.videoOrders) ? project.videoOrders.filter(order =>
+      order?.take?.id && (order.status === 'succeeded' || order.status === 'saved'),
+    ) : [];
+    const receipts = new Map(orders.map(({ take, actualCostUsd }) => [
+      take.id, typeof actualCostUsd === 'number' && Number.isFinite(actualCostUsd) && actualCostUsd >= 0
+        ? actualCostUsd : undefined,
+    ]));
+
+    const addGeneration = (take: Pick<TakeUsage, 'modality' | 'modelId' | 'costUsd' | 'durationSec'>, actual?: number) => {
+      const cost = actual ?? take.costUsd;
+      const trackSource = (target: UsageCostSources) => {
+        if (actual !== undefined) {
+          target.settledCostUsd = Number(((target.settledCostUsd ?? 0) + actual).toFixed(6));
+        } else if (!cost) {
+          target.unknownCostCount = (target.unknownCostCount ?? 0) + 1;
+        }
+      };
+      const update = (group: Group = { costUsd: 0, count: 0 }) => {
+        group.costUsd = Number((group.costUsd + cost).toFixed(6));
+        group.count++;
+        trackSource(group);
+        return group;
+      };
+      projNodeCost += cost;
+      projGenerations++;
+      trackSource(sources);
+      trackSource(projectSources);
+      byModality[take.modality] = update(byModality[take.modality]);
+      const model = take.modelId?.trim() || 'custom';
+      modelMap.set(model, update(modelMap.get(model)));
+      estimatedSeedanceBaselineUsd += take.modality === 'video' && (actual !== undefined || cost > 0)
+        ? FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC * (take.durationSec ?? 5)
+        : cost;
+    };
     const addTake = (take: TakeUsage) => {
-      const key = takeKey(take);
+      // A video order and its playable take share an ID but may have different timestamps.
+      const ordered = take.modality === 'video' && receipts.has(take.id);
+      const key = ordered ? `order:${take.id}` : takeKey(take);
       if (recorded.has(key)) return;
       recorded.add(key);
-      projNodeCost += take.costUsd;
-      projGenerations++;
-      addModality(take.modality, take.costUsd, 1);
-      addModel(take.modelId, take.costUsd, 1);
-      estimatedSeedanceBaselineUsd += take.modality === 'video'
-        ? FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC * (take.durationSec ?? 5)
-        : take.costUsd;
+      addGeneration(take, ordered ? receipts.get(take.id) : undefined);
     };
     for (const take of project.archivedTakeUsage ?? []) addTake(take);
 
@@ -101,41 +116,24 @@ export async function computeUsageAnalytics(
 
       for (const node of canvas.nodes) {
         if (node.type === 'editor') continue;
-        const modality = modalityForNode(node);
-
-        if (node.data.takeHistory && node.data.takeHistory.length > 0) {
-          for (const take of node.data.takeHistory) {
-            addTake(takeUsage(node, take));
-          }
-        } else if (
-          node.data.status === 'completed' ||
-          (node.data.outputAssets?.length ?? 0) > 0 ||
-          (node.data.lastCostUsd ?? 0) > 0
-        ) {
-          const fallbackCost =
-            node.data.lastCostUsd ??
-            (node.data.model
-              ? computeEstimatedCostUsd(node.data.model, {
-                  durationSec: node.data.durationSec,
-                })
-              : 0);
-          projNodeCost += fallbackCost;
-          projGenerations += 1;
-          addModality(modality, fallbackCost, 1);
-          addModel(node.data.model, fallbackCost, 1);
-          if (modality === 'video') {
-            const dur = node.data.durationSec ?? 5;
-            estimatedSeedanceBaselineUsd +=
-              FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC * dur;
-          } else {
-            estimatedSeedanceBaselineUsd += fallbackCost;
-          }
+        const { takeHistory, lastCostUsd, model, durationSec } = node.data;
+        if (takeHistory?.length) {
+          for (const take of takeHistory) addTake(takeUsage(node, take));
+        } else if (lastCostUsd !== undefined && lastCostUsd > 0) {
+          // Legacy runs may have only a cost. Library assets also have outputs and completed status.
+          addGeneration({ modality: modalityForNode(node), modelId: model, costUsd: lastCostUsd, durationSec });
         }
       }
     }
 
+    // Count successful orders even before the video has been downloaded.
+    for (const order of orders) {
+      const { id, createdAt, modelId, durationSec, costUsd } = order.take;
+      addTake({ id, createdAt, modality: 'video', modelId, durationSec, costUsd: costUsd ?? 0 });
+    }
+
     const effectiveProjectCost = Number(
-      Math.max(project.totalCostUsd ?? 0, projNodeCost).toFixed(5),
+      Math.max(project.totalCostUsd ?? 0, projNodeCost).toFixed(6),
     );
     if (effectiveProjectCost > projNodeCost) {
       estimatedSeedanceBaselineUsd += effectiveProjectCost - projNodeCost;
@@ -144,6 +142,7 @@ export async function computeUsageAnalytics(
     totalCostUsd += effectiveProjectCost;
     totalGenerations += projGenerations;
     byProject.push({
+      ...projectSources,
       projectId: project.id,
       projectName: project.name,
       costUsd: effectiveProjectCost,
@@ -151,12 +150,12 @@ export async function computeUsageAnalytics(
     });
   }
 
-  const roundedTotal = Number(totalCostUsd.toFixed(4));
+  const roundedTotal = Number(totalCostUsd.toFixed(6));
   const roundedBaseline = Number(
-    Math.max(roundedTotal, estimatedSeedanceBaselineUsd).toFixed(4),
+    Math.max(roundedTotal, estimatedSeedanceBaselineUsd).toFixed(6),
   );
   const totalSavingsUsd = Number(
-    Math.max(0, roundedBaseline - roundedTotal).toFixed(4),
+    Math.max(0, roundedBaseline - roundedTotal).toFixed(6),
   );
   const savingsPercent =
     roundedBaseline > 0
@@ -166,12 +165,12 @@ export async function computeUsageAnalytics(
   const byModel = [...modelMap.entries()]
     .map(([modelId, info]) => ({
       modelId,
-      costUsd: info.costUsd,
-      count: info.count,
+      ...info,
     }))
     .sort((a, b) => b.costUsd - a.costUsd || b.count - a.count);
 
   return {
+    ...sources,
     totalCostUsd: roundedTotal,
     totalGenerations,
     estimatedSeedanceBaselineUsd: roundedBaseline,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -151,4 +151,67 @@ test('independent stores preserve concurrent folder registrations and unlinks', 
   await assert.rejects(store.resolveProjectRoot(a.project.id), /Project not found/);
   assert.equal(await store.resolveProjectRoot(b.project.id), b.project.rootDir);
   assert.equal(await store.resolveProjectRoot(c.project.id), c.project.rootDir);
+});
+
+test('OPEND-7134: library assets add no usage until a successful generation', async t => {
+  const { store, ids, usage } = await setup(t);
+  const before = await usage();
+  const model = 'google/gemini-3.1-flash-tts';
+  for (const kind of ['image', 'audio', 'audio'] as const) {
+    const name = kind === 'image' ? 'still.png' : 'voice.mp3';
+    await store.addNode(...ids, { type: kind, data: {
+      status: 'completed', model: kind === 'audio' ? model : 'opendesign:gpt-image-2',
+      outputAssets: [{ id: name, name, relativePath: name, createdAt: new Date().toISOString(), kind }],
+      dialogueText: '列车即将进站',
+    } });
+  }
+  const { nodes } = await store.getCanvas(...ids);
+  assert.equal(nodes.length, 3);
+  assert.deepEqual(await usage(), before);
+
+  const executor = new WorkflowExecutor(store, {
+    async generateText() { throw new Error('unexpected text'); },
+    async generateImage() { throw new Error('unexpected image'); },
+    async generateVideo() { throw new Error('unexpected video'); },
+    async generateAudio() { return { outputs: [], model, costUsd: 0.0006 }; },
+  });
+  await executor.runNode(...ids, nodes[1].id, { guarded: true });
+  const after = await usage();
+  assert.equal(after.totalGenerations, 1);
+  assert.equal(after.totalCostUsd, 0.0006);
+  assert.deepEqual(after.byModel, [{ modelId: model, count: 1, costUsd: 0.0006 }]);
+});
+
+test('OPEND-7143: distinguish settled video orders, estimates and missing speech costs', async t => {
+  const { store, ids, usage } = await setup(t);
+  const take = { id: 'paid', createdAt: new Date().toISOString(), costUsd: 1, prompt: '', modelId: 'video-model' };
+  const { node } = await store.addNode(...ids, { type: 'video', data: { takeHistory: [take] } });
+  await store.addNode(...ids, { type: 'audio', data: { takeHistory: [{ ...take, modelId: 'tts', id: 'speech', costUsd: 0 }] } });
+  await store.addNode(...ids, { type: 'image', data: { lastCostUsd: 0.015 } });
+  const order = {
+    id: 'job', taskId: 'task', accountHash: 'mock', canvasId: ids[1], nodeId: 'video',
+    status: 'saved', actualCostUsd: 1, take: { ...take, createdAt: new Date(0).toISOString() },
+  };
+  const videoOrders = [
+    order,
+    { ...order, id: 'free', taskId: 'free', actualCostUsd: 0, take: { ...take, id: 'free', modelId: 'free', costUsd: 0 } },
+    { ...order, id: 'estimate', taskId: 'estimate', status: 'succeeded', actualCostUsd: undefined,
+      take: { ...take, id: 'estimate', costUsd: 0.18 } },
+    { ...order, id: 'failed', taskId: 'failed', status: 'failed', take: { ...take, id: 'failed' } },
+  ];
+  const project = await store.getProject(ids[0]);
+  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, videoOrders }));
+  const summary = await usage();
+  assert.equal(summary.settledCostUsd, 1);
+  assert.equal(summary.byProject[0].settledCostUsd, 1);
+  assert.equal(summary.byModality.video.settledCostUsd, 1);
+  assert.equal(summary.byModel[0].settledCostUsd, 1);
+  assert.equal(summary.unknownCostCount, 1);
+  assert.equal(summary.byModality.audio.unknownCostCount, 1);
+  assert.equal(summary.byModality.audio.settledCostUsd, undefined);
+  assert.equal(summary.totalCostUsd, 1.195);
+  assert.equal(summary.byModel.find(m => m.modelId === 'free')?.settledCostUsd, 0);
+  assert.equal(summary.totalGenerations, 5);
+  await store.deleteNode(...ids, node.id);
+  assert.deepEqual(await usage(), summary);
 });

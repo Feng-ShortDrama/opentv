@@ -495,20 +495,27 @@ export interface WorkflowTemplate {
   updatedAt?: string;
 }
 
-export interface UsageAnalyticsSummary {
+export interface UsageCostSources {
+  /** Portion of the local total backed by receipts. Absent when none are available. */
+  settledCostUsd?: number;
+  /** Runs without a receipt or a positive local estimate. */
+  unknownCostCount?: number;
+}
+
+export interface UsageAnalyticsSummary extends UsageCostSources {
   totalCostUsd: number;
   totalGenerations: number;
   estimatedSeedanceBaselineUsd: number;
   totalSavingsUsd: number;
   savingsPercent: number;
-  byProject: Array<{
+  byProject: Array<UsageCostSources & {
     projectId: string;
     projectName: string;
     costUsd: number;
     generations: number;
   }>;
-  byModality: Record<string, { costUsd: number; count: number }>;
-  byModel: Array<{
+  byModality: Record<string, UsageCostSources & { costUsd: number; count: number }>;
+  byModel: Array<UsageCostSources & {
     modelId: string;
     costUsd: number;
     count: number;
