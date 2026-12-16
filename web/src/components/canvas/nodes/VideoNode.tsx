@@ -1,4 +1,6 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useInlineVideo } from '@/components/common/InlineVideo';
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
+import React, { useCallback, useLayoutEffect, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiPauseLine from 'open-design-ui/icons/pause-line';
@@ -29,6 +31,7 @@ import { activeVisualTake, measuredSpecs, outputDuration } from '@/utils/takeSpe
 interface VideoTransportHudProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   videoUrl: string;
+  ensurePlayer: () => void;
   duration: number;
   muted: boolean;
   isZh: boolean;
@@ -39,6 +42,7 @@ interface VideoTransportHudProps {
 const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
   videoRef,
   videoUrl,
+  ensurePlayer,
   duration,
   muted,
   isZh,
@@ -72,8 +76,8 @@ const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
         max={maxDuration}
         step={scrubberStep}
         value={Math.min(currentTime, maxDuration)}
-        onPreview={onSeekPreview}
-        onCommit={onSeekCommit}
+        onPreview={value => { ensurePlayer(); onSeekPreview(value); }}
+        onCommit={value => { ensurePlayer(); onSeekCommit(value); }}
         onTrack={onSeekEnd}
       />
       <span className="otv-video-hud-time">{formatMediaTime(duration, duration)}</span>
@@ -111,11 +115,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const { url: videoUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
-  const videoSrc =
-    videoUrl && !videoUrl.startsWith('data:') && !videoUrl.includes('#')
-      ? `${videoUrl}#t=0.001`
-      : videoUrl;
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const { videoRef, mounted, togglePlay, ensurePlayer } = useInlineVideo(videoUrl);
   const fileDuration = outputDuration(nodeData) ?? 0;
 
   const [muted, setMuted] = useState(false);
@@ -149,7 +149,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       syncNaturalDimensions(el, videoUrl);
       if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
     }
-  }, [videoUrl, fileDuration, syncNaturalDimensions]);
+  }, [videoUrl, fileDuration, syncNaturalDimensions, videoRef]);
 
   const activeNatural = naturalDims?.url === videoUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = videoUrl
@@ -168,23 +168,9 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     .filter(Boolean)
     .join(' · ');
 
-  const togglePlay = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (vid.paused) {
-      void vid.play().catch(() => {});
-    } else {
-      vid.pause();
-    }
-  };
-
   const toggleMute = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const vid = videoRef.current;
-    if (!vid) return;
-    vid.muted = !vid.muted;
-    setMuted(vid.muted);
+    setMuted(value => !value);
   };
 
   const preview = () => {
@@ -264,26 +250,30 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             preview();
           }}
         >
-          <video
-            key={videoUrl}
-            ref={videoRef}
-            src={videoSrc}
-            muted={muted}
-            playsInline
-            loop
-            preload="metadata"
-            onLoadedMetadata={(e) => {
-              syncNaturalDimensions(e.currentTarget, videoUrl);
-              const d = e.currentTarget.duration;
-              if (Number.isFinite(d) && d > 0) setDuration(d);
-            }}
-            onClick={togglePlay}
-          />
+          {mounted ? (
+            <video
+              key={videoUrl}
+              ref={videoRef}
+              src={videoUrl}
+              muted={muted}
+              playsInline
+              loop
+              onLoadedMetadata={(e) => {
+                syncNaturalDimensions(e.currentTarget, videoUrl);
+                const d = e.currentTarget.duration;
+                if (Number.isFinite(d) && d > 0) setDuration(d);
+              }}
+              onClick={togglePlay}
+            />
+          ) : (
+            <MediaThumbnail src={videoUrl} kind="video" onClick={togglePlay} />
+          )}
 
           {/* LibTV-style overlaid minimal transport bar */}
           <VideoTransportHud
             videoRef={videoRef}
-            videoUrl={videoUrl}
+            videoUrl={mounted ? videoUrl : ''}
+            ensurePlayer={ensurePlayer}
             duration={duration}
             muted={muted}
             isZh={isZh}

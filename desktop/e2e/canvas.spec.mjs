@@ -114,6 +114,7 @@ test('pricing, help, canvas save, local generation and MP4 export', async ({ des
     ]);
     video = await readFile(clip, 'base64');
     await ui('dock-run-btn').click();
+    await page.locator('.react-flow__node .otv-video-stage img').click();
     await page.waitForFunction(() => document.querySelector('.react-flow__node video')?.readyState >= 2);
     assert.ok(generated, 'Expected a request to the local SGLang fixture');
     await capture();
