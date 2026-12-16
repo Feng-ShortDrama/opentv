@@ -84,7 +84,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const [modalViewKey] = useState<string>(() => `export_modal:${initialTab}:${createTrackingEntryId()}`);
   const [upgradeViewKey] = useState<string>(() => `export_upgrade:${upgradeEntryId}`);
   const showFirstExportUpgrade =
-    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(plan);
+    useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled) && Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(plan);
   useElementViewed(Boolean(project), modalViewKey, 'export_modal', 'modal', {
     option_value: initialTab,
     ...(project?.id ? { work_id: project.id } : {}),
