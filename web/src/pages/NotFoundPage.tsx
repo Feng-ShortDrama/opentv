@@ -1,4 +1,4 @@
-import { FolderKanban } from 'lucide-react';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import { buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -42,7 +42,7 @@ export function NotFoundPage() {
           data-odui-component="button"
           className={buttonClasses('secondary', buttonSizes.lg)}
         >
-          <FolderKanban size={14} aria-hidden="true" />
+          <RiKanbanView size={14} aria-hidden="true" />
           <span>{isZh ? '全部项目' : 'All Projects'}</span>
         </Link>
       </div>

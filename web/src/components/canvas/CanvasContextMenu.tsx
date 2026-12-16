@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ClipboardPaste } from 'lucide-react';
+import RiClipboardLine from 'open-design-ui/icons/clipboard-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
@@ -172,7 +172,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
               onClick={() => runAndClose(() => onPaste(target.flowX, target.flowY))}
             >
               <span className="otv-ctx-item-main">
-                <ClipboardPaste size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+                <RiClipboardLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
                 <span>{isZh ? '粘贴节点' : 'Paste'}</span>
               </span>
               <span className="otv-ctx-shortcut">⌘V</span>

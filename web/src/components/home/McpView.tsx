@@ -2,7 +2,7 @@ import { useScopedTimeout } from '../common/useScopedTimeout';
 import { external, getHost } from '../../host';
 import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Unplug } from 'lucide-react';
+import RiLinkUnlink from 'open-design-ui/icons/link-unlink';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
@@ -1081,7 +1081,7 @@ export function McpView() {
                         size="sm"
                         loading={uninstallingHostId === activeClient.id}
                         disabled={anyHostBusy}
-                        icon={uninstallingHostId === activeClient.id ? undefined : <Unplug size={13} aria-hidden="true" />}
+                        icon={uninstallingHostId === activeClient.id ? undefined : <RiLinkUnlink size={13} aria-hidden="true" />}
                         onClick={() => void uninstallFromHost(activeClient)}
                         data-testid="mcp-uninstall-host-btn"
                       >

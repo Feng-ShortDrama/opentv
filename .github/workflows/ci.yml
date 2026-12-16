@@ -99,7 +99,7 @@ jobs:
               esac
 
               case "$file" in
-                web/*|packages/opentv/src/*|odui-lint.config.mjs|scripts/check-icon-imports.ts|.oxlintrc.json|package.json|package-lock.json|.github/workflows/ci.yml)
+                web/*|packages/opentv/src/*|tests/fixtures/*|odui-lint.config.mjs|scripts/check-icon-imports.ts|.oxlintrc.json|package.json|package-lock.json|.github/workflows/ci.yml)
                   run_ui_lint=true
                   ;;
               esac

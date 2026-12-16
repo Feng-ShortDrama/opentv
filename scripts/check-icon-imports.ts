@@ -3,31 +3,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-/**
- * Temporary ratcheted allowlist for the 12 pending lucide-react icons
- * (11 approximate visual candidates awaiting review + Magnet).
- *
- * Do NOT add new files or icons here. Remove entries as each icon is migrated
- * to `open-design-ui/icons/<name>`; stale entries fail the check so the list
- * can only shrink to zero.
- */
-export const PENDING_LUCIDE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
-  'web/src/components/agent/ExecutionTimeline.tsx': ['FolderSearch'],
-  'web/src/components/canvas/CanvasContextMenu.tsx': ['ClipboardPaste'],
-  'web/src/components/canvas/CanvasWorkspace.tsx': ['SquarePlay'],
-  'web/src/components/canvas/MultiSelectBar.tsx': ['AlignHorizontalSpaceAround'],
-  'web/src/components/chrome/CanvasSubBar.tsx': ['BookmarkPlus', 'DollarSign'],
-  'web/src/components/drawers/NodeListDrawer.tsx': ['Rows3'],
-  'web/src/components/home/HomeShell.tsx': ['FolderKanban'],
-  'web/src/components/home/McpView.tsx': ['Unplug'],
-  'web/src/components/home/PluginsView.tsx': ['FolderSync'],
-  'web/src/components/settings/SettingsCenter.tsx': ['Boxes'],
-  'web/src/components/workbenches/videoeditor/EditorTimeline.tsx': ['Magnet'],
-  'web/src/layouts/WorkspaceLayout.tsx': ['FolderKanban'],
-  'web/src/pages/NotFoundPage.tsx': ['FolderKanban'],
-};
-
 const BANNED_ICON_PACKAGES = [
+  'lucide-react',
   'react-icons',
   '@heroicons/react',
   '@radix-ui/react-icons',
@@ -37,24 +14,22 @@ const BANNED_ICON_PACKAGES = [
   '@lobehub/icons',
 ] as const;
 
-const SCAN_DIRS = ['web/src', 'packages/opentv/src'] as const;
+const SCAN_DIRS = ['web/src', 'packages/opentv/src', 'tests/fixtures'] as const;
 
 export interface IconLintViolation {
   file: string;
   line: number;
   rule:
     | 'no-banned-icon-package'
-    | 'no-unapproved-lucide-import'
     | 'no-odui-icons-barrel'
     | 'valid-odui-icon-subpath'
-    | 'no-odui-icon-stroke-or-fill-prop'
-    | 'no-stale-lucide-allowlist';
+    | 'no-dynamic-icon-import'
+    | 'no-odui-icon-stroke-or-fill-prop';
   message: string;
 }
 
 export interface IconLintOptions {
   rootDir: string;
-  allowlist?: Readonly<Record<string, readonly string[]>>;
   manifestNames?: ReadonlySet<string>;
   scanDirs?: readonly string[];
 }
@@ -90,10 +65,30 @@ function getLine(sf: ts.SourceFile, pos: number): number {
 }
 
 function isBannedIconSpecifier(specifier: string): boolean {
-  if (specifier.startsWith('lucide-react/')) return true;
   return BANNED_ICON_PACKAGES.some(
     (pkg) => specifier === pkg || specifier.startsWith(`${pkg}/`),
   );
+}
+
+function collectStringFragments(expr: ts.Expression): string[] {
+  const fragments: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node)) {
+      fragments.push(node.text);
+      return;
+    }
+    if (ts.isTemplateExpression(node)) {
+      fragments.push(node.head.text);
+      for (const span of node.templateSpans) {
+        visit(span.expression);
+        fragments.push(span.literal.text);
+      }
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(expr);
+  return fragments;
 }
 
 function getStringAttrValue(attr: ts.JsxAttribute): string | null {
@@ -116,17 +111,18 @@ function isTypeOnlyImportDeclaration(stmt: ts.ImportDeclaration): boolean {
   if (clause.name) return false;
   if (!clause.namedBindings) return false;
   if (ts.isNamespaceImport(clause.namedBindings)) return false;
-  return clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every((el) => el.isTypeOnly);
+  return (
+    clause.namedBindings.elements.length > 0 &&
+    clause.namedBindings.elements.every((el) => el.isTypeOnly)
+  );
 }
 
 export function checkIconImports(options: IconLintOptions): IconLintViolation[] {
   const rootDir = path.resolve(options.rootDir);
-  const allowlist = options.allowlist ?? PENDING_LUCIDE_ALLOWLIST;
   const manifestNames = options.manifestNames ?? loadOduiIconManifestNames(rootDir);
   const scanDirs = options.scanDirs ?? SCAN_DIRS;
 
   const violations: IconLintViolation[] = [];
-  const seenAllowedByFile = new Map<string, Set<string>>();
 
   const files = scanDirs
     .flatMap((dir) => walkSourceFiles(path.join(rootDir, dir)))
@@ -135,15 +131,20 @@ export function checkIconImports(options: IconLintOptions): IconLintViolation[] 
   for (const absFile of files) {
     const relFile = path.relative(rootDir, absFile).split(path.sep).join('/');
     const src = readFileSync(absFile, 'utf8');
-    const scriptKind = absFile.endsWith('.tsx') || absFile.endsWith('.jsx')
-      ? ts.ScriptKind.TSX
-      : ts.ScriptKind.TS;
+    const scriptKind =
+      absFile.endsWith('.tsx') || absFile.endsWith('.jsx')
+        ? ts.ScriptKind.TSX
+        : ts.ScriptKind.TS;
     const sf = ts.createSourceFile(absFile, src, ts.ScriptTarget.Latest, true, scriptKind);
 
     const oduiLocalIcons = new Map<string, string>(); // localName -> icon subpath
 
     for (const stmt of sf.statements) {
-      if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteralLike(stmt.moduleSpecifier)) {
+      if (
+        ts.isExportDeclaration(stmt) &&
+        stmt.moduleSpecifier &&
+        ts.isStringLiteralLike(stmt.moduleSpecifier)
+      ) {
         const specifier = stmt.moduleSpecifier.text;
         const line = getLine(sf, stmt.getStart(sf));
         if (isBannedIconSpecifier(specifier)) {
@@ -153,19 +154,13 @@ export function checkIconImports(options: IconLintOptions): IconLintViolation[] 
             rule: 'no-banned-icon-package',
             message: `Disallowed icon re-export from "${specifier}". Use direct subpath imports from "open-design-ui/icons/<name>".`,
           });
-        } else if (specifier === 'lucide-react') {
-          violations.push({
-            file: relFile,
-            line,
-            rule: 'no-unapproved-lucide-import',
-            message: 'Disallowed re-export from "lucide-react". Use direct subpath imports from "open-design-ui/icons/<name>".',
-          });
         } else if (specifier === 'open-design-ui/icons' && !stmt.isTypeOnly) {
           violations.push({
             file: relFile,
             line,
             rule: 'no-odui-icons-barrel',
-            message: 'Avoid barrel re-exports from "open-design-ui/icons". Use direct subpath imports "open-design-ui/icons/<name>".',
+            message:
+              'Avoid barrel re-exports from "open-design-ui/icons". Use direct subpath imports "open-design-ui/icons/<name>".',
           });
         } else if (specifier.startsWith('open-design-ui/icons/')) {
           const iconName = specifier.slice('open-design-ui/icons/'.length);
@@ -235,43 +230,6 @@ export function checkIconImports(options: IconLintOptions): IconLintViolation[] 
         if (!clause.isTypeOnly) {
           oduiLocalIcons.set(clause.name.text, iconName);
         }
-        continue;
-      }
-
-      if (specifier === 'lucide-react') {
-        const allowedForFile = new Set(allowlist[relFile] ?? []);
-        const clause = stmt.importClause;
-        const named = clause?.namedBindings;
-
-        if (clause?.name || !named || !ts.isNamedImports(named)) {
-          violations.push({
-            file: relFile,
-            line,
-            rule: 'no-unapproved-lucide-import',
-            message:
-              'Disallowed default/namespace import from "lucide-react". Use direct subpath imports from "open-design-ui/icons/<name>".',
-          });
-          continue;
-        }
-
-        for (const el of named.elements) {
-          const origName = (el.propertyName ?? el.name).text;
-          if (!allowedForFile.has(origName)) {
-            violations.push({
-              file: relFile,
-              line: getLine(sf, el.getStart(sf)),
-              rule: 'no-unapproved-lucide-import',
-              message: `Disallowed lucide-react icon "${origName}". Import the matching icon directly from "open-design-ui/icons/<name>".`,
-            });
-          } else {
-            let seen = seenAllowedByFile.get(relFile);
-            if (!seen) {
-              seen = new Set();
-              seenAllowedByFile.set(relFile, seen);
-            }
-            seen.add(origName);
-          }
-        }
       }
     }
 
@@ -279,47 +237,70 @@ export function checkIconImports(options: IconLintOptions): IconLintViolation[] 
       if (
         ts.isCallExpression(node) &&
         node.arguments.length > 0 &&
-        ts.isStringLiteralLike(node.arguments[0]) &&
         (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
           (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
       ) {
-        const specifier = node.arguments[0].text;
+        const arg = node.arguments[0];
         const line = getLine(sf, node.getStart(sf));
-        if (isBannedIconSpecifier(specifier)) {
-          violations.push({
-            file: relFile,
-            line,
-            rule: 'no-banned-icon-package',
-            message: `Disallowed dynamic import from "${specifier}". Use direct static imports from "open-design-ui/icons/<name>".`,
-          });
-        } else if (specifier === 'lucide-react') {
-          violations.push({
-            file: relFile,
-            line,
-            rule: 'no-unapproved-lucide-import',
-            message: 'Disallowed dynamic import from "lucide-react". Use direct subpath imports from "open-design-ui/icons/<name>".',
-          });
-        } else if (specifier === 'open-design-ui/icons') {
-          violations.push({
-            file: relFile,
-            line,
-            rule: 'no-odui-icons-barrel',
-            message: 'Avoid dynamic barrel import from "open-design-ui/icons". Import each icon directly via "open-design-ui/icons/<name>".',
-          });
-        } else if (specifier.startsWith('open-design-ui/icons/')) {
-          const iconName = specifier.slice('open-design-ui/icons/'.length);
-          if (iconName !== 'manifest.json' && !manifestNames.has(iconName)) {
+        if (ts.isStringLiteralLike(arg)) {
+          const specifier = arg.text;
+          if (isBannedIconSpecifier(specifier)) {
             violations.push({
               file: relFile,
               line,
-              rule: 'valid-odui-icon-subpath',
-              message: `Unknown open-design-ui icon "${iconName}" in dynamic import. Check node_modules/open-design-ui/icons-manifest.json for valid names.`,
+              rule: 'no-banned-icon-package',
+              message: `Disallowed dynamic import from "${specifier}". Use direct static imports from "open-design-ui/icons/<name>".`,
+            });
+          } else if (specifier === 'open-design-ui/icons') {
+            violations.push({
+              file: relFile,
+              line,
+              rule: 'no-odui-icons-barrel',
+              message:
+                'Avoid dynamic barrel import from "open-design-ui/icons". Import each icon directly via "open-design-ui/icons/<name>".',
+            });
+          } else if (specifier.startsWith('open-design-ui/icons/')) {
+            const iconName = specifier.slice('open-design-ui/icons/'.length);
+            if (iconName !== 'manifest.json' && !manifestNames.has(iconName)) {
+              violations.push({
+                file: relFile,
+                line,
+                rule: 'valid-odui-icon-subpath',
+                message: `Unknown open-design-ui icon "${iconName}" in dynamic import. Check node_modules/open-design-ui/icons-manifest.json for valid names.`,
+              });
+            }
+          }
+        } else {
+          // Reject interpolated or computed dynamic imports/requires targeting icon packages
+          // (e.g. import(`open-design-ui/icons/${name}`) or import('lucide-react/' + suffix)).
+          const joined = collectStringFragments(arg).join('');
+          const hitsOduiIcons =
+            joined.includes('open-design-ui/icons') || joined.includes('open-design-ui\\icons');
+          const hitsBanned = BANNED_ICON_PACKAGES.some((pkg) => joined.includes(pkg));
+          if (hitsBanned) {
+            violations.push({
+              file: relFile,
+              line,
+              rule: 'no-banned-icon-package',
+              message:
+                'Disallowed computed dynamic import targeting a banned icon package. Use direct static imports from "open-design-ui/icons/<name>".',
+            });
+          } else if (hitsOduiIcons) {
+            violations.push({
+              file: relFile,
+              line,
+              rule: 'no-dynamic-icon-import',
+              message:
+                'Disallowed computed/interpolated dynamic import from "open-design-ui/icons/*". Use a static literal subpath so icons stay manifest-verified and tree-shakable.',
             });
           }
         }
       }
 
-      if (oduiLocalIcons.size > 0 && (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node))) {
+      if (
+        oduiLocalIcons.size > 0 &&
+        (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node))
+      ) {
         const tag = node.tagName;
         if (ts.isIdentifier(tag) && oduiLocalIcons.has(tag.text)) {
           const iconName = oduiLocalIcons.get(tag.text)!;
@@ -355,21 +336,6 @@ export function checkIconImports(options: IconLintOptions): IconLintViolation[] 
     inspectNode(sf);
   }
 
-  // Ratchet: every allowlisted file and symbol must still exist so the allowlist shrinks monotonically.
-  for (const [relFile, symbols] of Object.entries(allowlist)) {
-    const seen = seenAllowedByFile.get(relFile);
-    for (const sym of symbols) {
-      if (!seen?.has(sym)) {
-        violations.push({
-          file: relFile,
-          line: 1,
-          rule: 'no-stale-lucide-allowlist',
-          message: `Stale PENDING_LUCIDE_ALLOWLIST entry: "${sym}" is no longer imported in ${relFile}. Remove it from scripts/check-icon-imports.ts.`,
-        });
-      }
-    }
-  }
-
   return violations;
 }
 
@@ -377,10 +343,7 @@ function main(): void {
   const rootDir = process.cwd();
   const violations = checkIconImports({ rootDir });
   if (violations.length === 0) {
-    const pendingCount = Object.values(PENDING_LUCIDE_ALLOWLIST).reduce((sum, list) => sum + list.length, 0);
-    console.log(
-      `Icon import lint passed (0 violations; ${pendingCount} tracked pending lucide-react usages across ${Object.keys(PENDING_LUCIDE_ALLOWLIST).length} files).`,
-    );
+    console.log('Icon import lint passed (0 violations; 100% open-design-ui/icons).');
     return;
   }
 

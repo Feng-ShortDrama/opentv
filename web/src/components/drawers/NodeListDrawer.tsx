@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Rows3 } from 'lucide-react';
+import RiListView from 'open-design-ui/icons/list-view';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
@@ -144,7 +144,7 @@ export const NodeListDrawer: React.FC = () => {
         aria-label={compact ? (isZh ? '详细模式' : 'Detailed view') : isZh ? '紧凑模式' : 'Compact view'}
         title={compact ? (isZh ? '切换详细模式' : 'Switch to detail view') : isZh ? '切换紧凑模式' : 'Switch to compact view'}
         aria-pressed={compact}
-        icon={compact ? <RiListUnordered size={14} aria-hidden="true" /> : <Rows3 size={14} aria-hidden="true" />}
+        icon={compact ? <RiListUnordered size={14} aria-hidden="true" /> : <RiListView size={14} aria-hidden="true" />}
         onClick={() => setCompact((v) => !v)}
       />
     </>

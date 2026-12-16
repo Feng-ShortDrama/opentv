@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Magnet } from 'lucide-react';
+import RiAnchorLine from 'open-design-ui/icons/anchor-line';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiAlignItemLeftLine from 'open-design-ui/icons/align-item-left-line';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
@@ -859,7 +859,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             type="button"
             variant={snapEnabled ? 'secondary' : 'ghost'}
             size="xs"
-            icon={<Magnet size={13} aria-hidden="true" />}
+            icon={<RiAnchorLine size={13} aria-hidden="true" />}
             aria-pressed={snapEnabled}
             title={isZh ? '磁吸对齐开关' : 'Toggle magnetic snapping'}
             onClick={() => setSnapEnabled((v) => !v)}

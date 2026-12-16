@@ -1,7 +1,7 @@
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { Boxes } from 'lucide-react';
+import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
 import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
@@ -95,7 +95,7 @@ const NAV_GROUPS: NavGroupDef[] = [
         labelEn: 'Model providers',
         keywords: 'providers models atlascloud fal wavespeed openai byok api key 供应商 模型',
         testId: 'settings-nav-models',
-        icon: Boxes,
+        icon: RiArchiveStackLine,
       },
       {
         id: 'local-h3',

@@ -1,6 +1,6 @@
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useState } from 'react';
-import { FolderKanban } from 'lucide-react';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAwardLine from 'open-design-ui/icons/award-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
 import RiChat3Line from 'open-design-ui/icons/chat-3-line';
@@ -102,7 +102,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
     { id: 'home', label: t.app.home, icon: RiEditBoxLine },
-    { id: 'projects', label: t.app.projects, icon: FolderKanban },
+    { id: 'projects', label: t.app.projects, icon: RiKanbanView },
     { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
     { id: 'mcp', label: t.app.mcp, icon: RiPlugLine },
     { id: 'plugins', label: t.app.plugins, icon: RiPuzzleLine },

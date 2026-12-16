@@ -3,7 +3,7 @@ import { actionBlockMessage, generationLabel, mayUseCredits } from '@shared/agen
 import { getTranslations } from '@/i18n';
 import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
-import { FolderSearch } from 'lucide-react';
+import RiFileSearchLine from 'open-design-ui/icons/file-search-line';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
@@ -368,7 +368,7 @@ function categoryIcon(cat?: AgentToolCategory, status?: AgentToolEvent['status']
   switch (cat) {
     case 'file_read':
     case 'search':
-      return <FolderSearch size={14} className="otv-tool-icon-read" />;
+      return <RiFileSearchLine size={14} className="otv-tool-icon-read" />;
     case 'file_edit':
     case 'file_write':
     case 'file_delete':

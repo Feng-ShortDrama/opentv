@@ -24,7 +24,7 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { SquarePlay } from 'lucide-react';
+import RiVideoLine from 'open-design-ui/icons/video-line';
 import RiCursorLine from 'open-design-ui/icons/cursor-line';
 import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiHistoryLine from 'open-design-ui/icons/history-line';
@@ -1888,7 +1888,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('video')}
                 >
                   <span className="otv-empty-card-icon">
-                    <SquarePlay size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiVideoLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成视频' : 'Generate Video'}

@@ -1,6 +1,6 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
-import { FolderSync } from 'lucide-react';
+import RiFolderTransferLine from 'open-design-ui/icons/folder-transfer-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
@@ -228,7 +228,7 @@ export function PluginsView() {
 
         <div className="otv-card otv-plugins-ext-card">
           <div className="otv-plugins-ext-main">
-            <FolderSync size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
+            <RiFolderTransferLine size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
             <div className="otv-plugins-ext-body">
               <div className="otv-plugins-ext-title-row">
                 <strong className="otv-plugins-ext-title">

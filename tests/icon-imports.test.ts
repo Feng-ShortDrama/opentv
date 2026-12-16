@@ -41,7 +41,6 @@ test('allows direct subpath open-design-ui icons and type-only barrel imports', 
     (rootDir) => {
       const violations = checkIconImports({
         rootDir,
-        allowlist: {},
         manifestNames: SAMPLE_MANIFEST,
       });
       assert.deepEqual(violations, []);
@@ -49,58 +48,56 @@ test('allows direct subpath open-design-ui icons and type-only barrel imports', 
   );
 });
 
-test('rejects unapproved lucide-react files, extra symbols, and stale allowlist entries', () => {
+test('rejects all lucide-react and third-party icon package imports', () => {
   withTempFixture(
     {
-      'web/src/NewFile.tsx': "import { Plus } from 'lucide-react';\nexport const A = () => <Plus size={14} />;",
-      'web/src/PendingFile.tsx': "import { Magnet, X } from 'lucide-react';\nexport const B = () => <><Magnet size={14} /><X size={14} /></>;",
+      'web/src/Banned.tsx': [
+        "import { Plus } from 'lucide-react';",
+        "import { FaBeer } from 'react-icons/fa';",
+        "export { X } from 'lucide-react';",
+        'export const Bad = () => <><Plus size={14} /><FaBeer /></>;',
+      ].join('\n'),
     },
     (rootDir) => {
       const violations = checkIconImports({
         rootDir,
-        allowlist: {
-          'web/src/PendingFile.tsx': ['Magnet', 'Rows3'],
-        },
         manifestNames: SAMPLE_MANIFEST,
       });
-      const rules = violations.map((v) => `${v.file}:${v.rule}`).sort();
-      assert.deepEqual(rules, [
-        'web/src/NewFile.tsx:no-unapproved-lucide-import',
-        'web/src/PendingFile.tsx:no-stale-lucide-allowlist',
-        'web/src/PendingFile.tsx:no-unapproved-lucide-import',
-      ]);
+      assert.equal(violations.length, 3);
+      assert.ok(violations.every((v) => v.rule === 'no-banned-icon-package'));
     },
   );
 });
 
-test('rejects barrel value imports, unknown subpaths, banned icon libraries, and dynamic imports', () => {
+test('rejects barrel value imports, unknown subpaths, and static or interpolated dynamic icon imports', () => {
   withTempFixture(
     {
       'web/src/BadImports.tsx': [
         "import { RiCloseLine } from 'open-design-ui/icons';",
         "import FakeIcon from 'open-design-ui/icons/does-not-exist';",
         "export { default as BadReExport } from 'open-design-ui/icons/typo-reexport';",
-        "import { FaBeer } from 'react-icons/fa';",
-        "export { X } from 'lucide-react';",
-        "export const lazy = () => import('lucide-react');",
+        "export const lazyLucide = () => import('lucide-react');",
         'export const lazyTemplate = () => import(`lucide-react`);',
         "export const lazyTypo = () => import('open-design-ui/icons/typo-dynamic');",
-        'export const XComp = () => <><RiCloseLine /><FakeIcon /><FaBeer /></>;',
+        'export const lazyInterpolated = (name: string) => import(`open-design-ui/icons/${name}`);',
+        "export const lazyConcatOdui = (name: string) => import('open-design-ui/icons/' + name);",
+        "export const lazyConcatLucide = (suffix: string) => import('lucide-react/' + suffix);",
+        'export const XComp = () => <><RiCloseLine /><FakeIcon /></>;',
       ].join('\n'),
     },
     (rootDir) => {
       const violations = checkIconImports({
         rootDir,
-        allowlist: {},
         manifestNames: SAMPLE_MANIFEST,
       });
       const rules = violations.map((v) => v.rule).sort();
       assert.deepEqual(rules, [
         'no-banned-icon-package',
+        'no-banned-icon-package',
+        'no-banned-icon-package',
+        'no-dynamic-icon-import',
+        'no-dynamic-icon-import',
         'no-odui-icons-barrel',
-        'no-unapproved-lucide-import',
-        'no-unapproved-lucide-import',
-        'no-unapproved-lucide-import',
         'valid-odui-icon-subpath',
         'valid-odui-icon-subpath',
         'valid-odui-icon-subpath',
@@ -126,7 +123,6 @@ test('rejects strokeWidth and fill="none" / fill="currentColor" on open-design-u
     (rootDir) => {
       const violations = checkIconImports({
         rootDir,
-        allowlist: {},
         manifestNames: SAMPLE_MANIFEST,
       });
       assert.equal(violations.length, 3);

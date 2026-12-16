@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlignHorizontalSpaceAround } from 'lucide-react';
+import RiCarouselView from 'open-design-ui/icons/carousel-view';
 import RiAlignItemLeftLine from 'open-design-ui/icons/align-item-left-line';
 import RiAlignItemTopLine from 'open-design-ui/icons/align-item-top-line';
 import RiAlignItemVerticalCenterLine from 'open-design-ui/icons/align-item-vertical-center-line';
@@ -85,7 +85,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '水平等距分布' : 'Distribute Horizontally'}
         aria-label={isZh ? '水平等距分布' : 'Distribute Horizontally'}
-        icon={<AlignHorizontalSpaceAround size={14} aria-hidden="true" />}
+        icon={<RiCarouselView size={14} aria-hidden="true" />}
         onClick={() => onAlign('distribute-x')}
       />
 

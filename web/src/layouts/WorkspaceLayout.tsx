@@ -8,7 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { FolderKanban } from 'lucide-react';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import { buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -363,7 +363,7 @@ export function WorkspaceLayout() {
               data-odui-component="button"
               className={buttonClasses('primary', buttonSizes.lg)}
             >
-              <FolderKanban size={13} aria-hidden="true" />
+              <RiKanbanView size={13} aria-hidden="true" />
               <span>{isZh ? '返回全部项目' : 'All Projects'}</span>
             </Link>
             <Link

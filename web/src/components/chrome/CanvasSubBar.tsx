@@ -2,7 +2,8 @@ import { videoOrders } from '../../i18n/video-orders';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, useState } from 'react';
-import { BookmarkPlus, DollarSign } from 'lucide-react';
+import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
+import RiMoneyDollarCircleLine from 'open-design-ui/icons/money-dollar-circle-line';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
@@ -863,7 +864,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   </>
                 ) : (
                   <>
-                    <DollarSign size={12} aria-hidden="true" />
+                    <RiMoneyDollarCircleLine size={12} aria-hidden="true" />
                     <span>{isZh ? '项目估算' : 'Est.'}</span>
                     <span style={{ fontVariantNumeric: 'tabular-nums' }}>
                       {projectSpendUsd.toFixed(4)}
@@ -1186,7 +1187,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="secondary"
                 size="sm"
                 className="otv-subbar-save-template-btn"
-                icon={<BookmarkPlus size={14} aria-hidden="true" />}
+                icon={<RiBookmark2Line size={14} aria-hidden="true" />}
                 data-testid="save-template-btn"
               >
                 <span>{t.workspace.saveTemplate}</span>
@@ -1370,7 +1371,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
             {showBillingInMore && (
               <DropdownItem
-                icon={accountStatus?.signedIn && cloudBilling ? <RiWallet3Line size={14} aria-hidden="true" /> : <DollarSign size={14} aria-hidden="true" />}
+                icon={accountStatus?.signedIn && cloudBilling ? <RiWallet3Line size={14} aria-hidden="true" /> : <RiMoneyDollarCircleLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-billing"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1383,7 +1384,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
             {showSaveTemplateInMore && (
               <DropdownItem
-                icon={<BookmarkPlus size={14} aria-hidden="true" />}
+                icon={<RiBookmark2Line size={14} aria-hidden="true" />}
                 data-testid="more-menu-save-template"
                 onClick={() => {
                   setMoreMenuOpen(false);
