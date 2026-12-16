@@ -2719,7 +2719,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   size="xs"
                   onClick={() => {
                     const target = nodeModelCheck.suggestedModel!;
-                    const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
+                    // An automatic model suggestion never confirms a carried speech ID.
+                    const reconciled = node.type === 'audio' ? {} : reconcileNodeParamsForModel(node.type, node.data, target);
                     updateNode(node.id, {
                       model: target.id,
                       providerId: target.providerId,

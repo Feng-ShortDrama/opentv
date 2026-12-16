@@ -7,7 +7,9 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { clearAtlasCloudCaches } from '../server/providers/atlascloud.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { speechVoiceState } from '../shared/model-capabilities.ts';
+import { speechVoicePatch, speechVoiceState } from '../shared/model-capabilities.ts';
+import { applyNodeOverrides } from '../shared/node-validation.ts';
+import type { CanvasNode, ModelDescriptor } from '../shared/types.ts';
 
 const qwen = 'alibaba/qwen-audio-3.1-tts-flash/text-to-speech';
 const eleven = 'elevenlabs/v4-turbo/text-to-speech';
@@ -67,5 +69,37 @@ for (const [model, voice, expected] of [
     await store.updateNode(project.id, canvas.id, node.id, { data: { prompt: 'Second' } });
     await run();
     assert.deepEqual(calls, [expected, expected]);
+  });
+}
+
+for (const providerKind of ['atlascloud', 'openai-compatible', 'opendesign-account'] as const) {
+  test(`OPEND-7130: ${providerKind} accepts an explicitly confirmed ID even when it matches the inherited ID`, () => {
+    const target: ModelDescriptor = {
+      id: 'new-tts', providerId: providerKind, providerKind, name: 'TTS', displayName: 'TTS',
+      modality: 'audio', costTier: 'standard', categories: ['TEXT-TO-SPEECH'],
+      capabilities: providerKind === 'atlascloud' ? { acceptsVoiceId: true, voiceRequired: true } : {},
+    };
+    const old = { model: 'old-tts', providerId: 'other', speakerVoice: 'same', voiceId: 'same' };
+    const switchModel = { model: target.id, providerId: target.providerId };
+    const carried = { ...old, ...switchModel, ...speechVoicePatch(old, switchModel, target) };
+    assert.equal(speechVoiceState(target, carried).blocked, true);
+    const node: CanvasNode = {
+      id: 'a', type: 'audio', position: { x: 0, y: 0 },
+      data: { ...carried, nodeType: 'audio', label: 'Voice', status: 'idle', mode: 'text-to-speech' },
+    };
+    for (const confirmed of [
+      { ...carried, ...speechVoicePatch(carried, { speakerVoice: ' same ' }, target) },
+      { ...old, ...switchModel, ...speechVoicePatch(old, { ...switchModel, voiceId: 'same' }, target) },
+      applyNodeOverrides(node, { voiceId: ' same ' }).data,
+    ]) {
+      const state = speechVoiceState(target, confirmed);
+      assert.equal(state.blocked, false);
+      assert.equal(state.voice, 'same');
+      assert.equal(state.pendingVerification, providerKind === 'opendesign-account');
+      const next = { ...target, id: 'another-tts' };
+      const switched = { ...confirmed, model: next.id, ...speechVoicePatch(confirmed, { model: next.id }, next) };
+      assert.equal(speechVoiceState(next, switched).blocked, true);
+    }
+    assert.equal(speechVoiceState(target, carried).blocked, true);
   });
 }

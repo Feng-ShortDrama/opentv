@@ -226,10 +226,13 @@ export function speechVoicePatch(current: SpeechData, patch: SpeechData, model?:
   const voice = nonSpeech ? undefined : explicit?.trim() ?? restore?.voiceId ?? old ?? prior?.voiceId;
   const source = explicit !== undefined ? (voice ? 'selected' : 'unconfirmed')
     : restore?.source ?? (old ? current.voiceSource : prior?.source);
-  const state = speechVoiceState(model, { ...next, voiceId: voice, speakerVoice: voice, voiceSource: source });
+  // Confirming a carried ID binds it to the new endpoint. A different prior voice
+  // stays available for restoration, and switching again requires fresh consent.
+  const previousVoice = explicit?.trim() && voice === backup?.voiceId ? undefined : backup;
+  const state = speechVoiceState(model, { ...next, previousVoice, voiceId: voice, speakerVoice: voice, voiceSource: source });
   const value = nonSpeech ? undefined : voice || state.voice;
   return {
-    previousVoice: backup,
+    previousVoice,
     voiceId: value,
     speakerVoice: value,
     voiceSource: nonSpeech ? undefined : state.source ?? source,

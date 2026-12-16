@@ -655,6 +655,7 @@ export function applyNodeOverrides(
     if (typeof voice === 'string') {
       data.voiceId = data.speakerVoice = voice.trim();
       data.voiceSource = voice.trim() ? 'selected' : 'unconfirmed';
+      if (data.voiceId && data.previousVoice?.voiceId === data.voiceId) data.previousVoice = undefined;
     }
     if (typeof definedPatch.dialogueText === 'string' && definedPatch.prompt === undefined) {
       data.prompt = definedPatch.dialogueText;
