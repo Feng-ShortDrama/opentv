@@ -49,6 +49,22 @@ test('uses the tag for paths and the original filenames for every verified asset
   await assert.rejects(verify(manifest, dir), /GitHub asset mismatch/);
 });
 
+test('includes signed Mac ZIPs in checksum verification without adding download buttons', async t => {
+  const dir = temp(t);
+  const zips = ['OpenTV-0.1.0-mac-arm64.zip', 'OpenTV-0.1.0-mac-x64.zip'];
+  const names = [...installers, ...zips];
+  const { release, checksums } = fixture(names);
+  const manifest = plan(release);
+  for (const name of names) writeFileSync(join(dir, name), name);
+  writeFileSync(join(dir, sums), checksums);
+  await verify(manifest, dir);
+  assert.deepEqual(manifest.files.filter(f => f.name.endsWith('.zip')).map(f => f.name), zips);
+  assert.equal(buildCard(manifest, true).card.body.elements.filter(e => e.tag === 'button').length, 4);
+  const missingZip = fixture(names, names.length - 1);
+  writeFileSync(join(dir, sums), missingZip.checksums);
+  await assert.rejects(verify(plan(missingZip.release), dir), /Missing checksum: OpenTV-0.1.0-mac-x64.zip/);
+});
+
 test('rejects incomplete, ambiguous and unsafe releases', () => {
   const { release } = fixture();
   assert.throws(() => plan({ ...release, draft: true }));

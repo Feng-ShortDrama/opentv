@@ -36,7 +36,9 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
       throw new Error('Invalid release asset or missing GitHub SHA-256 digest');
     }
     const platform = platforms.find(p => name.startsWith('OpenTV-') && name.endsWith(p.suffix))?.id;
-    if (!platform && name !== sums && !/^(latest.*\.yml|OpenTV-.*\.blockmap)$/.test(name)) {
+    // Signed Mac ZIPs are updater inputs, separate from the DMG download buttons.
+    const updater = /^(latest.*\.yml|OpenTV-.*\.blockmap|OpenTV-.*-mac-(arm64|x64)\.zip)$/.test(name);
+    if (!platform && name !== sums && !updater) {
       throw new Error(`Unexpected release asset: ${name}`);
     }
     return { platform, name, size, sha256: digest.slice(7), url: `${base.origin}/${prefix}/${version}/${name}` };
