@@ -18,7 +18,7 @@ import {
   rippleCompactVideoTrack,
 } from '@/components/workbenches/videoeditor/timelineUtils';
 import { useAppStore } from '@/store/useAppStore';
-import { openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
+import { displayNodeLabel, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
 
 type EditorQuickTemplate = 'montage' | 'talking-head' | 'drama-batch';
@@ -257,7 +257,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const preview = () => {
     videoRef.current?.pause();
-    openMediaLightbox({ kind: 'video', url: finalUrl, title: nodeData.label, subtitle: trackSummary });
+    openMediaLightbox({ kind: 'video', url: finalUrl, title: displayNodeLabel(nodeData), subtitle: trackSummary });
   };
 
   return (

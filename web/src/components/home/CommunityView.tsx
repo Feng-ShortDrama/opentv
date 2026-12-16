@@ -35,8 +35,8 @@ const TEMPLATES: ShowcaseTemplate[] = [
     aspectRatio: '9:16',
     titleZh: '霓虹雨夜 · 9:16 赛博悬疑短剧',
     titleEn: 'Neon Rain · 9:16 Cyber Suspense Short Drama',
-    subtitleZh: '完整 3 镜短剧工作流：Nano Banana 3 关键帧 + MiniMax H3 ($0.015/s) + Gemini TTS + FFmpeg 合成',
-    subtitleEn: 'Complete 3-shot drama DAG: Nano Banana 3 frames + MiniMax H3 ($0.015/s) + Gemini TTS + FFmpeg',
+    subtitleZh: '完整 3 镜短剧工作流：Nano Banana 3 关键帧 + MiniMax H3 ($0.015/s) + Gemini TTS + 视频合成',
+    subtitleEn: 'Complete 3-shot drama DAG: Nano Banana 3 frames + MiniMax H3 ($0.015/s) + Gemini TTS + video editing',
     estCost: '$0.21 / 集',
     compareSavings: '节省 88%',
     tags: ['短剧', '9:16', 'H3 $0.015/s'],
@@ -103,7 +103,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
           type: 'editor',
           position: { x: 1470, y: 240 },
           data: {
-            label: 'FFmpeg 成片剪辑器',
+            label: '成片剪辑器',
             nodeType: 'editor',
             status: 'idle',
             aspectRatio,
@@ -317,8 +317,8 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       {
         title: locale === 'zh-CN' ? '01 · 5 分钟搭建 9:16 短剧 DAG 工作流' : '01 · Build a 9:16 Short Drama DAG in 5 Minutes',
         body: locale === 'zh-CN'
-          ? '从文本节点输入剧本 -> AI 导演台自动拆解分镜 -> 首帧生图 -> H3 生视频 -> FFmpeg 一键拼接导出。'
-          : 'Text prompt -> AI Director shotlist -> Keyframe image -> H3 clip -> FFmpeg final stitch.',
+          ? '从文本节点输入剧本 -> AI 导演台自动拆解分镜 -> 首帧生图 -> H3 生视频 -> 一键拼接导出。'
+          : 'Text prompt -> AI Director shotlist -> Keyframe image -> H3 clip -> Final cut.',
       },
       {
         title: locale === 'zh-CN' ? '02 · 如何用 @model / @node / @asset 让 Agent 精准编排' : '02 · Precision Orchestration with @ Mentions',

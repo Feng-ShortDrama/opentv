@@ -19,6 +19,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNode, NodeType } from '@shared/types';
+import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
@@ -95,7 +96,7 @@ export const NodeListDrawer: React.FC = () => {
       if (typeFilter !== 'all' && n.type !== typeFilter) return false;
       if (!q) return true;
       return (
-        n.data.label.toLowerCase().includes(q) ||
+        displayNodeLabel(n.data).toLowerCase().includes(q) ||
         n.type.toLowerCase().includes(q) ||
         (n.data.prompt ?? '').toLowerCase().includes(q) ||
         (n.data.model ?? '').toLowerCase().includes(q)
@@ -236,7 +237,7 @@ export const NodeListDrawer: React.FC = () => {
                   <div className="otv-node-row-meta">
                     <div className="otv-node-row-title-line">
                       {statusIndicator(node.data.status)}
-                      <span className="otv-node-row-label">{node.data.label}</span>
+                      <span className="otv-node-row-label">{displayNodeLabel(node.data)}</span>
                       {!compact && statusBadge(node.data.status)}
                     </div>
                     {!compact && (

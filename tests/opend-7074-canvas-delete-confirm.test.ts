@@ -246,10 +246,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         timeout: 20_000,
       });
       await page.waitForSelector('.react-flow__node', { timeout: 15_000 });
-      await page.waitForFunction(
-        () => document.querySelectorAll('.otv-canvas-tab').length === 4,
-        { timeout: 10_000 },
-      );
+      await page.waitForSelector('[data-testid="canvas-switcher-btn"][data-canvas-count="4"]', { timeout: 10_000 });
 
       // Select first node on active canvas 1 so we verify selection survives cancel & non-active delete
       await page.click('.react-flow__node');
@@ -272,7 +269,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         await page.waitForSelector('[data-testid="canvas-switcher-popover"]', { timeout: 5_000 });
       };
 
-      // 1. Inspect dropdown rows: live counts, active badge, #2/#3 ordinals ONLY on duplicate names, zero raw IDs
+      // 1. Inspect dropdown rows: live counts, active item, #2/#3 ordinals ONLY on duplicate names, zero raw IDs
       await openSwitcher();
       const dropdownInfo = await page.evaluate((ids) => {
         const pop = document.querySelector('[data-testid="canvas-switcher-popover"]');
@@ -283,14 +280,16 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
             id,
             text: item?.textContent ?? '',
             ordinal: item?.querySelector('.otv-canvas-switcher-ordinal')?.textContent ?? null,
-            active: item?.querySelector('.otv-canvas-switcher-active-pill')?.textContent ?? null,
+            active: item?.getAttribute('aria-current') ?? null,
             count: item?.querySelector('.otv-canvas-switcher-count')?.textContent ?? null,
           };
         });
         return { fullText, rows };
       }, [c1.id, c2Empty.id, c2WithNodes.id, c3Empty.id]);
 
-      assert.equal(dropdownInfo.rows[0].active, '当前');
+      assert.equal(dropdownInfo.rows[0].active, 'page');
+      assert.equal(dropdownInfo.rows.filter(row => row.active).length, 1);
+      assert.ok(dropdownInfo.fullText.includes('全部画布'));
       assert.equal(dropdownInfo.rows[0].count, '2');
       assert.equal(dropdownInfo.rows[0].ordinal, null);
       assert.equal(dropdownInfo.rows[1].ordinal, '#2');
@@ -344,7 +343,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       );
       assert.equal(focusAfterCancel, 'canvas-switcher-btn', 'Focus should return to canvas-switcher-btn on cancel');
       assert.equal(deleteRequests.length, 0);
-      assert.equal(await page.evaluate(() => document.querySelectorAll('.otv-canvas-tab').length), 4);
+      assert.ok(await page.$('[data-testid="canvas-switcher-btn"][data-canvas-count="4"]'));
       assert.equal(await page.evaluate(() => document.querySelectorAll('.react-flow__node.selected').length), 1);
 
       // 3. Close X dismissal -> 0 DELETE requests
@@ -382,7 +381,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       await page.mouse.click(16, 16);
       await waitDialogClosed();
       assert.equal(deleteRequests.length, 0);
-      assert.equal(await page.evaluate(() => document.querySelectorAll('.otv-canvas-tab').length), 4);
+      assert.ok(await page.$('[data-testid="canvas-switcher-btn"][data-canvas-count="4"]'));
       assert.equal(await page.evaluate(() => document.querySelectorAll('.react-flow__node.selected').length), 1);
 
       // 6. Confirm deleting FIRST duplicate '画布 2' (non-active, 0 nodes) -> only target deleted, sibling intact, active selection preserved!
@@ -394,10 +393,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         () => !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]'),
         { timeout: 8_000 },
       );
-      await page.waitForFunction(
-        () => document.querySelectorAll('.otv-canvas-tab').length === 3,
-        { timeout: 8_000 },
-      );
+      await page.waitForSelector('[data-testid="canvas-switcher-btn"][data-canvas-count="3"]', { timeout: 8_000 });
       assert.equal(deleteRequests.length, 1);
       assert.ok(deleteRequests[0].endsWith(`/canvases/${c2Empty.id}`));
       assert.equal(
@@ -429,10 +425,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         () => !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]'),
         { timeout: 8_000 },
       );
-      await page.waitForFunction(
-        () => document.querySelectorAll('.otv-canvas-tab').length === 2,
-        { timeout: 8_000 },
-      );
+      await page.waitForSelector('[data-testid="canvas-switcher-btn"][data-canvas-count="2"]', { timeout: 8_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), `/projects/${project.id}/storyboard/${c1.id}`);
       assert.ok(await page.$('.otv-storyboard'), 'Deleting non-active canvas must stay in Storyboard view');
 
@@ -504,7 +497,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         timeout: 20_000,
       });
       await enPage.waitForFunction(
-        () => document.querySelectorAll('.otv-canvas-tab').length === 2,
+        () => Number(document.querySelector('[data-testid="canvas-switcher-btn"]')?.getAttribute('data-canvas-count')) === 2,
         { timeout: 10_000 },
       );
 
@@ -531,12 +524,12 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         confirmText:
           document.querySelector('[data-testid="delete-canvas-confirm-dialog-confirm"]')?.textContent ?? '',
         toastCount: document.querySelectorAll('.otv-toast-stack > *').length,
-        tabCount: document.querySelectorAll('.otv-canvas-tab').length,
+        canvasCount: Number(document.querySelector('[data-testid="canvas-switcher-btn"]')?.getAttribute('data-canvas-count')),
       }));
       assert.ok(errCheck.inlineError.includes('Simulated disk failure'));
       assert.equal(errCheck.confirmText.trim(), 'Retry delete');
       assert.equal(errCheck.toastCount, 0, 'Must not show duplicate toast alongside inline error');
-      assert.equal(errCheck.tabCount, 2, 'Failed delete must keep canvas intact');
+      assert.equal(errCheck.canvasCount, 2, 'Failed delete must keep canvas intact');
       assert.equal(deleteRequests.length, countBeforeFail + 1);
 
       // Now switch to delayed success and attempt rapid double-click + Escape/backdrop mid-flight
@@ -599,7 +592,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         { timeout: 8_000 },
       );
       await enPage.waitForFunction(
-        () => document.querySelectorAll('.otv-canvas-tab').length === 1,
+        () => Number(document.querySelector('[data-testid="canvas-switcher-btn"]')?.getAttribute('data-canvas-count')) === 1,
         { timeout: 8_000 },
       );
       assert.equal(
