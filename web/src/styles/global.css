@@ -548,8 +548,8 @@ select optgroup {
   height: var(--otv-control-h);
   padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-1);
   font-size: var(--od-text-sm);
   outline: none;
@@ -564,8 +564,8 @@ select optgroup {
   width: 100%;
   padding: var(--od-space-10) var(--od-space-12);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-1);
   font-size: var(--od-text-md);
   line-height: 1.5;
@@ -1484,8 +1484,8 @@ button.otv-recent-project:disabled {
   gap: var(--od-space-6);
   padding: var(--od-space-10) var(--od-space-10) var(--od-space-8) var(--od-space-12);
   border-radius: var(--otv-radius-lg);
-  background: var(--otv-surface-2);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
@@ -1498,7 +1498,7 @@ button.otv-recent-project:disabled {
   inset: 0;
   z-index: 4;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--otv-accent-soft) 8%, var(--otv-surface-2));
+  background: color-mix(in srgb, var(--otv-accent-soft) 8%, var(--otv-composer-bg));
   border: 1.5px dashed var(--otv-focus);
   display: flex;
   flex-direction: column;
@@ -1531,7 +1531,8 @@ button.otv-recent-project:disabled {
   height: 26px;
   padding: 0 var(--od-space-6);
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-inset);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border-subtle);
   color: var(--otv-text-1);
   font-size: var(--od-text-xs);
   line-height: 1;
@@ -2597,8 +2598,8 @@ svg.otv-subtle {
   height: var(--otv-control-h);
   padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
 }
 
 .otv-search-wrap:focus-within {

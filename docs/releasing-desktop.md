@@ -2,6 +2,19 @@
 
 以下用 `0.1.1` 举例。换版本时，把示例中的 `0.1.1` 改成目标版本。命令从仓库根目录执行，使用已登录且有仓库权限的 GitHub CLI。安装包由 GitHub Actions 构建、整理和上传。
 
+## 只下载单平台测试包
+
+在可信分支上运行以下命令。将 `test_platform` 设为 `windows`（默认）、`mac-arm64` 或 `linux`，只构建所选平台。同一个非 main 分支再次触发会取消旧候选构建，包括其他平台。main 的每次构建独立运行。
+
+```sh
+gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref "$(git branch --show-current)" \
+  -f profile=test -f test_platform=windows -f api_env=test
+```
+
+在 Actions 运行页下载以 `test-` 开头的产物。Windows 测试包不签名、无需审批。Mac 测试包要求 `sign=true`，使用 Developer ID 签名，跳过公证。测试档忽略 `include_mac_x64`、`include_linux` 和 `notarize`。首次启动可能出现系统拦截提示，请参阅运行摘要。
+
+`profile` 控制打包流程，`api_env` 独立控制应用连接的环境，默认仍为 `prod`。单平台测试包不能用于发布。以下步骤使用默认的 `profile=release`。
+
 ## 1. 通过普通 PR 改桌面端版本
 
 从最新的 `main` 新建分支，执行以下命令。
@@ -28,7 +41,22 @@ gh run list -R github.com/nexu-io/opendesign-tv --workflow desktop-candidate.yml
   --limit 5 --json databaseId,headSha,conclusion,url
 ```
 
-## 3. 从候选包创建草稿
+## 3. 从候选包发布或创建草稿
+
+### 在 CI 内发布并同步
+
+将 `RUN_ID` 设为成功的 main 候选运行 ID，从 main 触发。以下命令先预演，核对摘要中的提交和文件并获得发布批准后才将 `dry_run` 改为 `false`。预演不会创建 Release，也不会调用同步工作流。
+
+```sh
+gh workflow run desktop-release.yml -R github.com/nexu-io/opendesign-tv --ref main \
+  -f candidate_run_id="$RUN_ID" -f tag=v0.1.1 -f publish_and_sync=true -f dry_run=true
+```
+
+正式草稿、自动发布和同版本替换均要求 main 候选的两种 Mac 完成公证、Windows 通过签名校验。创建时会同时检查带 v 和不带 v 的标签及草稿，不能用另一种写法重复发布同一版本。CI 下载候选产物、校验并合并更新清单，上传全部附件后发布，再直接调用同一次运行中的 `sync` 作业。无需本地搬运安装包或手动发布。飞书通知仍受仓库开关和 Webhook 配置控制。
+
+仅在明确批准替换当前 Latest 版本时追加 `-f replace_existing=true`。这会移动 tag 并删除原附件，替换成功后才同步。同步失败时按第 4 节单独重试同步，勿重复替换。需要发送通知时显式传 `-f notify=true`，先确认此前没有发出。
+
+### 保留草稿供人工核对
 
 运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。只想预演时改用 `-f dry_run=true`，不会创建草稿。
 
@@ -57,15 +85,15 @@ SHA256SUMS.txt
 
 草稿和刚发布的 Release 暂时保留全套文件，供同步工作流下载和校验。**已安装原版 0.1.0 的用户仍从 GitHub 检查更新。清理更新文件后，原版 0.1.0 无法再自动升级，请从 [Releases](https://github.com/nexu-io/opendesign-tv/releases/latest) 手动下载安装新版。** 从 0.1.1 起，客户端只从 R2 检查更新。
 
-## 4. 人工发布并确认 R2 同步
+## 4. 确认发布和 R2 同步
 
-在草稿中勾选「Set as the latest release」，确认未勾选预发布，再点「Publish release」。发布会自动触发 [Sync desktop release](https://github.com/nexu-io/opendesign-tv/actions/workflows/release-sync.yml)。
+使用 CI 自动发布时直接查看同一次运行的 `sync` 作业。若选择保留草稿，在草稿中勾选「Set as the latest release」，确认未勾选预发布，再点「Publish release」。发布会自动触发 [Sync desktop release](https://github.com/nexu-io/opendesign-tv/actions/workflows/release-sync.yml)。
 
 确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.1/`。同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下的三个固定下载地址。
 
 正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新），再删除 GitHub 上的更新文件和校验清单。核对 GitHub 附件只剩 Apple 芯片 DMG、Intel DMG、Windows setup.exe，以及构建 Linux 时的 AppImage。
 
-若 R2 同步跳过、校验或写入失败，工作流不会改动 GitHub。仓库 Actions 变量 `DESKTOP_RELEASE_PRUNE=false` 可关闭自动发布和手动同步时的正文更新与清理。手动同步也可单次传 `-f prune_github=false`。两处默认均开启。
+自动同步缺少 R2 配置或未确认写入成功时会报错，不清理附件、不发通知。此时 GitHub Release 已发布，修复配置后单独重试同步。手动补写缺配置时仍可跳过 R2。仓库 Actions 变量 `DESKTOP_RELEASE_PRUNE=false` 可关闭自动发布和手动同步时的正文更新与清理。手动同步也可单次传 `-f prune_github=false`。两处默认均开启。
 
 ### 预演、重跑与补写
 
@@ -119,11 +147,11 @@ done
 
 [#333](https://github.com/nexu-io/opendesign-tv/pull/333) 已合入。仅在明确批准覆盖已发布的 Latest 版本时使用 `replace_existing=true`。先用 `dry_run=true` 预演并核对新旧 SHA 和资产清单。实际替换会强制移动 tag 并删除旧资产，下载可能短暂中断。相同版本号不会触发客户端自动升级。
 
-即使旧 Release 已清理，替换流程也会用新候选构建重新生成并校验全套文件，临时上传到 GitHub。替换成功后不会触发新的发布事件。核对 GitHub 资产后，手动同步对应 tag 到 R2，确认正文校验值已更新、附件已清理，随后重复第 5 步。若替换中断，先按日志核对 tag 和缺失的资产，修复后再同步。
+即使旧 Release 已清理，替换流程也会用新候选构建重新生成并校验全套文件，临时上传到 GitHub。替换成功后不会触发新的发布事件。选中 `publish_and_sync` 时，CI 将替换授权传给同步作业。否则，核对 GitHub 资产后按下方命令手动同步。只在获批替换时传 `replace_existing=true`，并确认 GitHub 上的附件完整。普通补写默认拒绝覆盖同版本的不同内容。确认正文校验值已更新、附件已清理，随后重复第 5 步。若替换中断，先按日志核对 tag 和缺失的资产，修复后再同步。
 
 ```sh
 gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main \
-  -f tag=v0.1.1 -f dry_run=false -f notify=false
+  -f tag=v0.1.1 -f replace_existing=true -f dry_run=false -f notify=false
 ```
 
 ## 分批推送与退回

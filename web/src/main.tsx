@@ -9,8 +9,10 @@ import { App } from './App';
 import { initializeStore } from './store/useAppStore';
 import { localPreferences } from './store/preferences';
 import { installVitePreloadErrorHandler } from './utils/lazyWithRetry';
+import { installGlobalClientDiagnostics } from './diagnostics/clientDiagnostics';
 
 installVitePreloadErrorHandler();
+installGlobalClientDiagnostics();
 initializeStore(localPreferences());
 
 createRoot(document.getElementById('root')!).render(

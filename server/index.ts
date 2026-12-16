@@ -17,7 +17,14 @@ import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
-import { createDiagnosticsZip, healthVersion } from './diagnostics.ts';
+import {
+  classifyDiagnosticError,
+  createDiagnosticsZip,
+  diagnosticsDownloadFilename,
+  DiagnosticsRecorder,
+  healthVersion,
+  type DiagnosticSubsystems,
+} from './diagnostics.ts';
 import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
 import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
@@ -478,6 +485,40 @@ export async function createServer(
 
   const app = new Hono();
   const api = new Hono();
+  const diagnosticsRecorder = new DiagnosticsRecorder(150);
+
+  // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
+  api.use('*', async (c, next) => {
+    const startedAt = Date.now();
+    await next();
+    const status = c.res.status;
+    if (status < 400) return;
+    let code: unknown;
+    let errorText: unknown;
+    const contentType = c.res.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      try {
+        const cloned = await c.res.clone().json() as Record<string, unknown>;
+        code = cloned?.code;
+        errorText = cloned?.error;
+      } catch {
+        // Ignore unparseable error payloads.
+      }
+    }
+    const classified = classifyDiagnosticError(
+      typeof errorText === 'string' ? `HTTP ${status} ${errorText}` : `HTTP ${status}`,
+    );
+    diagnosticsRecorder.record({
+      scope: 'http',
+      method: c.req.method,
+      route: c.req.path,
+      status,
+      durationMs: Date.now() - startedAt,
+      code,
+      errorCategory: classified.category,
+    });
+  });
+
   const agentModels = createAgentService({
     link: createLink(() => providers.getAgentLinkProfile()),
   });
@@ -486,18 +527,35 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    const recordServerError = (status: number, code?: unknown) => {
+      const classified = classifyDiagnosticError(err instanceof Error ? `HTTP ${status} ${err.message}` : `HTTP ${status}`);
+      diagnosticsRecorder.record({
+        scope: 'server_error',
+        method: c.req.method,
+        route: c.req.path,
+        status,
+        code,
+        errorName: err instanceof Error ? err.constructor?.name || err.name : 'Error',
+        errorCategory: classified.category,
+        stack: err instanceof Error ? err.stack : undefined,
+      });
+    };
     if (err instanceof VideoRecoveryAccessError) {
+      recordServerError(err.status, 'video_recovery_access');
       return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
     }
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
+      recordServerError(status, (details as { code?: unknown }).code);
       return c.json({ error: err.message, ...details }, status);
     }
     if (err instanceof ProjectSchemaError) {
+      recordServerError(400, 'project_schema_error');
       return c.json({ error: err.message }, 400);
     }
     if (err instanceof McpSetupError) {
+      recordServerError(err.statusCode, err.code);
       return c.json(
         {
           error: err.message,
@@ -507,6 +565,7 @@ export async function createServer(
       );
     }
     if (err instanceof SkillStoreError) {
+      recordServerError(err.statusCode, err.code);
       return c.json(
         {
           error: err.message,
@@ -521,6 +580,7 @@ export async function createServer(
       : message.includes('Unsafe') || message.includes('Invalid') || message.includes('Cannot')
         ? 400
         : 500;
+    recordServerError(status);
     return c.json({ error: message }, status);
   });
 
@@ -2844,22 +2904,67 @@ export async function createServer(
     return c.json({ settings });
   });
 
-  api.get('/diagnostics/export', async (c) => {
-    const [media, agents] = await Promise.all([
+  async function handleDiagnosticsExport(c: Context, clientPayload?: unknown) {
+    const [media, agents, sculta, catalogStatus] = await Promise.all([
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
+      getScultaStatus().catch(() => null),
+      templateStore.getCatalogStatus().catch(() => null),
     ]);
     const visible = executor.listJobs().filter(job =>
       job.kind !== 'import' && job.kind !== 'template-project' && allowed(c, job.projectId));
-    const buf = await createDiagnosticsZip(providers, media, agents, visible);
+    const subsystems: DiagnosticSubsystems = {
+      ...(sculta ? { scultaAvailable: sculta.available, scultaMode: sculta.mode } : {}),
+      ...(catalogStatus
+        ? {
+            templatesSource:
+              catalogStatus.mode === 'off'
+                ? 'local'
+                : catalogStatus.usingSnapshot
+                  ? 'cache'
+                  : catalogStatus.prismCount > 0
+                    ? 'prism'
+                    : 'bundled',
+            templatesCount: catalogStatus.prismCount || catalogStatus.repositoryCount,
+            templatesSyncOk: !catalogStatus.lastError,
+          }
+        : {}),
+      ...(process.platform === 'darwin'
+        ? { appTranslocated: process.execPath.includes('/AppTranslocation/') }
+        : {}),
+    };
+    const buf = await createDiagnosticsZip(providers, media, agents, visible, {
+      events: diagnosticsRecorder.list(),
+      subsystems,
+      client: clientPayload,
+    });
+    const filename = diagnosticsDownloadFilename();
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': 'attachment; filename="opendesign-tv-diagnostics.zip"',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Access-Control-Expose-Headers': 'Content-Disposition',
         'Cache-Control': 'no-store',
       },
     });
-  });
+  }
+
+  api.get('/diagnostics/export', async (c) => handleDiagnosticsExport(c));
+
+  api.post(
+    '/diagnostics/export',
+    bodyLimit({ maxSize: 64 * 1024 }),
+    async (c) => {
+      let clientPayload: unknown;
+      try {
+        const body = await c.req.json() as { client?: unknown };
+        clientPayload = body?.client;
+      } catch {
+        clientPayload = undefined;
+      }
+      return handleDiagnosticsExport(c, clientPayload);
+    },
+  );
 
   // ==================== LOCAL AGENTS & SESSIONS ====================
 

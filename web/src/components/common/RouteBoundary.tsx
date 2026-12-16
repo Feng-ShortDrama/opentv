@@ -17,6 +17,7 @@ import {
   resetFailedLazyModules,
 } from '../../utils/lazyWithRetry';
 import { OpenTvBrandLoader } from './LoadingStates';
+import { recordClientDiagnosticError } from '../../diagnostics/clientDiagnostics';
 
 export type BoundaryVariant =
   | 'page'
@@ -152,6 +153,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     resetFailedLazyModuleForError(error);
+    recordClientDiagnosticError({ kind: 'route_boundary', error });
     console.error('[OpenTV RouteErrorBoundary]', error, info.componentStack);
   }
 
