@@ -28,6 +28,16 @@ export function readRuntime(file, origin) {
   }, 15_000);
 }
 
+export async function verifyInstalledWindow(page, { version, projectsDir, windows, isPublic }) {
+  await page.getByTestId('home-view').waitFor();
+  const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
+  assert.equal(info.appVersion, version);
+  assert.equal(info.projectsDir, projectsDir);
+  // Installed clients expose Chromium only. The driver checks the exact
+  // executable and arguments in HKCU and rejects a stale HKLM handler.
+  if (windows && !isPublic) windows('VerifyProtocol');
+}
+
 export async function tempDirectory(prefix, parent = tmpdir()) {
   // Node resolves symlinks in the packaged server path (e.g. macOS /var).
   return mkdtemp(join(await realpath(parent), prefix));

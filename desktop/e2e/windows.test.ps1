@@ -71,7 +71,11 @@ function Get-Item($LiteralPath) {
 $command = $expected
 $protocolKeys = @($userKey)
 & $driver VerifyProtocol -Root $target -Scope HKCU
+$command = '"' + (Join-Path $Work 'old/OpenTV.exe') + '" -- "%1"'
+Assert-Failure { & $driver VerifyProtocol -Root $target } 'Wrong update protocol command in HKCU'
+$command = $expected
 $protocolKeys = @($userKey, $machineKey)
+Assert-Failure { & $driver VerifyProtocol -Root $target } 'Stale update protocol in HKLM'
 Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } 'Stale update protocol in HKCU'
 $protocolKeys = @($machineKey)
 & $driver VerifyProtocol -Root $target -Scope HKLM
