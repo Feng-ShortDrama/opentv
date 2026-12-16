@@ -21,6 +21,7 @@ import { WORKFLOW_TEMPLATE_CATEGORIES } from '../shared/types.ts';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { OPENTV_MCP_TOOLS } from '../server/mcp/tools.ts';
 import {
+  filterVisibleCategories,
   formatModelLabel,
   normalizeCreationPrompt,
   resolveTemplateMode,
@@ -661,6 +662,26 @@ print("OK")
     assert.equal(formatModelLabel('/'), '');
     assert.equal(formatModelLabel('///'), '');
     assert.equal(formatModelLabel('google/nano-banana-3/text-to-image'), 'Nano Banana 3');
+
+    const sampleCats = [
+      { id: 'recommended' },
+      { id: 'short-drama' },
+      { id: 'pet-ip' },
+      { id: 'game-ad' },
+      { id: 'workflow' },
+    ];
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'short-drama' }, { category: 'workflow' }], 'recommended').map((c) => c.id),
+      ['recommended', 'short-drama', 'workflow'],
+    );
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'short-drama' }], 'pet-ip').map((c) => c.id),
+      ['recommended', 'short-drama', 'pet-ip'],
+    );
+    assert.deepEqual(
+      filterVisibleCategories(sampleCats, [{ category: 'game-ad' }, { category: 'pet-ip' }], 'recommended').map((c) => c.id),
+      ['recommended', 'pet-ip', 'game-ad'],
+    );
 
     const mcpTool = OPENTV_MCP_TOOLS.find((t) => t.name === 'opentv_list_templates');
     assert.ok(mcpTool?.inputShape?.category, 'opentv_list_templates category schema missing');

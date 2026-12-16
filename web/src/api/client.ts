@@ -53,6 +53,7 @@ import {
 } from '../tracking/tracert';
 
 export interface AgentTurnInput {
+  stagePrompt?: string;
   canvasId: string;
   content: string;
   agentId?: string;
@@ -560,6 +561,12 @@ export const api = {
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+    return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
+      method: 'POST', body: '{}',
+    });
+  },
+
   async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
     return request(`/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, {
       method: 'POST',
@@ -1062,11 +1069,12 @@ export const api = {
     projectId: string,
     sessionId: string,
     payload: AgentTurnRequest,
+    onAccepted?: () => void,
   ): Promise<{ session: AgentSession }> {
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
+    }, reportJob, undefined, onAccepted);
   },
 
   async getMcpConfig(): Promise<McpConfigResponse> {

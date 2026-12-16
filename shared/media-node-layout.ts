@@ -31,6 +31,8 @@ function isPositiveFinite(value: unknown): value is number {
 
 export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: number; cssAspect: string } {
   switch (aspectRatio) {
+    case '2.39:1':
+      return { width: MAX_LANDSCAPE_WIDTH, cssAspect: '2.39 / 1' };
     case '16:9':
       return { width: 344, cssAspect: '16 / 9' };
     case '4:3':

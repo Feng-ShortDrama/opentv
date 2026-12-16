@@ -1646,6 +1646,13 @@
   flex-shrink: 0;
 }
 
+.otv-tool-failure {
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .otv-tool-summary {
   color: var(--otv-text-3);
   font-size: var(--od-text-xs);
@@ -2649,7 +2656,14 @@
 
 /* ==================== DOCKED STEP-BY-STEP APPROVAL PANEL ==================== */
 
+.otv-approval-timer {
+  font-size: var(--od-text-sm);
+  color: var(--otv-text-1);
+}
+
 .otv-approval-dock {
+  max-height: 45%;
+  overflow-y: auto;
   padding: var(--od-space-8) var(--od-space-12) 0;
   background: var(--otv-surface-1);
   flex-shrink: 0;
@@ -2777,6 +2791,9 @@
 }
 
 .otv-approval-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--otv-surface-1);
   display: flex;
   align-items: center;
   flex-wrap: wrap;

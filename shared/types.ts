@@ -16,8 +16,10 @@ import type {
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
+import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export type { NodeStylePresets };
 
 export type NodeType =
   | 'text'
@@ -35,7 +37,7 @@ export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
 export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
-export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
+export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '2.39:1';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
@@ -73,7 +75,30 @@ export interface CanvasRef {
   updatedAt: string;
 }
 
+export interface TakeUsage {
+  id: string;
+  createdAt: string;
+  modality: string;
+  modelId?: string;
+  costUsd: number;
+  durationSec?: number;
+}
+
+export interface VideoOrder {
+  id: string;
+  taskId: string;
+  workspaceId?: string;
+  accountHash: string;
+  completionDigest?: string;
+  canvasId: string;
+  nodeId: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'saved';
+  actualCostUsd?: number;
+  take: NodeTake;
+}
+
 export interface ProjectMetadata {
+  videoOrders?: VideoOrder[];
   schemaVersion?: number;
   id: string;
   name: string;
@@ -86,6 +111,7 @@ export interface ProjectMetadata {
   canvases: CanvasRef[];
   coverAssetPath?: string;
   totalCostUsd: number;
+  archivedTakeUsage?: TakeUsage[];
   entities?: StoryEntity[];
   tags?: string[];
   sourceTemplateId?: string;
@@ -163,15 +189,6 @@ export interface AssetRef {
   durationSec?: number;
   sizeBytes?: number;
   createdAt: string;
-}
-
-export interface NodeStylePresets {
-  styleId?: string;
-  paletteId?: string;
-  compositionId?: string;
-  rhythmId?: string;
-  cameraId?: string;
-  characterIds?: string[];
 }
 
 export interface Stage3DCameraPin {
@@ -366,7 +383,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
-  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
@@ -485,20 +502,27 @@ export interface WorkflowTemplate {
   updatedAt?: string;
 }
 
-export interface UsageAnalyticsSummary {
+export interface UsageCostSources {
+  /** Portion of the local total backed by receipts. Absent when none are available. */
+  settledCostUsd?: number;
+  /** Runs without a receipt or a positive local estimate. */
+  unknownCostCount?: number;
+}
+
+export interface UsageAnalyticsSummary extends UsageCostSources {
   totalCostUsd: number;
   totalGenerations: number;
   estimatedSeedanceBaselineUsd: number;
   totalSavingsUsd: number;
   savingsPercent: number;
-  byProject: Array<{
+  byProject: Array<UsageCostSources & {
     projectId: string;
     projectName: string;
     costUsd: number;
     generations: number;
   }>;
-  byModality: Record<string, { costUsd: number; count: number }>;
-  byModel: Array<{
+  byModality: Record<string, UsageCostSources & { costUsd: number; count: number }>;
+  byModel: Array<UsageCostSources & {
     modelId: string;
     costUsd: number;
     count: number;
@@ -611,6 +635,7 @@ export interface ModelDescriptor {
 export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
+  recheckAccount?: boolean;
   code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
   message: string;
 }
@@ -662,6 +687,7 @@ export interface AccountStatus {
   connectorInstalled: boolean;
   connectorVersion?: string;
   loginPending?: boolean;
+  reauthRequired?: boolean;
   authUrl?: string;
   error?: string;
   checkedAt: string;
@@ -754,6 +780,7 @@ export interface AgentMessage {
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   approvalDeclined?: boolean;
+  actionBlockReason?: import('./agent-action.ts').ActionBlockReason;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -772,6 +799,8 @@ export interface AgentQueuedMessage {
   requestId: string;
   content: string;
   canvasId?: string;
+  /** Legacy dock seed pending cleanup while a previous canvas write finishes. */
+  stagePrompt?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
   followUpMode?: AgentFollowUpMode;
@@ -829,6 +858,9 @@ export interface AgentSession {
 }
 
 export interface WorkflowJob {
+  workflowJobId?: string;
+  videoDispatch?: { status: 'submitting' | 'stopped'; workspaceId?: string };
+  videoTask?: Pick<VideoOrder, 'taskId' | 'workspaceId' | 'status' | 'actualCostUsd'>;
   id: string;
   projectId: string;
   canvasId: string;

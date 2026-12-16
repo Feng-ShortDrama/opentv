@@ -15,6 +15,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
 import { canvasPortMode } from '../../shared/canvas-ports.ts';
@@ -35,6 +36,7 @@ import type {
   MaterialCategory,
   MaterialPreset,
   NodeType,
+  VideoOrder,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
@@ -42,6 +44,7 @@ import {
   probeImageBufferDimensions,
   probeImageFileDimensions,
 } from '../media/image-dimensions.ts';
+import { takeKey, takeUsage } from './analytics.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -385,6 +388,16 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.map(({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd }) =>
+      ({ id, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd })),
+  };
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -398,10 +411,30 @@ export class ProjectStore {
     );
   }
 
+  // The server and standalone MCP share files but have independent queues.
+  private async withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+    let lost: Error | undefined;
+    const release = await lockfile.lock(file, {
+      realpath: false, // Both metadata files can be created or atomically replaced.
+      stale: 15_000,
+      retries: { retries: 90, minTimeout: 20, maxTimeout: 250, randomize: true },
+      onCompromised: error => { lost = error; },
+    });
+    try {
+      const result = await fn();
+      if (lost) throw lost;
+      return result;
+    } finally {
+      if (!lost) await release();
+    }
+  }
+
   private async withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
     const key = sanitizeId(projectId);
     const prev = this.projectLocks.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(fn);
+    const next = prev.catch(() => undefined).then(async () =>
+      this.withFileLock(path.join(await this.resolveProjectRoot(key), 'project.json'), fn),
+    );
     const tracked = next.then(
       () => undefined,
       () => undefined,
@@ -453,9 +486,16 @@ export class ProjectStore {
     }
   }
 
-  private async writeLinkedRecords(records: LinkedProjectRecord[]): Promise<void> {
+  // Always acquire the registry after the project, including when unlinking.
+  private async updateLinkedRecords(id: string, rootDir?: string): Promise<void> {
     await this.ensureRoot();
-    await writeJsonAtomic(this.linkedRegistryPath, records);
+    await this.withFileLock(this.linkedRegistryPath, async () => {
+      const linked = await this.readLinkedRecords();
+      const records = linked.filter(item => item.id !== id && (!rootDir || item.rootDir !== rootDir));
+      if (rootDir) records.push({ id, rootDir });
+      else if (records.length === linked.length) return;
+      await writeJsonAtomic(this.linkedRegistryPath, records);
+    });
   }
 
   async reserveImportRoot(archiveId: string): Promise<{ id: string; rootDir: string }> {
@@ -618,7 +658,6 @@ export class ProjectStore {
         | 'aspectRatio'
         | 'activeCanvasId'
         | 'coverAssetPath'
-        | 'totalCostUsd'
         | 'entities'
         | 'tags'
         | 'sourceTemplateId'
@@ -630,6 +669,9 @@ export class ProjectStore {
       const updated: ProjectMetadata = {
         ...project,
         ...patch,
+        archivedTakeUsage: project.archivedTakeUsage,
+        totalCostUsd: project.totalCostUsd,
+        videoOrders: project.videoOrders,
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: project.id,
         rootDir: project.rootDir,
@@ -641,28 +683,44 @@ export class ProjectStore {
     });
   }
 
-  async addProjectCost(projectId: string, deltaUsd: number): Promise<ProjectMetadata> {
-    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
-      return this.getProject(projectId);
-    }
-    const project = await this.getProject(projectId);
-    const nextCost = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(5));
-    return this.updateProject(projectId, { totalCostUsd: nextCost });
+  // Keep the receipt and its first settlement in one atomic project write.
+  async addProjectCost(projectId: string, deltaUsd: number, order?: VideoOrder): Promise<ProjectMetadata> {
+    if (!order && (!Number.isFinite(deltaUsd) || deltaUsd <= 0)) return this.getProject(projectId);
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      if (order) {
+        const orders = (project.videoOrders ??= []);
+        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
+          && o.workspaceId === order.workspaceId);
+        const previous = orders[index];
+        if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
+        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
+        if (previous) orders[index] = order;
+        else orders.push(order);
+      }
+      project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
+      project.updatedAt = new Date().toISOString();
+      this.notifyWrite(project.id);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
+      return project;
+    });
   }
 
   async deleteProject(
     projectId: string,
     opts: { deleteFiles?: boolean } = {},
   ): Promise<void> {
-    const project = await this.getProject(projectId);
-    const linked = await this.readLinkedRecords();
-    const isLinked = linked.some((item) => item.id === project.id);
-    if (isLinked) {
-      await this.writeLinkedRecords(linked.filter((item) => item.id !== project.id));
-    }
-    if (!project.linkedExternal || opts.deleteFiles) {
-      await rm(project.rootDir, { recursive: true, force: true });
-    }
+    await this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      await this.updateLinkedRecords(project.id);
+      if (!project.linkedExternal || opts.deleteFiles) {
+        // Make the project unresolvable before recursive removal reaches the
+        // lock directory. proper-lockfile tolerates an already removed lock.
+        await rm(path.join(project.rootDir, 'project.json'), { force: true });
+        await rm(project.rootDir, { recursive: true, force: true });
+      }
+    });
   }
 
   async linkFolder(
@@ -683,6 +741,13 @@ export class ProjectStore {
       throw new Error(`Path is not a directory: ${resolvedDir}`);
     }
 
+    return this.withFileLock(path.join(resolvedDir, 'project.json'), () => this.linkFolderUnlocked(resolvedDir, opts));
+  }
+
+  private async linkFolderUnlocked(
+    resolvedDir: string,
+    opts: { name?: string; kind?: ProjectMetadata['kind']; aspectRatio?: AspectRatio },
+  ) {
     await this.readAssetIndex(resolvedDir);
     const metaPath = path.join(resolvedDir, 'project.json');
     const now = new Date().toISOString();
@@ -798,12 +863,7 @@ export class ProjectStore {
     await this.ensureProjectLayout(resolvedDir);
     if (newCanvasPath) await writeNewCanvas(newCanvasPath, canvas);
     await writeJsonAtomic(metaPath, project);
-    const linked = await this.readLinkedRecords();
-    const filtered = linked.filter(
-      (item) => item.id !== project.id && item.rootDir !== resolvedDir,
-    );
-    filtered.push({ id: project.id, rootDir: resolvedDir });
-    await this.writeLinkedRecords(filtered);
+    await this.updateLinkedRecords(project.id, resolvedDir);
 
     return { project, canvas: attachCanvasRevision(canvas) };
   }
@@ -906,6 +966,29 @@ export class ProjectStore {
     );
   }
 
+  // Runs under the project lock. Save only accounting fields before discarding
+  // history, so a failed canvas write or an undo can safely replay the same takes.
+  private async archiveRemovedTakes(project: ProjectMetadata, before: CanvasNode[], after: CanvasNode[]) {
+    const retained = new Set<string>();
+    for (const node of after) {
+      for (const take of node.data.takeHistory ?? []) retained.add(takeKey(take));
+    }
+    for (const take of project.archivedTakeUsage ?? []) retained.add(takeKey(take));
+    const removed = [];
+    for (const node of before) {
+      if (node.type === 'editor') continue;
+      for (const take of node.data.takeHistory ?? []) {
+        const key = takeKey(take);
+        if (retained.has(key)) continue;
+        retained.add(key);
+        removed.push(takeUsage(node, take));
+      }
+    }
+    if (!removed.length) return;
+    (project.archivedTakeUsage ??= []).push(...removed);
+    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
+  }
+
   private async updateCanvasUnlocked(
     projectId: string,
     canvasId: string,
@@ -954,6 +1037,7 @@ export class ProjectStore {
     );
 
     this.notifyWrite(project.id);
+    if (patch.nodes) await this.archiveRemovedTakes(project, existing.nodes, updated.nodes);
     await writeJsonAtomic(absPath, updated);
     await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
       ...project,
@@ -1013,7 +1097,10 @@ export class ProjectStore {
 
       this.notifyWrite(project.id);
       const canvasPath = path.join(project.rootDir, ref.file);
-      if (existsSync(canvasPath)) await readProjectFile('canvas', canvasPath);
+      if (existsSync(canvasPath)) {
+        const canvas = await readProjectFile('canvas', canvasPath);
+        await this.archiveRemovedTakes(project, canvas.nodes, []);
+      }
       await rm(canvasPath, { force: true });
       await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
         ...project,
@@ -1142,6 +1229,7 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
+      if (!canvas.nodes.some(node => node.id === nodeId)) throw new Error(`Node not found: ${nodeId}`);
       return this.updateCanvasUnlocked(
         projectId,
         canvas.id,
@@ -1230,6 +1318,7 @@ export class ProjectStore {
         }
         return true;
       });
+      if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);
     });
   }
@@ -1244,14 +1333,20 @@ export class ProjectStore {
     return readProjectFile('assets', indexPath);
   }
 
-  private async writeAssetIndex(
-    projectRoot: string,
-    index: Record<string, AssetItem>,
+  /** Serialize index edits for one project. Return false to skip an unchanged write. */
+  async updateAssetIndex(
+    project: ProjectMetadata,
+    mutate: (index: Record<string, AssetItem>) => boolean | void | Promise<boolean | void>,
   ): Promise<void> {
-    await writeJsonAtomic(
-      path.join(projectRoot, 'assets-index.json'),
-      assetIndexDocument(storedAssetIndex(index)),
-    );
+    // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
+    await this.withProjectLock(project.id, async () => {
+      const index = await this.readAssetIndex(project.rootDir);
+      if (await mutate(index) === false) return;
+      await writeJsonAtomic(
+        path.join(project.rootDir, 'assets-index.json'),
+        assetIndexDocument(storedAssetIndex(index)),
+      );
+    });
   }
 
   private async walkAssetFiles(
@@ -1504,10 +1599,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1631,10 +1725,9 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
-    const index = await this.readAssetIndex(project.rootDir);
-    index[relativePath] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
 
     await this.ensureProjectCover(project, kind, relativePath, absPath);
 
@@ -1690,9 +1783,9 @@ export class ProjectStore {
       createdAt: meta.createdAt ?? new Date().toISOString(),
     };
 
-    const index = await this.readAssetIndex(project.rootDir);
-    index[normalizedRel] = item;
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, (index) => {
+      index[item.relativePath] = item;
+    });
     await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
   }
@@ -1701,11 +1794,11 @@ export class ProjectStore {
     const project = await this.getProject(projectId);
     const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
-    const index = await this.readAssetIndex(project.rootDir);
-    this.notifyWrite(project.id);
-    await rm(absPath, { force: true });
-    delete index[normalizedRel];
-    await this.writeAssetIndex(project.rootDir, index);
+    await this.updateAssetIndex(project, async (index) => {
+      this.notifyWrite(project.id);
+      await rm(absPath, { force: true });
+      delete index[normalizedRel];
+    });
   }
 
   async resolveAssetAbsolutePath(

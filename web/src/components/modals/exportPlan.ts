@@ -1,13 +1,14 @@
 import type { AspectRatio, CanvasNode } from '../../../../shared/types.ts';
 
 // Match the existing /stitch output sizes. Changing the ratio changes framing too.
-export const exportSizes = {
+// The Director's 2.39:1 camera gate is a node format only.
+export const exportSizes: Partial<Record<AspectRatio, string>> = {
   '16:9': '1280 × 720',
   '9:16': '1080 × 1920',
   '1:1': '1080 × 1080',
   '4:3': '1440 × 1080',
   '3:4': '1080 × 1440',
-} satisfies Record<Exclude<AspectRatio, 'auto'>, string>;
+} satisfies Record<Exclude<AspectRatio, 'auto' | '2.39:1'>, string>;
 
 export function exportPlan(nodes: CanvasNode[]) {
   // Use the same spatial order and image fallback as the canvas stitch action.

@@ -131,8 +131,13 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   };
   const visible = (text: string) => page.waitForFunction((s) => document.body.innerText.includes(s), {}, text);
   await visible('Delete Canvas Node');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true });
+  await page.click('[aria-label="Collapse panel"]');
+  await page.waitForSelector('[data-testid="reopen-agent-btn"][aria-label="Awaiting approval"]');
+  await page.click('[data-testid="reopen-agent-btn"]');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true });
   await click('Deny', 'approve');
-  await visible('The action was not approved and did not run.');
+  await visible('You declined this action. It did not run.');
   assert.equal(await page.evaluate(() => document.body.innerText.includes('Tool result received')), false);
   await page.type('.otv-agent-composer textarea', 'hold');
   await page.keyboard.press('Enter');
@@ -192,7 +197,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await visible('运行画布节点');
   await visible('本次操作可能扣费');
   await click('拒绝', 'approve');
-  await visible('此操作未获批准，已跳过。');
+  await visible('你已拒绝本次可能产生的扣费，操作未执行。');
   await page.type('.otv-agent-composer textarea', 'login');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('.otv-recovery-header')?.textContent?.includes('请先登录'));
@@ -407,6 +412,13 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes'));
           await page.click('[data-testid="agent-scope"]');
           await page.locator('[data-testid="agent-scope-option-selected"]').click();
+          await page.click('.otv-composer-settings-btn');
+          await page.locator('[data-composer-mode="plan"]').click();
+          await page.waitForSelector('[data-testid="agent-scope"][data-value=""]');
+          await page.locator('[data-composer-mode="auto"]').click();
+          await page.keyboard.press('Escape');
+          await page.click('[data-testid="agent-scope"]');
+          await page.locator('[data-testid="agent-scope-option-selected"]').click();
           await page.type(input, '@');
           await page.locator('.otv-mention-popover .otv-picker-row').click();
         }
@@ -521,6 +533,9 @@ test('first stage messages and setup replay persist the actual session destinati
           assert.equal(turns.at(-1)?.reasoning, 'high');
           assert.equal(sent.length, before + 1);
           assert.equal(sent[before].sessionId, created[0].id);
+          await page.waitForSelector(composer);
+          await page.waitForSelector('.react-flow');
+          assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '', 'accepted home turn must not be restored');
           await page.goBack();
           await page.waitForSelector(input);
           assert.equal(await draft(), '');
@@ -582,4 +597,118 @@ test('first stage messages and setup replay persist the actual session destinati
       }
     });
   }
+});
+
+test('legacy Stage3D clears the stored prompt on acceptance across reloads while streaming', { timeout: 30_000 }, async t => {
+  const chrome = process.env.CHROME_PATH;
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!chrome || !existsSync(chrome) || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires CHROME_PATH and a built web UI');
+  }
+  const home = await mkdtemp(path.join(tmpdir(), 'opentv-stage-stream-'));
+  const env = { ...process.env };
+  const amr = path.join(home, '.amr');
+  Object.assign(process.env, {
+    HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+    AMR_HOME: amr, OPENTV_HOME: path.join(home, '.opentv'), OPENTV_TELEMETRY: '0',
+  });
+  delete process.env.OPENTV_PI_AGENT;
+  const reply = Promise.withResolvers<void>();
+  const received: string[] = [];
+  const link = httpServer(async (req, res) => {
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'director', default: true }] }));
+    if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const last = JSON.parse(raw).messages.at(-1);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (content: string, finish_reason: string | null) => res.write('data: ' + JSON.stringify({
+      id: 'stage', model: 'director', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason }],
+    }) + '\n\n');
+    if (last.role === 'tool') {
+      send('Stage finished', 'stop');
+    } else {
+      received.push(JSON.stringify(last));
+      send('Building the scene', null);
+      await reply.promise;
+      // The seed write must not invalidate the running turn's next tool.
+      const tool = { name: 'opentv_stage_update', arguments: JSON.stringify({ nodeId: 'stage', lightingPreset: 'golden' }) };
+      const delta = { tool_calls: [{ id: 'light', index: 0, type: 'function', function: tool }] };
+      res.write('data: ' + JSON.stringify({
+        id: 'stage', model: 'director', choices: [{ index: 0, delta, finish_reason: 'tool_calls' }],
+      }) + '\n\n');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  link.listen(0, '127.0.0.1');
+  await once(link, 'listening');
+  let handle: OpenTvServerHandle | undefined;
+  let browser: Browser | undefined;
+  t.after(async () => {
+    reply.resolve();
+    await browser?.close();
+    await handle?.close();
+    link.closeAllConnections();
+    link.close();
+    process.env = env;
+    await rm(home, { recursive: true, force: true });
+  });
+  const address = link.address();
+  assert.ok(address && typeof address !== 'string');
+  await mkdir(amr);
+  const endpoint = 'http://127.0.0.1:' + address.port;
+  await writeFile(path.join(amr, 'config.json'), JSON.stringify({
+    profiles: { prod: { controlKey: 'fixture', runtimeKey: 'fixture-runtime', apiUrl: endpoint, linkUrl: endpoint } },
+  }));
+  const { createServer } = await import('../server/index.ts');
+  handle = await createServer({
+    projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
+  });
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const { project } = await handle.store.createProject({ name: 'Stage' });
+  const canvas = await handle.store.createCanvas(project.id, { activate: true, nodes: [{
+    id: 'stage', type: 'stage3d', position: { x: 120, y: 120 },
+    data: { nodeType: 'stage3d', label: 'Stage', status: 'idle', prompt: 'Legacy stored brief' },
+  }] });
+  browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  page.setDefaultTimeout(7000);
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    const { origin, pathname } = new URL(req.url());
+    if (origin !== url) return req.abort();
+    if (pathname === '/api/account/status' || pathname === '/api/models') {
+      const model = { id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
+        isDefault: true, providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [] };
+      return req.respond({ contentType: 'application/json', body: JSON.stringify(pathname === '/api/models' ? [model] : { signedIn: true }) });
+    }
+    return req.continue();
+  });
+  await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
+  const dock = '[data-testid="stage3d-ai-prompt-input"]';
+  const readDock = async () => {
+    await page.locator('.react-flow__node[data-id="stage"]').click();
+    await page.waitForSelector(dock);
+    return page.$eval(dock, el => (el as HTMLTextAreaElement).value);
+  };
+  assert.equal(await readDock(), 'Legacy stored brief');
+  await page.locator(dock).fill('New dock brief');
+  const accepted = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/messages'));
+  await page.keyboard.press('Enter');
+  assert.equal((await accepted).status(), 202);
+  await page.waitForFunction(() => document.body.innerText.includes('Building the scene'));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.equal(await readDock(), '', 'during reply');
+  reply.resolve();
+  await page.waitForFunction(() => document.body.innerText.includes('Stage finished'));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.equal(await readDock(), '', 'after reply');
+  const saved = (await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data;
+  assert.equal(saved.prompt, '');
+  assert.equal(saved.stage3d?.lightingPreset, 'golden');
+  assert.equal(received.length, 1);
+  assert.match(received[0], /New dock brief/);
 });
