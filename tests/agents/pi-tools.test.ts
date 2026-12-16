@@ -8,6 +8,7 @@ import { createOpenTvAgentTools } from '../../server/agents/pi-tools.ts';
 import { AgentRuntime, NATIVE_AGENT_TOOLS } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { ffmpegMedia, type StitchOptions } from '../../server/media/ffmpeg.ts';
+import { makeValidPng, VALID_MP4_BUFFER, VALID_WAV_BUFFER } from '../fixtures/media.ts';
 import {
   createDefaultMcpDeps,
   listMcpToolSchemas,
@@ -74,18 +75,21 @@ test('native script tools accept a linked parent but refuse a linked project roo
   let via = path.join(parent, path.basename(dir));
   t.mock.method(deps.projectStore, 'resolveProjectRoot', async () => via);
   const relativePath = 'assets/scripts/notes.md';
+  const clipPath = 'assets/videos/clip.mp4';
+  await mkdir(path.join(dir, 'assets/videos'), { recursive: true });
+  await writeFile(path.join(dir, clipPath), VALID_MP4_BUFFER);
   await runtime.executeNativeTool(session, 'write_canvas_file', { relativePath, content: 'original' });
   assert.deepEqual(await runtime.executeNativeTool(session, 'read_canvas_file', { relativePath }),
     { relativePath, content: 'original' });
   const stitch = t.mock.method(ffmpegMedia, 'stitchClips', async () => ({}));
-  await runtime.executeNativeTool(session, 'stitch_video_clips', { clipUrlsOrPaths: ['assets/scripts/notes.md'] });
+  await runtime.executeNativeTool(session, 'stitch_video_clips', { clipUrlsOrPaths: [clipPath] });
   assert.equal(stitch.mock.callCount(), 1);
   via = path.join(root, 'linked-project');
   await symlink(dir, via, 'junction');
   for (const [name, args] of [
     ['write_canvas_file', { relativePath: 'assets/scripts/new.md', content: 'bad' }],
     ['read_canvas_file', { relativePath }],
-    ['stitch_video_clips', { clipUrlsOrPaths: [relativePath] }],
+    ['stitch_video_clips', { clipUrlsOrPaths: [clipPath] }],
   ] as const) await assert.rejects(runtime.executeNativeTool(session, name, args), /Linked project roots/);
   assert.equal(stitch.mock.callCount(), 1);
   await assert.rejects(readFile(path.join(dir, 'assets/scripts/new.md')), { code: 'ENOENT' });
@@ -106,10 +110,11 @@ test('all 29 project tools execute in process against a session project', async 
     await writeFile(opts.outputPath, 'video');
     return { outputPath: opts.outputPath, width: opts.width, height: opts.height, durationSec: 1 };
   });
-  const save = (filename: string) => projectStore.saveAssetBuffer(ctx.projectId, {
-    filename, buffer: Buffer.from('fixture'),
+  const save = (filename: string, buffer: Buffer = Buffer.from('fixture')) => projectStore.saveAssetBuffer(ctx.projectId, {
+    filename, buffer,
   });
-  const image = await save('photo.png');
+  const imageBuffer = makeValidPng();
+  const image = await save('photo.png', imageBuffer);
   // These three handlers require the external Sculta engine or local hardware probes.
   for (const name of ['build_3d_sculta', 'render_3d_views', 'local_h3_status']) {
     t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_' + name)!, 'handler', async () =>
@@ -127,7 +132,7 @@ test('all 29 project tools execute in process against a session project', async 
       assert.equal(JSON.parse(text(result)).asset.relativePath, image.relativePath);
     }
     if (name === 'import_asset' || name.endsWith('3d_views') || name === 'build_3d_sculta') {
-      assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: Buffer.from('fixture').toString('base64') });
+      assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: imageBuffer.toString('base64') });
     }
     passed.add(item.name);
     return JSON.parse(text(result));
@@ -165,8 +170,8 @@ test('all 29 project tools execute in process against a session project', async 
   await call('build_3d_sculta', { presetId: 'cyber-street-lamp' });
   await call('render_3d_views', { glbRelativePath: 'assets/3d/test.glb' });
   await call('stage_update', { actors: [] }, true);
-  const clip = await save('clip.mp4');
-  const audio = await save('voice.wav');
+  const clip = await save('clip.mp4', VALID_MP4_BUFFER);
+  const audio = await save('voice.wav', VALID_WAV_BUFFER);
   await call('stitch_video', { aspectRatio: '16:9' });
   await call('stitch_video', { audioPaths: [audio.relativePath], aspectRatio: '16:9' });
   for (const { arguments: [opts] } of stitch.mock.calls) {
@@ -514,7 +519,10 @@ test('aborted extraction never falls back, creates presets or writes project or 
 });
 
 test('an export never holds the canvas write lock and a cancelled stitch releases it', { timeout: 5000 }, async t => {
-  const { ctx, tool } = await fixture(t);
+  const { deps, ctx, tool } = await fixture(t);
+  const clip = await deps.projectStore.saveAssetBuffer(ctx.projectId, {
+    filename: 'clip.mp4', buffer: VALID_MP4_BUFFER,
+  });
   const add = () => tool('add_node').execute({ type: 'text' }, ctx);
   const entered = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
@@ -535,7 +543,7 @@ test('an export never holds the canvas write lock and a cancelled stitch release
     throw new Error('aborted');
   });
   const controller = new AbortController();
-  const stitching = tool('stitch_video').execute({ clipPaths: ['assets/videos/clip.mp4'], audioPaths: [] },
+  const stitching = tool('stitch_video').execute({ clipPaths: [clip.relativePath], audioPaths: [] },
     { ...ctx, signal: controller.signal });
   assert.equal(await started.promise, controller.signal);
   controller.abort();

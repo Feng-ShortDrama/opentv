@@ -82,3 +82,27 @@ export const VALID_MP3_BUFFER = Buffer.from(
   'SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABJbmZvAAAADwAAAAUAAALAAGhoaGhoaGhoaGhoaGhoaGhoaGiOjo6Ojo6Ojo6Ojo6Ojo6Ojo6OjrS0tLS0tLS0tLS0tLS0tLS0tLS02tra2tra2tra2tra2tra2tra2tr//////////////////////////wAAAABMYXZjNjMuMS4AAAAAAAAAAAAAAAAkAwYAAAAAAAACwLVTcCoAAAAAAP/7EMQAAAR0E1VUkIAwpgmvNxogAgABrTlAAAFZOj1QUAgGCQHwfB8HygIAgGEQfB/UCDsTh/iDcAST9sBgOBwOAAAAAAAoiSqZFGQI6QJIFqP3hQHwExvwIpQvqBoS/CQNKgAAAOAJ//sSxAKChRwdL73QACCbg6V1juBMgAAA4LggQAUlBGAxsPhJpYU5iUE5goBIJAIskCgCa93d/6/UABLABTtYQlmRhhiMJulyZuOMJhkCBpGXfQkBU7E7B/+/////Td+mMNDjDh0x04M+//sQxASCBQQfGA37IkCyg6Rpn2RMgzCvG+NQzhw06xtDCeBtNcwCBm6odX5rBsmloc/X9ABUUBgAP4kWYghvzmDQFYZnK7hmSBXGDWBecSxjFGGOYTyDkvBP+zP/t///qgAAAMABYAD/+xLEA4PFWB8nrPuCIK0EJEK8AAQAoCgmBg5jyGBgFOY8a3p9RRmKw4kSzpACYBAyl073V//yH6oZEYAJgLgImAgCYYKQXhoHKpmcONeYboSZg0gSmAeBuYF4E5gVgTl14vbwjQEiAQL/+xDEAoAE/DtIGaOAAJCFoMOeYAAYLwsKMgieFcHyZawxYyU2/ciKWccHY3m8mQBERZmFQV+WPCzAA4AVDGO0TU8RPgFovJPhNjKfp1DVbqSIBCQkDUGj31neIkxBTUU0LjCqqqqqqg==',
   'base64',
 );
+
+/** Generate a real, FFmpeg/browser-decodable mono 16-bit PCM WAV of silence. */
+export function makeValidWav(durationSec = 0.1, sampleRate = 8000): Buffer {
+  const numSamples = Math.max(1, Math.round(sampleRate * durationSec));
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+// 0.1s valid mono 16-bit PCM WAV audio (1644 bytes)
+export const VALID_WAV_BUFFER = makeValidWav();
