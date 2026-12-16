@@ -393,6 +393,8 @@ jobs:
               ;;
             *) echo "::error::Unexpected platform $RUNNER_OS"; exit 1 ;;
           esac
+          # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
+          printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
       - name: Save Electron cache to R2
         if: github.ref == 'refs/heads/main' && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
@@ -431,6 +433,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           path: |
+            desktop/release/candidate-api-env.txt
             desktop/release/*.AppImage
             desktop/release/*.dmg
             desktop/release/*.zip
