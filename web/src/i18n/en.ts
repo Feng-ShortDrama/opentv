@@ -403,7 +403,7 @@ export const en = {
       readingVideo: 'Analyzing the characters, twists and ending…', readingStory: 'Analyzing the story and characters…',
       readingSample: 'Extracting keyframes and analyzing the plot…', failed: 'Analysis failed. Check your source or try again later.',
       reusedToast: 'Reused the previous breakdown at no extra cost.', success: 'Found {people} characters and {ideas} adaptation ideas',
-      history: 'Recent breakdowns', historyHint: 'Create multiple versions from one source', historyError: 'Could not load recent breakdowns',
+      historyError: 'Could not load recent breakdowns',
       empty: 'No breakdowns yet', emptyHint: 'Return here to continue after your first breakdown.',
       opening: 'Opening source…', openFailed: 'Could not open source', untitled: 'Untitled source', untitledRun: 'Untitled adaptation',
       recent: 'Latest', draft: 'Script draft', ready: 'In production', choose: 'Choose a direction', none: 'No adaptations',

@@ -56,6 +56,8 @@ import { useI18n } from '../../store/useI18n';
 import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
 import { useAppStore } from '../../store/useAppStore';
 import { FEATURED_CANVAS_CASES, remixMetaLine } from '../../data/featuredCases';
+import { defaultProjectCover } from '../home/CardCover';
+import { RecentProjectTrack } from '../home/RecentProjects';
 import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
 import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
 import { focusComposerExample } from '../common/composerMotion';
@@ -797,76 +799,6 @@ function StoryTensionCurve({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Source gallery card
-// ---------------------------------------------------------------------------
-
-function SourceCard({
-  item,
-  loading,
-  disabled,
-  onOpen,
-}: {
-  item: AdaptSessionSummary;
-  loading: boolean;
-  disabled: boolean;
-  onOpen: () => void;
-}) {
-  const t = useI18n().remake.studio;
-  const locale = useAppStore(s => s.locale);
-  const [coverFailed, setCoverFailed] = useState(false);
-  const title = item.sourceTitle || t.untitled;
-  const cover = item.coverUrl && !coverFailed ? item.coverUrl : null;
-  const latest =
-    item.runCount > 0
-      ? `${t.recent} · ${item.adaptedTitle || t.untitledRun} · ${item.stage === 'ready' ? t.ready : t.draft}`
-      : t.choose;
-  const meta = [t.kind[item.sourceKind], formatRelativeTime(item.updatedAt, locale)]
-    .filter(Boolean)
-    .join(' · ');
-
-  return (
-    <Button
-      type="button"
-      variant="plain"
-      className="adp-proj"
-      disabled={disabled}
-      data-loading={loading}
-      onClick={onOpen}
-      data-testid={`adapt-project-card-${item.analysisId}`}
-    >
-      <span className="adp-proj-thumb">
-        {cover ? (
-          <img src={cover} alt="" loading="lazy" onError={() => setCoverFailed(true)} />
-        ) : (
-          <span className="adp-proj-poster">
-            <span className="adp-proj-poster-kicker">{t.kind[item.sourceKind]}</span>
-            <span className="adp-proj-poster-title">{title}</span>
-          </span>
-        )}
-        {item.aspectRatio && <span className="adp-proj-tag">{item.aspectRatio}</span>}
-        <span className="adp-proj-status" data-filled={item.runCount > 0}>
-          {item.runCount > 0 ? formatCopy(t.versions, { count: item.runCount }) : t.none}
-        </span>
-        {loading && (
-          <span className="adp-proj-veil">
-            <Loader2 size={18} className="adp-spin" aria-hidden="true" />
-          </span>
-        )}
-      </span>
-      <span className="adp-proj-body">
-        <span className="adp-proj-title" title={title}>
-          {title}
-        </span>
-        <span className="adp-proj-logline" title={latest}>
-          {latest}
-        </span>
-        <span className="adp-proj-meta">{meta}</span>
-      </span>
-    </Button>
-  );
-}
-
 function BreakdownPanel({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="adp-breakdown">
@@ -883,7 +815,7 @@ function BreakdownPanel({ label, children }: { label: string; children: React.Re
 
 export function AdaptStudio() {
   const navigate = useNavigate();
-  const t = useI18n().remake.studio;
+  const { home, remake: { studio: t } } = useI18n();
   const locale = useAppStore(s => s.locale);
   const isZh = locale === 'zh-CN';
   const steps = [t.breakdown, t.cast, t.shoot];
@@ -2019,42 +1951,35 @@ export function AdaptStudio() {
 
         {(hasHistory || historyState !== 'ready') && (
           <section className="adp-gallery" aria-labelledby="adp-gallery-title">
-            <div className="adp-heading">
-              <h2 id="adp-gallery-title" className="adp-section-title">{t.history}</h2>
-              {hasHistory && (
-                <>
-                  <span className="adp-count">{historySessions.length}</span>
-                  <span className="adp-note">{t.historyHint}</span>
-                </>
-              )}
-            </div>
+            <h2 id="adp-gallery-title" className="adp-section-title">{home.recentProjects}</h2>
             {historyState === 'error' && (
               <Alert variant="error" description={t.historyError}
                 action={<Button variant="secondary" size="sm" onClick={refreshHistory}>{t.retry}</Button>} />
             )}
             {historyState === 'loading' && !hasHistory && (
-              <div className="adp-gallery-grid" aria-busy="true">
-                {[0, 1, 2, 3].map((idx) => (
-                  <div key={idx} className="adp-proj-skeleton">
-                    <div className="adp-proj-skeleton-thumb" />
-                    <div className="adp-proj-skeleton-line" data-size="lg" />
-                    <div className="adp-proj-skeleton-line" data-size="sm" />
-                  </div>
-                ))}
+              <div className="otv-recent-track" aria-busy="true">
+                {[0, 1, 2, 3].map(idx => <div key={idx} className="adp-proj-skeleton" />)}
               </div>
             )}
             {hasHistory && (
-              <div className="adp-gallery-grid">
-                {historySessions.map((item) => (
-                  <SourceCard
-                    key={item.analysisId}
-                    item={item}
-                    loading={loadingHistoryId === item.analysisId}
-                    disabled={busy}
-                    onOpen={() => void openSource(item)}
-                  />
-                ))}
-              </div>
+              <RecentProjectTrack items={historySessions.map((item, index) => {
+                const versions = item.runCount > 0 ? formatCopy(t.versions, { count: item.runCount }) : t.none;
+                const latest = item.runCount > 0
+                  ? `${t.recent} · ${item.adaptedTitle || t.untitledRun} · ${item.stage === 'ready' ? t.ready : t.draft}`
+                  : t.choose;
+                const fallback = defaultProjectCover(index);
+                return {
+                  id: item.analysisId,
+                  name: item.sourceTitle || t.untitled,
+                  updatedAt: item.updatedAt,
+                  sources: item.coverUrl ? [item.coverUrl, fallback] : [fallback],
+                  details: [t.kind[item.sourceKind], item.aspectRatio, versions, latest].filter(Boolean).join(' · '),
+                  testId: `adapt-project-card-${item.analysisId}`,
+                  loading: loadingHistoryId === item.analysisId,
+                  disabled: busy,
+                  onOpen: () => void openSource(item),
+                };
+              })} />
             )}
           </section>
         )}

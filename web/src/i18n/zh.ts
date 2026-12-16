@@ -402,7 +402,7 @@ export const zh = {
       readingVideo: '正在分析人物、剧情转折与结尾…', readingStory: '正在分析故事与人物关系…',
       readingSample: '正在提取关键帧并分析剧情…', failed: '拆解失败，请检查素材或稍后重试。',
       reusedToast: '已复用原片拆解，无需重复等待与付费', success: '已识别 {people} 位角色，生成 {ideas} 个改编方向',
-      history: '最近拆解', historyHint: '同一份素材可改编多个版本', historyError: '拆解记录加载失败',
+      historyError: '拆解记录加载失败',
       empty: '暂无拆解记录', emptyHint: '完成拆解后，可在这里继续改编。',
       opening: '正在打开原片…', openFailed: '打开原片失败', untitled: '未命名原片', untitledRun: '未命名改编版',
       recent: '最近', draft: '剧本草稿', ready: '已开拍', choose: '待选择改编方向', none: '未改编',

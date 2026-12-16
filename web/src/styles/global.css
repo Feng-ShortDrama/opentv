@@ -1331,6 +1331,24 @@ select optgroup {
   scroll-snap-align: start;
 }
 
+button.otv-recent-project {
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.otv-recent-project:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.otv-recent-project > [data-slot='button-spinner'] {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  z-index: 1;
+}
+
 .otv-recent-project:focus-visible {
   outline: 2px solid var(--otv-focus);
   outline-offset: -2px;
@@ -1357,6 +1375,12 @@ select optgroup {
   padding: var(--od-space-32) var(--od-space-12) var(--od-space-10);
   background: linear-gradient(transparent, var(--otv-media-scrim) 55%, var(--otv-media-scrim-strong));
   font-size: var(--od-text-sm);
+}
+
+.otv-recent-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .otv-recent-copy time {
