@@ -541,6 +541,10 @@ export async function createServer(
 
   // ==================== HEALTH & SSE ====================
 
+  api.get('/update-readiness', (c) => c.json({
+    idle: jobs.idleForUpdate && !agentRuntime.hasActiveTurns,
+  }, 200, { 'Cache-Control': 'no-store' }));
+
   api.get('/health', async (c) => {
     const media = await getMediaToolStatus();
     return c.json({

@@ -105,10 +105,10 @@ function highlights(body: string, releaseUrl: string) {
   return ['**本次更新**', ...lines].join('\n');
 }
 
-export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null) {
+export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null, rollbackFrom?: string) {
   const { version, tag, channel, files } = manifest;
   const test = channel === 'test';
-  const title = `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
+  const title = rollbackFrom ? 'OpenDesign TV ' + channel + ' 已回滚 ' + rollbackFrom + ' → ' + version : `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
   const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
   const releaseUrl = `${releases}/tag/${tag}`;
   const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
@@ -132,13 +132,13 @@ export function buildCard(manifest: Manifest, synced: boolean, body: string | nu
     card: {
       schema: '2.0',
       config: { summary: { content: title } },
-      header: { template: test ? 'blue' : 'green', title: { tag: 'plain_text', content: title } },
+      header: { template: rollbackFrom ? 'red' : test ? 'blue' : 'green', title: { tag: 'plain_text', content: title } },
       body: {
         direction: 'vertical',
         elements: [
-          markdown(highlights(body ?? '', releaseUrl)),
+          markdown(rollbackFrom ? '已停止推送问题版本。已升级用户请等待更高版本的修复包。' : highlights(body ?? '', releaseUrl)),
           ...buttons,
-          ...(test ? [markdown('测试版不自动更新，请手动下载新版本。')] : []),
+          ...(test ? [markdown('支持自动更新的测试版仅接收测试渠道更新。旧版请手动安装一次。')] : []),
           {
             ...markdown(`内网镜像下载 ${mirrors.join(' · ')}`),
             text_size: 'notation',
