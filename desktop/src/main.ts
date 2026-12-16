@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -66,6 +66,7 @@ if (!singleLock) {
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
 const sidecar = new DesktopSidecarManager({
+  resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
   packaged: app.isPackaged,
   projectsDir,
