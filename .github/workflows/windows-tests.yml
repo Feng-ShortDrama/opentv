@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   scope:
+    name: Check Windows test scope
     if: github.event.pull_request.draft != true
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -47,7 +48,7 @@ jobs:
     name: Windows platform tests
     needs: scope
     if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.scope.outputs.windows != 'false' }}
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,6 +112,15 @@ jobs:
           APPDATA: ${{ runner.temp }}/opentv-home/AppData/Roaming
           LOCALAPPDATA: ${{ runner.temp }}/opentv-home/AppData/Local
           XDG_CONFIG_HOME: ${{ runner.temp }}/opentv-home/.config
+          CODEX_HOME: ''
+          CLAUDE_CONFIG_DIR: ''
+          OPENCODE_CONFIG_DIR: ''
+          OPENCODE_CONFIG: ''
+          OPENCODE_CONFIG_CONTENT: ''
+          HERMES_HOME: ''
+          HERMES_DATA_DIR_SUFFIX: ''
+          AGY_CONFIG_DIR: ''
+          OPENTV_HOME: ''
           AMR_HOME: ${{ runner.temp }}/opentv-home/.amr
           OPENTV_TELEMETRY: '0'
           DO_NOT_TRACK: '1'
@@ -120,4 +130,5 @@ jobs:
           NO_PROXY: localhost,127.0.0.1,[::1]
         run: |
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/test-offline.mjs --agents
