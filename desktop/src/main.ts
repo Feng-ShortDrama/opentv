@@ -12,6 +12,7 @@ import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
+import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -169,8 +170,14 @@ async function drainPendingBundleImports(): Promise<void> {
 const updateTracking = app.isPackaged && !candidate
   ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
   : undefined;
+const recovery = desktopRecovery({
+  app, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
+  chinese: usesChinese, shuttingDown: () => shutdown.active,
+  publish: url => { sidecarAppUrl = url; },
+  ready: () => { void drainPendingBundleImports(); },
+});
 const shutdown = createShutdown(
-  () => sidecar.stop(),
+  recovery.stop,
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
@@ -249,8 +256,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
-    const win = mainWindow;
-    void afterCanvasSave('reload', () => win.webContents.reload());
+    recovery.reload();
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -512,8 +518,6 @@ function installMenu(): void {
 
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
-  const started = await sidecar.start();
-  sidecarAppUrl = started.appUrl;
 
   const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
@@ -528,10 +532,6 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   nativeTheme.themeSource = startupTheme.themeSource;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
-  const uiOrigin = new URL(started.appUrl).origin;
-  win.webContents.on('will-navigate', event => {
-    if (new URL(event.url).origin !== uiOrigin) event.preventDefault();
-  });
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
@@ -560,8 +560,7 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     return { action: 'deny' };
   });
 
-  await win.loadURL(started.appUrl);
-  void drainPendingBundleImports();
+  await recovery.open(win, afterCanvasSave);
 }
 
 app.on('open-file', (event, filePath) => {

@@ -1,3 +1,4 @@
+import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -595,6 +596,7 @@ export async function createServer(
     return c.json({
       ok: true,
       version: healthVersion(),
+      ...(process.env.OPENTV_DESKTOP_APP === '1' ? { pid: process.pid } : {}),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -3937,7 +3939,9 @@ export async function createServer(
     return { port: actualPort, url: currentBaseUrl };
   };
 
+  const stopMonitor = process.env.OPENTV_DESKTOP_APP === '1' ? monitorDesktopStalls(diagnosticsRecorder) : undefined;
   const close = async (): Promise<void> => {
+    stopMonitor?.();
     eventsShutdown.abort();
     await waitForStartupMcpReady();
     await agentRuntime.close();
@@ -3991,22 +3995,19 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
-  startServer()
+  const starting = startServer();
+  const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'
+    ? watchDesktopParent(async () => (await starting).close()) : undefined;
+  starting
     .then((handle) => {
       console.log(`OpenTV server listening on ${handle.url}`);
       let closing = false;
-      const shutdown = async () => {
+      const shutdown = desktopShutdown ?? (async () => {
         if (closing) return;
         closing = true;
         await handle.close();
         process.exit(0);
-      };
-      if (process.env.OPENTV_DESKTOP_APP === '1' && process.connected) {
-        process.on('message', message => {
-          if (message === 'opentv:shutdown') void shutdown();
-        });
-        process.once('disconnect', shutdown);
-      }
+      });
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })

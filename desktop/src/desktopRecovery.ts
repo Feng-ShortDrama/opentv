@@ -1,0 +1,164 @@
+import type { app, BrowserWindow, dialog } from 'electron';
+import type { guardCanvasLeave } from './canvasLeave.ts';
+import type { DesktopSidecarManager } from './sidecar.ts';
+import { superviseSidecar } from './sidecarSupervisor.ts';
+import { guardRenderer } from './rendererGuard.ts';
+import { localDiagnostics, showRecoveryPage } from './recoveryPage.ts';
+
+export function desktopRecovery(options: {
+  app: typeof app;
+  Window: typeof BrowserWindow;
+  dialogs: typeof dialog;
+  manager: DesktopSidecarManager;
+  chinese: () => boolean;
+  shuttingDown: () => boolean;
+  publish: (url: string | null) => void;
+  ready: () => void;
+}) {
+  const { app, Window, dialogs, chinese, shuttingDown } = options;
+  const diagnostics = localDiagnostics(app.getPath('logs'), app.getVersion());
+  app.on('child-process-gone', (_event, { reason, exitCode, type }) => {
+    if (shuttingDown() || reason === 'clean-exit' || reason === 'killed') return;
+    diagnostics.record({ type: 'Child', processType: type, reason, exitCode });
+  });
+
+  let view: { resume(): void; unavailable(): void; reload(): void } | undefined;
+  const service = superviseSidecar(options.manager, {
+    offline(reason) {
+      options.publish(null);
+      diagnostics.record({ type: 'Sidecar', reason });
+    },
+    recovered() { view?.resume(); },
+    exhausted() { view?.unavailable(); },
+  });
+
+  async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>) {
+    const live = () => !shuttingDown() && !win.isDestroyed();
+    let page: BrowserWindow | undefined;
+    let loadedUrl: string | undefined;
+    let needsLoad = true;
+    let paused = false;
+    let navigation = 0;
+    function dismiss() {
+      if (page && !page.isDestroyed()) page.destroy();
+      page = undefined;
+    }
+    function show(incident: ReturnType<typeof diagnostics.record>) {
+      if (!live()) return;
+      dismiss();
+      options.publish(null);
+      paused = true;
+      page = showRecoveryPage(Window, dialogs, win, diagnostics, incident, chinese(), retry);
+      // Closing the modal over an already-dead renderer must not uncover a blank window.
+      page.on('close', () => {
+        if (needsLoad && live()) win.close();
+      });
+    }
+
+    function unavailable() {
+      show(diagnostics.record({ type: 'Sidecar', reason: 'unavailable' }));
+    }
+
+    async function navigate(url: string, recovered: boolean) {
+      const attempt = ++navigation;
+      needsLoad = true;
+      // Keep the route, never the old origin (including a //-prefixed pathname).
+      const target = new URL(url);
+      if (loadedUrl) {
+        const source = new URL(win.webContents.getURL() || loadedUrl);
+        if (source.origin === new URL(loadedUrl).origin) {
+          target.pathname = source.pathname;
+          target.search = source.search;
+          target.hash = source.hash;
+        }
+      }
+      // The preload can invoke main-process handlers before did-finish-load.
+      options.publish(url);
+      try {
+        await win.loadURL(target.href);
+      } catch {
+        // A crash or a concurrent service restart owns its own recovery path.
+        if (live() && attempt === navigation && service.url === url && !paused) {
+          show(diagnostics.record({ type: 'Renderer', reason: 'load-failed' }));
+        }
+        return;
+      }
+      if (!live() || attempt !== navigation) return;
+      if (service.url !== url || paused) return;
+      loadedUrl = url;
+      needsLoad = false;
+      options.ready();
+      if (recovered) win.webContents.send('opentv:service-recovered');
+    }
+
+    function resume(recovered = true) {
+      const url = service.url;
+      if (!live() || !url || paused) return;
+      if (needsLoad) void navigate(url, recovered);
+      else if (loadedUrl === url) {
+        options.publish(url);
+        options.ready();
+        win.webContents.send('opentv:service-recovered');
+      } else {
+        // A new port requires a real navigation. Respect Stay on a failed save.
+        void afterCanvasSave('reload', () => {
+          if (live() && service.url === url) void navigate(url, true);
+        });
+      }
+    }
+
+    async function retry() {
+      if (!live()) return;
+      const restarting = service.paused;
+      if (restarting) {
+        const started = await service.retry();
+        if (!started || !live()) return;
+      }
+      dismiss();
+      paused = false;
+      resetBreaker();
+      resume(restarting);
+    }
+
+    function reload() {
+      if (paused) return void retry();
+      if (!service.url) return;
+      if (loadedUrl !== service.url) return resume();
+      void afterCanvasSave('reload', () => {
+        if (live() && loadedUrl === service.url) win.webContents.reload();
+      });
+    }
+
+    const resetBreaker = guardRenderer(win, {
+      dialogs, chinese, afterCanvasSave, active: live,
+      reload() {
+        needsLoad = true;
+        if (service.url && !paused) void navigate(service.url, false);
+      },
+      hung: () => diagnostics.record({ type: 'Renderer', reason: 'unresponsive' }),
+      crashed(reason, exitCode, pause) {
+        const incident = diagnostics.record({ type: 'Renderer', reason, exitCode });
+        navigation++;
+        needsLoad = true;
+        if (pause) show(incident);
+        else if (service.url && !paused) void navigate(service.url, false);
+      },
+    });
+    win.webContents.on('will-navigate', event => {
+      if (!service.url || new URL(event.url).origin !== new URL(service.url).origin) event.preventDefault();
+    });
+    win.on('closed', () => {
+      view = undefined;
+      options.publish(null);
+      dismiss();
+    });
+
+    const started = await service.start();
+    if (!live()) return;
+    view = { resume, unavailable, reload };
+    if (!started) return unavailable();
+    await navigate(started.appUrl, false);
+  }
+
+  return { open, stop: service.stop, reload: () => view?.reload() };
+}
