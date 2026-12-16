@@ -40,6 +40,8 @@ describe('OpenTV Super Agent Parity Tests', () => {
     });
     assert.equal(mcpAdd.category, 'canvas');
     assert.equal(mcpAdd.readOnly, false);
+    assert.equal(classifyAgentTool('mcp__opentv_session__opentv_add_node', {}).category, 'canvas');
+    assert.equal(classifyAgentTool('opentv_session.opentv_get_canvas', {}).readOnly, true);
 
     const nativeCreate = classifyAgentTool('create_canvas_node', {
       type: 'video',

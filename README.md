@@ -355,6 +355,9 @@ Exposes full headless control via managed Stdio (`~/.opentv/run-mcp.mjs`) or Str
 
 ### 35 Headless MCP Tools
 
+- **Workflow API change.** For `opentv_run_workflow` and `POST /api/projects/:id/canvases/:cid/run`, send either non-empty, unique `nodeIds` or explicit `all: true`. Missing, ambiguous or empty scopes are rejected. If an Agent run has an unknown outcome, check the job and provider before manually regenerating in Studio.
+- In Studio, select nodes to identify the subject. Choose the execution scope and media source explicitly to constrain the turn. For a partial result in a Studio session, use the tool named by `readMore.tool` with the returned call ID and offset. Standalone MCP clients can pin a media source with `requiredProviderId` on run calls.
+
 | Group | Tools | Purpose |
 | --- | --- | --- |
 | **Account (2)** | `opentv_account_login`, `opentv_account_status` | Browser sign-in to OpenDesign & API key status |

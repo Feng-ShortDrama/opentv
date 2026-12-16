@@ -1,0 +1,144 @@
+import { randomUUID } from 'node:crypto';
+import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
+import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import { TurnProgress } from './turn-progress.ts';
+
+interface TurnBinding {
+  projectId: string;
+  canvasId: string;
+  revision: string;
+  mode: AgentExecutionMode;
+  executionScope?: AgentExplicitSettings['executionScope'];
+  selectedNodeIds: string[];
+  initialNodeIds: string[];
+  requiredProviderIds: Partial<Record<'image' | 'video' | 'audio', string>>;
+}
+
+const readTools = new Set([
+  'list_models', 'get_canvas', 'get_node', 'list_assets', 'list_templates', 'get_job', 'list_jobs',
+  'get_project_snapshot', 'read_canvas_file', 'list_project_files', 'update_plan',
+  'inspect_media', 'doctor', 'account_status', 'list_projects', 'list_canvases', 'read_tool_result',
+]);
+const executeTools = new Set([
+  'run_node', 'run_workflow', 'stitch_video_clips', 'stitch_video', 'cancel_job', 'extract_entities', 'build_3d_sculta',
+  'render_3d_views', 'local_h3_status',
+]);
+
+// One object per live Studio turn. Never accept scope, task identity or a new
+// baseline revision from tool arguments, chat history or the host's MCP session.
+export class TurnGuard {
+  readonly binding: TurnBinding;
+  readonly taskId = randomUUID();
+  readonly progress: TurnProgress;
+  private writing = false;
+  private executed = new Set<string>();
+  private readonly committedFrom = new Set<string>();
+  private readonly workflowIds = new Set<string>();
+
+  constructor(binding: TurnBinding, turn: string) {
+    this.binding = binding;
+    this.progress = new TurnProgress(turn);
+  }
+
+  // A queued request may have observed any step in this turn's chain of
+  // successful writes. Never move a baseline to a revision merely read back.
+  advanceQueue(session: Pick<AgentSession, 'projectId' | 'queuedMessages'>) {
+    if (!this.committedFrom.size || session.projectId !== this.binding.projectId) return;
+    for (const item of session.queuedMessages ?? []) {
+      if (item.canvasId === this.binding.canvasId && item.expectedRevision && this.committedFrom.has(item.expectedRevision)) {
+        item.expectedRevision = this.binding.revision;
+      }
+    }
+  }
+
+  canAccessJob(job: WorkflowJob): boolean {
+    const b = this.binding;
+    if (job.projectId !== b.projectId || job.canvasId !== b.canvasId) return false;
+    if (b.executionScope !== 'selected') return true;
+    return job.kind === 'workflow' ? this.workflowIds.has(job.id)
+      : Boolean(job.nodeId && b.selectedNodeIds.includes(job.nodeId));
+  }
+
+  executionOptions(nodeId?: string) {
+    const b = this.binding;
+    return {
+      guarded: true,
+      expectedRevision: b.revision,
+      idempotencyKey: nodeId ? this.taskId + ':' + nodeId : this.taskId,
+      authorizedNodeIds: b.executionScope === 'selected' ? b.selectedNodeIds : undefined,
+      // runWorkflow returns only at completion. Bind the executor-created ID
+      // immediately so the same turn can inspect or cancel a running workflow.
+      onWorkflowStarted: nodeId ? undefined : (id: string) => { this.workflowIds.add(id); },
+      requiredProviderIds: b.requiredProviderIds,
+    };
+  }
+
+  async invoke<T>(
+    store: ProjectStore, name: string, args: Record<string, unknown>, run: () => Promise<T>,
+    getJob?: (id: string) => WorkflowJob | undefined,
+  ): Promise<T> {
+    const b = this.binding;
+    if ((args.projectId !== undefined && args.projectId !== b.projectId)
+      || (args.canvasId !== undefined && args.canvasId !== b.canvasId)) {
+      throw new Error('Tool target differs from the project or canvas bound to this turn.');
+    }
+    if (name === 'cancel_job' || name === 'get_job') {
+      const job = getJob?.(String(args.jobId));
+      if (!job || !this.canAccessJob(job)) {
+        throw new Error('Job is outside this turn.');
+      }
+    }
+    if (readTools.has(name)) return run();
+    if (b.mode === 'plan' || (b.mode === 'canvas-only' && executeTools.has(name))) {
+      throw new Error('Tool disabled in ' + b.mode + ' mode: ' + name);
+    }
+    if (name === 'run_workflow' && 'all' in parseWorkflowScope(args) && b.executionScope !== 'all') {
+      throw new Error('Full workflow requires explicit whole-canvas permission. Ask the user to choose that scope.');
+    }
+    if (b.executionScope === 'selected' && name !== 'run_workflow' && name !== 'cancel_job') {
+      const target = name === 'import_asset' && !args.createNode ? args.attachToNodeId : args.nodeId;
+      if (!['import_asset', 'stage_update', 'update_canvas_node', 'update_node', 'run_node', 'delete_node'].includes(name)
+        || typeof target !== 'string' || !b.selectedNodeIds.includes(target)) {
+        throw new Error('Only the explicitly authorized nodes may be changed or executed.');
+      }
+    }
+    if (name === 'create_project' || (name === 'open_project' && args.rootDir)) {
+      throw new Error('A Studio turn is bound to one canvas. Create or switch canvases in Studio first.');
+    }
+    if (name === 'cancel_job') return run();
+    if (this.writing) throw new Error('A write is in progress. Check its result before continuing.');
+    this.writing = true;
+    try {
+      const canvas = await store.getCanvas(b.projectId, b.canvasId);
+      if (canvas.revision !== b.revision) throw new CanvasRevisionConflictError(b.revision, canvas.revision ?? '');
+      // A brand-new workflow may name every node it just built. Covering all
+      // pre-existing nodes (including across several tool calls) needs a choice.
+      const next = new Set(this.executed);
+      if (name === 'run_node' && typeof args.nodeId === 'string') next.add(args.nodeId);
+      if (name === 'run_workflow' && Array.isArray(args.nodeIds)) for (const id of args.nodeIds) next.add(id);
+      if (!b.executionScope && b.initialNodeIds.length > 1 && b.initialNodeIds.every(id => next.has(id))) {
+        throw new Error('Select whole-canvas permission before running every existing node.');
+      }
+      if (name === 'batch_build_workflow' && args.replaceExisting && canvas.nodes.length && b.executionScope !== 'all') {
+        throw new Error('Replacing a non-empty graph requires explicit whole-canvas permission.');
+      }
+      if (args.expectedRevision !== undefined && args.expectedRevision !== b.revision) {
+        throw new CanvasRevisionConflictError(String(args.expectedRevision), b.revision);
+      }
+      const result = await run();
+      const output = result as { canvasRevision?: string; canvas?: { revision?: string } };
+      // Advance only from the version actually returned by our own committed write.
+      if (name === 'run_node' || name === 'run_workflow') this.executed = next;
+      if (['create_canvas', 'instantiate_template', 'open_project'].includes(name)) return result;
+      const revision = output?.canvasRevision ?? output?.canvas?.revision;
+      if (revision && revision !== b.revision) {
+        this.committedFrom.add(b.revision);
+        b.revision = revision;
+      }
+      return result;
+    } finally {
+      this.writing = false;
+    }
+  }
+}

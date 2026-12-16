@@ -26,7 +26,8 @@ import { createOpenTvAgentTools } from './pi-tools.ts';
 interface PiTurn {
   session: AgentSession;
   assistantMsg: AgentMessage;
-  userMessage: AgentMessage;
+  prompt: string;
+  prior: AgentMessage[];
   callbacks: ProviderAdapterCallbacks;
   extraTools: OpenTvAgentTool[];
   deps: McpDeps;
@@ -40,7 +41,7 @@ const planTools = new Set([
   'opentv_update_plan', 'opentv_get_project_snapshot', 'opentv_read_canvas_file', 'opentv_list_project_files',
   'opentv_doctor', 'opentv_list_canvases', 'opentv_get_canvas', 'opentv_get_node',
   'opentv_list_models', 'opentv_list_assets', 'opentv_inspect_media', 'opentv_list_templates',
-  'opentv_get_job', 'opentv_list_jobs', 'opentv_local_h3_status',
+  'opentv_get_job', 'opentv_list_jobs', 'opentv_read_tool_result', 'opentv_local_h3_status',
 ]);
 const blockedCanvasTools = new Set([
   'opentv_run_node', 'opentv_run_workflow', 'opentv_stitch_video', 'opentv_cancel_job',
@@ -136,14 +137,12 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
 function history(turn: PiTurn, provider: string, model: string) {
   // The host owns the current prompt and creates no placeholder on disk.
   const manager = SessionManager.inMemory(turn.cwd);
-  let started = false;
-  for (const msg of turn.session.messages.slice(0, turn.session.messages.indexOf(turn.userMessage)).slice(-16)) {
+  for (const msg of turn.prior) {
     const parsed = Date.parse(msg.createdAt);
     const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
     if (msg.role === 'user') {
-      started = true;
       manager.appendMessage({ role: 'user', content: msg.content, timestamp });
-    } else if (started && msg.role === 'assistant' && (msg.content || msg.toolCalls?.length)) {
+    } else if (msg.role === 'assistant' && (msg.content || msg.toolCalls?.length)) {
       const text = msg.content || '[Tool calls only]';
       manager.appendMessage({
         role: 'assistant', content: [{ type: 'text', text }], timestamp,
@@ -247,7 +246,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   await turn.callbacks.onModelResolved?.(assistantMsg.modelId);
   const tools = [...createOpenTvAgentTools(deps), ...turn.extraTools].filter((tool) => modeAllows(context.mode, tool.name));
   const director = OPENTV_MCP_RESOURCES.find((item) => item.name === 'opentv-director')!;
-  const prompt = [turn.systemPrompt, session.compactedSummary, session.engineSwitchHistory,
+  const prompt = [turn.systemPrompt,
     'Use the registered opentv_ tool names. Local imports use project assetRelativePath only.',
     await director.read(deps)].filter(Boolean).join('\n\n');
   let updateError: Error | undefined;
@@ -342,7 +341,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     await pi.bindExtensions({});
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
-    await pi.prompt(turn.userMessage.content, { expandPromptTemplates: false });
+    await pi.prompt(turn.prompt, { expandPromptTemplates: false });
     await pi.waitForIdle();
     await updates;
     if (updateError) throw updateError;

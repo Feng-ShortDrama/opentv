@@ -2172,6 +2172,7 @@ export function buildOpenDesignImagePayload(
 }
 
 export async function generateOpenDesignImage(opts: {
+  beforeDispatch?: () => Promise<void>;
   model: string;
   prompt: string;
   aspectRatio?: string;
@@ -2227,6 +2228,7 @@ export async function generateOpenDesignImage(opts: {
     modelDesc,
   );
 
+  await opts.beforeDispatch?.();
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,
@@ -2376,6 +2378,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 }
 
 export async function generateOpenDesignVideo(opts: {
+  beforeDispatch?: () => Promise<void>;
   model: string;
   mode?: string;
   prompt: string;
@@ -2500,6 +2503,7 @@ export async function generateOpenDesignVideo(opts: {
     modelDesc,
   );
 
+  await opts.beforeDispatch?.();
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
@@ -2540,6 +2544,7 @@ export async function generateOpenDesignVideo(opts: {
 }
 
 export async function generateOpenDesignAudio(opts: {
+  beforeDispatch?: () => Promise<void>;
   model: string;
   prompt: string;
   voice?: string;
@@ -2623,6 +2628,7 @@ export async function generateOpenDesignAudio(opts: {
           parameters: { text },
         };
 
+  await opts.beforeDispatch?.();
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,

@@ -1,0 +1,579 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
+import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { createServer } from '../server/index.ts';
+import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
+import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
+import { loadLocalEnvOnce, type TextGenerationRequest } from '../server/providers/store.ts';
+import type { AgentExecutionMode, AgentExplicitSettings } from '../shared/types.ts';
+
+async function fixture(t: TestContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-guard-'));
+  loadLocalEnvOnce(home);
+  const env = process.env;
+  process.env = { HOME: home, USERPROFILE: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0', OPENTV_PI_AGENT: '0', PATH: home };
+  const server = await createServer({
+    projectsDir: home, configPath: path.join(home, 'config.json'), enableWatcher: false, writeRuntimeState: false,
+    templatesPath: path.join(home, 'templates.json'),
+  });
+  t.after(async () => {
+    await server.close();
+    process.env = env;
+    await rm(home, { recursive: true, force: true });
+  });
+  const { store, app, agentRuntime, providers, executor } = server;
+  const { project } = await store.createProject({ name: 'Rain' });
+  const projectId = project.id, canvasId = project.activeCanvasId;
+  for (const id of ['one', 'two']) await store.addNode(projectId, canvasId, { id, type: 'text', data: { prompt: id } });
+  const canvas = await store.getCanvas(projectId, canvasId);
+  const session = await agentRuntime.createSession(projectId, { agentId: 'opentv-native', modelId: 'test' });
+  const url = '/api/projects/' + projectId;
+  const post = (route: string, body: object) => app.request(url + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const send = (body: object, sessionId = session.id) => post('/agent/sessions/' + sessionId + '/messages?wait=1', {
+    content: '改这个镜头', canvasId, selectedNodeIds: ['two'], ...body,
+  });
+  const bind = (mode: AgentExecutionMode, executionScope?: AgentExplicitSettings['executionScope']) =>
+    new TurnGuard({
+      projectId, canvasId, revision: canvas.revision!, mode, executionScope,
+      selectedNodeIds: ['two'], initialNodeIds: ['one', 'two'], requiredProviderIds: { video: 'atlascloud' },
+    }, '<user_query>改这个镜头</user_query>');
+  const mcp = async (turn: TurnGuard | undefined, name: string, args: object) =>
+    callOpenTvMcpTool('opentv_' + name, { projectId, ...args }, { projectStore: store, providers, executor, turn });
+  t.mock.method(providers, 'listModels', async () => []);
+  return { server, store, providers, projectId, session, canvasId, canvas, post, send, bind, mcp };
+}
+
+test('a bound MCP failure reaches the next progress reminder without exposing credentials', async t => {
+  const { store, bind, mcp } = await fixture(t);
+  const turn = bind('auto');
+  const lookup = t.mock.method(store, 'getCanvas', async () => { throw new Error('missing clip, Bearer private-value'); });
+  const failed = await mcp(turn, 'get_canvas', {});
+  lookup.mock.restore();
+  assert.equal(failed.isError, true);
+  assert.deepEqual(failed.structuredContent, { error: 'missing clip, Bearer [redacted]' });
+  assert.equal((await mcp(turn, 'get_canvas', {})).isError, undefined);
+  const added = await mcp(turn, 'add_node', { id: 'new', type: 'text', prompt: 'new' });
+  assert.equal(added.isError, undefined);
+  const reminder = String(added.structuredContent?.task_reminder);
+  assert.match(reminder, /missing clip, Bearer \[redacted\]/);
+  assert.doesNotMatch(reminder, /private-value/);
+});
+
+test('Studio rejects stale or contradictory sends before history, inference and execution', async t => {
+  const { server, providers, canvasId, projectId, post, send, session } = await fixture(t);
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
+  for (const body of [
+    { expectedRevision: 'stale' },
+    { explicitSettings: { executionScope: 'selected' }, selectedNodeIds: [] },
+    { content: '视频只用 OpenDesign 订阅。', explicitSettings: { requiredProviderId: 'atlascloud' } },
+    { explicitSettings: { mode: 'auto' }, mode: 'plan' }, { explicitSettings: { executionScope: 'bad' } },
+  ]) assert.equal((await send(body)).status, 409);
+  assert.equal((await server.agentRuntime.getSession(projectId, session.id))?.messages.length, 0);
+  for (const args of [{}, { nodeIds: [] }, { all: true, nodeIds: ['one'] }]) {
+    assert.equal((await post('/canvases/' + canvasId + '/run', args)).status, 400);
+  }
+  assert.equal(generate.mock.callCount(), 0);
+  assert.equal(server.executor.listJobs().length, 0);
+});
+
+test('polled Agent jobs preserve stale selection errors without writing history or replaying the send', async t => {
+  const { server, projectId, canvasId, session, providers } = await fixture(t);
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
+  let submissions = 0;
+  await assert.rejects(pollJob(async (path, init) => {
+    const response = await server.app.request('/api' + path, init);
+    if (init.method === 'POST') submissions++;
+    assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+    return response.json();
+  }, '/projects/' + projectId + '/agent/sessions/' + session.id + '/messages', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ canvasId, content: 'Only this shot', selectedNodeIds: ['removed-node'] }),
+  }), error => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.status, 409);
+    assert.equal((error.body as { code: string }).code, 'stale_agent_selection');
+    return true;
+  });
+  assert.equal(submissions, 1);
+  assert.equal(generate.mock.callCount(), 0);
+  assert.deepEqual((await server.agentRuntime.getSession(projectId, session.id))?.messages, []);
+});
+
+test('a missing or unreadable target canvas rejects the draft before it reaches the session', async t => {
+  const { store, server, providers, projectId, session, send } = await fixture(t);
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
+  const deleted = await store.createCanvas(projectId, { name: 'Other window' });
+  const orphans = await Promise.all(['opentv-native', 'codex'].map(agentId =>
+    server.agentRuntime.createSession(projectId, { agentId, canvasId: deleted.id })));
+  await store.deleteCanvas(projectId, deleted.id);
+  for (const orphan of orphans) {
+    const res = await send({ agentId: orphan.agentId, canvasId: deleted.id }, orphan.id);
+    assert.equal(res.status, 409);
+    assert.equal((await res.json() as { code: string }).code, 'agent_turn_not_saved');
+    assert.deepEqual((await server.agentRuntime.getSession(projectId, orphan.id))?.messages, []);
+  }
+  t.mock.method(store, 'getCanvas', async () => { throw new Error('Cannot read private project file'); });
+  const res = await send({ agentId: session.agentId });
+  assert.equal(res.status, 409);
+  const payload = await res.json() as { code: string; error: string };
+  assert.equal(payload.code, 'agent_turn_not_saved');
+  assert.doesNotMatch(payload.error, /private project file/);
+  assert.equal((await server.agentRuntime.getSession(projectId, session.id))?.messages.length, 0);
+  assert.equal(generate.mock.callCount(), 0);
+});
+
+test('hosted and standalone Studio requests keep MCP bound to the listening server', { timeout: 10_000 }, async t => {
+  const { server, providers, projectId, session, canvasId } = await fixture(t);
+  const { url } = await server.listen(0, '127.0.0.1');
+  const root = '/projects/' + projectId + '/agent/sessions/';
+  const post = (path: string, content: string) => server.app.request(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', host: 'studio.example', 'x-forwarded-proto': 'https' },
+    body: JSON.stringify({ canvasId, content, mcpUrl: 'http://localhost:1/mcp' }),
+  });
+  t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
+  const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
+  const cli = t.mock.method(runtime, 'runLocalCliTurn', async () => {});
+  for (const prefix of ['/api', '/api/opentv']) {
+    const base = prefix + root;
+    assert.equal((await post(base + session.id + '/messages?wait=1', 'hello')).status, 200);
+    const next = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
+    const finished = Promise.withResolvers<string>();
+    const unsubscribe = server.agentRuntime.subscribeSession(projectId, next.id, current => {
+      if (current.state === 'idle' || current.state === 'failed') finished.resolve(current.state);
+    });
+    try {
+      assert.equal((await post(base + next.id + '/turn', 'edit')).status, 200);
+      assert.equal(await finished.promise, 'idle');
+    } finally {
+      unsubscribe();
+    }
+    const endpoint = new URL(String(cli.mock.calls.at(-1)?.arguments[4]));
+    assert.equal(endpoint.origin + endpoint.pathname, url + '/mcp');
+    assert.ok(endpoint.searchParams.get('turn'));
+    assert.equal((await post(base + session.id + '/queue', 'later')).status, 200);
+  }
+  assert.equal(cli.mock.callCount(), 2);
+});
+
+test('async turns and queue keep the original target, revision and choices until dispatch', async t => {
+  const { server, providers, projectId, canvasId, canvas, store, session, post } = await fixture(t);
+  const url = '/agent/sessions/' + session.id;
+  const explicitSettings = { requiredProviderId: 'atlascloud', executionScope: 'selected' };
+  const body = {
+    content: '选定的镜头', expectedRevision: canvas.revision,
+    selectedNodeIds: ['two'], canvasId, explicitSettings, reasoning: 'medium',
+  };
+  const generate = t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
+  for (const path of ['/turn', '/queue', '/messages?wait=1']) {
+    assert.equal((await post(url + path, { ...body, selectedNodeIds: 'two' })).status, 400);
+    assert.equal((await post(url + path, { ...body, expectedRevision: 'outdated' })).status, 409);
+  }
+  assert.equal((await post(url + '/turn', { ...body, content: '视频只用 OpenDesign 订阅。' })).status, 409);
+  assert.equal((await post(url + '/queue', body)).status, 200);
+  const queued = (await server.agentRuntime.getSession(projectId, session.id))!.queuedMessages![0];
+  assert.deepEqual(queued.explicitSettings, explicitSettings);
+  assert.equal(queued.canvasId, canvasId);
+  assert.equal(queued.expectedRevision, canvas.revision);
+  assert.equal(queued.reasoning, 'medium');
+  await store.createCanvas(projectId, { name: 'Other', activate: true });
+  await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'changed outside' } });
+  const sent = await post(url + '/queue/' + queued.id + '/send', {});
+  assert.equal(sent.status, 409);
+  const after = await server.agentRuntime.getSession(projectId, session.id);
+  assert.equal(after!.queuedMessages![0].id, queued.id);
+  assert.deepEqual(after!.messages, []);
+  assert.equal(generate.mock.callCount(), 0);
+});
+
+for (const scenario of ['auto', 'send now', 'outside edit'] as const) {
+  test(`queued follow-up after two committed writes: ${scenario}`, async t => {
+    const { server, providers, store, projectId, canvasId, canvas, session, post } = await fixture(t);
+    const url = '/agent/sessions/' + session.id;
+    const start = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const unsubscribe = server.agentRuntime.subscribeSession(projectId, session.id, s => {
+      if (s.state === 'failed' || (s.state === 'idle' && !s.queuedMessages?.length)) settled.resolve();
+    });
+    t.after(() => { start.resolve(); finish.resolve(); unsubscribe(); });
+    let calls = 0;
+    t.mock.method(providers, 'generateText', async ({ signal }: TextGenerationRequest) => {
+      if (++calls === 1) {
+        await start.promise;
+        return { content: '', toolCalls: ['a', 'b'].map(id => ({
+          id, type: 'function', function: { name: 'update_node', arguments: JSON.stringify({ nodeId: 'two', prompt: id }) },
+        })) };
+      }
+      if (calls === 2) {
+        signal?.addEventListener('abort', () => finish.resolve(), { once: true });
+        written.resolve();
+        await finish.promise;
+      }
+      return { content: 'ok', toolCalls: [] };
+    });
+    assert.equal((await post(url + '/turn', { content: '修改镜头', canvasId })).status, 200);
+    const payload = {
+      content: '检查结果', canvasId, selectedNodeIds: ['two'], expectedRevision: canvas.revision,
+      explicitSettings: { executionScope: 'selected', requiredProviderId: 'atlascloud' },
+    };
+    const res = await post(url + '/queue', payload);
+    assert.equal(res.status, 200);
+    const queued = (await server.agentRuntime.getSession(projectId, session.id))!.queuedMessages![0];
+    start.resolve();
+    await written.promise;
+    const own = await store.getCanvas(projectId, canvasId);
+    assert.notEqual(own.revision, canvas.revision);
+    assert.equal(own.nodes[1].data.prompt, 'b');
+    if (scenario === 'outside edit') {
+      await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+    }
+    if (scenario === 'send now') assert.equal((await post(url + '/queue/' + queued.id + '/send', {})).status, 200);
+    finish.resolve();
+    await Promise.race([settled.promise, new Promise<void>(resolve => setTimeout(resolve, 2500).unref())]);
+    const saved = (await server.agentRuntime.getSession(projectId, session.id))!;
+    if (scenario === 'outside edit') {
+      assert.equal(saved.state, 'failed');
+      assert.equal(saved.errorCode, 'QUEUE_BLOCKED');
+      assert.match(saved.error!, /画布/);
+      assert.equal(saved.queuedMessages?.[0].expectedRevision, own.revision);
+      assert.equal(saved.queuedMessages?.[0].id, queued.id);
+      assert.equal((await post(url + '/queue/' + queued.id + '/send', {})).status, 409);
+      assert.equal(calls, 2);
+      const cleared = await server.agentRuntime.deleteQueuedMessage(projectId, session.id, queued.id);
+      assert.equal(cleared?.state, 'idle');
+      assert.equal(cleared?.error, undefined);
+    } else {
+      assert.equal(saved.state, 'idle');
+      assert.equal(saved.queuedMessages?.length, 0);
+      const follow = saved.messages.find(m => m.role === 'user' && m.content === payload.content);
+      assert.equal(follow?.expectedRevision, own.revision);
+      assert.deepEqual(follow?.explicitSettings, payload.explicitSettings);
+      assert.equal(calls, 3);
+    }
+  });
+}
+
+test('an enqueue accepted during turn completion is drained after its session edit finishes', async t => {
+  const { server, providers, store, projectId, session } = await fixture(t);
+  const runtime = server.agentRuntime;
+  const complete = Promise.withResolvers<void>();
+  const checking = Promise.withResolvers<void>();
+  const save = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  const unsubscribe = runtime.subscribeSession(projectId, session.id, s => {
+    if (s.state === 'idle' && s.messages.length === 4) settled.resolve();
+  });
+  t.after(() => { complete.resolve(); save.resolve(); unsubscribe(); });
+  t.mock.method(providers, 'generateText', async () => {
+    await complete.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  await runtime.startTurn(projectId, session.id, { content: 'first' });
+  const getCanvas = store.getCanvas.bind(store);
+  t.mock.method(store, 'getCanvas', async (...args: Parameters<typeof getCanvas>) => {
+    checking.resolve();
+    await save.promise;
+    return getCanvas(...args);
+  });
+  const enqueuing = runtime.enqueueMessage(projectId, session.id, { content: 'second' });
+  await checking.promise;
+  const idle = Promise.withResolvers<void>();
+  const first = runtime.subscribeSession(projectId, session.id, s => { if (s.state === 'idle') idle.resolve(); });
+  complete.resolve();
+  await idle.promise;
+  first();
+  save.resolve();
+  await enqueuing;
+  await Promise.race([settled.promise, new Promise<void>(resolve => setTimeout(resolve, 2500).unref())]);
+  const after = await runtime.getSession(projectId, session.id);
+  assert.deepEqual(after?.messages.filter(m => m.role === 'user').map(m => m.content), ['first', 'second']);
+  assert.equal(after?.queuedMessages?.length, 0);
+});
+
+test('manual compaction keeps sourced decisions, ignores inferred permissions and isolates other canvases', async t => {
+  const { server, providers, store, projectId, canvasId, session, send, post } = await fixture(t);
+  let latest = '';
+  const summarizing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    latest = request.messages.at(-1)?.content ?? '';
+    if (request.maxTokens === 900) {
+      summarizing.resolve();
+      await resume.promise;
+    }
+    // A model-written summary must not override the actual billing choice.
+    return { content: request.maxTokens === 900 ? '视频只用 fal。保留配乐。' : 'OK', modelId: 'test' };
+  });
+  for (const content of ['视频只用 AtlasCloud。保留旁白。', '检查首帧', '检查尾帧']) {
+    assert.equal((await send({ content })).status, 200);
+  }
+  const original = (await server.agentRuntime.getSession(projectId, session.id))!.messages[0].id;
+  const compact = post('/agent/sessions/' + session.id + '/compact?wait=1', {});
+  await summarizing.promise;
+  try {
+    const concurrent = await post('/agent/sessions/' + session.id + '/queue', { content: '新消息' });
+    assert.equal(concurrent.status, 409);
+    assert.equal((await concurrent.json() as { code: string }).code, 'agent_settings_conflict');
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await compact).status, 200);
+  const compacted = (await server.agentRuntime.getSession(projectId, session.id))!;
+  assert.ok(!compacted.messages.some(m => m.id === original));
+  assert.deepEqual(compacted.compactedDecisions?.map(d => [d.key, d.value, d.messageId]), [
+    ['videoProvider', 'atlascloud', original], ['preserve:旁白', '旁白', original],
+  ]);
+  assert.equal((await send({ content: '继续' })).status, 200);
+  assert.match(latest, /<confirmed_decision>.*atlascloud.*旁白/);
+  assert.equal((await send({ canvasId, content: '视频改用 OpenDesign。' })).status, 200);
+  assert.equal((await send({ content: '下一幕' })).status, 200);
+  assert.match(latest, /<confirmed_decision>.*opendesign-account/);
+  const other = await store.createCanvas(projectId, { name: 'Other' });
+  const request = { canvasId: other.id, content: '初稿', selectedNodeIds: [] };
+  const mismatch = await send(request);
+  assert.equal(mismatch.status, 409);
+  assert.equal((await mismatch.json() as { code: string }).code, 'session_canvas_mismatch');
+  assert.match(latest, /<confirmed_decision>.*opendesign-account/);
+  const next = await server.agentRuntime.createSession(projectId, { canvasId: other.id, modelId: 'test' });
+  assert.equal((await send(request, next.id)).status, 200);
+  assert.match(latest, /<user_query>初稿<\/user_query>/);
+  assert.doesNotMatch(latest, /confirmed_decision|history_summary|atlascloud|配乐|旁白/);
+});
+
+test('native carries forward only its own write revision and refuses a concurrent edit', async t => {
+  const { providers, send, store, projectId, canvasId, canvas } = await fixture(t);
+  const requests: TextGenerationRequest[] = [];
+  const update = (id: string, nodeId: string) => ({
+    id, type: 'function', function: { name: 'update_node', arguments: JSON.stringify({ nodeId, prompt: id }) },
+  });
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    requests.push(request);
+    if (requests.length === 2) await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+    const toolCalls = requests.length === 1
+      ? [update('invalid', 'one'), update('ok1', 'two'), update('ok2', 'two')]
+      : requests.length === 2 ? [update('outdated', 'two')] : [];
+    return { modelId: 'test', content: '', toolCalls };
+  });
+  const response = await send({
+    explicitSettings: { executionScope: 'selected', requiredProviderId: 'atlascloud' }, expectedRevision: canvas.revision,
+  });
+  assert.equal(response.status, 200);
+  const input = requests[0].messages.at(-1)?.content ?? '';
+  assert.match(input, /<explicit_settings>.*selected.*atlascloud.*<\/explicit_settings>\s*<user_query>/);
+  const records = (await response.json() as any).session.messages.at(-1).toolCalls;
+  assert.deepEqual(records.map((r: any) => r.status), ['error', 'completed', 'completed', 'error']);
+  assert.match(records[3].error, /revision conflict/);
+  assert.deepEqual((await store.getCanvas(projectId, canvasId)).nodes.map(n => n.data.prompt), ['one', 'outside']);
+});
+
+test('MCP advances only queued baselines from its own canvas and chain of committed revisions', async t => {
+  const { bind, mcp, store, projectId, canvasId, canvas } = await fixture(t);
+  const guard = bind('auto');
+  const update = async (prompt: string) => {
+    const result = await mcp(guard, 'update_node', { nodeId: 'two', prompt });
+    assert.ok(!result.isError);
+    return guard.binding.revision;
+  };
+  const intermediate = await update('first');
+  const last = await update('last');
+  assert.notEqual(intermediate, canvas.revision);
+  assert.notEqual(last, intermediate);
+  const item = { id: 'q', requestId: 'r', createdAt: 0, updatedAt: 0, content: 'check', canvasId, expectedRevision: canvas.revision };
+  const queue = [item, { ...item, expectedRevision: intermediate }, { ...item, canvasId: 'other' },
+    { ...item, expectedRevision: 'stale' }];
+  await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+  assert.ok(!(await mcp(guard, 'get_canvas', {})).isError);
+  assert.ok((await mcp(guard, 'update_node', { nodeId: 'two', prompt: 'rejected' })).isError);
+  guard.advanceQueue({ projectId: 'other', queuedMessages: queue });
+  assert.equal(queue[0].expectedRevision, canvas.revision);
+  guard.advanceQueue({ projectId, queuedMessages: queue });
+  assert.deepEqual(queue.map(q => q.expectedRevision), [last, last, canvas.revision, 'stale']);
+});
+
+test('MCP checks scope, mode, selected target, paid route and replay independent of model arguments', async t => {
+  const { server, bind, mcp, store, projectId, canvasId, canvas } = await fixture(t);
+  for (const turn of [undefined, bind('auto')]) {
+    for (const args of [{}, { nodeIds: [] }, { all: true, nodeIds: ['two'] }]) {
+      assert.equal((await mcp(turn, 'run_workflow', args)).isError, true);
+    }
+  }
+  const turn = bind('auto', 'selected');
+  for (const [guard, name, args] of [
+    [turn, 'delete_node', { nodeId: 'one' }], [turn, 'run_workflow', { nodeIds: ['one'] }],
+    [turn, 'run_node', { canvasId: 'other', nodeId: 'two' }],
+    [bind('auto'), 'run_workflow', { all: true }],
+    [bind('auto'), 'run_workflow', { nodeIds: ['one', 'two'] }],
+    [bind('plan'), 'add_node', { type: 'video' }],
+    [bind('canvas-only'), 'run_node', { nodeId: 'two' }],
+  ] as const) assert.equal((await mcp(guard, name, args)).isError, true);
+  assert.equal(server.executor.listJobs().length, 0);
+  const nodeRun = t.mock.method(server.executor, 'runNode');
+  const result = await mcp(turn, 'run_node', { nodeId: 'two', idempotencyKey: 'host-1', requiredProviderId: 'fal' });
+  assert.ok(!result.isError, JSON.stringify(result.structuredContent));
+  const options = nodeRun.mock.calls[0].arguments[3];
+  assert.equal(options?.requiredProviderIds?.video, 'atlascloud');
+  assert.equal(options?.requiredProviderId, undefined);
+  assert.equal(options?.expectedRevision, canvas.revision);
+  assert.deepEqual(options?.authorizedNodeIds, ['two']);
+  assert.equal(options?.idempotencyKey, turn.taskId + ':two');
+  const replay = await mcp(turn, 'run_workflow', { nodeIds: ['two'], idempotencyKey: 'host-2' });
+  assert.match(String(replay.structuredContent?.error), /already completed/);
+  await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+  const stale = await mcp(turn, 'update_node', { nodeId: 'two', prompt: 'overwrite' });
+  assert.equal(stale.structuredContent?.code, 'CANVAS_REVISION_CONFLICT');
+});
+
+for (const transport of ['native', 'MCP'] as const) {
+  test(`${transport} checks only workflows launched by this selected turn and still enforces node bounds`, async t => {
+    const { server, bind, mcp, session, canvasId, projectId } = await fixture(t);
+    const turn = bind('auto', 'selected');
+    const other = bind('auto', 'selected');
+    const call = async (guard: TurnGuard, name: string, args: object) => {
+      if (transport === 'native') {
+        return await server.agentRuntime.executeNativeTool(session, name, { canvasId, ...args }, guard) as Record<string, unknown>;
+      }
+      const result = await mcp(guard, name, args);
+      if (result.isError) throw new Error(String(result.structuredContent?.error));
+      return result.structuredContent!;
+    };
+    const result = await call(turn, 'run_workflow', { nodeIds: ['two'] });
+    const jobId = transport === 'native' ? result.jobId : (result.job as { id: string }).id;
+    assert.equal(typeof jobId, 'string');
+    const found = await call(turn, 'get_job', { jobId });
+    assert.equal((found.job as { status: string }).status, 'completed');
+    const workflow = server.executor.getJob(String(jobId))!;
+    assert.equal(turn.canAccessJob({ ...workflow, projectId: 'other' }), false);
+    assert.equal(turn.canAccessJob({ ...workflow, canvasId: 'other' }), false);
+    assert.equal((await call(turn, 'cancel_job', { jobId })).cancelled, false);
+    const node = server.executor.listJobs(projectId).find(j => j.nodeId === 'two')!;
+    assert.equal((await call(turn, 'get_job', { jobId: node.id })).found, true);
+    for (const op of ['get_job', 'cancel_job']) {
+      await assert.rejects(call(other, op, { jobId }), /outside this turn/);
+    }
+    const unrelated = await server.executor.runNode(projectId, canvasId, 'one');
+    await assert.rejects(call(turn, 'get_job', { jobId: unrelated.job.id }), /outside this turn/);
+    await assert.rejects(call(turn, 'cancel_job', { jobId: unrelated.job.id }), /outside this turn/);
+    const visible = await call(other, 'list_jobs', {});
+    assert.deepEqual((visible.jobs as { id: string }[]).map(j => j.id), [node.id]);
+    assert.equal(visible.totalCount, 1);
+  });
+}
+
+test('a selected MCP turn can inspect and cancel its in-flight workflow before run_workflow returns', async t => {
+  const { bind, mcp, server, projectId } = await fixture(t);
+  const turn = bind('auto', 'selected');
+  const other = bind('auto', 'selected');
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let aborted = false;
+  t.mock.method(server.executor, 'runNode', async (...args: Parameters<typeof server.executor.runNode>) => {
+    const signal = args[3]?.signal;
+    started.resolve();
+    await finish.promise;
+    aborted = Boolean(signal?.aborted);
+    throw new Error('fixture stopped');
+  });
+  const pending = mcp(turn, 'run_workflow', { nodeIds: ['two'] });
+  await started.promise;
+  const jobId = server.executor.listJobs(projectId).find(j => j.kind === 'workflow')!.id;
+  try {
+    assert.equal((await mcp(other, 'cancel_job', { jobId })).isError, true);
+    const { structuredContent: status } = await mcp(turn, 'get_job', { jobId });
+    assert.equal((status?.job as { status: string } | undefined)?.status, 'running');
+    assert.equal((await mcp(turn, 'cancel_job', { jobId })).structuredContent?.cancelled, true);
+  } finally {
+    finish.resolve();
+    await pending;
+  }
+  assert.ok(aborted);
+  assert.equal(server.executor.getJob(jobId)?.status, 'cancelled');
+  assert.equal((await mcp(turn, 'get_job', { jobId })).structuredContent?.found, true);
+});
+
+test('steering a selected turn compares node sets and queues changed or cleared targets', async t => {
+  const { server, providers, store, session, projectId, canvasId } = await fixture(t);
+  await store.addNode(projectId, canvasId, { id: 'three', type: 'text', data: { prompt: 'three' } });
+  const runtime = server.agentRuntime;
+  const finish = Promise.withResolvers<void>();
+  t.mock.method(providers, 'generateText', async ({ signal }: TextGenerationRequest) => {
+    signal?.addEventListener('abort', () => finish.resolve(), { once: true });
+    await finish.promise;
+    return { content: 'ok' };
+  });
+  await runtime.startTurn(projectId, session.id, {
+    content: '选中两镜', canvasId, selectedNodeIds: ['one', 'two'], explicitSettings: { executionScope: 'selected' },
+  });
+  const live = (runtime as unknown as { activeRuns: Map<string, {
+    liveHandle?: { steer: (text: string) => Promise<void> }; promise: Promise<unknown>;
+  }> }).activeRuns.get(JSON.stringify([projectId, session.id]))!;
+  const steers: string[] = [];
+  live.liveHandle = { steer: async text => { steers.push(text); } };
+  const follow = (selectedNodeIds: string[], explicitSettings?: AgentExplicitSettings) =>
+    runtime.startTurn(projectId, session.id, { content: '跟进', followUpMode: 'steer', selectedNodeIds, explicitSettings });
+  try {
+    assert.equal((await follow(['two', 'one'])).steered, true);
+    assert.equal((await follow(['two', 'three'])).queued, true);
+    assert.equal((await follow(['one'])).queued, true);
+    assert.equal((await follow([])).queued, true);
+    assert.equal((await follow(['two', 'one'], { executionScope: 'selected' })).steered, true);
+    assert.equal(steers.length, 2);
+    const saved = await runtime.getSession(projectId, session.id);
+    assert.deepEqual(saved?.queuedMessages?.map(q => q.selectedNodeIds), [['two', 'three'], ['one'], []]);
+  } finally {
+    await runtime.stopSession(projectId, session.id);
+    finish.resolve();
+    await assert.rejects(live.promise, { name: 'AbortError' });
+  }
+});
+
+test('standalone MCP forwards the required source for individual and batch execution', async t => {
+  const { server, mcp } = await fixture(t);
+  const one = t.mock.method(server.executor, 'runNode');
+  const batch = t.mock.method(server.executor, 'runWorkflow');
+  assert.ok(!(await mcp(undefined, 'run_node', { nodeId: 'one', requiredProviderId: 'fal' })).isError);
+  assert.equal(one.mock.calls[0].arguments[3]?.requiredProviderId, 'fal');
+  assert.ok(!(await mcp(undefined, 'run_workflow', { nodeIds: ['two'], requiredProviderId: 'atlascloud' })).isError);
+  assert.equal(batch.mock.calls[0].arguments[2]?.requiredProviderId, 'atlascloud');
+});
+
+test('a new project can run all its newly created nodes by ID and an explicit full run stays available', async t => {
+  const { bind, mcp, store, projectId, canvasId } = await fixture(t);
+  const existing = bind('auto');
+  assert.ok(!(await mcp(existing, 'run_node', { nodeId: 'one' })).isError);
+  assert.match(String((await mcp(existing, 'run_node', { nodeId: 'two' })).structuredContent?.error), /whole-canvas/);
+  const first = bind('auto');
+  const empty = await store.updateCanvas(projectId, canvasId, { nodes: [] });
+  first.binding.initialNodeIds = [];
+  first.binding.revision = empty.revision!;
+  for (const id of ['one','two']) {
+    const added = await mcp(first, 'add_node', { id, type: 'text', prompt: id });
+    assert.ok(!added.isError, JSON.stringify(added.structuredContent));
+  }
+  const result = await mcp(first, 'run_workflow', { nodeIds: ['one', 'two'] });
+  assert.ok(!result.isError, JSON.stringify(result.structuredContent));
+  const all = bind('auto', 'all');
+  all.binding.revision = (await store.getCanvas(projectId, canvasId)).revision!;
+  assert.ok(!(await mcp(all, 'run_workflow', { all: true })).isError);
+});
+
+test('all selectable CLI adapters carry structured user data and a scoped MCP endpoint', () => {
+  const mcpUrl = 'http://127.0.0.1:41730/mcp?turn=example';
+  const turn = '<opentv_turn><user_focus>shot</user_focus><user_request><user_query>rain</user_query></user_request></opentv_turn>';
+  for (const agentId of ['codex', 'agy', 'claude', 'hermes', 'dsh']) {
+    const cli = buildLocalCliInvocation({
+      agentId, mode: 'auto', projectRootDir: '.', instructions: 'instructions', latestUserMsg: turn, mcpUrl, baseEnv: {},
+    });
+    assert.equal(cli.env.OPENTV_MCP_URL, mcpUrl);
+    if (['codex', 'agy', 'claude'].includes(agentId)) {
+      assert.ok(cli.stdinPayload?.includes(turn));
+      assert.ok(!cli.args.join(' ').includes(turn));
+    } else assert.ok(cli.args.at(-1)?.includes(turn));
+  }
+});
