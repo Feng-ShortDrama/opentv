@@ -243,6 +243,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         '/assets/',
         '/mcp-hub',
         '/plugins',
+        '/skills',
         '/usage',
         '/academy',
         '/featured',

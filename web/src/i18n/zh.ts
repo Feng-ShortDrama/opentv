@@ -64,6 +64,7 @@ export const zh = {
     academy: '学院',
     featured: '模板库',
     challenge: '创作者挑战赛',
+    skills: '技能广场',
     balance: '余量',
     sidebarBalance: '余额',
     cloudBalance: '云端可用余额',

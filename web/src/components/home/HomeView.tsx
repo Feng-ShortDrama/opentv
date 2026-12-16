@@ -30,9 +30,13 @@ import {
   partitionHomeImportFiles,
 } from '@shared/asset-drop';
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
+import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
+import { useSkillsStore } from '../../store/useSkillsStore';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import slashSkillsCss from './slash-skills.css?inline';
 import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -85,6 +89,14 @@ export function HomeView() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+  const skills = useSkillsStore((s) => s.skills);
+  const skillsLoaded = useSkillsStore((s) => s.skillsLoaded);
+  const skillsLoading = useSkillsStore((s) => s.skillsLoading);
+  const skillsError = useSkillsStore((s) => s.skillsError);
+  const refreshSkills = useSkillsStore((s) => s.refreshSkills);
+  const pendingSkillIds = useSkillsStore((s) => s.pendingSkillIds);
+  const clearPendingSkills = useSkillsStore((s) => s.clearPendingSkills);
+  const trackSkillMarketplaceAction = useSkillsStore((s) => s.trackSkillMarketplaceAction);
 
   const drafts = useAppStore((s) => s.preferences);
   const scope = agentDraftScope(accountStatus);
@@ -126,6 +138,7 @@ export function HomeView() {
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionTab, setMentionTab] = useState<'model' | 'file'>('model');
   const [slashOpen, setSlashOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const persistedAgent = lastAgentSelection ?? defaultAgentSetting;
@@ -288,8 +301,76 @@ export function HomeView() {
     requestAnimationFrame(() => composerInputRef.current?.focus());
   };
 
+  // Load skills lazily when slash picker opens or a pending skill is mounted from Marketplace
+  useEffect(() => {
+    if ((slashOpen || pendingSkillIds.length > 0) && !skillsLoaded && !skillsLoading && !skillsError) {
+      void refreshSkills();
+    }
+  }, [slashOpen, pendingSkillIds.length, skillsLoaded, skillsLoading, skillsError, refreshSkills]);
+
+  useEffect(() => {
+    if (pendingSkillIds.length === 0 || !skillsLoaded) return;
+    setMentions((prev) => {
+      const next = [...prev];
+      for (const id of pendingSkillIds) {
+        const skill = skills.find((s) => s.id === id && s.enabled);
+        if (!skill || next.some((m) => m.kind === 'skill' && m.id === skill.id)) continue;
+        next.push({
+          kind: 'skill',
+          id: skill.id,
+          label: isZh ? skill.titleZh : skill.titleEn,
+          sublabel: skill.slashCommand,
+          value: skill.slashCommand,
+        });
+      }
+      return next;
+    });
+    clearPendingSkills();
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }, [pendingSkillIds, skillsLoaded, skills, isZh, clearPendingSkills]);
+
+  const filteredSlashSkills = useMemo(() => {
+    const enabled = skills.filter((s) => s.enabled);
+    const q = slashQuery.trim().toLowerCase();
+    if (!q) return enabled;
+    return enabled.filter(
+      (s) =>
+        s.slashCommand.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        s.titleZh.toLowerCase().includes(q) ||
+        s.titleEn.toLowerCase().includes(q) ||
+        s.tags.some((tag) => tag.toLowerCase().includes(q)),
+    );
+  }, [skills, slashQuery]);
+
+  const applySlashSkill = (skill: (typeof skills)[number]) => {
+    setMentions((prev) =>
+      prev.some((m) => m.kind === 'skill' && m.id === skill.id)
+        ? prev
+        : [
+            ...prev,
+            {
+              kind: 'skill',
+              id: skill.id,
+              label: isZh ? skill.titleZh : skill.titleEn,
+              sublabel: skill.slashCommand,
+              value: skill.slashCommand,
+            },
+          ],
+    );
+    trackSkillMarketplaceAction('mount_skill', {
+      skill_id: publicSkillTrackingId(skill),
+      source: 'home_slash',
+    });
+    setPrompt((prev) => prev.replace(/(^|\s)\/[a-z0-9-]*$/i, '$1'));
+    setSlashQuery('');
+    setSlashOpen(false);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
   const applySlashCommand = (cmd: (typeof slashCommands)[number]) => {
     setSlashOpen(false);
+    setSlashQuery('');
     if ('action' in cmd && cmd.action === 'mode:plan') {
       setExecutionMode('plan');
       setPrompt((prev) => (prev.trim() === '/' ? '' : prev));
@@ -761,8 +842,16 @@ export function HomeView() {
                   </Button>
                 )}
                 {mentions.map((m) => (
-                  <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
-                    <RiCpuLine size={10} aria-hidden="true" />
+                  <span
+                    key={`${m.kind}:${m.id}`}
+                    className="otv-user-mention-tag"
+                    data-testid={m.kind === 'skill' ? `home-mounted-skill-${m.id}` : undefined}
+                  >
+                    {m.kind === 'skill' ? (
+                      <RiMagicLine size={10} aria-hidden="true" />
+                    ) : (
+                      <RiCpuLine size={10} aria-hidden="true" />
+                    )}
                     <span>{m.label}</span>
                     <Button
                       variant="plain"
@@ -793,11 +882,19 @@ export function HomeView() {
                 if (val.endsWith('@')) {
                   setMentionOpen(true);
                   setSlashOpen(false);
+                  setSlashQuery('');
                   setSettingsOpen(false);
-                } else if (val === '/') {
-                  setSlashOpen(true);
-                  setMentionOpen(false);
-                  setSettingsOpen(false);
+                } else {
+                  const slashMatch = /(?:^|\s)\/([a-z0-9-]*)$/i.exec(val);
+                  if (slashMatch) {
+                    setSlashQuery(slashMatch[1] ?? '');
+                    setSlashOpen(true);
+                    setMentionOpen(false);
+                    setSettingsOpen(false);
+                  } else if (slashOpen) {
+                    setSlashOpen(false);
+                    setSlashQuery('');
+                  }
                 }
               }}
               onPaste={(e) => {
@@ -926,6 +1023,7 @@ export function HomeView() {
                   className="otv-icon-action"
                   disabled={busy}
                   onClick={() => {
+                    setSlashQuery('');
                     setSlashOpen((v) => !v);
                     setMentionOpen(false);
                     setSettingsOpen(false);
@@ -1051,6 +1149,7 @@ export function HomeView() {
                 className="otv-mention-popover otv-slash-popover otv-home-popover"
                 data-testid="home-slash-popover"
               >
+                <LazyStyle id="otv-slash-skills" css={slashSkillsCss} />
                 {slashCommands.map((cmd) => (
                   <Button
                     variant="plain"
@@ -1065,6 +1164,29 @@ export function HomeView() {
                     </span>
                   </Button>
                 ))}
+                {filteredSlashSkills.length > 0 && (
+                  <>
+                    <div className="otv-slash-section-label">{t.app.skills}</div>
+                    {filteredSlashSkills.map((skill) => (
+                      <Button
+                        variant="plain"
+                        key={skill.id}
+                        type="button"
+                        className="otv-picker-row"
+                        data-testid={`home-slash-skill-${skill.id}`}
+                        onClick={() => applySlashSkill(skill)}
+                      >
+                        <span className="otv-home-mention-lead">
+                          <RiMagicLine size={13} aria-hidden="true" />
+                          <span className="otv-truncate">
+                            {isZh ? skill.titleZh : skill.titleEn}
+                          </span>
+                        </span>
+                        <span className="otv-mention-sublabel">{skill.slashCommand}</span>
+                      </Button>
+                    ))}
+                  </>
+                )}
               </div>
             )}
 
