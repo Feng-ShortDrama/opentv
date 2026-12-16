@@ -28,17 +28,18 @@ ${script}`, { mode: 0o700 });
   const projectStore = new ProjectStore(dir);
   const { project } = await projectStore.createProject({ name: 'Fixture' });
   const runtime = new AgentRuntime({ projectStore, providers: new ProviderService(config) });
-  return async (modelId: string, permissionMode: 'auto' | 'on-request' = 'auto', mode: 'auto' | 'plan' = 'auto') => {
+  const send = async (modelId: string, permissionMode: 'auto' | 'on-request' = 'auto', mode: 'auto' | 'plan' | 'canvas-only' = 'auto') => {
     const session = await runtime.createSession(project.id, { agentId, modelId, mode, permissionMode });
     const result = await runtime.sendMessage(project.id, session.id, { content: 'Create two nodes' });
     return result.messages.at(-1)?.content;
   };
+  return { send, scenario: (name: string) => writeFile(path.join(dir, 'scenario'), name) };
 }
 
 test('DSH preserves the profile provider, accepts explicit routes and leaves Default alone', {
   skip: process.platform === 'win32',
 }, async t => {
-  const send = await fixture(t, 'dsh', `
+  const { send } = await fixture(t, 'dsh', `
 if (args.includes('--dump-config')) {
   console.log('- id: agent-default-model\\n  config: ' + (process.env.PROFILE_CONFIG || '{provider: opencode-go}'));
 } else if (args.includes('--patch')) {
@@ -53,6 +54,7 @@ if (args.includes('--dump-config')) {
   assert.equal(await send('deepseek-v4.1-flash'), 'opencode-go/deepseek-v4.1-flash');
   process.env.PROFILE_CONFIG = '{model: old, private: never-display}';
   await assert.rejects(send('deepseek-v4.1-flash'), (error: Error) => {
+    assert.equal((error as Error & { code: string }).code, 'dsh_missing_provider');
     assert.match(error.message, /agent-default-model\.provider/);
     assert.doesNotMatch(error.message, /never-display/);
     return true;
@@ -66,7 +68,7 @@ if (args.includes('--dump-config')) {
 test('agy negotiates explicit models over ACP and preserves fallback permissions', {
   skip: process.platform === 'win32',
 }, async t => {
-  const send = await fixture(t, 'agy', `
+  const { send, scenario } = await fixture(t, 'agy', `
 const fs = require('node:fs');
 const scenario = fs.existsSync(__dirname + '/scenario') ? fs.readFileSync(__dirname + '/scenario', 'utf8') : '';
 if (args[0] === 'acp') {
@@ -105,18 +107,19 @@ if (args[0] === 'acp') {
 `);
   assert.equal(await send('default'), 'unchanged');
   assert.equal(await send(model), model);
-  await writeFile(path.join(process.env.HOME!, 'scenario'), 'current');
+  await scenario('current');
   assert.equal(await send(model), 'unchanged');
-  await writeFile(path.join(process.env.HOME!, 'scenario'), 'config');
+  await scenario('config');
   assert.equal(await send(model), 'route=' + model);
-  await writeFile(path.join(process.env.HOME!, 'scenario'), 'fallback');
+  await scenario('fallback');
   const stream = '--input-format stream-json --output-format stream-json';
   const flags = stream + ' --model ' + model;
   assert.equal(await send(model), flags + ' --dangerously-skip-permissions');
   assert.equal(await send(model, 'on-request'), flags);
+  assert.equal(await send(model, 'auto', 'canvas-only'), flags);
   assert.equal(await send(model, 'auto', 'plan'), stream + ' --mode plan --model ' + model);
-  await writeFile(path.join(process.env.HOME!, 'scenario'), 'error');
+  await scenario('error');
   await assert.rejects(send(model), /flags provided but not defined: -bad/);
-  await writeFile(path.join(process.env.HOME!, 'scenario'), 'auth');
+  await scenario('auth');
   await assert.rejects(send(model), /authentication failed/);
 });

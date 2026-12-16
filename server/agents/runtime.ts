@@ -833,8 +833,9 @@ export async function readSwitchedAgentModel(
   return model;
 }
 
-const DSH_MISSING_PROVIDER =
-  'DSH 缺少 agent-default-model.provider，请指定 provider/model。Missing DSH provider. Select provider/model.';
+function missingDshProvider() {
+  return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
+}
 
 async function writeDshModelPatch(
   args: string[], projectDir: string, patch: string, modelId: string,
@@ -842,7 +843,6 @@ async function writeDshModelPatch(
 ) {
   const [prefix, ...rest] = modelId.split('/');
   const id = 'agent-default-model';
-  const missingProvider = new Error(DSH_MISSING_PROVIDER);
   const flag = args.indexOf('--patch');
   try {
     // A configured Cordis overlay can also contain plugin registrations.
@@ -866,23 +866,22 @@ async function writeDshModelPatch(
       if (!Array.isArray(rows)) throw new Error();
       provider = rows.findLast(row => row?.id === id)?.config?.provider;
     }
-    if (typeof provider !== 'string' || !provider.trim()) throw missingProvider;
+    if (typeof provider !== 'string' || !provider.trim()) throw missingDshProvider();
     const config = { provider, model: rest.length ? rest.join('/') : modelId };
     if (existing) existing.config = { ...existing.config, ...config };
     else entries.push({ id, config });
     await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
   } catch (error) {
     signal.throwIfAborted();
-    if (error === missingProvider) throw error;
+    if (error instanceof AgentTurnError) throw error;
     // A config dump or YAML diagnostic may contain private settings.
-    throw new Error('本地 Agent 执行失败，请检查 DSH profile、OPENTV_DSH_PATCH 和临时目录。Check the DSH profile, OPENTV_DSH_PATCH and temporary directory.');
+    throw new AgentTurnError('dsh_config_error', 'Check the DSH installation, profile, OPENTV_DSH_PATCH and temporary directory.');
   }
   if (flag < 0) args.splice(-1, 0, '--patch', patch);
   else args[flag + 1] = patch;
 }
 
 function cliFailureSummary(agentId: string, diagnostic: string): string {
-  if (agentId === 'dsh' && /\$\.provider missing required value/i.test(diagnostic)) return DSH_MISSING_PROVIDER;
   if (agentId === 'dsh' && /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic)) {
     return 'DeepSeek Harness 缺少凭据。请在启动 OpenTV 的环境中设置 DEEPSEEK_API_KEY，重启 OpenTV 后重试。';
   }
@@ -3158,7 +3157,10 @@ ${choiceHint}
         const msgId = randomUUID();
         let fullText = '';
         await new Promise<void>((resolve, reject) => {
-          const failure = (diagnostic: string) => new Error(cliFailureSummary(canonicalAgentId, diagnostic));
+          const failure = (diagnostic: string) =>
+            canonicalAgentId === 'dsh' && diagnostic.includes('$.provider missing required value')
+              ? missingDshProvider()
+              : new Error(cliFailureSummary(canonicalAgentId, diagnostic));
           let child;
           try {
             child = spawn(bin, args, {
@@ -4197,7 +4199,7 @@ ${choiceHint}
       const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
       session.error = aborted ? '已手动停止当前生成' : message;
       session.errorCode = code;
-      if (native) session.turnError = {
+      if (native || (agentId === 'dsh' && error instanceof AgentTurnError)) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
         details: error instanceof AgentTurnError ? error.details : billing,
       };

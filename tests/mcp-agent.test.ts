@@ -3041,7 +3041,7 @@ if (args.at(-1).includes('FAIL')) {
 
       // Discovery still has a cached path when the CLI disappears before spawn.
       await rm(path.join(dir, agentId));
-      const expected = agentId === 'hermes' ? /hermes setup/ : /本地 Agent 执行失败/;
+      const expected = agentId === 'hermes' ? /hermes setup/ : /DSH installation/;
       await assert.rejects(runtime.sendMessage(project.id, session.id, { content }), expected);
       const failed = await runtime.getSession(project.id, session.id);
       assert.match(failed!.error!, expected);
