@@ -1180,7 +1180,7 @@ test('OPEND-7358: billing follows the selected role, including shared personal w
   assert.equal(await text(balance), '$25.0000');
   assert.match(await text('[data-testid="settings-usage-plan-label"]') ?? '', /Go/);
   assert.equal(await page.$('a[data-testid^="settings-subscription-"]'), null);
-  assert.match(await text(select) ?? '', /成员/);
+  assert.equal(await text(select), '个人 · 成员 · Shared Studio');
   await page.click(notice);
   await page.waitForFunction(() => document.body.innerText.includes('如需充值或管理订阅，请联系工作区所有者'));
   await page.click('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button');

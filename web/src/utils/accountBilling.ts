@@ -87,11 +87,15 @@ export function formatWorkspaceOptionLabel(
       : isZh
         ? '个人'
         : 'Personal';
-  const role = workspace.role?.trim();
-  const roleLabel = role?.toLowerCase() === 'owner'
-    ? isZh ? '所有者' : 'Owner'
-    : role?.toLowerCase() === 'member'
-      ? isZh ? '成员' : 'Member'
-      : role;
-  return `${prefix} · ${workspace.workspaceName}${roleLabel ? ` (${roleLabel})` : ''}`;
+  let role = workspace.role?.trim();
+  switch (role?.toLowerCase()) {
+    case 'owner':
+      role = isZh ? '所有者' : 'Owner';
+      break;
+    case 'member':
+      role = isZh ? '成员' : 'Member';
+      break;
+  }
+  // Keep the role visible when the switcher truncates a long workspace name.
+  return [prefix, role, workspace.workspaceName].filter(Boolean).join(' · ');
 }
