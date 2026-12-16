@@ -964,3 +964,20 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Keep the last media row and detail actions reachable below the floating Agent. */
+.otv-canvas-stage[data-agent-launcher] .otv-sb-detail-body {
+  padding-bottom: calc(var(--agent-launcher-space) + var(--od-space-12));
+}
+
+@container storyboard-root (width > 720px) {
+  .otv-canvas-stage[data-agent-launcher] .otv-sb-overview-media {
+    padding-bottom: calc(var(--agent-launcher-space) + var(--od-space-12));
+  }
+}
+
+@container canvas-stage (max-width: 720px) {
+  .otv-storyboard:has(.otv-sb-overview-footer) + .otv-agent-launcher {
+    bottom: var(--od-space-6);
+  }
+}
