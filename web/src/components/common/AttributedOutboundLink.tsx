@@ -183,6 +183,7 @@ export function AttributedOutboundLink<A extends UiClickArea>({
   const standalone = useAppStore(s => s.standalone);
   const canCheckout = useAppStore(showPricing);
   const openModal = useAppStore(s => s.openModal);
+  if (standalone && !canCheckout && targetKind !== 'go') return null;
   if (!standalone && targetKind !== 'go') {
     return (
       <Button
