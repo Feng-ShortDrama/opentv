@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs, { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -162,6 +163,11 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const dir = await makeTempDir('h3-fallback-');
     const name = 'FL2VA/transformer/model.safetensors';
     t.mock.property(manifest, 'files', [{ path: name, size: bytes.length, sha256: artifact.sha256 }]);
+    // A small CI disk can fit the fixture and the safety margin, but not the full model.
+    let available = 1024 ** 3 + bytes.length - 1;
+    const disk = t.mock.method(fs, 'statfs', async () => ({ bavail: available, bsize: 1 }));
+    syncBuiltinESMExports();
+    t.after(() => { disk.mock.restore(); syncBuiltinESMExports(); });
     const requests: string[] = [];
     const logs: string[] = [];
     let mode = 'http';
@@ -177,6 +183,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     });
     const file = path.join(dir, name);
     const run = () => prepareWeights(dir, dir, true, new AbortController().signal, () => {}, false, line => logs.push(line));
+    await assert.rejects(run(), { code: 'ENOSPC' });
+    assert.deepEqual(requests, []);
+    available++;
     for (mode of ['http', 'network', 'redirect']) {
       await run();
       assert.deepEqual(requests.splice(0), ['hf-mirror.com', 'huggingface.co']);

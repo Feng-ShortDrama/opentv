@@ -19,7 +19,7 @@ export async function prepareWeights(
   if (!(await lstat(directory)).isDirectory()) throw new Error('Select a local model folder');
   // Only allow the known data paths. Refuse links within a selected folder.
   const dirs = new Set<string>();
-  let remaining = totalWeightBytes;
+  let remaining = 0;
   for (const file of manifest.files) {
     signal.throwIfAborted();
     let dir = directory;
@@ -33,8 +33,10 @@ export async function prepareWeights(
     const target = path.join(directory, file.path);
     const existing = await regularFile(target);
     const partial = await regularFile(target + '.part');
-    if (existing?.size === file.size) remaining -= file.size;
-    else if (partial && partial.size <= file.size) remaining -= partial.size;
+    if (existing?.size !== file.size) {
+      const resumable = partial && partial.size <= file.size ? partial.size : 0;
+      remaining += file.size - resumable;
+    }
   }
   const disk = await statfs(directory);
   if (!offline && remaining && disk.bavail * disk.bsize < remaining + 1024 ** 3) {
