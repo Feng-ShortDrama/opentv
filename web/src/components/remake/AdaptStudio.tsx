@@ -867,6 +867,16 @@ function SourceCard({
   );
 }
 
+function BreakdownPanel({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="adp-breakdown">
+      <div className="adp-stage" role="region" aria-label={label} tabIndex={0}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Studio
 // ---------------------------------------------------------------------------
@@ -2179,7 +2189,7 @@ export function AdaptStudio() {
 
       {/* Step 1 · Breakdown & adaptation direction */}
       {effectiveStep === 1 && (
-        <div className="adp-stage">
+        <BreakdownPanel label={t.breakdown}>
           <section className="adp-block">
             <div className="adp-lead">
               <span className="adp-kicker">
@@ -2461,7 +2471,11 @@ export function AdaptStudio() {
               </span>
             </div>
           </section>
+        </BreakdownPanel>
+      )}
 
+      {effectiveStep === 1 && (
+        <>
           {draftError && <Alert variant="error" description={draftError} />}
 
           <footer className="adp-dock">
@@ -2541,7 +2555,7 @@ export function AdaptStudio() {
               </Button>
             </div>
           </footer>
-        </div>
+        </>
       )}
 
       {/* Step 2 · Casting & script */}
