@@ -943,6 +943,17 @@ describe('desktop update entry points', () => {
     });
   }
 
+  test('closing during navigation away from the splash skips the canvas save probe', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { load: Promise.withResolvers() });
+    f.window.webContents.getURL = () => f.splashes[0];
+    const closed = once(f.window, 'closed');
+    f.window.close();
+    await closed;
+    assert.deepEqual(f.actions, []);
+    assert.deepEqual(f.dialogs, []);
+    assert.deepEqual(f.healthEvents, []);
+  });
+
   test('closing a loading Mac window drops the launch without forcing app quit', async t => {
     const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { load: Promise.withResolvers() });
     const closed = once(f.window, 'closed');

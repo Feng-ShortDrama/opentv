@@ -49,6 +49,29 @@ test('a managed exit notifies once, reuses its fallback port and ignores a reque
   assert.deepEqual(exits, ['exit']);
 });
 
+test('shutdown aborts an IPC wait and reaps the unready managed child', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-abort-'));
+  const spawned = Promise.withResolvers();
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, packaged: true, onSpawn: () => spawned.resolve(manager.child),
+  });
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server/index.mjs'), `
+    process.on('message', message => { if (message === 'opentv:shutdown') process.exit(0); });
+  `);
+  const controller = new AbortController();
+  const starting = manager.start(controller.signal);
+  const child = await spawned.promise;
+  controller.abort();
+  await Promise.all([assert.rejects(starting, /cancelled/), manager.stop()]);
+  assert.equal(manager.isRunning(), false);
+  assert.equal(child.exitCode, 0);
+});
+
 test('shutdown during async port allocation cancels the pending spawn', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-stop-'));
   const manager = new DesktopSidecarManager({ appRoot: root, projectsDir: root, packaged: true });

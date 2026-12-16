@@ -198,7 +198,8 @@ export function desktopRecovery(options: {
     if (!live()) return;
     // A live renderer can already have edits before the initial load resolves.
     view = {
-      canFlush: () => live() && (!needsLoad || (!!launch && awaitingWorkspace())),
+      canFlush: () => live() && (!needsLoad ||
+        (!!launch && awaitingWorkspace() && !win.webContents.getURL().startsWith('data:'))),
       resume, unavailable, reload,
     };
     if (!started) return unavailable();

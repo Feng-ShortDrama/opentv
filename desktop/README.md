@@ -185,17 +185,21 @@ node --experimental-strip-types desktop/scripts/check-budgets.mjs
 ```
 
 The budget script reports JSON in the job log and fails on missing or over-budget
-measurements. The size limits in `scripts/budgets.cjs` allow about 10% growth
-over the larger of the initial production and candidate measurements on Linux x64.
+measurements. The table shows the larger of the production and candidate
+measurements on Linux x64 after integrating desktop recovery and proxy support.
+The main startup budget counts the bootstrap, main module, update tracking and
+their static imports. The total also includes the lazy YAML parser used to
+verify the Windows installer publisher before checking for updates.
 
 | Uncompressed JavaScript or CSS | Baseline bytes | Limit |
 | --- | ---: | ---: |
-| Scripts and module preloads in index.html | 1,033,467 | 1,140,000 |
-| Stylesheets in index.html | 230,410 | 255,000 |
-| All main process modules | 145,094 | 162,000 |
-| Sidecar entry | 1,142,965 | 1,270,000 |
-| Sidecar entry and transitive static imports | 3,320,238 | 3,680,000 |
-| All shared and lazy sidecar chunks | 13,963,221 | 15,450,000 |
+| Scripts and module preloads in index.html | 1,035,998 | 1,140,000 |
+| Stylesheets in index.html | 230,510 | 255,000 |
+| Main process startup modules | 188,369 | 210,000 |
+| All main process modules | 351,816 | 390,000 |
+| Sidecar entry | 1,071,889 | 1,270,000 |
+| Sidecar entry and transitive static imports | 3,447,831 | 3,680,000 |
+| All shared and lazy sidecar chunks | 14,162,438 | 15,450,000 |
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside
@@ -208,10 +212,12 @@ These are initial safety ceilings for heterogeneous runners. Review job
 logs and explain any intentional increase alongside the corresponding change.
 
 Only an external development API uses HTTP readiness checks. The bundled
-sidecar announces its bound origin over IPC. Use `/api/health?media=0`
-to skip discovery of media tools during diagnostics. A Linux AppImage
-on FUSE warms the static server imports and skips the path-dependent
-Node cache. Other installations use a per-version profile directory.
+sidecar announces its bound origin over IPC. A single supervisor starts
+the service while Electron initializes and checks its PID every 15 seconds
+using `/api/health?media=0` to skip media tool discovery. The Linux AppImage
+warms static server imports on FUSE. AppImage and macOS App Translocation
+skip the path-dependent Node cache. Other installations keep a per-version
+cache in the profile, with a separate profile for test builds.
 See [desktop telemetry](../docs/TRACKING.md#48-桌面启动与内存) for the
 runtime sampling boundaries.
 
