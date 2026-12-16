@@ -1883,6 +1883,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [filteredRefAssets, attachedAssetPaths],
   );
 
+  const mentionGroupCount = [filteredAttachedThumbs, filteredRefNodes, filteredUnattachedAssets]
+    .filter(group => group.length > 0).length;
+
   const promptValue = isAudioNode ? audioEditorPrompt(node.data) : (node.data.prompt ?? '');
 
   const cancelHoverClose = useCallback(() => {
@@ -3028,9 +3031,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       }}
                     />
                   </div>
-                  {filteredAttachedThumbs.length === 0 &&
-                  filteredRefNodes.length === 0 &&
-                  filteredUnattachedAssets.length === 0 ? (
+                  {mentionGroupCount === 0 ? (
                     <div className="otv-dock-popover-empty">
                       {isZh ? '暂无可引用的节点或资产' : 'No nodes or assets available to reference'}
                     </div>
@@ -3038,9 +3039,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     <div className="otv-dock-popover-scroll-tight">
                       {filteredAttachedThumbs.length > 0 && (
                         <>
-                          <div className="otv-mention-section-label">
-                            {isZh ? '当前参考素材' : 'Attached References'}
-                          </div>
+                          {mentionGroupCount > 1 && (
+                            <div className="otv-mention-section-label">
+                              {isZh ? '当前参考素材' : 'Attached References'}
+                            </div>
+                          )}
                           {filteredAttachedThumbs.map((item) => (
                             <Button
                               key={item.id}
@@ -3070,9 +3073,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       )}
                       {filteredRefNodes.length > 0 && (
                         <>
-                          <div className="otv-mention-section-label">
-                            {isZh ? '画布节点' : 'Canvas Nodes'}
-                          </div>
+                          {mentionGroupCount > 1 && (
+                            <div className="otv-mention-section-label">
+                              {isZh ? '画布节点' : 'Canvas Nodes'}
+                            </div>
+                          )}
                           {filteredRefNodes.map((n) => {
                             const out = n.data.outputAssets?.[0];
                             const thumbUrl =
@@ -3109,9 +3114,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       )}
                       {filteredUnattachedAssets.length > 0 && (
                         <>
-                          <div className="otv-mention-section-label">
-                            {isZh ? '项目素材库' : 'Project Assets'}
-                          </div>
+                          {mentionGroupCount > 1 && (
+                            <div className="otv-mention-section-label">
+                              {isZh ? '项目素材库' : 'Project Assets'}
+                            </div>
+                          )}
                           {filteredUnattachedAssets.map((a) => {
                             const thumbUrl =
                               a.kind === 'image'

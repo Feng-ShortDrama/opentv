@@ -9,6 +9,7 @@ import puppeteer from 'puppeteer-core';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../shared/material-presets.ts';
 import { createServer } from '../server/index.ts';
+import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { computeDockPopoverLayout } from '../web/src/components/canvas/dockPopoverPosition.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -994,6 +995,12 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear canvas and node controls (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} popover must be 100% hittable`);
 
+        if (kind === 'at-ref') {
+          const menu = '[data-testid="dock-at-ref-popover"]';
+          assert.ok(await page.$(menu + ' .otv-mention-item'), 'The single node group must remain selectable');
+          assert.equal(await page.$(menu + ' .otv-mention-section-label'), null, 'Hide the only group heading');
+        }
+
         if (triggerId === 'dock-more-btn') {
           const offset = await page.$eval('[data-testid="dock-more-popover"]', popover => {
             const checkbox = popover.querySelector('input[type="checkbox"]')!;
@@ -1299,6 +1306,23 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       assert.ok(atRefEmpty.length > 0, 'at-ref must show clear empty hint when no nodes or assets exist');
       await page.keyboard.press('Escape');
       await waitPopoverClosed();
+
+      // With project assets and nodes, only show group headings while both match.
+      await handle.store.saveAssetBuffer(project.id, { filename: 'harbor.png', buffer: VALID_PNG_BUFFER });
+      await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
+      await page.locator('[data-id="node-video-1"]').click();
+      await page.locator('.otv-dock-prompt-input').click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' @');
+      await waitPopoverOpen('at-ref');
+      const headings = '[data-testid="dock-at-ref-popover"] .otv-mention-section-label';
+      await page.waitForFunction(sel => document.querySelectorAll(sel).length === 2, { timeout: 5000 }, headings);
+      await page.keyboard.type('harbor');
+      await page.waitForFunction(() => {
+        const items = document.querySelectorAll('[data-testid="dock-at-ref-popover"] .otv-mention-item');
+        return items.length === 1 && items[0].textContent?.includes('harbor');
+      }, { timeout: 5000 });
+      assert.equal(await page.$(headings), null, 'Hide the heading when filtering leaves only assets');
 
       assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
     } finally {
