@@ -182,6 +182,16 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
       });
 
       assert.ok(snapshot, `Snapshot should exist at ${width}px`);
+      const trailingActions = [
+        ...(width > 580 ? ['share-bundle-btn'] : []),
+        'export-settings-btn',
+        ...(snapshot.moreBtnVisible ? ['canvas-subbar-more-btn'] : []),
+      ];
+      assert.deepEqual(
+        snapshot.visibleRightControls.slice(-trailingActions.length).map(ctrl => ctrl.testId),
+        trailingActions,
+        `Expected Share next to Export and More at the far right at ${width}px`,
+      );
       assert.ok(
         snapshot.scrollWidth <= snapshot.clientWidth + 1,
         `SubBar overflowed horizontally at ${width}px: scrollWidth=${snapshot.scrollWidth}, clientWidth=${snapshot.clientWidth}`,
@@ -279,7 +289,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
         hasRedo: Boolean(document.querySelector('[data-testid="more-menu-redo"]')),
         hasModels: Boolean(document.querySelector('[data-testid="more-menu-models"]')),
         hasSaveTemplate: Boolean(document.querySelector('[data-testid="more-menu-save-template"]')),
-        hasShare: Boolean(document.querySelector('[data-testid="more-menu-share"]')),
+        shareText: document.querySelector('[data-testid="more-menu-share"]')?.textContent?.trim(),
         rect: r ? { left: r.left, right: r.right } : null,
       };
     });
@@ -287,7 +297,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
     assert.equal(menu520.hasRedo, true);
     assert.equal(menu520.hasModels, true);
     assert.equal(menu520.hasSaveTemplate, true);
-    assert.equal(menu520.hasShare, true);
+    assert.equal(menu520.shareText, '导出与分享');
     assert.ok(
       menu520.rect && menu520.rect.left >= 4 && menu520.rect.right <= 516,
       `More menu clipped at 520px: ${JSON.stringify(menu520.rect)}`,

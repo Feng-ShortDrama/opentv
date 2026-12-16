@@ -171,7 +171,7 @@ async function waitFor(read) {
   assert.fail('Timed out waiting for the mounted product');
 }
 
-test('Stage3D styling ships in the emitted product CSS', async () => {
+test('entry CSS includes Stage3D but leaves settings and adaptation styles to their routes', async () => {
   const dist = new URL('./dist/', import.meta.url);
   const styles = (await readdir(dist)).filter((name) => /^opentv-[\w-]+\.css$/.test(name));
   assert.equal(styles.length, 1);
@@ -180,6 +180,7 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   const css = await readFile(new URL(styles[0], dist), 'utf8');
   assert.match(css, /\.otv-stage3d-section/);
   assert.match(css, /\.otv-stage3d-chip/);
+  assert.doesNotMatch(css, /\.adp-root\b|\.otv-sc-nav\b/);
 });
 
 test('home previews use the product API and ship no media files', async (t) => {
@@ -275,6 +276,8 @@ test('a host without chrome or billing access explains unavailable actions witho
     const login = await waitFor(() => el.querySelector('[data-testid="opendesign-login"]'));
     assert.equal(login.disabled, true);
     assert.match(login.title, /host sign-in unavailable/i);
+    const settingsStyle = el.querySelector('style[data-otv-style="settings-center"]');
+    assert.match(settingsStyle?.textContent ?? '', /\.otv-sc-nav\b/);
     login.click();
     host.emit('session@1', 'accountChanged', { state: 'signed-in', user: { id: 'fixture' } });
     await waitFor(() => el.querySelector('button[title="Host sign-out unavailable"]:disabled'));
