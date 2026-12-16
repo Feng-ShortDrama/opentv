@@ -11,7 +11,7 @@ import { captureEnding, filmSequence, noteEnding, priorState, productionSequence
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
-import { MissingProviderCredentialsError } from '../providers/errors.ts';
+import { MissingProviderCredentialsError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
@@ -2258,14 +2258,64 @@ export class WorkflowExecutor {
         let totalVideoCost = 0;
         let hasVideoProviderCost = false;
         const extraTakes: NodeTake[] = [];
+        // Before placing a fresh paid video order, reconcile any unresolved pending/succeeded
+        // order for this node so retries backfill completed results instead of double-ordering.
+        let recoveredRes: Awaited<ReturnType<ProviderGatewayLike['generateVideo']>> | undefined;
+        if (this.providers.recoverVideo) {
+          const latestProject = await this.store.getProject(project.id).catch(() => project);
+          const outstanding = [...(latestProject.videoOrders ?? [])]
+            .reverse()
+            .find((o) => o.canvasId === canvas.id && o.nodeId === nodeId && (o.status === 'pending' || o.status === 'succeeded'));
+          if (outstanding) {
+            job = this.upsertJob({
+              ...job,
+              progress: Math.max(job.progress ?? 10, 20),
+              message: `正在按任务 ID（${outstanding.taskId}）核对并恢复上一次视频订单...`,
+            });
+            try {
+              const recoveredBuf = await this.providers.recoverVideo(outstanding, async (status, cost) => {
+                outstanding.status = status;
+                outstanding.actualCostUsd = cost;
+                outstanding.take.costUsd = cost ?? outstanding.take.costUsd;
+                await this.recordVideoOrder(project.id, outstanding);
+              });
+              if (recoveredBuf) {
+                videoOrder = { ...outstanding, status: 'succeeded' };
+                usedModel = outstanding.take.modelId || requestedModel;
+                usedProviderId = outstanding.take.providerId || 'opendesign-account';
+                resolvedTakeDurationSec = outstanding.take.durationSec ?? durationSec;
+                resolvedTakeResolution = outstanding.take.resolution ?? resolvedTakeResolution;
+                recoveredRes = {
+                  outputs: [{ buffer: recoveredBuf, mimeType: 'video/mp4' }],
+                  model: usedModel || '',
+                  providerId: usedProviderId,
+                  costUsd: outstanding.actualCostUsd ?? outstanding.take.costUsd ?? 0,
+                };
+              } else if (outstanding.status === 'pending') {
+                throw new NodeValidationError(
+                  `Previous video order (${outstanding.taskId}) is still pending confirmation on the server. No duplicate order was placed — wait a moment and retry or click Recover to backfill the result. 上一次视频订单（${outstanding.taskId}）仍在云端处理或待确认中，本次未重复下单或扣费，请稍后重试或点击恢复订单以回填结果。`,
+                );
+              }
+            } catch (recoverErr) {
+              if (recoverErr instanceof VideoRecoveryAccessError) {
+                // Order belongs to a different account/workspace; do not block the current account.
+              } else {
+                throw recoverErr;
+              }
+            }
+          }
+        }
 
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
-          dispatched = !this.providers.checksDispatch;
+          const useRecovered = batchIdx === 0 && recoveredRes !== undefined;
+          dispatched = !useRecovered && !this.providers.checksDispatch;
           const batchSeed =
             effectiveNode.data.seed !== undefined
               ? effectiveNode.data.seed + batchIdx
               : undefined;
-          const res = await this.providers.generateVideo({
+          const res = useRecovered
+            ? recoveredRes!
+            : await this.providers.generateVideo({
             beforeDispatch: async (submission, spec) => {
               if (!spec) {
                 if (batchIdx === 0) return beforeDispatch(submission);
