@@ -104,6 +104,8 @@ function probeVideo(url: string): Promise<VideoProbe | null> {
     video.onloadedmetadata = () => {
       if (Number.isFinite(video.duration) && video.videoWidth > 0 && video.videoHeight > 0) {
         metadata = { durationSec: video.duration, ratio: video.videoWidth / video.videoHeight };
+      } else {
+        finish();
       }
     };
     // Uploads are still blob URLs. Reuse the one probe for both static previews.

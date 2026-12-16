@@ -259,20 +259,47 @@ test('OPEND-7136: canvas isolates broken previews and recovers local media witho
   await page.click('.otv-video-stage img');
   await page.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
   if (screenshots) await page.screenshot({ path: path.join(screenshots, 'media-restored.png') });
-  // A slow request is not evidence of a missing file. Never offer replacement on timeout.
+  // Hold both thumbnails past the canvas deadline. Readable originals must
+  // still render and play without a manual retry or a permanent timeout.
   await page.setCacheEnabled(false);
   await page.setRequestInterception(true);
-  let block = true;
+  const videoVerification: string[] = [];
+  let block: 'thumb' | 'original' | undefined = 'thumb';
   page.on('request', request => {
     const requested = new URL(request.url());
-    if (block && /\/assets\/(file|thumb)$/.test(requested.pathname) && requested.searchParams.get('path')?.endsWith('.png')) return;
+    if (block === 'thumb' && requested.pathname.endsWith('/assets/thumb')) return;
+    if (block === 'thumb' && requested.searchParams.get('path')?.endsWith('.mp4')) {
+      if (requested.pathname.endsWith('/assets/recovery')) videoVerification.push('recovery');
+      if (request.method() === 'HEAD') {
+        videoVerification.push('HEAD');
+        return; // A pending existence check must not keep the player inert.
+      }
+    }
+    if (block === 'original' && requested.searchParams.get('path')?.endsWith('.png')) {
+      if (requested.pathname.endsWith('/assets/thumb')) return void request.abort();
+      if (requested.pathname.endsWith('/assets/file')) return;
+    }
     void request.continue();
   });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => {
+    const image = document.querySelector<HTMLImageElement>('.otv-media-stage img');
+    return image?.src.includes('/assets/file?') && image.naturalWidth
+      && document.querySelector('.otv-original-preview:not([inert]) .otv-video-stage img[data-poster-failed]');
+  }, { timeout: 25_000 });
+  assert.ok(!await page.$('.otv-asset-recovery'));
+  assert.ok(!await page.$('.otv-video-stage video'));
+  await page.click('.otv-video-stage img');
+  await page.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
+  assert.ok(videoVerification.includes('HEAD'));
+  assert.ok(!videoVerification.includes('recovery'));
+  // A slow original still times out and never offers replacement.
+  block = 'original';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(sel => document.querySelector(sel)?.textContent?.includes('timed out'),
     { timeout: 25_000 }, selector('image') + status);
   assert.ok(!await page.$(selector('image') + 'input[type=file]'));
-  block = false;
+  block = undefined;
   await page.locator(selector('image') + '.otv-asset-recovery button').click();
   await page.waitForFunction(() => document.querySelector<HTMLImageElement>('.otv-media-stage img')?.naturalWidth);
   assert.deepEqual(runs, []);

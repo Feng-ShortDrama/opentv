@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -1804,26 +1804,43 @@ export async function buildSplitCompareVideo(
   return absOut;
 }
 
+// Pin known stills to single-file demuxers. Auto-probing can choose image2
+// (and interpret literal %d filenames as sequences), even for ordinary JPEGs.
+export async function stillImageDemuxer(file: string) {
+  const handle = await open(file, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    await handle.read(header, 0, header.length, 0);
+    if (header.readUIntBE(0, 3) === 0xffd8ff) return 'jpeg_pipe';
+    if (header.readUInt32BE() === 0x89504e47) return 'png_pipe';
+    if (header.toString('latin1', 0, 2) === 'BM') return 'bmp_pipe';
+    if (header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8) === 'WEBP') return 'webp_pipe';
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Read one local visual stream only. Never follow a playlist disguised as media. */
 export async function extractVideoPosterFrame(
   videoPath: string,
   outputPath: string,
   size = 640,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   try {
     const { ffmpeg } = await resolveMediaBinaries();
     if (!ffmpeg || !existsSync(videoPath)) return false;
+    const demuxer = await stillImageDemuxer(videoPath);
     await mkdir(path.dirname(outputPath), { recursive: true });
     await execFileAsync(ffmpeg, [
       '-v', 'error', '-nostdin', '-y', '-threads', '1', '-filter_threads', '1',
       '-protocol_whitelist', 'file',
       '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,png_pipe,jpeg_pipe,bmp_pipe,gif,webp_pipe',
-      // Larger JPEGs can probe as image2. Avoid its sequence/glob handling.
-      ...(/\.jpe?g$/i.test(videoPath) ? ['-f', 'jpeg_pipe'] : []),
+      ...(demuxer ? ['-f', demuxer] : []),
       '-i', videoPath, '-map', '0:v:0', '-frames:v', '1',
       '-vf', `scale='min(${size},iw)':'min(${size},ih)':force_original_aspect_ratio=decrease`,
       '-threads', '1', '-q:v', '3', '-update', '1', outputPath,
-    ], { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 });
+    ], { signal, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 });
     const info = await stat(outputPath);
     return info.isFile() && info.size > 0;
   } catch {
