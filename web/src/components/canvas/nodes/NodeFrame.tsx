@@ -436,15 +436,18 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         const isOtherWorkspaceTierFailure =
           data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade && Boolean(errorMessage);
         const mediaLimitErr = isOtherWorkspaceTierFailure ? undefined : mediaLimitMessage(data.errorCode, isZh);
-        const displayError = isOtherWorkspaceTierFailure
-          ? errorMessage
-          : mediaLimitErr ??
-            formatUserError(errorMessage || errorSummary, isZh ? 'zh-CN' : 'en-US', {
-              errorCode: data.errorCode,
-              context: 'node',
-            });
+        const displayError =
+          data.errorCode === 'auth_expired'
+            ? errorSummary
+            : isOtherWorkspaceTierFailure
+              ? errorMessage
+              : mediaLimitErr ??
+                formatUserError(errorMessage || errorSummary, isZh ? 'zh-CN' : 'en-US', {
+                  errorCode: data.errorCode,
+                  context: 'node',
+                });
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={displayError}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage || errorSummary}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
