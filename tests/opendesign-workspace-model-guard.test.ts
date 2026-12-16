@@ -17,7 +17,7 @@ import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
-import { createServer as createStudio } from '../server/index.ts';
+import { createServer as createStudio } from './fixtures/server.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { clearOpenDesignCaches, extractUpstreamCostUsd, invalidateOpenDesignStatusCache } from '../server/providers/opendesign.ts';
 import { estimateModelGenerationCostUsd, quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
@@ -1148,7 +1148,7 @@ for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] a
     await assert.rejects(pollJob(
       async (route, init) => (await studio.app.request('/api' + route, init)).json(),
       `/projects/${project.id}/canvases/${canvas.id}/run`,
-      { method: 'POST', body: JSON.stringify({ all: true }) },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all: true }) },
     ), (error: unknown) => {
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 429);

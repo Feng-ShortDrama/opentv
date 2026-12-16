@@ -45,7 +45,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true };
     },
   });
-  const { createServer } = await import('../server/index.ts').finally(() => hook.deregister());
+  const { createServer } = await import('./fixtures/server.ts').finally(() => hook.deregister());
   const server = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,

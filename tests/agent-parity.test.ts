@@ -16,7 +16,7 @@ import {
   resolveReasoningForModel,
   stripStreamingChoiceCardFence,
 } from '../shared/agent-utils.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import {
   isLengthTruncatedFinishReason,
   parseToolArgumentsJson,
