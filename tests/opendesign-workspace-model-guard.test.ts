@@ -79,6 +79,7 @@ const PLUS_MEDIA_MODELS = [
     kind: 'video',
     display_name: 'HappyWan Lite',
     description: 'Lightweight video generation ($0.02/s).',
+    pricing: { unit: 'per_second', display: '$0.02/s' },
     enabled: true,
     capabilities: {
       durations: { values: [4, 5], default: 4 },
@@ -2577,12 +2578,15 @@ async function legacyVideoFixture(t: TestContext) {
 
 test('OPEND-7140: persist submitted video settings per take and on the reopened node', async t => {
   const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.videoCost = null;
   await studio.executor.runNode(project.id, canvas.id, node.id);
   const request = state.videoSubmissions[0].body;
   assert.deepEqual([request.duration, request.resolution], [4, '480p']);
   const data = await reopen();
   assert.deepEqual([data.durationSec, data.resolution], [4, '480p']);
   assert.equal(data.outputAssets?.[0].durationSec, 4);
+  assert.equal(data.takeHistory?.[0].costUsd, 0.08);
+  assert.equal((await studio.store.getProject(project.id)).videoOrders?.[0].take.costUsd, 0.08);
   await studio.store.updateNode(project.id, canvas.id, node.id, { data: { durationSec: 5, resolution: '720p' } });
   await studio.executor.runNode(project.id, canvas.id, node.id);
   assert.deepEqual((await reopen()).takeHistory?.map(take => [take.durationSec, take.resolution]),
@@ -2616,6 +2620,13 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   assert.match(messages[0] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
   assert.equal(state.videoSubmissions.length, 0);
   assert.equal((await reopen()).durationSec, 8);
+  await page.$eval('.react-flow__node[data-id="legacy"]', element => (element as HTMLElement).click());
+  await page.locator('[data-testid="dock-params-btn"]').click();
+  await page.locator('button.otv-chip::-p-text(16:9)').click();
+  await page.locator('[data-testid="dock-models-btn"]').click();
+  await page.locator('.otv-mention-item::-p-text(HappyWan Lite)').click();
+  const settings = await page.$eval('[data-testid="dock-params-btn"]', el => el.textContent ?? '');
+  assert.match(settings, /16:9.*1080P.*8s/);
   await page.$eval('.otv-bar-run-btn', button => (button as HTMLElement).click());
   await page.waitForSelector('.otv-video-stage video');
   assert.match(messages[1] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);

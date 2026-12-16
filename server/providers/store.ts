@@ -2813,11 +2813,9 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
-        onReceipt: async receipt => req.onReceipt?.({
+        onReceipt: async (receipt, spec) => req.onReceipt?.({
           ...receipt,
-          estimatedCostUsd: estimateModelGenerationCostUsd(model, {
-            resolution: req.resolution, durationSec: req.duration, count: 1,
-          }),
+          estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
         }),
         model: model.id,
         mode: req.nodeMode ?? req.mode,

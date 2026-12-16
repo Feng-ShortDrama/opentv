@@ -2685,7 +2685,7 @@ export type BeforeVideoDispatch = (
 
 export async function generateOpenDesignVideo(opts: {
   beforeDispatch?: BeforeVideoDispatch;
-  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
+  onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
   model: string;
   mode?: string;
   prompt: string;
@@ -2816,9 +2816,8 @@ export async function generateOpenDesignVideo(opts: {
     opts.signal?.throwIfAborted();
     throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
   };
-  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId }, {
-    durationSec: payload.duration, resolution: payload.resolution,
-  });
+  const spec = { durationSec: payload.duration, resolution: payload.resolution };
+  await opts.beforeDispatch?.({ workspaceId: auth.workspaceId }, spec);
   checkChargeAccount(cachedStatus?.status, auth.workspaceId);
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
@@ -2837,12 +2836,12 @@ export async function generateOpenDesignVideo(opts: {
   const receipt = {
     taskId: submitted.task_id, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
   };
-  await opts.onReceipt?.({ ...receipt, status: 'pending' });
+  await opts.onReceipt?.({ ...receipt, status: 'pending' }, spec);
   const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId,
-    async () => opts.onReceipt?.({ ...receipt, status: 'failed' }));
+    async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec));
   invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = videoCost(task);
-  await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd });
+  await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
   const buf = await downloadVideo(taskUrl, auth, opts.signal);
   return {
     buffers: [buf],

@@ -867,15 +867,20 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [effectiveModel],
   );
 
+  function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
+    const patch = reconcileNodeParamsForModel(node.type, data, model);
+    // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
+    if (node.type === 'video' && model?.providerKind === 'opendesign-account' && model.id === effectiveModel?.id) {
+      if (data.durationSec !== undefined) delete patch.durationSec;
+      if (data.resolution !== undefined) delete patch.resolution;
+    }
+    return patch;
+  }
+
   useEffect(() => {
     if (node.type !== 'image' && node.type !== 'video') return;
     if (!effectiveModel && (node.type === 'image' || modelId)) return;
-    const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
-    // Keep saved settings visible until the user chooses replacements or confirms a run.
-    if (node.type === 'video' && effectiveModel?.providerKind === 'opendesign-account') {
-      if (node.data.durationSec !== undefined) delete patch.durationSec;
-      if (node.data.resolution !== undefined) delete patch.resolution;
-    }
+    const patch = reconcileDockParams(node.data, effectiveModel);
     // Selecting a Director recording or its restyle node must preserve the cinema
     // frame. Explicit model/ratio changes still use the model's supported ratios.
     if (node.type === 'video' && node.data.aspectRatio === '2.39:1') {
@@ -1023,7 +1028,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           if (node.type === 'image' || node.type === 'video') {
             Object.assign(
               patch,
-              reconcileNodeParamsForModel(node.type, { ...node.data, ...patch }, odPicked),
+              reconcileDockParams({ ...node.data, ...patch }, odPicked),
             );
           }
           updateNode(node.id, patch);
@@ -2874,7 +2879,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               if (node.type === 'image' || node.type === 'video') {
                                 Object.assign(
                                   nextPatch,
-                                  reconcileNodeParamsForModel(node.type, { ...node.data, ...nextPatch }, m),
+                                  reconcileDockParams({ ...node.data, ...nextPatch }, m),
                                 );
                               }
                               updateNode(node.id, nextPatch);
@@ -3084,8 +3089,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               className={cn('otv-chip', node.data.aspectRatio === ar && 'active')}
                               onClick={() => {
                                 const nextAspect = ar as AspectRatio;
-                                const reconciled = reconcileNodeParamsForModel(
-                                  node.type,
+                                const reconciled = reconcileDockParams(
                                   { ...node.data, aspectRatio: nextAspect },
                                   effectiveModel,
                                 );
