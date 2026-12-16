@@ -72,7 +72,12 @@ test('OpenDesign TV SEO TDK, OG tags, Structured Data, and Icon Assets', async (
   assert.match(html, /name="twitter:image"\s+content="https:\/\/opendesign\.tv\/og-image-en\.png"/i);
 
   // JSON-LD SoftwareApplication
-  assert.match(html, /<script\s+type="application\/ld\+json">[\s\S]*"SoftwareApplication"[\s\S]*<\/script>/i);
+  const jsonLd = html.match(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/i);
+  assert.ok(jsonLd, 'Expected application/ld+json in the built HTML');
+  const application = JSON.parse(jsonLd[1]);
+  assert.equal(application['@type'], 'SoftwareApplication');
+  assert.equal(application.name, 'OpenDesign TV');
+  assert.deepEqual(application.alternateName, ['OpenTV', 'opendesign.tv']);
 
   // Favicons & Manifest links
   for (const href of [
