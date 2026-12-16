@@ -39,6 +39,24 @@ test('only the current user command grants its targets once on this canvas', () 
   assert.equal(requiresConfirmation('opentv_batch_build_workflow', { replaceExisting: true }), true);
 });
 
+test('reruns require a matching scope and spend the grant once', () => {
+  for (const command of ['重新运行工作流', '运行全部节点', 'rerun the workflow', 'run all nodes']) {
+    const run = turnAuthorization(command, ['one'], [], 'canvas', 'all');
+    assert.equal(run('opentv_run_workflow', { canvasId: 'other', all: true }), false);
+    assert.equal(run('opentv_run_workflow', { all: true, nodeIds: ['one'] }), false);
+    assert.equal(run('opentv_run_workflow', { all: true }), true);
+    assert.equal(run('opentv_run_workflow', { all: true }), false);
+    assert.equal(turnAuthorization(command, ['one'], [])('opentv_run_workflow', { all: true }), false);
+  }
+  const selected = turnAuthorization('重新运行工作流', ['one'], [], 'canvas', 'selected');
+  assert.equal(selected('opentv_run_workflow', { all: true }), false);
+  assert.equal(selected('opentv_run_workflow', { nodeIds: ['two'] }), false);
+  assert.equal(selected('opentv_run_workflow', { nodeIds: ['one'] }), true);
+  for (const command of ['不要重新运行工作流', '运行全部节点？', 'do not rerun the workflow']) {
+    assert.equal(turnAuthorization(command, [], [], 'canvas', 'all')('opentv_run_workflow', { all: true }), false);
+  }
+});
+
 test('direct imports copy named files into assets and reject sensitive or linked inputs', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'turn-files-'));
   t.after(() => rm(root, { recursive: true, force: true }));

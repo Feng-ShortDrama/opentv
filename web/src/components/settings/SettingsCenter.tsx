@@ -43,6 +43,7 @@ import {
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
   formatPlanTierLabel,
+  pendingPlanLabel,
   formatUsd,
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
@@ -646,11 +647,13 @@ export function SettingsCenter() {
 
     if (section === 'usage') {
       const scope = formatWorkspaceScope(accountStatus, isZh);
-      const usageHeadline = accountStatus?.signedIn
-        ? `${plan ? `OpenDesign ${plan}` : 'OpenDesign Cloud'} · ${scope.displayName}`
-        : isZh
-          ? 'OpenTV 开源社区版'
-          : 'OpenTV Open Source';
+      const usageHeadline = !accountStatus
+        ? pendingPlanLabel(isZh)
+        : accountStatus.signedIn
+          ? `${plan ? `OpenDesign ${plan}` : pendingPlanLabel(isZh)} · ${scope.displayName}`
+          : isZh
+            ? 'OpenTV 开源社区版'
+            : 'OpenTV Open Source';
       const usageSubdesc = accountStatus?.signedIn
         ? accountStatus.billing
           ? isZh
@@ -684,7 +687,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label" data-testid="settings-usage-plan-label">
                     {standalone ? usageHeadline : plan || t.app.memberCenter}
                   </div>
-                  <div className="otv-sc-row-desc">{standalone ? usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
+                  <div className="otv-sc-row-desc">{standalone ? accountStatus && usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
                 </div>
                 <div className="otv-sc-row-actions">
                   <Button
@@ -711,7 +714,7 @@ export function SettingsCenter() {
                     <span>
                       {accountStatus?.signedIn
                         ? isZh
-                          ? '升级 / 管理订阅'
+                          ? '管理订阅'
                           : 'Manage subscription'
                         : isZh
                           ? '官网套餐详情'
