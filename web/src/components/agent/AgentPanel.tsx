@@ -190,7 +190,9 @@ export const AgentPanel: React.FC = () => {
     return pending?.kind === 'agent-message' && pending.delivery === 'turn' &&
       pending.projectId === activeProjectId && pending.canvasId === activeCanvasId ? pending : undefined;
   });
-  const composerKey = (setup?.originScope ?? agentDraftScope(accountStatus)) +
+  // A session can arrive before account status. Its verified owner already
+  // identifies the user and workspace, including when the account refreshes.
+  const composerKey = (setup?.originScope ?? activeSession?.accountOwner ?? agentDraftScope(accountStatus)) +
     agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
   const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);

@@ -18,7 +18,7 @@ import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
 import type { CanvasNode } from '../../shared/types.ts';
 import { createLink } from '../../server/agent-models/link.ts';
 import { LinkError, storedLinkBilling } from '../../server/providers/link.ts';
-import { AgentRuntime } from '../../server/agents/runtime.ts';
+import { AgentRuntime, AgentTurnNotSavedError } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
 import { TemplateStore } from '../../server/projects/templates.ts';
@@ -202,7 +202,13 @@ test('native turns stream Link text and execute fragmented tool calls after sign
   assert.ok(catalog.some(m => m.id === 'opendesign:one' && m.displayName === 'Model One' && m.modality === 'text'));
   const deltas: unknown[] = [];
   t.after(eventBus.subscribe(e => { if (e.type === 'agent:delta') deltas.push(e.payload?.delta); }));
-  const result = await send('Show canvas');
+  // A signed-in session must not inherit or retry a local failed draft.
+  assert.equal(await runtime.getSession(project.id, session.id), null);
+  await assert.rejects(send('Show canvas'), AgentTurnNotSavedError);
+  assert.equal(state.chats, 0);
+  const signedIn = await runtime.createSession(project.id);
+  assert.notEqual(signedIn.accountOwner, session.accountOwner);
+  const result = await runtime.sendMessage(project.id, signedIn.id, { content: 'Show canvas' });
   assert.equal(result.textTarget?.providerId, 'opendesign-account');
   assert.equal(state.forwardedFailedInput, false);
   assert.deepEqual(deltas, ['Hello', ' world']);
