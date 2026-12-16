@@ -17,6 +17,7 @@ import RiPuzzleLine from 'open-design-ui/icons/puzzle-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
@@ -123,6 +124,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
     { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
+    { id: 'skills', label: t.app.skills, icon: RiStackLine },
   ];
 
   const isZh = locale === 'zh-CN';

@@ -51,6 +51,7 @@ export const OPENTV_TRACKING_PAGES = [
   'remake',
   'academy',
   'challenge',
+  'skills',
   'assets',
   'mcp',
   'plugins',
@@ -333,6 +334,10 @@ const FORBIDDEN_PROPERTY_KEYS = new Set([
   'cookie',
   'rootdir',
   'root_dir',
+  'sourcedir',
+  'source_dir',
+  'skillsdirectory',
+  'skills_directory',
   'filepath',
   'file_path',
   'abspath',
@@ -461,6 +466,7 @@ export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPag
       seg === 'remake' ||
       seg === 'academy' ||
       seg === 'challenge' ||
+      seg === 'skills' ||
       seg === 'assets' ||
       seg === 'plugins' ||
       seg === 'usage'
