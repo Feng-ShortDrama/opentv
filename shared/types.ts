@@ -17,6 +17,12 @@ import type {
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
 import type { NodeStylePresets } from './node-presets.ts';
+import type {
+  UiCanvasInputMode,
+  UiCanvasScrollbarMode,
+  UiLocale,
+  UiThemeMode,
+} from './ui-preferences.ts';
 
 export * from './agent-types.ts';
 export * from './local-h3-types.ts';
@@ -858,6 +864,12 @@ export interface UserSettingsConfig {
   defaultAspectRatio?: AspectRatio;
   defaultResolution?: '720p' | '1080p';
   customAgentModels?: Record<string, string[]>;
+  theme?: UiThemeMode;
+  locale?: UiLocale;
+  canvasInputMode?: UiCanvasInputMode;
+  canvasScrollbarMode?: UiCanvasScrollbarMode;
+  canvasMinimapVisible?: boolean;
+  drawerPinned?: boolean;
 }
 
 export interface AgentToolCall {

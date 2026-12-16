@@ -1,4 +1,14 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import {
+  extractConfigUiPreferences,
+  extractPersistedUiPreferences,
+  sanitizeUiPreferenceSources,
+  UI_PREFERENCE_KEYS,
+  type BootstrappedUiPreferences,
+  type PersistedUiPreferences,
+  type UiPreferenceSource,
+  type UiPreferenceSources,
+} from '../../shared/ui-preferences.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -133,6 +143,7 @@ export interface OpenTvConfigFile {
   providers?: ProviderConfig[];
   customAgents?: CustomAgentConfig[];
   settings?: UserSettingsConfig;
+  uiPreferenceSources?: UiPreferenceSources;
   openDesignWorkspaceByUser?: Record<string, string>;
   [key: string]: unknown;
 }
@@ -813,11 +824,12 @@ export class ProviderService {
   }
 
   private async writeConfigFile(
-    mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile,
+    mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
     const run = this.writeQueue.then(async () => {
       const { config: current, unreadable } = await this.readConfigFileState();
       const next = mutator(current, { unreadable });
+      if (!next) return current;
       await mkdir(path.dirname(this.configPath), { recursive: true });
       const tmp = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
       try {
@@ -923,14 +935,9 @@ export class ProviderService {
     return removed;
   }
 
-  async getUserSettings(): Promise<UserSettingsConfig> {
-    const { config: cfg, unreadable } = await this.readConfigFileState();
+  private buildUserSettingsFromConfig(cfg: OpenTvConfigFile, unreadable: boolean): UserSettingsConfig {
     const s = cfg.settings ?? {};
-    const rawDefault = s.defaultAgent ?? { agentId: 'opentv-native' };
-    const normalizedDefaultId =
-      rawDefault.agentId === 'builtin' || rawDefault.agentId === 'native'
-        ? 'opentv-native'
-        : rawDefault.agentId;
+    const uiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
     const telemetryEnabled = unreadable
       ? false
       : typeof s.telemetryEnabled === 'boolean'
@@ -951,7 +958,21 @@ export class ProviderService {
       defaultAspectRatio: s.defaultAspectRatio ?? '16:9',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
+      ...uiPrefs,
     };
+  }
+
+  async getUserSettings(): Promise<UserSettingsConfig> {
+    const { config: cfg, unreadable } = await this.readConfigFileState();
+    return this.buildUserSettingsFromConfig(cfg, unreadable);
+  }
+
+  async getBootstrappedUiPreferences(): Promise<BootstrappedUiPreferences> {
+    const { config: cfg, unreadable } = await this.readConfigFileState();
+    if (unreadable) return { values: {}, sources: {} };
+    const values = extractConfigUiPreferences(cfg);
+    const sources = sanitizeUiPreferenceSources(cfg.uiPreferenceSources, values);
+    return { values, sources };
   }
 
   private async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
@@ -967,10 +988,54 @@ export class ProviderService {
     return Object.keys(map).length > 0 ? { workspaceByUser: map } : {};
   }
 
-  async updateUserSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
-    let nextSettings: UserSettingsConfig = await this.getUserSettings();
+  async updateUserSettings(
+    patch: Partial<UserSettingsConfig>,
+    options: { uiPreferenceSource?: UiPreferenceSource } = {},
+  ): Promise<UserSettingsConfig> {
+    const uiPreferenceSource: UiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
+    const patchUiPrefs = extractPersistedUiPreferences(patch);
+    const hasNonUiPatchFields =
+      patch.defaultAgent !== undefined ||
+      patch.defaultModels !== undefined ||
+      patch.permissionMode !== undefined ||
+      patch.followUpBehavior !== undefined ||
+      patch.autoGenerateMultimodal !== undefined ||
+      patch.telemetryEnabled !== undefined ||
+      patch.defaultAspectRatio !== undefined ||
+      patch.defaultResolution !== undefined ||
+      patch.customAgentModels !== undefined;
+
+    let nextSettings: UserSettingsConfig | undefined;
     await this.writeConfigFile((cfg, { unreadable }) => {
       const prev = cfg.settings ?? {};
+      const prevUiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
+      if (uiPreferenceSource === 'migrated' && !hasNonUiPatchFields) {
+        if (unreadable) {
+          nextSettings = this.buildUserSettingsFromConfig(cfg, unreadable);
+          return null;
+        }
+        const hasMissing = UI_PREFERENCE_KEYS.some(
+          (key) => patchUiPrefs[key] !== undefined && prevUiPrefs[key] === undefined,
+        );
+        if (!hasMissing) {
+          nextSettings = this.buildUserSettingsFromConfig(cfg, unreadable);
+          return null;
+        }
+      }
+      const nextSources = unreadable
+        ? {}
+        : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
+      const nextUiPrefs: PersistedUiPreferences = { ...prevUiPrefs };
+      for (const key of UI_PREFERENCE_KEYS) {
+        const incoming = patchUiPrefs[key];
+        if (incoming === undefined) continue;
+        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) {
+          continue;
+        }
+        (nextUiPrefs as Record<string, unknown>)[key] = incoming;
+        nextSources[key] = uiPreferenceSource;
+      }
+
       const fallbackTelemetryEnabled = unreadable
         ? false
         : typeof prev.telemetryEnabled === 'boolean'
@@ -998,11 +1063,19 @@ export class ProviderService {
           patch.customAgentModels !== undefined
             ? { ...(prev.customAgentModels ?? {}), ...patch.customAgentModels }
             : (prev.customAgentModels ?? {}),
+        ...nextUiPrefs,
       };
       nextSettings = merged;
-      return { ...cfg, settings: merged };
+      const cleanedSources = sanitizeUiPreferenceSources(nextSources, nextUiPrefs);
+      const nextConfig: OpenTvConfigFile = { ...cfg, settings: merged };
+      if (Object.keys(cleanedSources).length > 0) {
+        nextConfig.uiPreferenceSources = cleanedSources;
+      } else {
+        delete nextConfig.uiPreferenceSources;
+      }
+      return nextConfig;
     });
-    return nextSettings;
+    return nextSettings ?? this.getUserSettings();
   }
 
   async upsertProvider(input: ProviderSaveInput): Promise<ProviderConfig> {
