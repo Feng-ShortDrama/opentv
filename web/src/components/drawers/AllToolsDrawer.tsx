@@ -12,6 +12,7 @@ import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
@@ -419,7 +420,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'stitch',
           title: isZh ? '视频快速拼接' : 'Quick Video Stitch',
           desc: isZh ? '将画布中的视频和音轨合成为成片' : 'Combine canvas clips and audio into one video',
-          icon: <RiClapperboardLine size={16} aria-hidden="true" />,
+          icon: <RiTimelineView size={16} aria-hidden="true" />,
           keywords: 'stitch ffmpeg concat 拼接 合成',
           onClick: wireStitcher,
         },
