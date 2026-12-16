@@ -8,7 +8,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import puppeteer from 'puppeteer-core';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { ffmpegMedia } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
