@@ -58,7 +58,7 @@ export function ModelManagerPanel() {
   const [newApiKey, setNewApiKey] = useState('');
 
   const getDraft = (p: ProviderConfig) =>
-    drafts[p.id] ?? {
+    Object.hasOwn(drafts, p.id) ? drafts[p.id] : {
       expectedKind: p.kind,
       expectedBaseUrl: p.baseUrl,
       apiKey: '',
@@ -137,6 +137,7 @@ export function ModelManagerPanel() {
     const id = `custom-${Date.now().toString(36)}`;
     await saveProvider({
       id,
+      createOnly: true,
       kind: newKind,
       name: newName.trim(),
       enabled: true,
@@ -313,7 +314,7 @@ export function ModelManagerPanel() {
         {providers.map((p) => {
           const d = getDraft(p);
           const saving = savingId === p.id;
-          const revealed = !!revealedKeys[p.id];
+          const revealed = revealedKeys[p.id] === true;
           const testRes = testResults[p.id];
           return (
             <div key={p.id} className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>

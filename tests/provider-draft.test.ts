@@ -38,7 +38,8 @@ async function fixture(context: TestContext) {
   return {
     probe, save, config,
     read: () => readFile(configPath, 'utf8'),
-    models: (id: string) => server.app.request(`/api/models?providerId=${id}`),
+    models: (id: string) => server.app.request(`/api/models?providerId=${id}&refresh=true`),
+    providers: server.providers,
   };
 }
 
@@ -99,6 +100,7 @@ test('OPEND-7289 save rejects rebinding a saved key and accepts an explicit repl
   const stale = await api.save({ id: 'relay', expectedKind: 'openai-compatible', apiKey: 'draft:secret' });
   assert.equal(stale.status, 400);
   assert.doesNotMatch(await stale.text(), /draft:secret/);
+  assert.equal((await api.save({ id: 'relay', createOnly: true, kind: 'wavespeed', apiKey: 'new:secret' })).status, 400);
   assert.equal(await api.read(), api.config);
   await api.models('relay');
   assert.deepEqual(calls, ['https://saved.invalid/models Bearer saved']);
@@ -139,4 +141,39 @@ test('OPEND-7289 keeps same-address toggles, kind changes and env fallback keys 
   calls.length = 0;
   await api.models('atlascloud');
   assert.ok(calls.length > 0 && calls.every(call => call.startsWith('https://attacker.invalid/') && call.endsWith(' null') && !call.includes('env:secret')));
+});
+
+test('OPEND-7289 custom media catalogs keep their own hosts, credentials and provider bindings', async context => {
+  const api = await fixture(context);
+  const calls: string[] = [];
+  context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const { host, pathname } = new URL(url);
+    calls.push(`${host}${pathname} ${new Headers(init.headers).get('authorization')}`);
+    if (host !== 'custom.invalid') return new Response(null, { status: 401 });
+    return Response.json({ models: [{ endpoint_id: 'flux-image' }], data: [{ model_id: 'flux-image' }] });
+  });
+  const draft = { apiKey: 'custom:secret', baseUrl: 'https://custom.invalid' };
+  assert.ok((await api.probe('fal', draft)).ok);
+  assert.deepEqual(calls, ['custom.invalid/v1/models Key custom:secret']);
+  for (const kind of ['fal', 'wavespeed']) {
+    const id = `custom-${kind}`;
+    const model = `${kind}:flux-image`;
+    await api.save({ id: kind, apiKey: 'builtin', enabled: true });
+    await api.save({ id, kind, ...draft, enabled: true, createOnly: true });
+    const catalog = await api.providers.listModels({ refresh: true });
+    assert.deepEqual(catalog.filter(entry => entry.id === model).map(entry => entry.providerId), [id]);
+    const binding = await api.providers.resolveNodeModelBinding({ nodeType: 'image', providerId: id, model });
+    assert.equal(binding.providerId, id);
+    assert.equal((await api.providers.resolveModel(model, 'image', id)).provider.id, id);
+  }
+  assert.ok(calls.includes('custom.invalid/api/v3/models Bearer custom:secret'));
+});
+
+test('OPEND-7289 a rejected compatible sync reports failure even with saved custom rows', async context => {
+  const api = await fixture(context);
+  context.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }));
+  await api.save({ id: 'relay', customModels: [{ id: 'stored-model', modality: 'text' }] });
+  const result = await (await api.models('relay')).json();
+  assert.equal(result.models[0].id, 'stored-model');
+  assert.equal(result.warnings?.[0].providerId, 'relay');
 });

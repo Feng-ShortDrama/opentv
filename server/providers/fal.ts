@@ -26,13 +26,23 @@ function classifyFalCategory(category: string, id: string): ModelModality | null
   return null;
 }
 
+export function falCatalogUrl(baseUrl?: string): string {
+  const base = baseUrl?.trim().replace(/\/+$/, '');
+  if (!base || base === DEFAULT_FAL_QUEUE_URL || base === 'https://rest.alpha.fal.ai') {
+    return `${DEFAULT_FAL_CATALOG_URL}/v1/models`;
+  }
+  return `${base.replace(/\/v1$/, '')}/v1/models`;
+}
+
 export async function listFalModels(options: {
   apiKey?: string;
+  baseUrl?: string;
   forceRefresh?: boolean;
   preview?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<ModelDescriptor[]> {
-  const key = hash('sha256', options.apiKey ?? '');
+  const catalogUrl = falCatalogUrl(options.baseUrl);
+  const key = hash('sha256', JSON.stringify([catalogUrl, options.apiKey]));
   const cached = !options.preview && !options.forceRefresh && cachedFalModels?.key === key ? cachedFalModels : null;
   if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return cached.models;
 
@@ -42,7 +52,7 @@ export async function listFalModels(options: {
     for (let page = 0; page < 2; page++) {
       const params = new URLSearchParams({ limit: '100', status: 'active' });
       if (cursor) params.set('cursor', cursor);
-      const res = await fetch(`${DEFAULT_FAL_CATALOG_URL}/v1/models?${params}`, {
+      const res = await fetch(`${catalogUrl}?${params}`, {
         headers: {
           'User-Agent': 'OpenTV/1.0',
           Accept: 'application/json',

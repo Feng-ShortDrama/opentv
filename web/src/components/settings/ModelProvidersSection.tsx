@@ -66,13 +66,15 @@ export function ModelProvidersSection() {
 
   // BYOK provider draft edits
   const [drafts, setDrafts] = useState<Record<string, ProviderTestInput>>({});
-  const [revealKey, setRevealKey] = useState<Record<string, boolean>>({});
+  const [revealedId, setRevealedId] = useState<string>();
   const [savingId, setSavingId] = useState<string | null>(null);
+
+  const getDraft = (provider: ProviderConfig): ProviderTestInput => Object.hasOwn(drafts, provider.id)
+    ? drafts[provider.id] : { expectedKind: provider.kind, expectedBaseUrl: provider.baseUrl };
 
   const editDraft = (provider: ProviderConfig, patch: Pick<ProviderTestInput, 'apiKey' | 'baseUrl'>) => {
     resetFeedback();
-    const previous = drafts[provider.id] ?? { expectedKind: provider.kind, expectedBaseUrl: provider.baseUrl };
-    setDrafts({ ...drafts, [provider.id]: { ...previous, ...patch } });
+    setDrafts({ ...drafts, [provider.id]: { ...getDraft(provider), ...patch } });
   };
 
   const clearDraft = (id: string) => setDrafts(previous => {
@@ -148,10 +150,13 @@ export function ModelProvidersSection() {
   const activeProviderWarnings = useMemo(() => {
     if (!activeProvider) return [];
     if (activeProvider.kind === 'opendesign-account' && !accountStatus?.signedIn) return [];
-    return modelWarnings.filter((w) => w.providerId === activeProvider.id);
+    return modelWarnings.filter((w) => w.providerId === activeProvider.id && w.code !== 'provider_catalog_failed');
   }, [modelWarnings, activeProvider, accountStatus?.signedIn]);
 
   const formatCatalogWarning = (warning: ModelCatalogWarning): string => {
+    if (warning.code === 'provider_catalog_failed') {
+      return isZh ? '模型目录同步失败，请检查 API Key 和网络连接。' : 'Catalog sync failed. Check your API key and connection.';
+    }
     if (warning.code === 'missing_runtime_key') {
       return isZh
         ? '当前 OpenDesign 登录凭证缺少文本模型密钥，暂无法同步文本模型。请前往「账号」重新登录后再点击「同步模型」。'
@@ -175,8 +180,7 @@ export function ModelProvidersSection() {
     const current = requestId.current;
     setSavingId(p.id);
     try {
-      const { apiKey: nextKey, baseUrl: nextUrl, ...expected } = drafts[p.id] ??
-        { expectedKind: p.kind, expectedBaseUrl: p.baseUrl };
+      const { apiKey: nextKey, baseUrl: nextUrl, ...expected } = getDraft(p);
       await saveProvider({
         id: p.id,
         ...expected,
@@ -206,8 +210,9 @@ export function ModelProvidersSection() {
 
   const handleProviderAction = async (provider: ProviderConfig, action: 'test' | 'sync') => {
     const { id, kind, name } = provider;
-    const apiKey = drafts[id]?.apiKey?.trim() || undefined;
-    const baseUrl = drafts[id]?.baseUrl?.trim();
+    const fields = getDraft(provider);
+    const apiKey = fields.apiKey?.trim() || undefined;
+    const baseUrl = fields.baseUrl?.trim();
     const draft = Boolean(apiKey || (baseUrl !== undefined && baseUrl !== (provider.baseUrl ?? '')));
     const media = kind === 'fal' || kind === 'wavespeed';
     const preview = draft || (media && (!provider.enabled || id !== kind));
@@ -225,12 +230,12 @@ export function ModelProvidersSection() {
         if (requestId.current !== current) return;
         const state = useAppStore.getState();
         const warning = state.modelWarnings.find(item => item.providerId === id);
-        const ok = refreshed && !warning && (!media || state.models.some(model => model.providerId === id));
+        const ok = refreshed && !warning && state.models.some(model => model.providerId === id && isModelAvailable(model));
         const failure = isZh ? '模型目录同步失败，请检查密钥或网络。' : 'Sync failed. Check your key or network.';
         setFeedback({ id, ok, message: warning ? formatCatalogWarning(warning) : ok ? synced : failure });
         return;
       }
-      const input = { expectedKind: kind, expectedBaseUrl: provider.baseUrl, ...drafts[id], apiKey, baseUrl };
+      const input = { ...fields, apiKey, baseUrl };
       const response = action === 'sync'
         ? await api.testProvider(id, { ...input, catalogOnly: true })
         : await testProvider(id, input);
@@ -238,7 +243,8 @@ export function ModelProvidersSection() {
       const connected = kind === 'atlascloud' && apiKey ? (isZh ? '已获取模型目录，未测试生成权限' : 'Catalog reachable. Generation access untested')
         : isZh ? `${name} 连接成功` : `${name} connected`;
       const count = response.modelCount === undefined ? '' : isZh ? `（${response.modelCount} 个模型）` : ` (${response.modelCount} models)`;
-      const hint = preview && response.models ? (isZh ? '。当前仅预览。' : '. Preview only.') : '';
+      const hint = (preview && response.models ? (isZh ? '。当前仅预览。' : '. Preview only.') : '') +
+        (kind === 'fal' ? (isZh ? ' 仅验证模型目录，未测试生成队列。' : ' Catalog only. Generation queue untested.') : '');
       setFeedback({
         id, ok: response.ok, models: response.models, preview,
         message: response.ok ? (action === 'sync' ? synced : connected) + count + hint
@@ -267,6 +273,7 @@ export function ModelProvidersSection() {
     try {
       await saveProvider({
         id: slug,
+        createOnly: true,
         kind: newKind,
         name: newName.trim(),
         enabled: true,
@@ -611,8 +618,8 @@ export function ModelProvidersSection() {
                         </span>
                         <div className="otv-sc-input-wrap">
                           <input
-                            type={revealKey[activeProvider.id] ? 'text' : 'password'}
-                            value={drafts[activeProvider.id]?.apiKey ?? ''}
+                            type={revealedId === activeProvider.id ? 'text' : 'password'}
+                            value={getDraft(activeProvider).apiKey ?? ''}
                             disabled={savingId === activeProvider.id}
                             onChange={(event) => editDraft(activeProvider, { apiKey: event.target.value })}
                             placeholder={
@@ -628,7 +635,7 @@ export function ModelProvidersSection() {
                             variant="ghost"
                             size="xs"
                             aria-label={
-                              revealKey[activeProvider.id]
+                              revealedId === activeProvider.id
                                 ? isZh
                                   ? '隐藏密钥'
                                   : 'Hide API key'
@@ -637,18 +644,13 @@ export function ModelProvidersSection() {
                                   : 'Show API key'
                             }
                             icon={
-                              revealKey[activeProvider.id] ? (
+                              revealedId === activeProvider.id ? (
                                 <EyeOff size={13} aria-hidden="true" />
                               ) : (
                                 <Eye size={13} aria-hidden="true" />
                               )
                             }
-                            onClick={() =>
-                              setRevealKey((prev) => ({
-                                ...prev,
-                                [activeProvider.id]: !prev[activeProvider.id],
-                              }))
-                            }
+                            onClick={() => setRevealedId(revealedId === activeProvider.id ? undefined : activeProvider.id)}
                           />
                         </div>
                       </label>
@@ -657,7 +659,7 @@ export function ModelProvidersSection() {
                         <span className="otv-sc-field-label">Base URL</span>
                         <input
                           className="otv-sc-input"
-                          value={drafts[activeProvider.id]?.baseUrl ?? activeProvider.baseUrl ?? ''}
+                          value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
                           disabled={savingId === activeProvider.id}
                           onChange={(event) => editDraft(activeProvider, { baseUrl: event.target.value })}
                           placeholder="https://api.example.com/v1"

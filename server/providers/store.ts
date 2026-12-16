@@ -76,7 +76,7 @@ import {
 import { MissingProviderCredentialsError } from './errors.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
-import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
+import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
@@ -974,6 +974,9 @@ export class ProviderService {
       const idx = existingList.findIndex((p) => p.id === id);
       const stored = existingList[idx];
       const prev = stored ? withDefaultKey(stored, fallback) : fallback;
+      if (input.createOnly && prev) {
+        throw new Error('Cannot add a duplicate provider. Choose a different name. 供应商已存在，请换一个名称。');
+      }
       if (endpointChanged(prev, input)) {
         throw new Error('Cannot save changed provider settings. Reload and retry. 供应商配置已变更，请刷新后重试。');
       }
@@ -1162,7 +1165,8 @@ export class ProviderService {
     }
     const started = Date.now();
     const baseUrl = input.baseUrl?.trim() ?? provider.baseUrl;
-    if (provider.kind !== 'fal' && baseUrl !== provider.baseUrl && provider.apiKey && !input.apiKey?.trim()) {
+    const changed = provider.kind === 'fal' ? falCatalogUrl(baseUrl) !== falCatalogUrl(provider.baseUrl) : baseUrl !== provider.baseUrl;
+    if (changed && provider.apiKey && !input.apiKey?.trim()) {
       return { ok: false, message: 'Enter an API Key for the new Base URL.' };
     }
     const apiKey = (input.apiKey ?? provider.apiKey)?.trim();
@@ -1184,7 +1188,7 @@ export class ProviderService {
       });
       if (failed) return { ok: false, message: 'Failed to fetch the model catalog.' };
     } else if (provider.kind === 'fal') {
-      models = await listFalModels({ apiKey, preview: true });
+      models = await listFalModels({ apiKey, baseUrl, preview: true });
     } else if (provider.kind === 'wavespeed') {
       models = await listWaveSpeedModels({ apiKey, baseUrl, preview: true });
     } else {
@@ -1300,6 +1304,12 @@ export class ProviderService {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
+        const reportFailure = () => {
+          onCatalogFailure?.();
+          if (opts.refresh) warnings.push({
+            providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
+          });
+        };
         if (p.kind === 'opendesign-account') {
           const scope = await this.getOpenDesignScopeOptions();
           const status = await getOpenDesignAccountStatus(false, scope);
@@ -1310,7 +1320,7 @@ export class ProviderService {
         }
         if (p.kind === 'atlascloud') {
           const models = await fetchAtlasCloudModels({
-            onCatalogFailure,
+            onCatalogFailure: reportFailure,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             forceRefresh: opts.refresh,
@@ -1320,7 +1330,7 @@ export class ProviderService {
         }
         if (p.kind === 'openai-compatible' && p.baseUrl) {
           const models = await listCompatibleModels({
-            onCatalogFailure,
+            onCatalogFailure: reportFailure,
             providerId: p.id,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
@@ -1330,13 +1340,11 @@ export class ProviderService {
           });
           return annotateProviderModels(p, models);
         }
-        if (p.kind === 'fal' && p.apiKey?.trim()) {
+        if ((p.kind === 'fal' || p.kind === 'wavespeed') && p.apiKey?.trim()) {
           if (opts.modality === 'text') return [];
-          return listFalModels({ apiKey: p.apiKey, forceRefresh: opts.refresh });
-        }
-        if (p.kind === 'wavespeed' && p.apiKey?.trim()) {
-          if (opts.modality === 'text') return [];
-          return listWaveSpeedModels({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
+          const list = p.kind === 'fal' ? listFalModels : listWaveSpeedModels;
+          const models = await list({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
+          return models.map(model => ({ ...model, providerId: p.id }));
         }
         if (p.kind === 'local-video') {
           if (opts.modality === 'text' || opts.modality === 'audio') return [];
@@ -1775,7 +1783,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('fal:')) {
-      const provider = pickProvider('fal', 'fal');
+      const provider = pinned?.kind === 'fal' ? pinned : pickProvider('fal', 'fal');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('fal.ai API key is missing.');
       if (provider) {
         return {
@@ -1794,7 +1802,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('wavespeed:')) {
-      const provider = pickProvider('wavespeed', 'wavespeed');
+      const provider = pinned?.kind === 'wavespeed' ? pinned : pickProvider('wavespeed', 'wavespeed');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       if (provider) {
         return {
@@ -2259,11 +2267,10 @@ export class ProviderService {
       const localProviderId = enabled.find((p) => p.kind === 'local-video')?.id || 'local-minimax-h3';
       return { model: rawModel, providerId: localProviderId };
     }
-    if (rawModel.startsWith('fal:')) {
-      return { model: rawModel, providerId: 'fal' };
-    }
-    if (rawModel.startsWith('wavespeed:')) {
-      return { model: rawModel, providerId: 'wavespeed' };
+    if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:')) {
+      const kind = rawModel.startsWith('fal:') ? 'fal' : 'wavespeed';
+      const selected = providers.find(provider => provider.id === rawProviderId && provider.kind === kind);
+      return { model: rawModel, providerId: selected?.id ?? kind };
     }
 
     const atlas = enabled.find((p) => p.kind === 'atlascloud');

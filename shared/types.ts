@@ -556,7 +556,7 @@ export interface ProviderEndpointExpectation {
   expectedBaseUrl?: string;
 }
 
-export type ProviderSaveInput = Pick<ProviderConfig, 'id'> & Partial<ProviderConfig> & ProviderEndpointExpectation;
+export type ProviderSaveInput = Partial<ProviderConfig> & ProviderEndpointExpectation & { id: string; createOnly?: boolean };
 
 export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'>, ProviderEndpointExpectation {
   catalogOnly?: boolean;
@@ -641,7 +641,7 @@ export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
   recheckAccount?: boolean;
-  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
 }
 
