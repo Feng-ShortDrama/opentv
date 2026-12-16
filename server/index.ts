@@ -89,6 +89,7 @@ import {
   buildSrtFromCues,
   ffmpegMedia,
   getMediaToolStatus,
+  type MediaProbeResult,
   type StitchAudioInput,
   type StitchClipInput,
   type SubtitleCue,
@@ -1839,6 +1840,7 @@ export async function createServer(
       const stitchStartedMs = Date.now();
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
+      const sourceProbes = new Map<string, MediaProbeResult>();
       let resolvedSrt = body.subtitlesSrt;
       try {
       const project = await store.getProject(projectId);
@@ -1926,7 +1928,7 @@ export async function createServer(
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
         if (useEditorCaptions && body.generateSrt !== false
           && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
-          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal);
+          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes);
         }
       } else {
         const hasExplicitClips = Array.isArray(body.clipPaths);
@@ -2127,7 +2129,7 @@ export async function createServer(
         resolvedSrt = buildSrtFromCues(subtitleCues);
       }
       if (!resolvedSrt && storyboardShots.length) {
-        resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal);
+        resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal, sourceProbes);
       }
 
       const jobId = submittedId ?? `stitch-${randomUUID()}`;
@@ -2147,6 +2149,7 @@ export async function createServer(
           signal,
           onProgress: percent => progress(percent, '正在合成视频…', percent < 95),
           clips: absClips,
+          sourceProbes,
           audioTracks: absAudios,
           outputPath: absOutputPath,
           width: dims.width,

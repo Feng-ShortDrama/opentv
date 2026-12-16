@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { createServer } from '../server/index.ts';
+import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../server/media/ffmpeg.ts';
 import { editorRenderSettings } from '../server/workflows/editor-render.ts';
 import type { AssetRef, CanvasNode, CanvasNodeData, ScriptShot } from '../shared/types.ts';
 
@@ -166,6 +167,30 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
       clips: [{ track: 'video', assetPath: clipPaths[0], startSec: 0, durationSec: 2 }],
     },
   }), { width: 720, height: 720, fps: '24/1', subtitles: '' });
+});
+
+test('caption timing reuses source probes and handles unavailable durations without swallowing cancellation', async t => {
+  const shots = [{ dialogue: 'Line', durationSec: 4 }];
+  const clips = [{ path: 'clip.mp4' }];
+  const video = { width: 160, height: 120, hasAudio: true, hasVideo: true };
+  const probe = t.mock.method(ffmpegMedia, 'probeMedia', async () => ({ ...video, durationSec: 6, videoDurationSec: 3 }));
+  const cache = new Map<string, MediaProbeResult>();
+  const srt = await buildEditorSrt([...shots, ...shots], [...clips, ...clips], undefined, cache);
+  assert.match(srt, /00:00:03,000 --> 00:00:05,850/);
+  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(cache.get(path.resolve('clip.mp4'))?.videoDurationSec, 3);
+
+  probe.mock.mockImplementation(async () => ({ ...video, durationSec: 0 }));
+  assert.match(await buildEditorSrt(shots, clips), /00:00:03,850/);
+  probe.mock.mockImplementation(async () => { throw new Error('Probe timeout'); });
+  assert.match(await buildEditorSrt(shots, clips), /00:00:03,850/);
+  await assert.rejects(buildEditorSrt([{}], clips), /duration for subtitle clip 1/);
+  const controller = new AbortController();
+  probe.mock.mockImplementation(async () => {
+    controller.abort();
+    throw new Error('Interrupted');
+  });
+  await assert.rejects(buildEditorSrt(shots, clips, controller.signal), { name: 'AbortError' });
 });
 
 test('editor runs and quick stitches use video duration when metadata is missing and bound captions to the cut', async t => {

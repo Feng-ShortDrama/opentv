@@ -78,6 +78,8 @@ export interface StitchOptions {
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
   clips: StitchClipInput[];
+  /** Input probes collected for automatic captions during this stitch only. */
+  sourceProbes?: ReadonlyMap<string, MediaProbeResult>;
   audioTracks?: StitchAudioInput[];
   outputPath: string;
   width?: number;
@@ -164,17 +166,35 @@ export async function buildEditorSrt(
   shots: Parameters<typeof buildSrtFromShots>[0],
   clips: StitchClipInput[],
   signal?: AbortSignal,
+  sourceProbes = new Map<string, MediaProbeResult>(),
 ): Promise<string> {
   const durations: number[] = [];
-  for (const clip of clips) {
+  for (const [index, clip] of clips.entries()) {
     signal?.throwIfAborted();
     if (clip.durationSec && clip.durationSec > 0) {
       durations.push(clip.durationSec);
     } else if (IMAGE_EXTENSIONS.has(path.extname(clip.path).toLowerCase())) {
       durations.push(3);
     } else {
-      const probe = await probeMedia(clip.path, signal);
-      durations.push(probe.videoDurationSec ?? probe.durationSec);
+      const file = path.resolve(clip.path);
+      let probe = sourceProbes.get(file);
+      if (!probe) {
+        try {
+          probe = await ffmpegMedia.probeMedia(file, signal);
+        } catch {
+          // A transient failure here must not mask cancellation or skip the renderer's own checks.
+          signal?.throwIfAborted();
+        }
+      }
+      const measured = probe?.videoDurationSec ?? probe?.durationSec;
+      if (probe && measured && measured > 0) {
+        sourceProbes.set(file, probe);
+        durations.push(measured);
+      } else {
+        const fallback = shots[index]?.durationSec;
+        if (!fallback || fallback <= 0) throw new Error(`Cannot determine duration for subtitle clip ${index + 1}`);
+        durations.push(fallback);
+      }
     }
   }
   return buildSrtFromShots(shots, durations);
@@ -644,7 +664,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         continue;
       }
 
-      const probe = await probeMedia(absClipPath, options.signal);
+      const probe = options.sourceProbes?.get(absClipPath) ?? await probeMedia(absClipPath, options.signal);
       if (!probe.hasVideo) {
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }

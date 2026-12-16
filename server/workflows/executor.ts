@@ -65,6 +65,7 @@ import { emitEvent } from '../events.ts';
 import {
   buildEditorSrt,
   ffmpegMedia,
+  type MediaProbeResult,
 } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
@@ -3171,9 +3172,10 @@ export class WorkflowExecutor {
         const absOutputPath = path.join(project.rootDir, relativePath);
 
         const adaptation = effectiveNode.id === 'adapt-editor';
+        const sourceProbes = new Map<string, MediaProbeResult>();
         const subtitlesSrt =
           upstream.shots.length > 0
-            ? await buildEditorSrt(upstream.shots, clips, controller.signal)
+            ? await buildEditorSrt(upstream.shots, clips, controller.signal, sourceProbes)
             : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({
@@ -3186,6 +3188,7 @@ export class WorkflowExecutor {
             controller.signal.throwIfAborted();
           },
           clips,
+          sourceProbes,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
           width: settings.width,
