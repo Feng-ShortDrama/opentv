@@ -16,6 +16,7 @@ import {
   TemplateDetailModal,
   type TemplateCategoryMeta,
 } from './TemplateDetailModal';
+import { filterVisibleCategories } from './templateHelpers';
 
 interface FeaturedTemplateWallProps {
   variant?: 'home' | 'page';
@@ -90,6 +91,7 @@ export function FeaturedTemplateWall({
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
   const [visibleCount, setVisibleCount] = useState(PAGE_BATCH_SIZE);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const handledQueryCategoryRef = useRef<string | null>(null);
   const handledQueryTemplateRef = useRef<string | null>(null);
 
   const featuredItems = useMemo<FeaturedCanvasCase[]>(() => {
@@ -207,12 +209,16 @@ export function FeaturedTemplateWall({
   );
 
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const catParam = params.get('category');
+    const catParam = new URLSearchParams(location.search).get('category');
+    if (catParam === handledQueryCategoryRef.current) return;
+    handledQueryCategoryRef.current = catParam;
     if (catParam && CATEGORIES.some((c) => c.id === catParam)) {
       setCategory(catParam as FeaturedCategory);
     }
-    const tplParam = params.get('template');
+  }, [location.search]);
+
+  useEffect(() => {
+    const tplParam = new URLSearchParams(location.search).get('template');
     if (!tplParam || handledQueryTemplateRef.current === tplParam) return;
     const found = featuredItems.find((item) => item.id === tplParam || item.serverTemplateId === tplParam);
     if (found) {
@@ -331,6 +337,11 @@ export function FeaturedTemplateWall({
     }
   };
 
+  const visibleCategories = useMemo(
+    () => filterVisibleCategories(CATEGORIES, featuredItems, category),
+    [featuredItems, category],
+  );
+
   const categoryLabelMap = useMemo(
     () => new Map(CATEGORIES.map((c) => [c.id, zh ? c.zh : c.en])),
     [zh],
@@ -375,7 +386,7 @@ export function FeaturedTemplateWall({
       )}
       <div className="otv-featured-toolbar">
         <div className="otv-featured-tabs">
-          {CATEGORIES.map((tab) => (
+          {visibleCategories.map((tab) => (
             <Button
               key={tab.id}
               type="button"
@@ -444,7 +455,15 @@ export function FeaturedTemplateWall({
               <article key={item.id} className="otv-featured-card" data-has-sample={!!sample} data-mode={mode}>
                 <div className="otv-featured-cover" style={{ background: item.posterGradient }}>
                   {item.coverImage ? (
-                    <TemplateCoverImage src={item.coverImage} objectPosition={item.coverPosition} />
+                    <TemplateCoverImage
+                      src={item.coverImage}
+                      objectPosition={item.coverPosition}
+                      fallback={
+                        <span className="otv-featured-fallback" aria-hidden="true">
+                          {title}
+                        </span>
+                      }
+                    />
                   ) : (
                     <span className="otv-featured-fallback" aria-hidden="true">
                       {title}

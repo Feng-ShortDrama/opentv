@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowRight,
   Check,
@@ -164,16 +164,20 @@ export function TemplateCoverImage({
   alt = '',
   objectPosition,
   loading = 'lazy',
+  fallback = null,
 }: {
   src: string;
   alt?: string;
   objectPosition?: string;
   loading?: 'lazy' | 'eager';
+  fallback?: ReactNode;
 }) {
   const resolvedSrc = productMediaUrl(src);
   const imgRef = useRef<HTMLImageElement>(null);
   const [portraitSrc, setPortraitSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const portrait = portraitSrc === resolvedSrc;
+  const failed = failedSrc === resolvedSrc;
 
   useEffect(() => {
     const el = imgRef.current;
@@ -181,6 +185,10 @@ export function TemplateCoverImage({
       setPortraitSrc(resolvedSrc);
     }
   }, [resolvedSrc]);
+
+  if (failed) {
+    return <>{fallback}</>;
+  }
 
   return (
     <>
@@ -200,6 +208,7 @@ export function TemplateCoverImage({
             setPortraitSrc(resolvedSrc);
           }
         }}
+        onError={() => setFailedSrc(resolvedSrc)}
       />
     </>
   );
@@ -213,6 +222,7 @@ interface DetailVideoPlayerProps {
   title: string;
   zh: boolean;
   onMediaDimensions: (width: number, height: number) => void;
+  onError?: () => void;
 }
 
 function isCrossOriginMediaUrl(video: string): boolean {
@@ -236,6 +246,7 @@ function DetailVideoPlayer({
   title,
   zh,
   onMediaDimensions,
+  onError,
 }: DetailVideoPlayerProps) {
   const shouldStream = streamPreviews || isCrossOriginMediaUrl(video);
   const [src, setSrc] = useState<string | undefined>(shouldStream ? video : undefined);
@@ -261,7 +272,10 @@ function DetailVideoPlayer({
         objectUrl = URL.createObjectURL(file.slice(0, file.size, 'video/mp4'));
         setSrc(objectUrl);
       } catch {
-        if (!controller.signal.aborted) setFailed(true);
+        if (!controller.signal.aborted) {
+          setFailed(true);
+          onError?.();
+        }
       }
     }
     void load();
@@ -311,7 +325,10 @@ function DetailVideoPlayer({
             onMediaDimensions(el.videoWidth, el.videoHeight);
           }
         }}
-        onError={() => setFailed(true)}
+        onError={() => {
+          setFailed(true);
+          onError?.();
+        }}
       />
     </>
   );
@@ -356,6 +373,8 @@ export function TemplateDetailModal({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [mediaDims, setMediaDims] = useState<{ id: string; w: number; h: number } | null>(null);
+  const [failedCoverSrc, setFailedCoverSrc] = useState<string | null>(null);
+  const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null);
   const closingViaActionRef = useRef(false);
   const trackedTemplateId = item ? normalizeTrackingTemplateId(item.serverTemplateId ?? item.id, true) : undefined;
   useElementViewed(
@@ -399,6 +418,8 @@ export function TemplateDetailModal({
     setCopiedPrompt(false);
     setCopiedShare(false);
     setMediaDims(null);
+    setFailedCoverSrc(null);
+    setFailedVideoKey(null);
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
@@ -602,8 +623,9 @@ export function TemplateDetailModal({
                       title={title}
                       zh={zh}
                       onMediaDimensions={(w, h) => setMediaDims({ id: item.id, w, h })}
+                      onError={() => setFailedVideoKey(`${item.id}:${item.sample?.video ?? ''}`)}
                     />
-                  ) : resolvedCover ? (
+                  ) : resolvedCover && failedCoverSrc !== resolvedCover ? (
                     <>
                       {isNarrowMedia && (
                         <img src={resolvedCover} alt="" aria-hidden="true" className="otv-tpl-media-blur" />
@@ -620,15 +642,16 @@ export function TemplateDetailModal({
                             setMediaDims({ id: item.id, w: img.naturalWidth, h: img.naturalHeight });
                           }
                         }}
+                        onError={() => setFailedCoverSrc(resolvedCover)}
                       />
                     </>
                   ) : (
                     <span className="otv-tpl-media-fallback">{title}</span>
                   )}
 
-                  {(item.sample?.video || item.episodesLabel) && (
+                  {((item.sample?.video && failedVideoKey !== `${item.id}:${item.sample.video}`) || item.episodesLabel) && (
                     <span className="otv-tpl-media-tag">
-                      {item.sample?.video
+                      {item.sample?.video && failedVideoKey !== `${item.id}:${item.sample.video}`
                         ? (zh ? '成片样片预览 · 可播' : 'Playable Preview')
                         : item.episodesLabel}
                     </span>
@@ -920,7 +943,11 @@ export function TemplateDetailModal({
                       >
                         <div className="otv-tpl-related-cover" style={{ background: rel.posterGradient }}>
                           {rel.coverImage ? (
-                            <TemplateCoverImage src={rel.coverImage} objectPosition={rel.coverPosition} />
+                            <TemplateCoverImage
+                              src={rel.coverImage}
+                              objectPosition={rel.coverPosition}
+                              fallback={<span className="otv-tpl-related-fallback">{relTitle}</span>}
+                            />
                           ) : (
                             <span className="otv-tpl-related-fallback">{relTitle}</span>
                           )}

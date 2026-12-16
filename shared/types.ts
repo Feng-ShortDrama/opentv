@@ -73,6 +73,15 @@ export interface CanvasRef {
   updatedAt: string;
 }
 
+export interface TakeUsage {
+  id: string;
+  createdAt: string;
+  modality: string;
+  modelId?: string;
+  costUsd: number;
+  durationSec?: number;
+}
+
 export interface ProjectMetadata {
   schemaVersion?: number;
   id: string;
@@ -86,6 +95,7 @@ export interface ProjectMetadata {
   canvases: CanvasRef[];
   coverAssetPath?: string;
   totalCostUsd: number;
+  archivedTakeUsage?: TakeUsage[];
   entities?: StoryEntity[];
   tags?: string[];
   sourceTemplateId?: string;
