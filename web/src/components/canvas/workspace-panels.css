@@ -340,12 +340,21 @@
   touch-action: none;
 }
 
-.otv-flow-wrap.otv-space-panning .react-flow__pane {
+.otv-flow-wrap.otv-space-panning .react-flow__pane,
+.otv-flow-wrap.otv-space-panning .react-flow__node {
   cursor: grab;
 }
 
-.otv-flow-wrap.otv-space-panning .react-flow__pane:active {
+.otv-flow-wrap.otv-space-panning .react-flow__pane:active,
+.otv-flow-wrap.otv-space-panning .react-flow__node:active {
   cursor: grabbing;
+}
+
+.otv-flow-wrap.otv-space-panning .react-flow__handle,
+.otv-flow-wrap.otv-space-panning .otv-node .react-flow__handle::before,
+.otv-flow-wrap.otv-space-panning .otv-node:hover .react-flow__handle::before,
+.otv-flow-wrap.otv-space-panning .otv-node.selected .react-flow__handle::before {
+  pointer-events: none;
 }
 
 .otv-flow-wrap .react-flow__renderer,
@@ -1542,7 +1551,7 @@
   position: absolute;
   left: var(--od-space-14);
   bottom: var(--otv-bar-bottom);
-  max-width: calc(100% - var(--od-space-28));
+  max-width: calc(100% - var(--od-space-28) - var(--agent-launcher-space, 0px));
   z-index: 24;
   overflow: visible;
   padding: 0;
@@ -1622,7 +1631,7 @@
 @container canvas-stage (max-width: 560px) {
   .otv-canvas-bottom-bar {
     left: var(--od-space-10);
-    max-width: calc(100% - var(--od-space-20));
+    max-width: calc(100% - var(--od-space-20) - var(--agent-launcher-space, 0px));
   }
   .otv-canvas-bottom-bar-track {
     gap: var(--od-space-2);
@@ -1841,14 +1850,6 @@
   z-index: 80;
   container-type: inline-size;
   container-name: agent-panel;
-}
-
-.otv-agent-reopen-pill {
-  position: fixed;
-  right: var(--od-space-18);
-  bottom: var(--od-space-18);
-  z-index: 30;
-  box-shadow: var(--otv-shadow-md);
 }
 
 .otv-agent-header {

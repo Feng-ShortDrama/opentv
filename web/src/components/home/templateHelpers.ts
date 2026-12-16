@@ -11,6 +11,14 @@ export interface TemplateModeInput {
 
 export function resolveTemplateMode(item: TemplateModeInput): ResolvedTemplateMode {
   if (
+    item.workflowMode === 'agent-remix' &&
+    !item.hasBundle &&
+    !item.buildGraph &&
+    !(item.nodes?.length)
+  ) {
+    return 'agent-remix';
+  }
+  if (
     item.hasBundle ||
     Boolean(item.buildGraph) ||
     (item.nodes?.length ?? 0) > 0 ||

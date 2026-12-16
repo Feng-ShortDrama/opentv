@@ -82,6 +82,7 @@ import type {
   ModelCatalogWarning,
   ModelDescriptor,
   NodeType,
+  MissingArchiveAsset,
   ProjectMetadata,
   ProviderConfig,
   ProviderSaveInput,
@@ -194,6 +195,7 @@ export type ModalState =
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
+  | { kind: 'missing-assets'; items: MissingArchiveAsset[] }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
   | { kind: 'director-3d'; nodeId: string }
   | { kind: 'video-editor'; nodeId: string }
@@ -1073,7 +1075,7 @@ export interface AppState {
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
   openModal: (
-    kind: NonNullable<ModalState>['kind'],
+    kind: Exclude<NonNullable<ModalState>['kind'], 'missing-assets'>,
     section?: string,
     hookId?: OpenTvHookId,
   ) => void;
@@ -2162,9 +2164,16 @@ function createAppStore(
   },
 
   importProjectZip: async (file) => {
-    const { project } = await api.importProjectZip(file);
+    const { project, missingAssets } = await api.importProjectZip(file);
     await get().refreshProjects();
-    await get().openProject(project.id);
+    const opened = await get().openProject(project.id, missingAssets?.[0]?.canvasId);
+    if (opened.ok) {
+      if (missingAssets?.length) {
+        set({ modal: { kind: 'missing-assets', items: missingAssets } });
+      } else {
+        get().pushToast(get().locale === 'zh-CN' ? '项目包导入成功' : 'Project imported', 'success');
+      }
+    }
     return project;
   },
 

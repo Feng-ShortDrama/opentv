@@ -946,7 +946,7 @@
   box-shadow: var(--otv-shadow-sm);
   overflow: hidden;
   right: 16px;
-  bottom: calc(var(--otv-bar-bottom) + var(--otv-bar-height) + var(--od-space-16));
+  bottom: max(var(--otv-bar-bottom) + var(--otv-bar-height) + var(--od-space-16), 18px + var(--agent-launcher-space, 0px));
   margin: 0;
   z-index: 22;
 }

@@ -191,6 +191,14 @@ export interface ScriptShot {
   audioNodeId?: string;
 }
 
+export interface MissingArchiveAsset {
+  canvasId: string;
+  canvasName: string;
+  nodeId: string;
+  nodeLabel: string;
+  relativePath: string;
+}
+
 export interface AssetRef {
   id: string;
   relativePath: string;
@@ -583,6 +591,8 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
     costUsd: number;
     count: number;
   }>;
+  /** Dominant canvas node modality observed per raw modelId (e.g. 'video', 'image', 'audio', 'text', '3d'). */
+  byModelModality?: Record<string, string>;
 }
 
 export type AssetRecoveryStatus =
