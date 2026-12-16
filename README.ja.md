@@ -42,13 +42,25 @@
 ## 🎛️ OpenDesign TV のワークスペース
 
 <details open>
-<summary><strong>画面プレビュー（6 枚）</strong></summary>
+<summary><strong>画面プレビュー（7 枚）</strong></summary>
 
 <table width="100%">
 <tr>
 <td colspan="2">
 <a href="docs/assets/readme/workspace.ja.webp"><img src="docs/assets/readme/workspace.ja.webp" width="100%" alt="OpenDesign TV のキャンバス。左に人物と衣装の参考画像、中央に背景と絵コンテ、右に映像 2 カットと AI ディレクター"></a><br>
 <strong>制作キャンバス</strong>（Zeno の MV テンプレート<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">『UnTouchable』</a>より）
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/director-3d.ja.webp"><img src="docs/assets/readme/studio/director-3d.ja.webp" width="100%" alt="軌道ステーションのセットに登場人物 3 人を配置し、ローアングルのカメラで画面比率と焦点距離を調整"></a><br>
+<strong>3D ディレクターデスク</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.ja.webp"><img src="docs/assets/readme/studio/editor.ja.webp" width="100%" alt="タイムラインでカットの順序と長さを調整し、映像をプレビュー"></a><br>
+<strong>動画編集</strong>
 </td>
 </tr>
 <tr>
@@ -59,12 +71,6 @@
 <td width="50%" valign="top">
 <a href="docs/assets/readme/studio/adapt.ja.webp"><img src="docs/assets/readme/studio/adapt.ja.webp" width="100%" alt="動画リンク、物語、サンプル、ローカル動画からショートドラマを制作"></a><br>
 <strong>ショートドラマ化</strong>
-</td>
-</tr>
-<tr>
-<td colspan="2">
-<a href="docs/assets/readme/studio/editor.ja.webp"><img src="docs/assets/readme/studio/editor.ja.webp" width="100%" alt="タイムラインでカットの順序と長さを調整し、映像をプレビュー"></a><br>
-<strong>動画編集</strong>
 </td>
 </tr>
 <tr>
