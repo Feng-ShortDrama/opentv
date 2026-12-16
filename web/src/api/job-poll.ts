@@ -40,6 +40,7 @@ export function abortJobRequests() {
 
 export async function pollJob<T>(
   request: Request, url: string, init: RequestInit = {}, report?: Observer, timeoutMs = 60 * 60_000,
+  onSubmitted?: () => void,
 ): Promise<T> {
   const deadline = new AbortController();
   const timeout = setTimeout(() => deadline.abort(new DOMException('Job polling timed out', 'TimeoutError')), timeoutMs);
@@ -59,6 +60,7 @@ export async function pollJob<T>(
       throw new Error('Unexpected job submission response (please restart the backend server if it is outdated)');
     }
     const { jobId, job } = submitted;
+    onSubmitted?.();
     report?.(job);
     let failures = 0;
     let delay = 100;

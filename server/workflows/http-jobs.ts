@@ -69,7 +69,7 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status, billing: error.billing };
   }
   if (error instanceof OpenDesignMediaError) {
-    if (error.status === 429) return { status: 429 };
+    if (error.status === 429) return { status: 429, code: error.limitCode };
     if (error.billing) {
       return { status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402, billing: error.billing };
     }
@@ -205,7 +205,7 @@ export class HttpJobs {
 
   async run(
     c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
-    prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId: string }>,
+    prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId?: string }>,
   ) {
     if (this.closed || this.active.size >= (this.limits.concurrency ?? 8)) {
       return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });

@@ -1,3 +1,4 @@
+import { mediaLimitMessage } from '@shared/media-limit';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
@@ -21,6 +22,7 @@ import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
 import { useNodeModelAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
+import { RecoverableMedia } from './RecoverableMedia';
 
 interface NodeFrameProps {
   id: string;
@@ -33,6 +35,7 @@ interface NodeFrameProps {
   layoutSignature?: string;
   eyebrowRight?: string;
   onPreview?: () => void;
+  retryPreview?: () => void;
   children: React.ReactNode;
 }
 
@@ -47,6 +50,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   layoutSignature,
   eyebrowRight,
   onPreview,
+  retryPreview,
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
@@ -70,6 +74,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = useState(false);
+  const [readyPreview, setReadyPreview] = useState('');
+  const asset = retryPreview ? data.outputAssets?.[0] : undefined;
+  const previewKey = asset && activeCanvas ? JSON.stringify([
+    activeCanvas.projectId, activeCanvas.id, asset.id, asset.relativePath, asset.sourceProjectId, asset.url,
+    data.takeHistory?.at(data.activeTakeIndex ?? -1)?.id,
+  ]) : '';
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
   const active = useAppStore((s) => s.selectedNodeIds.length === 1 && s.selectedNodeId === id);
   const runNode = useAppStore((s) => s.runNode);
@@ -88,6 +98,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isRunning = data.status === 'running' || data.status === 'queued';
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const errorMessage = mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
@@ -259,7 +270,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           hovered={hovered}
           busy={isRunning || isUploading}
           runDisabledReason={runDisabledReason}
-          onPreview={onPreview}
+          onPreview={previewKey && readyPreview !== previewKey ? undefined : onPreview}
         />
       )}
 
@@ -295,7 +306,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
       {/* Main Immersive Card Surface */}
       <div className={cn('otv-node-surface', mediaFrameless && 'frameless')}>
-        {children}
+        {retryPreview && asset && activeCanvas ? (
+          <RecoverableMedia key={previewKey} previewKey={previewKey} onReady={setReadyPreview} retryPreview={retryPreview}
+            projectId={activeCanvas.projectId} canvasId={activeCanvas.id} asset={asset}>
+            {children}
+          </RecoverableMedia>
+        ) : children}
 
         {isRunning && (
           <NodeGenerationOverlay
@@ -315,24 +331,16 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {isError && (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorMessage}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <AlertCircle size={12} className="otv-node-error-icon" />
               <span>
-                {data.errorCode === 'insufficient_balance'
+                {data.errorCode === 'auth_expired'
                   ? isZh
-                    ? 'OpenDesign 额度不足，本次未扣费'
-                    : 'OpenDesign credits exhausted (not charged)'
-                  : data.errorCode === 'tier_limit_exceeded'
-                    ? isZh
-                      ? '当前套餐不含该多模态权益（Go Plus 起解锁图/视/音）'
-                      : 'Current plan does not include this multimodal tier (Go Plus+)'
-                    : data.errorCode === 'auth_expired'
-                      ? isZh
-                        ? 'OpenDesign 登录已过期，提示词已保留'
-                        : 'OpenDesign session expired (prompt preserved)'
-                      : data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
+                    ? 'OpenDesign 登录已过期，提示词已保留'
+                    : 'OpenDesign session expired (prompt preserved)'
+                  : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
               </span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||

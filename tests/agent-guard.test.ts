@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -7,6 +7,7 @@ import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
 import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { workflowPreflight } from '../server/agents/turn-policy.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
@@ -231,6 +232,35 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
   assert.equal(cli.mock.callCount(), 2);
 });
 
+test('OPEND-7249: external Studio MCP turns reuse videos and honor an explicit version count', async t => {
+  const { server, providers, projectId, canvasId, store, mcp, send } = await fixture(t);
+  await store.addNode(projectId, canvasId, {
+    id: 'clip', type: 'video', data: { mode: 'text-to-video', prompt: 'Rain' },
+  });
+  const generate = t.mock.method(providers, 'generateVideo', async () => ({
+    modelId: 'test', providerId: 'mock', estimatedCostUsd: 0, outputs: [],
+  }));
+  const session = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
+  const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
+  const jobs: string[] = [];
+  t.mock.method(runtime, 'runLocalCliTurn', async (...args: Parameters<typeof runtime.runLocalCliTurn>) => {
+    const turn = server.agentRuntime.getMcpTurn(new URL(args[4]).searchParams.get('turn')!);
+    assert.ok(turn);
+    for (let i = 0; i < 3; i++) {
+      const result = await mcp(turn, 'run_node', { nodeId: 'clip' });
+      assert.ok(!result.isError, String(result.structuredContent?.error));
+      jobs.push((result.structuredContent?.job as { id: string }).id);
+    }
+  });
+  for (const content of ['Generate one version', 'Generate two versions']) {
+    const res = await send({ content, selectedNodeIds: ['clip'] }, session.id);
+    assert.equal(res.status, 200, await res.text());
+  }
+  assert.equal(generate.mock.callCount(), 3);
+  assert.equal(new Set(jobs).size, 3);
+  assert.deepEqual(jobs, [jobs[0], jobs[0], jobs[0], jobs[3], jobs[4], jobs[4]]);
+});
+
 test('async turns and queue keep the original target, revision and choices until dispatch', async t => {
   const { server, providers, projectId, canvasId, canvas, store, session, post } = await fixture(t);
   const url = '/agent/sessions/' + session.id;
@@ -330,6 +360,156 @@ for (const scenario of ['auto', 'send now', 'outside edit'] as const) {
   });
 }
 
+async function stageFixture(t: TestContext) {
+  const setup = await fixture(t);
+  const { store, projectId, canvasId, session, post } = setup;
+  const { canvas } = await store.addNode(projectId, canvasId, {
+    id: 'stage', type: 'stage3d', data: { prompt: 'legacy' },
+  });
+  const submit = () => post('/agent/sessions/' + session.id + '/messages', {
+    content: 'new brief', stagePrompt: 'legacy', canvasId, selectedNodeIds: ['stage'], expectedRevision: canvas.revision,
+  });
+  const saved = () => store.getCanvas(projectId, canvasId);
+  return { ...setup, submit, saved };
+}
+
+test('idle stage messages expose the consumed revision to the model', async t => {
+  const { submit, saved, providers } = await stageFixture(t);
+  const prompt = Promise.withResolvers<string>();
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    prompt.resolve(request.messages.at(-1)?.content ?? '');
+    return { content: 'ok', toolCalls: [] };
+  });
+  assert.equal((await submit()).status, 202);
+  const environment = /<environment>(.*?)<\/environment>/.exec(await prompt.promise);
+  assert.ok(environment);
+  assert.equal(JSON.parse(environment[1]).revision, (await saved()).revision);
+});
+
+function stageToolWrite() {
+  return { content: '', toolCalls: [{ id: 'edit', type: 'function', function: {
+    name: 'update_node', arguments: JSON.stringify({ nodeId: 'two', prompt: 'built' }),
+  } }] };
+}
+
+for (const busy of [false, true]) {
+  test(`queued stage survives a restart at 202 during ${busy ? 'a tool write' : 'inference'}`, { timeout: 15_000 }, async t => {
+    const { submit, providers, server, projectId, canvasId, session, store } = await stageFixture(t);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const mutate = store.mutateCanvas.bind(store);
+    t.mock.method(store, 'mutateCanvas', async (...args: Parameters<typeof mutate>) => {
+      started.resolve();
+      await finish.promise;
+      return mutate(...args);
+    });
+    let calls = 0;
+    t.mock.method(providers, 'generateText', async () => {
+      if (busy && ++calls === 1) return stageToolWrite();
+      started.resolve();
+      await finish.promise;
+      return { content: 'ok', toolCalls: [] };
+    });
+    t.signal.addEventListener('abort', () => finish.resolve());
+    const turn = await server.agentRuntime.startMessage(projectId, session.id, { content: 'first', canvasId });
+    // Simulate an abrupt exit. Graceful shutdown saves the active session again.
+    const home = path.join(store.projectsRoot, 'restart');
+    try {
+      await started.promise;
+      assert.equal((await submit()).status, 202);
+      await cp(path.join(store.projectsRoot, projectId), path.join(home, projectId), { recursive: true });
+    } finally {
+      finish.resolve();
+      await turn.completion;
+    }
+    const restarted = await createServer({
+      projectsDir: home, configPath: path.join(home, 'config.json'), enableWatcher: false, writeRuntimeState: false,
+      templatesPath: path.join(home, 'templates.json'),
+    });
+    try {
+      t.mock.method(restarted.providers, 'listModels', async () => []);
+      t.mock.method(restarted.providers, 'generateText', async () => ({ content: 'ok', toolCalls: [] }));
+      const runtime = restarted.agentRuntime;
+      const recovered = await runtime.getSession(projectId, session.id);
+      assert.equal(recovered?.errorCode, 'PROCESS_EXITED');
+      const queued = recovered!.queuedMessages![0];
+      const canvas = await restarted.store.getCanvas(projectId, canvasId);
+      assert.equal(canvas.nodes.find(n => n.id === 'stage')!.data.prompt, busy ? 'legacy' : '');
+      assert.equal(queued.stagePrompt, busy ? 'legacy' : undefined);
+      assert.equal(queued.expectedRevision, canvas.revision);
+      const sent = await runtime.sendQueuedMessageNow(projectId, session.id, queued.id);
+      assert.equal(sent.queued, false);
+      assert.deepEqual(sent.session.messages.filter(m => m.role === 'user').map(m => m.content), ['first', 'new brief']);
+      const after = await restarted.store.getCanvas(projectId, canvasId);
+      assert.equal(after.nodes.find(n => n.id === 'stage')!.data.prompt, '');
+    } finally {
+      await restarted.close();
+    }
+  });
+}
+
+for (const timing of ['turn finishing', 'tool writing'] as const) {
+  test(`queued stage cleanup during ${timing} preserves the follow-up`, { timeout: 15_000 }, async t => {
+    const { server, submit, saved, store, providers, projectId, canvasId, session } = await stageFixture(t);
+    const runtime = server.agentRuntime;
+    const writing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const writeMethod = timing === 'tool writing' ? 'mutateCanvas' : 'updateNode';
+    const write = store[writeMethod].bind(store);
+    t.mock.method(store, writeMethod, async (...args: Parameters<typeof write>) => {
+      writing.resolve();
+      await release.promise;
+      return Reflect.apply(write, store, args);
+    });
+    let calls = 0;
+    t.mock.method(providers, 'generateText', async () => {
+      if (++calls === 1 && timing === 'tool writing') return stageToolWrite();
+      await finish.promise;
+      return { content: 'ok', toolCalls: [] };
+    });
+    const unsubscribe = runtime.subscribeSession(projectId, session.id, s => {
+      if (s.state === 'failed' || (s.state === 'idle' && !s.queuedMessages?.length)) settled.resolve();
+    });
+    t.after(unsubscribe);
+    t.signal.addEventListener('abort', () => { release.resolve(); finish.resolve(); });
+    const first = await runtime.startMessage(projectId, session.id, { content: 'first', canvasId });
+    try {
+      if (timing === 'tool writing') {
+        await writing.promise;
+        const response = await Promise.race([submit(), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 2500).unref())]);
+        assert.equal(response?.status, 202, 'accept before the running tool finishes');
+        const item = (await runtime.getSession(projectId, session.id))!.queuedMessages![0];
+        await runtime.updateQueuedMessage(projectId, session.id, item.id, 'edited brief');
+        release.resolve();
+        finish.resolve();
+      } else {
+        const pending = submit();
+        await writing.promise;
+        finish.resolve();
+        await first.completion;
+        release.resolve();
+        assert.equal((await pending).status, 202);
+      }
+      await settled.promise;
+      const after = (await runtime.getSession(projectId, session.id))!;
+      assert.equal(after.errorCode, undefined);
+      assert.equal(after.state, 'idle');
+      assert.equal(after.queuedMessages?.length, 0);
+      const canvas = await saved();
+      assert.equal(canvas.nodes.find(n => n.id === 'stage')!.data.prompt, '');
+      if (timing === 'tool writing') assert.equal(canvas.nodes.find(n => n.id === 'two')!.data.prompt, 'built');
+      const users = after.messages.filter(m => m.role === 'user');
+      assert.deepEqual(users.map(m => m.content), ['first', timing === 'tool writing' ? 'edited brief' : 'new brief']);
+      assert.equal(users[1].expectedRevision, canvas.revision);
+    } finally {
+      release.resolve();
+      finish.resolve();
+    }
+  });
+}
+
 test('an enqueue accepted during turn completion is drained after its session edit finishes', async t => {
   const { server, providers, store, projectId, session } = await fixture(t);
   const runtime = server.agentRuntime;
@@ -417,6 +597,61 @@ test('manual compaction keeps sourced decisions, ignores inferred permissions an
   assert.doesNotMatch(latest, /confirmed_decision|history_summary|atlascloud|配乐|旁白/);
 });
 
+test('OPEND-7278 an explicit selected run can name every existing node without granting all:true', async t => {
+  const { bind, mcp, server, canvas } = await fixture(t);
+  const targets = { nodeIds: ['one', 'two'] };
+  const turn = () => new TurnGuard({ ...bind('auto').binding, selectedNodeIds: [...targets.nodeIds] }, '');
+  const run = t.mock.method(server.executor, 'runWorkflow', async () => ({
+    canvas, job: { id: 'mock-workflow', status: 'completed' },
+  }));
+
+  const referenceOnly = turn();
+  assert.equal(workflowPreflight(referenceOnly, '检查选中节点', targets), 'scope');
+  assert.ok((await mcp(referenceOnly, 'run_workflow', targets)).isError);
+
+  const selected = turn();
+  assert.equal(workflowPreflight(selected, '运行选中节点', targets), undefined);
+  for (const args of [{ all: true }, { nodeIds: ['one', 'extra'] }]) {
+    assert.ok((await mcp(selected, 'run_workflow', args)).isError);
+  }
+  assert.equal(run.mock.callCount(), 0);
+  assert.ok(!(await mcp(selected, 'run_workflow', targets)).isError);
+  assert.equal(run.mock.callCount(), 1);
+  assert.deepEqual(run.mock.calls[0].arguments[2]?.authorizedNodeIds, targets.nodeIds);
+});
+
+test('OPEND-7278 native retries malformed and overbroad workflow calls within the selected turn', async t => {
+  const { providers, send, server, canvas } = await fixture(t);
+  const requests: TextGenerationRequest[] = [];
+  const attempts = [{ nodeIds: ['two', 'two'] }, { all: true }, { nodeIds: ['one'] }, { nodeIds: ['two'] }];
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    const args = attempts[requests.length];
+    requests.push(request);
+    return { modelId: 'test', content: args ? '' : 'done', toolCalls: args ? [{
+      id: 'run-' + requests.length, type: 'function', function: { name: 'run_workflow', arguments: JSON.stringify(args) },
+    }] : [] };
+  });
+  const run = t.mock.method(server.executor, 'runWorkflow', async () => ({
+    canvas, job: { id: 'mock-workflow', status: 'completed' },
+  }));
+  const response = await send({
+    content: '重新运行工作流', explicitSettings: { executionScope: 'selected' }, expectedRevision: canvas.revision,
+  });
+  assert.equal(response.status, 200);
+  const { session } = await response.json();
+  const last = session.messages.at(-1);
+  assert.equal(last.content, 'done');
+  assert.equal(last.actionBlockReason, undefined);
+  assert.equal(requests.length, 5);
+  for (const request of requests.slice(1, 4)) {
+    const feedback = request.messages.findLast(message => message.role === 'tool');
+    assert.match(feedback?.content ?? '', /nodeIds.*two/);
+  }
+  assert.equal(run.mock.callCount(), 1);
+  assert.deepEqual(run.mock.calls[0].arguments[2]?.nodeIds, ['two']);
+  assert.deepEqual(run.mock.calls[0].arguments[2]?.authorizedNodeIds, ['two']);
+});
+
 test('native carries forward only its own write revision and refuses a concurrent edit', async t => {
   const { providers, send, store, projectId, canvasId, canvas } = await fixture(t);
   const requests: TextGenerationRequest[] = [];
@@ -441,6 +676,32 @@ test('native carries forward only its own write revision and refuses a concurren
   assert.deepEqual(records.map((r: any) => r.status), ['error', 'completed', 'completed', 'error']);
   assert.match(records[3].error, /revision conflict/);
   assert.deepEqual((await store.getCanvas(projectId, canvasId)).nodes.map(n => n.data.prompt), ['one', 'outside']);
+});
+
+test('a queued stage brief waits for an in-flight tool and preserves its canvas write', async t => {
+  const { bind, store, projectId, canvasId } = await fixture(t);
+  const { canvas } = await store.addNode(projectId, canvasId, { id: 'stage', type: 'stage3d', data: { prompt: 'legacy' } });
+  const guard = new TurnGuard({ ...bind('auto').binding, revision: canvas.revision! }, 'stage');
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const tool = guard.invoke(store, 'stage_update', { nodeId: 'stage' }, async () => {
+    const expectedRevision = guard.binding.revision;
+    started.resolve();
+    await release.promise;
+    return store.updateNode(projectId, canvasId, 'stage', { data: { label: 'built' } }, { expectedRevision });
+  });
+  await started.promise;
+  const consume = guard.consumeStagePrompt(store, canvas, 'stage', 'legacy');
+  release.resolve();
+  const [built, saved] = await Promise.all([tool, consume]);
+  assert.equal(built.node.data.prompt, 'legacy');
+  const stage = saved?.nodes.find(n => n.id === 'stage');
+  assert.equal(stage?.data.label, 'built');
+  assert.equal(stage?.data.prompt, '');
+  assert.equal(guard.binding.revision, saved?.revision);
+  const item = { id: 'q', requestId: 'r', createdAt: 0, updatedAt: 0, content: 'next', canvasId, expectedRevision: canvas.revision };
+  guard.advanceQueue({ projectId, queuedMessages: [item] });
+  assert.equal(item.expectedRevision, saved?.revision);
 });
 
 test('MCP advances only queued baselines from its own canvas and chain of committed revisions', async t => {

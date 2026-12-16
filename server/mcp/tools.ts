@@ -10,6 +10,7 @@ import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
+import { normalizeNodeStylePresets, STYLE_PRESETS_SCHEMA } from './preset-schema.ts';
 import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AspectRatio,
@@ -45,6 +46,7 @@ import {
   CANVAS_REVISION_PATTERN,
   CanvasRevisionConflictError,
   ProjectStore,
+  clientProject,
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
@@ -217,6 +219,8 @@ const NODE_TYPE_ENUM = z.enum([
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
 const RESOLUTION_ENUM = z.enum(NODE_RESOLUTIONS);
+// Codex skips tools with tuple-style JSON Schema items. Keep a single numeric schema and exact arity.
+const STAGE_VECTOR = z.array(z.number()).length(3);
 
 const EXPECTED_REVISION_SCHEMA = z
   .string()
@@ -240,17 +244,6 @@ function normalizeTargetHandle(handle: string | null | undefined) {
   const parsed = TARGET_HANDLE_SCHEMA.parse(handle);
   return parsed == null ? parsed : TARGET_HANDLE_ALIASES.get(parsed) ?? parsed;
 }
-
-const STYLE_PRESETS_SCHEMA = z
-  .object({
-    styleId: z.string().optional(),
-    paletteId: z.string().optional(),
-    compositionId: z.string().optional(),
-    rhythmId: z.string().optional(),
-    cameraId: z.string().optional(),
-    characterIds: z.array(z.string()).optional(),
-  })
-  .optional();
 
 function rememberCurrent(deps: McpDeps, projectId: string, canvasId?: string): void {
   if (!deps.state) deps.state = {};
@@ -375,7 +368,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
         deps.state?.currentCanvasId || project.activeCanvasId,
       );
       rememberCurrent(deps, project.id, canvas.id);
-      return JSON.stringify({ project, canvas }, null, 2);
+      return JSON.stringify({ project: clientProject(project), canvas }, null, 2);
     },
   },
 ];
@@ -1076,7 +1069,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projects = await deps.projectStore.listProjects();
       const limited = typeof args.limit === 'number' ? projects.slice(0, args.limit) : projects;
       return {
-        projects: limited,
+        projects: limited.map(clientProject),
         totalCount: projects.length,
       };
     },
@@ -1118,7 +1111,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: result.project.id,
         canvasId: result.canvas.id,
       });
-      return { ...result, studioUrl };
+      return { ...result, project: clientProject(result.project), studioUrl };
     },
   },
   {
@@ -1142,7 +1135,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           projectId: result.project.id,
           canvasId: canvas.id,
         });
-        return { project: result.project, canvas, studioUrl };
+        return { project: clientProject(result.project), canvas, studioUrl };
       }
       if (!args.projectId) {
         throw new Error('Provide either projectId or rootDir to open a project');
@@ -1154,7 +1147,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId: project.id,
         canvasId: canvas.id,
       });
-      return { project, canvas, studioUrl };
+      return { project: clientProject(project), canvas, studioUrl };
     },
   },
   {
@@ -1339,6 +1332,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
+      if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
       const routing = await loadGraphModels(deps.providers, [{ ...dataPatch, type: nodeType }]);
       const binding = await deps.providers.resolveNodeModelBinding({
         graphMedia: routing?.select,
@@ -1606,6 +1600,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...(args.presets !== undefined ? { presets: args.presets } : {}),
             ...takePatch,
           };
+          if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
           if (resolvedBinding) {
             if (resolvedBinding.clearModel) {
               dataPatch.model = undefined;
@@ -1989,6 +1984,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
               ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
             };
+            if ('presets' in nodeData) nodeData.presets = normalizeNodeStylePresets(nodeData.presets);
             if (binding) {
               if (binding.clearModel) {
                 nodeData.model = undefined;
@@ -2582,7 +2578,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         entities: result.entities,
         canvasRevision: result.canvas?.revision,
-        project: result.project,
+        project: clientProject(result.project),
         canvasId: result.canvas?.id,
         createdNodes: result.createdNodes,
       };
@@ -2928,12 +2924,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           z.object({
             id: z.string(),
             label: z.string(),
-            position: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
-            target: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
+            position: STAGE_VECTOR.describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
+            target: STAGE_VECTOR.describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
             fov: z.number().optional(),
           }),
         )
@@ -2944,9 +2936,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             id: z.string(),
             label: z.string(),
             color: z.string(),
-            position: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up floor position [x, 0, depth_z].'),
+            position: STAGE_VECTOR.describe('Three.js Y-up floor position [x, 0, depth_z].'),
             rotationY: z.number().optional(),
             height: z.number().optional(),
           }),

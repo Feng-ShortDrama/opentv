@@ -10,7 +10,7 @@ import { describe, it } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { ffmpegMedia } from '../server/media/ffmpeg.ts';
-import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
+import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   clearOpenDesignCaches,
@@ -1626,4 +1626,93 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       }
     }
   });
+});
+
+for (const concurrency of [1, 2]) {
+  it(`OPEND-7133: preserves image history after reopening (concurrency ${concurrency})`, { timeout: 10000 }, async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7133-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'TV-61' });
+    for (const prompt of ['landscape', 'portrait']) {
+      await store.addNode(project.id, canvas.id, {
+        type: 'image', data: { prompt, model: `mock/${prompt}` },
+      });
+    }
+
+    // Release both parallel requests together so their asset saves overlap.
+    const ready = Promise.withResolvers<void>();
+    let calls = 0;
+    const executor = new WorkflowExecutor(store, makeMockProviders({
+      generateImage: async ({ prompt, model }) => {
+        assert.ok(model);
+        if (++calls === concurrency) ready.resolve();
+        await ready.promise;
+        return { model, outputs: [{ buffer: Buffer.from(prompt), mimeType: 'image/png' }] };
+      },
+    }));
+    const result = await executor.runWorkflow(project.id, canvas.id, { all: true, concurrency });
+    assert.equal(calls, 2);
+
+    for (const reader of [store, new ProjectStore(root)]) {
+      const loaded = await reader.getCanvas(project.id, canvas.id);
+      const assets = await reader.listProjectAssets(project.id, { kind: 'image' });
+      assert.equal(assets.filter(asset => asset.source === 'generated').length, 2);
+      for (const { id, data } of result.canvas.nodes) {
+        const output = data.outputAssets?.[0];
+        assert.ok(output);
+        const node = loaded.nodes.find(n => n.id === id);
+        assert.equal(node?.data.outputAssets?.[0]?.id, output.id);
+        const asset = assets.find(item => item.relativePath === output.relativePath);
+        assert.equal(asset?.id, output.id);
+        assert.equal(asset?.nodeId, id);
+        assert.equal(asset?.source, 'generated');
+        assert.equal(asset?.model, node?.data.model);
+        assert.equal(asset?.prompt, node?.data.prompt);
+      }
+    }
+  });
+}
+
+it('OPEND-7133: importing a template canvas preserves a concurrent generated image', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7133-template-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project: template } = await store.createProject({ name: 'Template' });
+  const bundled = await store.saveAssetBuffer(template.id, {
+    filename: 'template.png', buffer: Buffer.from('template'),
+  });
+  const { buffer } = await exportProjectZip(store, template.id);
+  const { project } = await store.createProject({ name: 'Target' });
+
+  // Pause the import after it reads the index, then let a generation try to commit.
+  const snapshot = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const read = store.readAssetIndex.bind(store);
+  t.mock.method(store, 'readAssetIndex', async (dir: string) => {
+    const index = await read(dir);
+    snapshot.resolve();
+    await resume.promise;
+    return index;
+  }, { times: 1 });
+  const importing = importCanvasFromZip(store, project.id, buffer);
+  await snapshot.promise;
+  // Resume once the save queues its index mutation, without waiting on the import's lock.
+  const update = store.updateAssetIndex.bind(store);
+  store.updateAssetIndex = (...args) => {
+    const pending = update(...args);
+    resume.resolve();
+    return pending;
+  };
+  const saving = store.saveAssetBuffer(project.id, {
+    filename: 'generated.png', buffer: Buffer.from('generated'), source: 'generated',
+    model: 'mock/image', prompt: 'landscape',
+  });
+  const [generated] = await Promise.all([saving, importing]);
+
+  const index = await new ProjectStore(root).readAssetIndex(project.rootDir);
+  assert.equal(index[bundled.relativePath]?.id, bundled.id);
+  assert.equal(index[bundled.relativePath]?.projectId, project.id);
+  assert.equal(index[generated.relativePath]?.id, generated.id);
+  assert.equal(index[generated.relativePath]?.source, 'generated');
 });

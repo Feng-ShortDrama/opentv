@@ -6,9 +6,14 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { requestedVideoVersions } from '../server/agents/turn-policy.ts';
+import { mediaLimitMessage } from '../shared/media-limit.ts';
+import { classifyNodeError } from '../web/src/utils/monetization.ts';
+import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
@@ -169,8 +174,8 @@ async function createTv104Fixture(t: TestContext) {
   });
   clearOpenDesignCaches();
 
-  const controlKey = randomUUID();
-  const runtimeKey = randomUUID();
+  let controlKey = randomUUID();
+  let runtimeKey = randomUUID();
   const tinyMp4 = Buffer.from('00000018667479706d703432', 'hex');
 
   const workspaces: MockWorkspace[] = [
@@ -198,7 +203,20 @@ async function createTv104Fixture(t: TestContext) {
   ];
 
   const state: {
+    videoFault?: string;
+    chatAttempts: number;
+    taskKeys: Set<string>;
+    switchAccount: () => Promise<void>;
     mediaStatus: number;
+    running?: boolean;
+    terminalStatus?: 'failed' | 'expired' | 'cancelled';
+    videoCost?: number | string | null;
+    rejectSubmit?: boolean;
+    holdSubmit?: Promise<void>;
+    submitStarted?: boolean;
+    submitClosed?: boolean;
+    contentStatus?: number;
+    videoReads: string[];
     freeModels?: unknown[];
     estimates: Array<Record<string, unknown>>;
     estimateStatus: number;
@@ -211,11 +229,22 @@ async function createTv104Fixture(t: TestContext) {
       | { kind: 'tool'; toolName: string; args: Record<string, unknown>; id?: string }
       | { kind: 'text'; text: string };
   } = {
+    chatAttempts: 0,
+    taskKeys: new Set(),
+    async switchAccount() {
+      controlKey = randomUUID();
+      runtimeKey = randomUUID();
+      await writeFile(path.join(amr, 'config.json'), JSON.stringify({
+        profiles: { prod: { apiUrl, linkUrl: apiUrl + '/link', controlKey, runtimeKey, user: { id: 'user-b' } } },
+      }));
+      clearOpenDesignCaches();
+    },
     mediaStatus: 200,
     estimates: [],
     estimateStatus: 200,
     mediaStatusByWorkspace: {},
     videoSubmissions: [],
+    videoReads: [],
     imageSubmissions: [],
     chatRequests: [],
   };
@@ -331,19 +360,41 @@ async function createTv104Fixture(t: TestContext) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw) as Record<string, unknown>;
+      res.once('close', () => { state.submitClosed = true; });
+      state.submitStarted = true;
+      await state.holdSubmit;
+      if (res.destroyed) return;
+      if (state.rejectSubmit) return json({}, 503);
+      state.taskKeys.add(String(req.headers['idempotency-key']));
       state.videoSubmissions.push({
         model: String(body.model ?? ''),
         workspaceId: wsHeader,
         body,
       });
+      if (state.videoFault?.endsWith('_exceeded')) return json({ error: state.videoFault }, 429);
+      if (state.videoSubmissions.length === 1) {
+        if (state.videoFault === 'disconnect') return res.destroy();
+        if (state.videoFault === 'reject') return json({ error: 'invalid_request' }, 400);
+      }
       return json({ task_id: `vid-task-${state.videoSubmissions.length}` });
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+$/.test(url)) {
-      return json({ status: 'succeeded', actual_cost_usd: 0.18 });
+      if (state.videoCost !== undefined && wsHeader !== 'ws_plus') return json({}, 403);
+      state.videoReads.push(url);
+      if (state.terminalStatus) return json({ status: state.terminalStatus });
+      if (state.running) return json({ status: 'running' });
+      return json({ status: 'succeeded', actual_cost_usd: state.videoCost === null ? undefined : state.videoCost ?? 0.18 });
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
+      if (state.videoCost !== undefined && wsHeader !== 'ws_plus') return json({}, 403);
+      state.videoReads.push(url);
+      if (state.contentStatus) return json({}, state.contentStatus);
+      if (state.videoFault === 'download') {
+        state.videoFault = undefined;
+        return json({}, 503);
+      }
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       res.end(tinyMp4);
       return;
@@ -362,6 +413,7 @@ async function createTv104Fixture(t: TestContext) {
     }
 
     if (req.method === 'POST' && url === '/link/v1/chat/completions') {
+      state.chatAttempts++;
       if (auth !== `Bearer ${runtimeKey}`) return json({ error: 'unauthorized' }, 401);
       let raw = '';
       for await (const chunk of req) raw += chunk;
@@ -491,7 +543,263 @@ async function createTv104Fixture(t: TestContext) {
   });
   const { url } = await studio.listen(0, '127.0.0.1');
 
-  return { home, runtime, apiUrl, url, studio, state };
+  return { home, runtime, apiUrl, url, studio, state, workspaces };
+}
+
+async function chargeFixture(t: TestContext) {
+  const { studio, state, url, workspaces } = await createTv104Fixture(t);
+  Object.assign(workspaces[1], { planTier: 'plus', workspaceName: 'Team B', balanceUsd: '9' });
+  state.freeModels = PLUS_MEDIA_MODELS;
+  const { project, canvas } = await studio.store.createProject({ name: 'Charge confirmation' });
+  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, permissionMode: 'auto' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'clip', type: 'video', data: {
+      label: 'Clip', model: 'opendesign:happywan', providerId: 'opendesign-account',
+      prompt: 'red ball', mode: 'text-to-video', durationSec: 4, resolution: '480p',
+    },
+  });
+  state.scriptedToolCall = body => (body.messages as { role: string }[]).at(-1)?.role === 'tool'
+    ? { kind: 'text', text: 'done' }
+    : { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } };
+  const run = (content = '请先确认再运行所选视频节点') =>
+    studio.agentRuntime.sendMessage(project.id, session.id, { content, mode: 'auto', selectedNodeIds: ['clip'] });
+  const approve = (id: string, decision: 'approve' | 'session' | 'deny') =>
+    studio.agentRuntime.approveAction(project.id, session.id, id, decision);
+  const pending = async (turn: ReturnType<typeof run>) => {
+    for (let i = 0; i < 500; i++) {
+      const card = (await studio.agentRuntime.getSession(project.id, session.id))?.approvals?.[0];
+      if (card) return card;
+      if (await Promise.race([turn.then(() => true), new Promise(resolve => setTimeout(resolve, 20, false))])) break;
+    }
+    assert.fail('Expected confirmation, submissions: ' + JSON.stringify(state.videoSubmissions));
+  };
+  return { studio, project, canvas, state, url, run, approve, pending };
+}
+
+test('OPEND-7249: only an explicit count on one selected target allows extra takes', () => {
+  assert.equal(requestedVideoVersions('Generate two versions', ['clip']), 2);
+  assert.equal(requestedVideoVersions('请生成3个版本', ['clip']), 3);
+  assert.equal(requestedVideoVersions('生成两版', ['clip', 'other']), 1);
+  for (const text of ['不要生成两版', '只生成一版，不要重复下单', 'Generate two versions?', '“生成两版”', 'generate several variants']) {
+    assert.equal(requestedVideoVersions(text, ['clip']), 1);
+  }
+});
+
+test('OPEND-7249: a single approval still allows the user to decline the second call', async t => {
+  const { state, run, approve, pending } = await chargeFixture(t);
+  state.scriptedToolCall = () => ({ kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } });
+  const turn = run();
+  await approve((await pending(turn)).id, 'approve');
+  await approve((await pending(turn)).id, 'deny');
+  await turn;
+  assert.equal(state.videoSubmissions.length, 1);
+});
+
+for (const scenario of ['success', 'disconnect', 'download', 'reject', 'versions'] as const) {
+  test('OPEND-7249: repeated video call after ' + scenario, async t => {
+    const { studio, project, canvas, state, run, approve, pending } = await chargeFixture(t);
+    state.videoFault = scenario;
+    state.scriptedToolCall = () => state.chatRequests.length <= (scenario === 'versions' ? 3 : 2)
+      ? { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } }
+      : { kind: 'text', text: 'done' };
+    const turn = run(scenario === 'versions' ? '请先确认再运行所选视频节点，生成两版' : '请先确认再运行所选视频节点，只生成一版，不要重复下单');
+    await approve((await pending(turn)).id, 'session');
+    await turn;
+    const node = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
+    assert.equal(state.videoSubmissions.length, ['reject', 'versions'].includes(scenario) ? 2 : 1);
+    const expected = scenario === 'disconnect' ? 0 : scenario === 'versions' ? 2 : 1;
+    const saved = await studio.store.getProject(project.id);
+    assert.equal(node.data.takeHistory?.length ?? 0, expected);
+    assert.equal(saved.videoOrders?.length ?? 0, expected);
+    assert.ok(saved.videoOrders?.every(order => order.status === 'saved') ?? !expected);
+    assert.equal(saved.totalCostUsd ?? 0, 0.18 * expected);
+    if (scenario === 'download') {
+      assert.deepEqual(state.videoReads.filter(url => url.endsWith('/content')),
+        Array(2).fill('/api/v1/media/videos/tasks/vid-task-1/content'));
+    }
+    if (scenario === 'versions') assert.equal(state.taskKeys.size, 2);
+    if (scenario === 'disconnect') {
+      assert.match(node.data.errorMessage ?? '', /Check workspace orders/);
+      await assert.rejects(studio.executor.runNode(project.id, canvas.id, 'clip', { guarded: true }), /unknown/);
+      assert.equal(state.videoSubmissions.length, 1);
+    }
+    if (scenario === 'success') {
+      const last = state.chatRequests.at(-1)!.body.messages as { role: string; content: string }[];
+      const replies = last.filter(message => message.role === 'tool');
+      assert.equal(replies.length, 2);
+      assert.ok(replies.every(message => JSON.stringify(message.content).includes(node.data.lastJobId!)));
+    }
+  });
+}
+
+test('OPEND-7249: a settled agent order survives repeated download failures and recovers once', async t => {
+  const { studio, project, canvas, state, run, approve, pending } = await chargeFixture(t);
+  state.contentStatus = 503;
+  state.scriptedToolCall = () => state.chatRequests.length <= 2
+    ? { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } }
+    : { kind: 'text', text: 'done' };
+  const turn = run();
+  await approve((await pending(turn)).id, 'session');
+  await turn;
+  const read = () => studio.store.getProject(project.id);
+  const settled = await read();
+  assert.equal(settled.videoOrders?.length, 1);
+  const order = settled.videoOrders![0];
+  assert.equal(order.status, 'succeeded');
+  assert.equal(settled.totalCostUsd, 0.18);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal(state.videoReads.filter(url => url.endsWith('/content')).length, 2);
+  state.contentStatus = undefined;
+  const reads = state.videoReads.length;
+  await studio.executor.recoverVideoOrder(project.id, order.id);
+  await studio.executor.recoverVideoOrder(project.id, order.id);
+  assert.deepEqual(state.videoReads.slice(reads), ['/api/v1/media/videos/tasks/vid-task-1/content']);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await read()).totalCostUsd, 0.18);
+  assert.equal((await read()).videoOrders?.[0].status, 'saved');
+  const node = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
+  assert.deepEqual(node.data.takeHistory?.map(take => take.id), [order.take.id]);
+});
+
+for (const action of ['logout', 'logout then switch', 'switch without logout', 'deny', 'legacy logout'] as const) {
+  test('OPEND-7254: invalidate pending card on ' + action, async t => {
+    const { studio, state, url, run, approve, pending } = await chargeFixture(t);
+    if (action === 'legacy logout') {
+      process.env.OPENTV_PI_AGENT = '0';
+      state.scriptedToolCall = () => ({ kind: 'tool', toolName: 'run_node', args: { nodeId: 'clip' } });
+    }
+    const turn = run();
+    const card = await pending(turn);
+    const stopped = assert.rejects(turn);
+    if (action !== 'switch without logout') {
+      await rm(path.join(process.env.AMR_HOME!, 'config.json'));
+      const { account } = await (await fetch(url + '/api/account/logout', { method: 'POST' })).json();
+      assert.equal(account.signedIn, false);
+    }
+    if (action.includes('switch')) {
+      await state.switchAccount();
+      await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+    }
+    assert.equal(await approve(card.id, action === 'deny' ? 'deny' : 'session'), null);
+    await stopped;
+    assert.equal(state.videoSubmissions.length, 0);
+    assert.equal(state.chatAttempts, 1);
+    if (action === 'logout then switch') {
+      const next = run();
+      const fresh = await pending(next);
+      assert.notEqual(fresh.id, card.id);
+      assert.equal(state.chatRequests.at(-1)?.workspaceId, 'ws_free');
+      await approve(fresh.id, 'deny');
+      await next;
+    }
+  });
+}
+
+test('OPEND-7254: a CLI account switch revokes session grants even in the same workspace', { timeout: 30_000 }, async t => {
+  const { state, run, approve, pending } = await chargeFixture(t);
+  const first = run();
+  const card = await pending(first);
+  await approve(card.id, 'session');
+  await first;
+  // A second turn with the original login should still honor the grant.
+  await run();
+  assert.equal(state.videoSubmissions.length, 2);
+  await state.switchAccount();
+  const next = run();
+  const fresh = await pending(next);
+  assert.notEqual(fresh.id, card.id);
+  assert.equal(state.chatRequests.at(-1)?.workspaceId, state.chatRequests[0].workspaceId);
+  await approve(fresh.id, 'deny');
+  await next;
+  assert.equal(state.videoSubmissions.length, 2);
+});
+
+test('OPEND-7254: a pending card is invalid while account logout is still in progress', async t => {
+  const { studio, state, url, run, approve, pending } = await chargeFixture(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const logout = studio.providers.logoutAccount.bind(studio.providers);
+  t.mock.method(studio.providers, 'logoutAccount', async () => {
+    entered.resolve();
+    await resume.promise;
+    await rm(path.join(process.env.AMR_HOME!, 'config.json'));
+    return logout();
+  });
+  const turn = run();
+  const card = await pending(turn);
+  const stopped = assert.rejects(turn);
+  const response = fetch(url + '/api/account/logout', { method: 'POST' });
+  await entered.promise;
+  try {
+    assert.equal(await approve(card.id, 'approve'), null);
+  } finally {
+    resume.resolve();
+    assert.equal((await response).status, 200);
+  }
+  await stopped;
+  assert.equal(state.videoSubmissions.length, 0);
+  assert.equal(state.chatAttempts, 1);
+});
+
+test('OPEND-7254: a login change just before video dispatch cannot charge either account', async t => {
+  const { studio, state, run, approve, pending } = await chargeFixture(t);
+  const generate = studio.providers.generateVideo.bind(studio.providers);
+  t.mock.method(studio.providers, 'generateVideo', async (req: Parameters<typeof generate>[0]) => {
+    await state.switchAccount();
+    return generate(req);
+  });
+  const turn = run();
+  await approve((await pending(turn)).id, 'session');
+  await assert.rejects(turn);
+  assert.equal(state.videoSubmissions.length, 0);
+  assert.equal(state.chatAttempts, 1);
+});
+
+test('OPEND-7254: changing login after tool execution prevents the next model POST', async t => {
+  const { studio, state, run, approve, pending } = await chargeFixture(t);
+  const execute = studio.executor.runNode.bind(studio.executor);
+  t.mock.method(studio.executor, 'runNode', async (...args: Parameters<typeof execute>) => {
+    const result = await execute(...args);
+    await state.switchAccount();
+    return result;
+  });
+  const turn = run();
+  await approve((await pending(turn)).id, 'approve');
+  await assert.rejects(turn);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal(state.chatAttempts, 1);
+});
+
+for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] as const) {
+  test('OPEND-7245: classify video 429 ' + code + ' and allow retry', async t => {
+    const { studio, project, canvas, state, run, approve, pending } = await chargeFixture(t);
+    state.videoFault = code;
+    const turn = run();
+    await approve((await pending(turn)).id, 'session');
+    await turn;
+    const node = async () => (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
+    assert.doesNotMatch((await node()).data.errorMessage ?? '', /HTTP|\{/);
+    assert.equal((await node()).data.errorCode, code);
+    await assert.rejects(pollJob(
+      async (route, init) => (await studio.app.request('/api' + route, init)).json(),
+      `/projects/${project.id}/canvases/${canvas.id}/run`,
+      { method: 'POST', body: JSON.stringify({ all: true }) },
+    ), (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 429);
+      assert.equal(classifyNodeError(error), code);
+      assert.doesNotMatch(error.message, /HTTP|\{/);
+      return true;
+    });
+    const concurrency = code === 'video_concurrency_limit_exceeded';
+    assert.match(mediaLimitMessage(code, true)!, concurrency ? /并发已满.*未扣费.*完成后重试/ : /套餐.*未扣费/);
+    assert.match(mediaLimitMessage(code, false)!, concurrency ? /Wait.*retry.*No charge/ : /plan.*No charge/);
+    assert.equal((await node()).data.errorCode, code);
+    state.videoFault = undefined;
+    await run();
+    assert.equal((await node()).data.takeHistory?.length, 1);
+    assert.equal(state.videoSubmissions.length, 3);
+  });
 }
 
 test('OPEND-7222: quote the active workspace and submitted spec without generating or reusing stale prices', async t => {
@@ -1339,4 +1647,283 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   assert.equal(outageState.hasUnavailableBanner, false);
   assert.equal(outageState.hasRetryBtn, true);
   await capture('06-catalog-error-separate.png');
+});
+
+async function videoOrderFixture(t: TestContext) {
+  const { studio, runtime, url, state } = await createTv104Fixture(t);
+  state.videoCost = 1;
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  const { project, canvas } = await studio.store.createProject({ name: 'Video orders' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'video', type: 'video',
+    data: { label: 'HappyWan', nodeType: 'video', status: 'idle', model: 'opendesign:happywan',
+      providerId: 'opendesign-account', mode: 'text-to-video', prompt: 'waves',
+      aspectRatio: '16:9', resolution: '480p', durationSec: 4 },
+  });
+  const base = `${url}/api/projects/${project.id}`;
+  const post = (path: string) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const run = (wait = true) => post(`${base}/canvases/${canvas.id}/nodes/video/run${wait ? '?wait=1' : ''}`);
+  const read = () => studio.store.getProject(project.id);
+  const takes = async () => (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory ?? [];
+  const usage = async () => (await (await fetch(url + '/api/analytics/usage')).json()).summary;
+  const recover = async () => post(base + '/video-orders/' + (await read()).videoOrders?.[0].id + '/recover');
+  const cancel = (id: string) => post(`${url}/api/jobs/${id}/cancel?projectId=${project.id}`);
+  const pageUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
+  return { studio, runtime, run, read, takes, usage, recover, cancel, state, pageUrl };
+}
+
+test('OPEND-7143: distinguish settled, estimated and zero-cost videos through the gateway', async t => {
+  const { run, usage, state } = await videoOrderFixture(t);
+  state.videoCost = null;
+  assert.equal((await run()).status, 200);
+  const estimated = await usage();
+  assert.equal(estimated.totalCostUsd, 0.18);
+  assert.equal(estimated.settledCostUsd, undefined);
+
+  state.videoCost = 0;
+  assert.equal((await run()).status, 200);
+  const free = await usage();
+  assert.equal(free.settledCostUsd, 0);
+  assert.equal(free.unknownCostCount, undefined);
+
+  state.videoCost = 1;
+  assert.equal((await run()).status, 200);
+  const mixed = await usage();
+  assert.equal(mixed.totalGenerations, 3);
+  assert.equal(mixed.totalCostUsd, 1.18);
+  assert.equal(mixed.settledCostUsd, 1);
+  assert.equal(mixed.byProject[0].settledCostUsd, 1);
+  assert.equal(mixed.byModel[0].settledCostUsd, 1);
+  assert.deepEqual(mixed.byModality.video, { count: 3, costUsd: 1.18, settledCostUsd: 1 });
+});
+
+test('OPEND-7232: settle before download and recover the original video once', async t => {
+  const { studio, run, read, takes, usage, recover, state } = await videoOrderFixture(t);
+  state.contentStatus = 503;
+  assert.match(await (await run()).text(), /download HTTP 503/);
+  const project = await read();
+  assert.equal(project.totalCostUsd, 1);
+  assert.equal((await usage()).settledCostUsd, 1);
+  assert.equal((await usage()).totalGenerations, 1);
+  assert.equal((await takes()).length, 0);
+  const order = project.videoOrders![0];
+  assert.equal(order.taskId, 'vid-task-1');
+  assert.equal(order.workspaceId, 'ws_plus');
+  assert.equal(order.status, 'succeeded');
+  assert.equal(order.actualCostUsd, 1);
+
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  const reads = state.videoReads.length;
+  assert.equal((await recover()).status, 403);
+  assert.equal(state.videoReads.length, reads);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  state.contentStatus = 403;
+  assert.match(await (await recover()).text(), /HTTP 403/);
+  assert.equal((await read()).videoOrders![0].status, 'succeeded');
+  state.contentStatus = undefined;
+  assert.equal((await recover()).status, 200);
+  assert.equal(state.videoReads.at(-1), '/api/v1/media/videos/tasks/vid-task-1/content');
+  assert.equal((await recover()).status, 200);
+  assert.equal((await takes()).length, 1);
+  assert.equal((await usage()).totalGenerations, 1);
+  assert.equal((await read()).totalCostUsd, 1);
+  assert.equal(state.videoSubmissions.length, 1);
+
+  assert.equal((await run()).status, 200);
+  assert.equal((await takes()).length, 2);
+  assert.equal((await read()).totalCostUsd, 2);
+  assert.deepEqual((await read()).videoOrders?.map(o => o.taskId), ['vid-task-1', 'vid-task-2']);
+  const saved = await usage();
+  assert.deepEqual(saved.byModality.video, { count: 2, costUsd: 2, settledCostUsd: 2 });
+  const copy = await studio.store.duplicateCanvas(project.id, order.canvasId);
+  assert.deepEqual(await usage(), saved);
+  await studio.store.deleteCanvas(project.id, copy.id);
+  await studio.store.deleteNode(project.id, order.canvasId, order.nodeId);
+  assert.equal((await read()).archivedTakeUsage?.length, 2);
+  assert.deepEqual(await usage(), saved);
+});
+
+test('OPEND-7233: stopping before acceptance leaves no receipt or charge', async t => {
+  const { studio, run, cancel, read, state } = await videoOrderFixture(t);
+  const hold = Promise.withResolvers<void>();
+  state.holdSubmit = hold.promise;
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(() => assert.ok(state.submitStarted), { timeout: 10000 });
+  assert.deepEqual(studio.executor.getJob(jobId)?.videoDispatch, { status: 'submitting', workspaceId: 'ws_plus' });
+  const { job } = await (await cancel(jobId)).json();
+  assert.equal(job.videoTask, undefined);
+  assert.deepEqual(job.videoDispatch, { status: 'stopped', workspaceId: 'ws_plus' });
+  assert.match(job.message, /Stopped locally.*Charges may still apply/);
+  await t.waitFor(() => assert.ok(state.submitClosed), { timeout: 10000 });
+  hold.resolve();
+  await t.waitFor(() => assert.ok(!studio.executor.isNodeRunning(job.projectId, job.canvasId, 'video')));
+  assert.equal(state.videoSubmissions.length, 0);
+  assert.equal((await read()).videoOrders, undefined);
+  assert.equal((await read()).totalCostUsd, 0);
+});
+
+test('OPEND-7233: workflow cancellation warns while a child video is submitting', async t => {
+  const { studio, state, read, cancel } = await videoOrderFixture(t);
+  const { id, activeCanvasId } = await read();
+  const hold = Promise.withResolvers<void>();
+  state.holdSubmit = hold.promise;
+  let workflow = '';
+  const stopped = assert.rejects(studio.executor.runWorkflow(id, activeCanvasId, {
+    all: true, onWorkflowStarted: jobId => { workflow = jobId; },
+  }), /cancel/i);
+  await t.waitFor(() => assert.ok(state.submitStarted), { timeout: 10000 });
+  const { job } = await (await cancel(workflow)).json();
+  await stopped;
+  hold.resolve();
+  assert.deepEqual(job.videoDispatch, { status: 'stopped', workspaceId: 'ws_plus' });
+  assert.match(job.message, /Stopped locally/);
+  assert.equal((await read()).videoOrders, undefined);
+});
+
+test('OPEND-7233: a rejected submission clears the in-flight warning', async t => {
+  const { studio, state, run, read } = await videoOrderFixture(t);
+  state.rejectSubmit = true;
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(() => assert.equal(studio.executor.getJob(jobId)?.status, 'error'), { timeout: 10000 });
+  assert.ok(state.submitStarted);
+  assert.equal(studio.executor.getJob(jobId)?.videoDispatch, undefined);
+  assert.equal((await read()).videoOrders, undefined);
+});
+
+test('OPEND-7233: cancellation after acceptance retains a queryable order', async t => {
+  const { run, cancel, read, takes, usage, recover, state } = await videoOrderFixture(t);
+  state.running = true;
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(() => assert.ok(state.videoReads.length > 0), { timeout: 10000 });
+  const { ok, job } = await (await cancel(jobId)).json();
+  assert.equal(ok, true);
+  assert.equal(job.videoDispatch, undefined);
+  assert.equal(job.videoTask.taskId, 'vid-task-1');
+  assert.equal(job.videoTask.workspaceId, 'ws_plus');
+  assert.match(job.message, /locally/);
+  assert.equal((await read()).totalCostUsd, 0);
+  await t.waitFor(async () => assert.equal((await (await recover()).json()).status, 'pending'));
+  state.running = false;
+  assert.equal((await (await recover()).json()).status, 'saved');
+  assert.equal((await read()).totalCostUsd, 1);
+  assert.equal((await usage()).totalGenerations, 1);
+  assert.equal((await takes()).length, 1);
+  assert.equal(state.videoSubmissions.length, 1);
+});
+
+test('OPEND-7234: only one concurrent video run submits an order', async t => {
+  const { run, takes, state } = await videoOrderFixture(t);
+  const first = run();
+  await t.waitFor(() => assert.ok(state.videoSubmissions.length > 0), { timeout: 10000 });
+  const second = await run();
+  assert.equal((await first).status, 200);
+  assert.equal(second.status, 400);
+  assert.match(await second.text(), /No new order/);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await takes()).length, 1);
+});
+
+test('OPEND-7232: Jobs can recover a settled order after reopening the canvas', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, run, state, pageUrl, takes } = await videoOrderFixture(t);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  state.contentStatus = 503;
+  assert.equal((await run()).ok, false);
+  state.contentStatus = undefined;
+
+  const page = await browser.newPage();
+  await page.goto(pageUrl);
+  await page.waitForSelector('.otv-subbar-jobs-pill');
+  await page.click('.otv-subbar-jobs-pill');
+  await page.waitForSelector('[data-testid="recover-video-order"]');
+  assert.match(await page.evaluate(() => document.body.innerText), /ws_plus.*vid-task-1/);
+  await page.click('[data-testid="recover-video-order"]');
+  await t.waitFor(async () => assert.equal((await takes()).length, 1), { timeout: 10000 });
+  assert.equal(state.videoSubmissions.length, 1);
+});
+
+test('OPEND-7232: recovering a guarded run completes only its matching execution receipt', async t => {
+  const { studio, state, read, recover, takes } = await videoOrderFixture(t);
+  const { id, rootDir, activeCanvasId } = await read();
+  const run = (idempotencyKey: string) => studio.executor.runNode(id, activeCanvasId, 'video', {
+    guarded: true, requiredProviderId: 'opendesign-account', idempotencyKey,
+  });
+  state.contentStatus = 503;
+  await assert.rejects(run('first-operation'), /download HTTP 503/);
+  await assert.rejects(run('next-operation'), /result is unknown/);
+  state.contentStatus = undefined;
+  assert.equal((await recover()).status, 200);
+  await assert.rejects(run('first-operation'), /already completed/);
+  assert.equal(state.videoSubmissions.length, 1);
+  await run('next-operation');
+  assert.equal((await takes()).length, 2);
+
+  const newer = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'newer-operation');
+  await newer.claim('job-newer');
+  const original = (await read()).videoOrders![0];
+  assert.equal((await (await recover()).json()).status, 'saved');
+  await newer.finishRecovered(original.id, original.completionDigest);
+  assert.equal(await newer.pendingJob(), 'job-newer');
+});
+
+for (const terminalStatus of ['failed', 'expired', 'cancelled'] as const) {
+  test(`OPEND-7233: direct polling releases the guarded receipt on ${terminalStatus}`, async t => {
+    const { studio, state, read, recover } = await videoOrderFixture(t);
+    const { id, rootDir, activeCanvasId } = await read();
+    const receipt = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'guarded');
+    state.terminalStatus = terminalStatus;
+    await assert.rejects(studio.executor.runNode(id, activeCanvasId, 'video', {
+      guarded: true, idempotencyKey: 'guarded', requiredProviderId: 'opendesign-account',
+    }), new RegExp('OpenDesign task ' + terminalStatus));
+    const order = (await read()).videoOrders![0];
+    assert.equal(order.status, 'failed');
+    await receipt.check();
+    // Simulate interruption between persistence of terminal status and marker cleanup.
+    await receipt.claim(order.id);
+    assert.equal((await (await recover()).json()).status, 'failed');
+    await receipt.check();
+    await receipt.claim('job-newer');
+    assert.equal((await (await recover()).json()).status, 'failed');
+    assert.equal(await receipt.pendingJob(), 'job-newer');
+    assert.equal(state.videoSubmissions.length, 1);
+    assert.equal(state.videoReads.length, 1);
+  });
+
+  test(`OPEND-7233: release interrupted guarded orders only after confirming ${terminalStatus}`, async t => {
+    const { studio, state, read, recover, takes } = await videoOrderFixture(t);
+    const { id, rootDir, activeCanvasId } = await read();
+    const receipt = new ExecutionReceipt(rootDir, activeCanvasId, 'video', 'guarded');
+    const controller = new AbortController();
+    const interrupted = assert.rejects(studio.executor.runNode(id, activeCanvasId, 'video', {
+      guarded: true, idempotencyKey: 'guarded', requiredProviderId: 'opendesign-account', signal: controller.signal,
+    }), /abort/i);
+    await t.waitFor(async () => assert.equal((await read()).videoOrders?.[0]?.status, 'pending'), { timeout: 10000 });
+    controller.abort();
+    await interrupted;
+
+    const order = (await read()).videoOrders![0];
+    assert.equal(await receipt.pendingJob(), order.id);
+    state.running = true;
+    assert.equal((await (await recover()).json()).status, 'pending');
+    assert.equal(await receipt.pendingJob(), order.id);
+    state.terminalStatus = terminalStatus;
+    assert.equal((await (await recover()).json()).status, 'failed');
+    assert.equal(await receipt.pendingJob(), undefined);
+    await receipt.check();
+    assert.equal((await read()).totalCostUsd, 0);
+    assert.equal((await takes()).length, 0);
+    assert.equal(state.videoSubmissions.length, 1);
+  });
+}
+
+test('OPEND-7232: signed-out recovery returns 401 without contacting the task endpoint', async t => {
+  const { state, run, recover } = await videoOrderFixture(t);
+  state.contentStatus = 503;
+  assert.equal((await run()).ok, false);
+  const reads = state.videoReads.length;
+  await writeFile(path.join(process.env.AMR_HOME!, 'config.json'), '{}');
+  clearOpenDesignCaches();
+  assert.equal((await recover()).status, 401);
+  assert.equal(state.videoReads.length, reads);
 });

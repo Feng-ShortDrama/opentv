@@ -1094,6 +1094,11 @@
   background: var(--otv-success-soft);
 }
 
+.otv-sc-provider-error {
+  color: var(--otv-danger);
+  background: var(--otv-danger-soft);
+}
+
 .otv-go-dialog {
   width: min(540px, 94vw);
   max-height: 88vh;

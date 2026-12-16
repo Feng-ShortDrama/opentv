@@ -357,7 +357,7 @@ export function classifyAgentTool(
     case 'opentv_run_node':
       return {
         category: 'media',
-        label: 'Generated node output',
+        label: 'Generate node output',
         readOnly: false,
         healKey: `opentv:run_node:${opentvNodeId ?? 'node'}`,
         summary: opentvNodeId,
@@ -366,7 +366,7 @@ export function classifyAgentTool(
     case 'opentv_run_workflow':
       return {
         category: 'media',
-        label: 'Executed canvas workflow',
+        label: 'Run canvas workflow',
         readOnly: false,
         healKey: 'opentv:run_workflow',
         summary: Array.isArray(args.nodeIds) ? `${args.nodeIds.length} nodes` : undefined,
@@ -1131,6 +1131,63 @@ export function describeAgentApproval(
     };
   }
 
+  if (['opentv_create_canvas', 'create_canvas', 'opentv_instantiate_template', 'instantiate_template'].includes(normTool)) {
+    const fromTemplate = normTool.endsWith('instantiate_template');
+    return {
+      heading: isZh ? '新建画布' : 'Create canvas',
+      summary: fromTemplate
+        ? (isZh ? '将在当前项目中从模板新建画布。' : 'Create a canvas from a template in the current project.')
+        : (isZh ? '将在当前项目中新建空画布。' : 'Create a blank canvas in the current project.'),
+      target: firstString(parsed?.name, parsed?.templateId),
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'opentv_update_node' || normTool === 'update_node') {
+    return {
+      heading: isZh ? '更新画布节点' : 'Update canvas node',
+      summary: isZh ? '将修改节点的位置或设置。' : 'Change the node’s position or settings.',
+      target: nodeId,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (['opentv_connect_nodes', 'connect_nodes', 'opentv_disconnect_nodes', 'disconnect_nodes'].includes(normTool)) {
+    const disconnect = normTool.endsWith('disconnect_nodes');
+    const pair = parsed?.source && parsed?.target ? `${parsed.source} → ${parsed.target}` : undefined;
+    return {
+      heading: disconnect ? (isZh ? '断开节点连线' : 'Disconnect nodes') : (isZh ? '连接画布节点' : 'Connect nodes'),
+      summary: disconnect
+        ? (isZh ? '将移除连线，保留两端的节点。' : 'Remove the connection and keep both nodes.')
+        : (isZh ? '将在两个节点之间添加连线。' : 'Add a connection between the two nodes.'),
+      target: firstString(parsed?.edgeId, pair),
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'opentv_import_asset' || normTool === 'import_asset') {
+    const source = firstString(parsed?.sourcePath, parsed?.assetRelativePath, parsed?.filename);
+    return {
+      heading: isZh ? '导入项目素材' : 'Import project asset',
+      summary: parsed?.createNode
+        ? (isZh ? '将导入素材并创建画布节点。' : 'Import the asset and create a canvas node.')
+        : (isZh ? '将素材导入当前项目。' : 'Import the asset into the current project.'),
+      target: source ? basenameOfApprovalPath(source) : undefined,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
+  if (normTool === 'opentv_stage_update' || normTool === 'stage_update') {
+    return {
+      heading: isZh ? '编辑 3D 场景' : 'Edit 3D stage',
+      summary: nodeId
+        ? (isZh ? '将修改场景节点的设置。' : 'Update the stage settings.')
+        : (isZh ? '将在画布上创建或更新场景节点。' : 'Create or update a stage node on the canvas.'),
+      target: nodeId,
+      technicalDetail: rawDetail || undefined,
+    };
+  }
+
   if (normTool === 'delete_node' || normTool === 'opentv_delete_node') {
     return {
       heading: isZh ? '移除画布节点' : 'Remove canvas node',
@@ -1148,11 +1205,11 @@ export function describeAgentApproval(
       heading: isZh ? '运行画布工作流' : 'Run canvas workflow',
       summary: isZh
         ? count > 0
-          ? `将按拓扑顺序依次执行选中的 ${count} 个节点并生成素材。`
-          : '将按拓扑顺序依次运行当前画布中的上游至下游节点。'
+          ? `将按依赖顺序运行指定的 ${count} 个节点。`
+          : parsed?.all === true ? '将运行当前画布的全部节点。' : '将运行当前画布的工作流。'
         : count > 0
-          ? `Execute ${count} workflow nodes in topological order.`
-          : 'Execute the workflow pipeline on the active canvas.',
+          ? `Run ${count} workflow nodes in dependency order.`
+          : parsed?.all === true ? 'Run all nodes on the current canvas.' : 'Run the workflow on the current canvas.',
       target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : approval.target,
       technicalDetail: rawDetail || undefined,
     };
@@ -1267,7 +1324,10 @@ export function formatConsumerAgentError(
   return { summary: trimmed };
 }
 
+export const CANVAS_EDIT_DECLINED = 'Canvas edit was not approved. Retry and click “Approve”.';
+
 const TOOL_LABELS_ZH: Record<string, string> = {
+  [CANVAS_EDIT_DECLINED]: '画布修改未获批准。请重试并点击「确认执行」。',
   'Inspected canvas workflow': '检查画布工作流',
   'Updated execution plan': '更新执行计划',
   'Checked available AI models': '查看可用 AI 模型',
@@ -1285,6 +1345,8 @@ const TOOL_LABELS_ZH: Record<string, string> = {
   'Disconnected workflow nodes': '断开节点连线',
   'Built canvas workflow': '搭建画布工作流',
   'Generated node output': '生成节点素材',
+  'Run canvas workflow': '运行画布工作流',
+  'Generate node output': '生成节点输出',
   'Executed canvas workflow': '执行画布工作流',
   'Stitched final video with FFmpeg': 'FFmpeg 合成最终视频',
   'Extracted characters & story entities': '提取角色与场景设定',
