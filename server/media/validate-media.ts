@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -20,8 +20,9 @@ import { resolveMediaBinaries } from './ffmpeg.ts';
 import { probeImageBufferDimensions, probeImageFileDimensions } from './image-dimensions.ts';
 
 const PROBE_TIMEOUT_MS = 10_000;
-const DECODE_TIMEOUT_MS = 15_000;
-const FALLBACK_HEADER_BYTES = 64 * 1024;
+const DECODE_STALL_MS = 30_000;
+const MAX_DECODE_MS = 10 * 60_000;
+const MEDIA_WINDOW_BYTES = 64 * 1024;
 const VALIDATION_CONCURRENCY = 4;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -29,7 +30,7 @@ const IMAGE_ONLY_FORMAT_RE =
   /\b(?:image2|gif|ico|webp|bmp|png|jpeg|mjpeg|tiff|svg|psd|dds|pcx|ppm|pgm|pbm|pam|xpm|xbm|qoi|jxl)\b|_pipe\b/i;
 const IMAGE_MAJOR_BRAND_RE = /^(?:avif|avis|heic|heix|hevc|hevx|mif1|msf1|heif)$/i;
 const AUDIO_MAJOR_BRAND_RE = /^(?:M4A|M4B|M4P|mp4a|3ga)$/i;
-const ISO_FOLLOWUP_BOX_TYPES = new Set(['moov', 'mdat', 'free', 'skip', 'wide', 'moof', 'pdin', 'meta', 'uuid']);
+const ISO_FIRST_BOX_TYPES = new Set(['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'moof', 'styp', 'pnot', 'uuid']);
 const OGG_VIDEO_BOS_PATTERNS: readonly (readonly number[])[] = [
   [0x80, 0x74, 0x68, 0x65, 0x6f, 0x72, 0x61], // \x80theora
   [0x42, 0x42, 0x43, 0x44], // BBCD
@@ -111,6 +112,7 @@ function runMediaCommand(
   args: string[],
   timeoutMs: number,
   signal?: AbortSignal,
+  stallMs?: number,
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -142,11 +144,13 @@ function runMediaCommand(
       killEscalation.unref?.();
     };
 
-    const timer = setTimeout(() => {
+    const onTimeout = () => {
       timedOut = true;
       terminateChild();
-    }, timeoutMs);
+    };
+    const timer = setTimeout(onTimeout, timeoutMs);
     timer.unref?.();
+    const stallTimer = stallMs ? setTimeout(onTimeout, stallMs) : undefined;
 
     const onAbort = () => {
       aborted = true;
@@ -156,11 +160,13 @@ function runMediaCommand(
 
     const cleanup = () => {
       clearTimeout(timer);
+      if (stallTimer) clearTimeout(stallTimer);
       if (killEscalation) clearTimeout(killEscalation);
       signal?.removeEventListener('abort', onAbort);
     };
 
     child.stdout?.on('data', (chunk: Buffer) => {
+      stallTimer?.refresh();
       if (stdoutBytes >= MAX_OUTPUT_BYTES) return;
       const slice = chunk.subarray(0, MAX_OUTPUT_BYTES - stdoutBytes);
       stdoutChunks.push(slice);
@@ -226,16 +232,30 @@ async function decodeWithFfmpeg(
   ffmpeg: string,
   filePath: string,
   kind: MediaInputKind,
+  header: Buffer,
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; missingDecoder?: boolean }> {
   signal?.throwIfAborted();
-  const args =
-    kind === 'audio'
-      ? ['-v', 'error', '-abort_on', 'empty_output', '-i', filePath, '-map', '0:a:0', '-t', '0.5', '-f', 'null', '-']
-      : ['-v', 'error', '-abort_on', 'empty_output', '-i', filePath, '-map', '0:V:0', '-frames:v', '1', '-f', 'null', '-'];
+  const args = [
+    '-v', 'level+warning', '-nostats', '-progress', 'pipe:1', '-xerror', '-abort_on', 'empty_output_stream',
+    '-err_detect', 'explode', '-threads', '2', '-filter_threads', '1', '-i', filePath,
+    '-map', kind === 'audio' ? '0:a:0' : '0:V:0',
+    ...(kind === 'video' ? ['-map', '0:a:0?'] : []),
+    ...(kind === 'audio' ? ['-af', 'asettb=1/sr,asetpts=N'] : ['-enc_time_base:v', '1:1000000']),
+    '-f', 'null', '-',
+  ];
   try {
-    const res = await runMediaCommand(ffmpeg, args, DECODE_TIMEOUT_MS, signal);
-    if (res.exitCode === 0) return { ok: true };
+    const res = await runMediaCommand(ffmpeg, args, MAX_DECODE_MS, signal, DECODE_STALL_MS);
+    if (res.exitCode === 0 && !/\[(?:error|fatal|panic)\]|filesize and duration do not match/i.test(res.stderr)) {
+      if (kind === 'audio' && hasValidFlacHeader(header, header.length)) {
+        const streamInfo = header.readBigUInt64BE(18);
+        const rate = Number(streamInfo >> 44n);
+        const samples = Number(streamInfo & 0xfffffffffn);
+        const micros = Number([...res.stdout.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1]);
+        if (samples > 0 && !(Math.round(micros * rate / 1e6) >= samples)) return { ok: false };
+      }
+      return { ok: true };
+    }
     return { ok: false, missingDecoder: MISSING_DECODER_RE.test(res.stderr) };
   } catch (error) {
     if (isAbortError(error, signal)) throw error;
@@ -243,21 +263,16 @@ async function decodeWithFfmpeg(
   }
 }
 
-async function readHeaderSlice(filePath: string, size: number): Promise<Buffer> {
-  const len = Math.min(size, FALLBACK_HEADER_BYTES);
-  const handle = await open(filePath, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(len);
-    let offset = 0;
-    while (offset < len) {
-      const { bytesRead } = await handle.read(buf, offset, len - offset, offset);
-      if (bytesRead <= 0) break;
-      offset += bytesRead;
-    }
-    return buf.subarray(0, offset);
-  } finally {
-    await handle.close().catch(() => undefined);
+async function readMediaWindow(handle: FileHandle, size: number, position: number): Promise<Buffer> {
+  const len = Math.min(size - position, MEDIA_WINDOW_BYTES);
+  const buf = Buffer.allocUnsafe(len);
+  let offset = 0;
+  while (offset < len) {
+    const { bytesRead } = await handle.read(buf, offset, len - offset, position + offset);
+    if (bytesRead <= 0) break;
+    offset += bytesRead;
   }
+  return buf.subarray(0, offset);
 }
 
 function bufferIncludesBytes(buf: Buffer, needle: string | readonly number[]): boolean {
@@ -273,44 +288,188 @@ function matchesPatternAt(buf: Buffer, offset: number, pattern: readonly number[
   return true;
 }
 
-function readIsoBox(
-  buf: Buffer,
-  offset: number,
+async function detectIsoBmffContainer(
+  first: Buffer,
   totalSize: number,
-): { type: string; size: number } | undefined {
-  if (offset + 8 > buf.length || offset + 8 > totalSize) return undefined;
-  const rawSize = buf.readUInt32BE(offset);
-  const type = buf.subarray(offset + 4, offset + 8).toString('latin1');
-  if (!/^[\x20-\x7e]{4}$/.test(type)) return undefined;
-  let size = rawSize;
-  if (size === 0) {
-    size = totalSize - offset;
-  } else if (size === 1) {
-    if (offset + 16 > buf.length) return undefined;
-    size = buf.readUInt32BE(offset + 8) * 2 ** 32 + buf.readUInt32BE(offset + 12);
+  readAt: (position: number) => Promise<Buffer>,
+  signal?: AbortSignal,
+): Promise<MediaInputKind | null> {
+  let window = first;
+  let start = 0;
+  const read = async (position: number) => {
+    signal?.throwIfAborted();
+    if (position < start || (position + 24 > start + window.length && start + window.length < totalSize)) {
+      window = await readAt(position);
+      start = position;
+    }
+    return window.subarray(position - start);
+  };
+  async function lastChunkFits(sampleTable: number, samplesPerChunk: number, chunkOffset: number): Promise<boolean> {
+    if (!sampleTable || !samplesPerChunk || !chunkOffset) return true;
+    const table = await read(sampleTable);
+    const fixedSize = table.readUInt32BE(4);
+    const count = table.readUInt32BE(8);
+    if (samplesPerChunk > count || chunkOffset > totalSize) return false;
+    if (fixedSize) return fixedSize * samplesPerChunk <= totalSize - chunkOffset;
+    let remaining = totalSize - chunkOffset;
+    for (let index = count - samplesPerChunk; index < count;) {
+      const sizes = await read(sampleTable + 12 + index * 4);
+      if (sizes.length < 4) return false;
+      for (let offset = 0; offset + 4 <= sizes.length && index < count; offset += 4, index++) {
+        remaining -= sizes.readUInt32BE(offset);
+        if (remaining < 0) return false;
+      }
+    }
+    return true;
   }
-  if (!Number.isSafeInteger(size) || size < 8 || offset + size > totalSize) return undefined;
-  return { type, size };
+  let brand = '';
+  const topLevel = new Set<string>();
+  const hierarchy = ['moov', 'trak', 'mdia', 'minf', 'stbl'];
+  async function scan(position: number, end: number, depth: number): Promise<boolean> {
+    let chunkOffset = 0;
+    let samplesPerChunk = 0;
+    let sampleTable = 0;
+    while (position < end) {
+      const box = await read(position);
+      if (end - position < 8 || box.length < 8) return false;
+      const type = box.toString('latin1', 4, 8);
+      const rawSize = box.readUInt32BE(0);
+      const header = rawSize === 1 ? 16 : 8;
+      if (box.length < header) return false;
+      const size = rawSize === 1 ? Number(box.readBigUInt64BE(8)) : rawSize || end - position;
+      if (!Number.isSafeInteger(size) || size < header || size > end - position) return false;
+      const payload = position + header;
+      position += size;
+      if (depth === 0) {
+        if (type === 'ftyp') {
+          if (size < header + 8) return false;
+          brand = box.toString('latin1', header, header + 4).trim();
+        }
+        if (size > header && ['moov', 'meta', 'mdat'].includes(type)) topLevel.add(type);
+      }
+      if (type === hierarchy[depth] && !await scan(payload, position, depth + 1)) return false;
+      if (depth !== hierarchy.length) continue;
+      if (type === 'stsz') {
+        if (position - payload < 12) return false;
+        const table = await read(payload);
+        if (!table.readUInt32BE(4) && table.readUInt32BE(8) > (position - payload - 12) / 4) return false;
+        sampleTable = payload;
+      } else if (type === 'stco' || type === 'co64' || type === 'stsc') {
+        const stride = type === 'stsc' ? 12 : type === 'co64' ? 8 : 4;
+        if (position - payload < 8) return false;
+        const count = box.readUInt32BE(header + 4);
+        if (count === 0) continue;
+        if (count > (position - payload - 8) / stride) return false;
+        const last = await read(payload + 8 + (count - 1) * stride);
+        if (type === 'stsc') samplesPerChunk = last.readUInt32BE(4);
+        else chunkOffset = type === 'co64' ? Number(last.readBigUInt64BE(0)) : last.readUInt32BE(0);
+      }
+    }
+    return lastChunkFits(sampleTable, samplesPerChunk, chunkOffset);
+  }
+  if (!await scan(0, totalSize, 0)) return null;
+  if (IMAGE_MAJOR_BRAND_RE.test(brand)) return topLevel.has('meta') || topLevel.has('moov') ? 'image' : null;
+  if (!topLevel.has('moov') || !topLevel.has('mdat')) return null;
+  return AUDIO_MAJOR_BRAND_RE.test(brand) ? 'audio' : 'video';
 }
 
-function detectIsoBmffContainer(
-  buf: Buffer,
-  totalSize: number,
-): 'image' | 'audio' | 'video' | 'corrupt' | undefined {
-  if (buf.length < 12 || buf.subarray(4, 8).toString('latin1') !== 'ftyp') return undefined;
-  const brand = buf.subarray(8, 12).toString('latin1').trim();
-  const brandKind: 'image' | 'audio' | 'video' =
-    IMAGE_MAJOR_BRAND_RE.test(brand)
-      ? 'image'
-      : AUDIO_MAJOR_BRAND_RE.test(brand)
-        ? 'audio'
-        : 'video';
-  if (totalSize < 32) return 'corrupt';
-  const ftypSize = buf.readUInt32BE(0);
-  if (ftypSize < 16 || ftypSize >= totalSize) return 'corrupt';
-  const next = readIsoBox(buf, ftypSize, totalSize);
-  if (!next || !ISO_FOLLOWUP_BOX_TYPES.has(next.type)) return 'corrupt';
-  return brandKind;
+function completeOggPage(tail: Buffer): boolean {
+  const last = tail.lastIndexOf('OggS');
+  if (last < 0 || last + 27 > tail.length || !(tail[last + 5]! & 4)) return false;
+  const payload = last + 27 + tail[last + 26]!;
+  let end = payload;
+  for (const length of tail.subarray(last + 27, payload)) end += length;
+  return end === tail.length;
+}
+
+function truncatedEbmlSegment(header: Buffer, size: number): boolean {
+  const readSize = (offset: number) => {
+    const first = header[offset];
+    if (!first) return undefined;
+    const width = Math.clz32(first) - 23;
+    if (offset + width > header.length) return undefined;
+    let value = BigInt(first & (0xff >> width));
+    for (const byte of header.subarray(offset + 1, offset + width)) value = value * 256n + BigInt(byte);
+    return value === (1n << BigInt(width * 7)) - 1n ? undefined : { width, value };
+  };
+  const root = readSize(4);
+  if (!root) return false;
+  const segment = 4 + root.width + Number(root.value);
+  if (!matchesPatternAt(header, segment, EBML_SEGMENT_BYTES)) return false;
+  const length = readSize(segment + 4);
+  return length !== undefined && length.value > BigInt(size - segment - 4 - length.width);
+}
+
+function truncatedMp3Tail(tail: Buffer): boolean {
+  const rates = [44100, 48000, 32000];
+  const mpeg1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+  const mpeg2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+  for (let start = Math.max(0, tail.length - 8192); start < tail.length; start += 1) {
+    let position = start;
+    let frames = 0;
+    while (isValidMpegFrameHeader(tail, position) && (tail[position + 1]! & 6) === 2) {
+      const version = (tail[position + 1]! >> 3) & 3;
+      const spec = tail[position + 2]!;
+      const bitrate = (version === 3 ? mpeg1 : mpeg2)[spec >> 4];
+      if (!bitrate) break;
+      const rate = rates[(spec >> 2) & 3]! / (version === 3 ? 1 : version === 2 ? 2 : 4);
+      position += Math.floor((version === 3 ? 144000 : 72000) * bitrate / rate) + ((spec >> 1) & 1);
+      frames += 1;
+    }
+    if (frames >= 3) return position > tail.length;
+  }
+  return false;
+}
+
+function truncatedMp3(header: Buffer, size: number, tail: Buffer): boolean {
+  if (!isValidMpegFrameHeader(header, 0) || (header[1]! & 6) !== 2) return false;
+  const mpeg1 = (header[1]! & 24) === 24;
+  const mono = (header[3]! & 192) === 192;
+  const tag = 4 + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+  if (tag + 8 > header.length || !['Info', 'Xing'].includes(header.toString('latin1', tag, tag + 4))) {
+    return truncatedMp3Tail(tail);
+  }
+  const flags = header.readUInt32BE(tag + 4);
+  const bytes = tag + 8 + (flags & 1 ? 4 : 0);
+  return Boolean(flags & 2) && (bytes + 4 > header.length || header.readUInt32BE(bytes) > size);
+}
+
+async function inspectContainer(filePath: string, size: number, kind: MediaInputKind, signal?: AbortSignal) {
+  const handle = await open(filePath, 'r');
+  try {
+    const readAt = (position: number) => readMediaWindow(handle, size, position);
+    const header = await readAt(0);
+    if (ISO_FIRST_BOX_TYPES.has(header.toString('latin1', 4, 8))) {
+      const iso = await detectIsoBmffContainer(header, size, readAt, signal);
+      return iso && { header, iso };
+    }
+    const magic = header.toString('latin1', 0, 4);
+    if (magic === '\x1aE\xdf\xa3' && truncatedEbmlSegment(header, size)) return null;
+    if (magic === 'RIFF' && header.length >= 12 && ['WAVE', 'WEBP'].includes(header.toString('latin1', 8, 12))) {
+      const length = header.readUInt32LE(4);
+      if (length !== 0xffffffff && length > size - 8) return null;
+    }
+    const jpeg = header[0] === 0xff && header[1] === 0xd8;
+    const mp3 = magic.startsWith('ID3') || isValidMpegFrameHeader(header, 0);
+    if (magic === 'OggS' || magic === '\x89PNG' || magic === 'GIF8' || jpeg || mp3) {
+      const tail = size <= header.length ? header : await readAt(Math.max(0, size - MEDIA_WINDOW_BYTES));
+      if (mp3) {
+        const offset = magic.startsWith('ID3')
+          ? 10 + header.subarray(6, 10).reduce((length, byte) => length * 128 + byte, 0)
+          : 0;
+        if (offset >= size) return null;
+        const frame = offset + 52 <= header.length ? header.subarray(offset) : await readAt(offset);
+        if (truncatedMp3(frame, size - offset, tail)) return null;
+      }
+      if (magic === 'OggS' && detectOggContainer(header, size) === kind && !completeOggPage(tail)) return null;
+      if (magic === '\x89PNG' && !tail.includes('IEND\xaeB\x60\x82', 0, 'latin1')) return null;
+      if (magic === 'GIF8' && tail.at(-1) !== 0x3b) return null;
+      if (jpeg && !tail.includes('\xff\xd9', 0, 'latin1')) return null;
+    }
+    return { header, iso: undefined };
+  } finally {
+    await handle.close();
+  }
 }
 
 function hasValidEbmlHeader(buf: Buffer, totalSize: number): boolean {
@@ -351,9 +510,7 @@ function hasValidTiffHeader(buf: Buffer, totalSize: number): boolean {
 }
 
 function hasValidImageMagic(buf: Buffer, totalSize: number): boolean {
-  if (probeImageBufferDimensions(buf)) return true;
-  if (hasValidTiffHeader(buf, totalSize)) return true;
-  return detectIsoBmffContainer(buf, totalSize) === 'image';
+  return Boolean(probeImageBufferDimensions(buf)) || hasValidTiffHeader(buf, totalSize);
 }
 
 function hasValidAviHeader(buf: Buffer, totalSize: number): boolean {
@@ -491,7 +648,6 @@ function hasValidAudioMagic(buf: Buffer, totalSize: number): boolean {
   if (hasValidAiffHeader(buf, totalSize)) return true;
   if (hasValidFlacHeader(buf, totalSize)) return true;
   if (detectOggContainer(buf, totalSize) === 'audio') return true;
-  if (detectIsoBmffContainer(buf, totalSize) === 'audio') return true;
   if (hasValidEbmlHeader(buf, totalSize) && !bufferIncludesBytes(buf, EBML_VIDEO_TRACK_BYTES)) return true;
   if (hasValidId3Mp3Header(buf, totalSize)) return true;
   if (buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0 && totalSize >= 32 && isValidAudioFrameHeader(buf, 0, totalSize)) return true;
@@ -502,9 +658,15 @@ function validateFallbackBuffer(
   buf: Buffer,
   totalSize: number,
   kind: MediaInputKind,
+  iso?: MediaInputKind,
 ): MediaFileValidationResult {
   if (totalSize === 0 || buf.length === 0) {
     return { ok: false, kind, reason: 'empty', sizeBytes: 0, detail: 'File is empty (0 bytes)' };
+  }
+  if (iso) {
+    return iso === kind
+      ? { ok: true, kind, sizeBytes: totalSize }
+      : { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: `Unexpected ${iso} container` };
   }
   if (kind === 'image') {
     if (hasValidImageMagic(buf, totalSize)) return { ok: true, kind, sizeBytes: totalSize };
@@ -514,16 +676,11 @@ function validateFallbackBuffer(
     if (hasValidImageMagic(buf, totalSize)) {
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a static image, not a video' };
     }
-    const iso = detectIsoBmffContainer(buf, totalSize);
-    if (iso === 'audio') {
-      return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is audio-only, not a video' };
-    }
     const ogg = detectOggContainer(buf, totalSize);
     if (ogg === 'audio') {
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is audio-only Ogg, not a video' };
     }
     const hasVideoContainer =
-      iso === 'video' ||
       ogg === 'video' ||
       hasValidEbmlHeader(buf, totalSize) ||
       hasValidAviHeader(buf, totalSize) ||
@@ -534,10 +691,6 @@ function validateFallbackBuffer(
   }
   if (hasValidImageMagic(buf, totalSize)) {
     return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is an image, not audio' };
-  }
-  const iso = detectIsoBmffContainer(buf, totalSize);
-  if (iso === 'video') {
-    return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a video container, not audio' };
   }
   const ogg = detectOggContainer(buf, totalSize);
   if (ogg === 'video') {
@@ -584,6 +737,17 @@ export async function validateMediaFile(
     return { ok: false, kind, reason: 'empty', sizeBytes: 0, detail: 'File is empty (0 bytes)' };
   }
 
+  let container;
+  try {
+    container = await inspectContainer(absPath, info.size, kind, signal);
+  } catch (error) {
+    if (isAbortError(error, signal)) throw error;
+    return { ok: false, kind, reason: 'unreadable', sizeBytes: info.size, detail: 'Cannot read media file' };
+  }
+  if (!container) {
+    return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Invalid or truncated media container' };
+  }
+
   const { ffmpeg, ffprobe } = options.binaries ?? await resolveMediaBinaries();
 
   if (ffprobe) {
@@ -610,7 +774,7 @@ export async function validateMediaFile(
         return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: `Unexpected image container: ${formatName}` };
       }
       if (ffmpeg) {
-        const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'image', signal);
+        const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'image', container.header, signal);
         if (!decoded.ok) {
           if (decoded.missingDecoder && (await probeImageFileDimensions(absPath))) {
             return { ok: true, kind, sizeBytes: info.size };
@@ -630,7 +794,7 @@ export async function validateMediaFile(
         return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: 'No decodable video stream found' };
       }
       if (ffmpeg) {
-        const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'video', signal);
+        const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'video', container.header, signal);
         if (!decoded.ok) {
           return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'FFmpeg failed to decode video frame' };
         }
@@ -646,7 +810,7 @@ export async function validateMediaFile(
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: 'No decodable audio stream found' };
     }
     if (ffmpeg) {
-      const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'audio', signal);
+      const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'audio', container.header, signal);
       if (!decoded.ok) {
         return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'FFmpeg failed to decode audio samples' };
       }
@@ -655,8 +819,7 @@ export async function validateMediaFile(
   }
 
   // Fallback when ffprobe is unavailable
-  const slice = await readHeaderSlice(absPath, info.size);
-  const headerCheck = validateFallbackBuffer(slice, info.size, kind);
+  const headerCheck = validateFallbackBuffer(container.header, info.size, kind, container.iso);
   if (!headerCheck.ok) {
     // Camera/Photoshop JPEGs can place >64 KiB of EXIF/ICC APP segments before SOF; scan full file before rejecting.
     if (kind === 'image' && (await probeImageFileDimensions(absPath))) {
@@ -667,7 +830,7 @@ export async function validateMediaFile(
   }
 
   if (ffmpeg) {
-    const decoded = await decodeWithFfmpeg(ffmpeg, absPath, kind, signal);
+    const decoded = await decodeWithFfmpeg(ffmpeg, absPath, kind, container.header, signal);
     if (!decoded.ok && !decoded.missingDecoder) {
       return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: `FFmpeg failed to decode ${kind}` };
     }
@@ -761,19 +924,6 @@ async function validateMediaBuffer(
       options.locale ?? 'zh-CN',
     );
     throw new NodeValidationError(message, code);
-  }
-
-  const { ffmpeg, ffprobe } = await resolveMediaBinaries();
-  if (!ffmpeg && !ffprobe) {
-    const check = validateFallbackBuffer(buffer, buffer.length, kind);
-    if (!check.ok) {
-      const { code, message } = formatMediaInputDiagnostics(
-        [{ relativePath: label, name: label, kind, reason: check.reason ?? 'corrupt', sizeBytes: buffer.length }],
-        options.locale ?? 'zh-CN',
-      );
-      throw new NodeValidationError(message, code);
-    }
-    return;
   }
 
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-media-check-'));
