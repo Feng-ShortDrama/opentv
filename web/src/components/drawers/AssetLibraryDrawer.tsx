@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiAppsLine from 'open-design-ui/icons/apps-line';
@@ -408,8 +409,8 @@ export const AssetLibraryDrawer: React.FC = () => {
                 title={isZh ? '点击或拖拽到画布' : 'Click or drag onto canvas'}
               >
                 <div className="otv-asset-thumb">
-                  {asset.kind === 'image' && <img src={src} alt={asset.name} loading="lazy" draggable={false} />}
-                  {asset.kind === 'video' && <video src={src} muted preload="metadata" />}
+                  {asset.kind === 'image' && <MediaThumbnail src={src} alt={asset.name} />}
+                  {asset.kind === 'video' && <MediaThumbnail src={src} kind="video" />}
                   {asset.kind === 'audio' && <RiMusic2Line size={22} className="otv-subtle" aria-hidden="true" />}
                   {asset.kind === 'script' && <RiFileTextLine size={22} className="otv-subtle" aria-hidden="true" />}
                   {asset.kind === 'model3d' && <ModelAssetIcon size={22} className="otv-accent-text" />}

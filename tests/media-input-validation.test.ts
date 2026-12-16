@@ -1,3 +1,5 @@
+// Run the local thumbnail API cases in the cross-platform media suite.
+import './media-thumbnail-cases.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';

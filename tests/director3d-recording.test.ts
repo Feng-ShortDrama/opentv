@@ -178,8 +178,13 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
         assert.equal(payload.ratio, 'adaptive');
         await page.keyboard.press('Escape');
         await page.waitForSelector('.otv-d3d-shell', { hidden: true });
+        // New output nodes can start outside the viewport and are then unmounted.
+        await page.keyboard.down('Control');
+        await page.keyboard.press('0');
+        await page.keyboard.up('Control');
         for (const node of nodes) {
           const selector = `.react-flow__node[data-id="${node.id}"]`;
+          await page.waitForSelector(selector, { visible: true });
           await page.$eval(selector, (el) => (el as HTMLElement).click());
           await page.waitForSelector(selector + '.selected');
           await page.waitForFunction(() => document.querySelector('.otv-param-dock')?.textContent?.includes('2.39:1'));

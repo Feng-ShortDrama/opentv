@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
@@ -166,20 +167,9 @@ function PromptMentionChipView({ token }: { token: string }) {
       }}
     >
       {resolved?.thumbUrl ? (
-        <img
-          className="otv-mention-chip-thumb"
-          src={resolved.thumbUrl}
-          alt=""
-          draggable={false}
-        />
+        <MediaThumbnail className="otv-mention-chip-thumb" src={resolved.thumbUrl} />
       ) : resolved?.kind === 'video' && resolved?.mediaUrl ? (
-        <video
-          className="otv-mention-chip-thumb"
-          src={resolved.mediaUrl}
-          muted
-          playsInline
-          preload="metadata"
-        />
+        <MediaThumbnail className="otv-mention-chip-thumb" src={resolved.mediaUrl} kind="video" />
       ) : (
         <span className="otv-mention-chip-icon" aria-hidden="true">
           {renderKindIcon(kind)}

@@ -1,3 +1,5 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
+import { InlineVideo } from '@/components/common/InlineVideo';
 import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { formatUserError } from '@/utils/errorDisplay';
@@ -556,7 +558,7 @@ export const StoryboardView: React.FC = () => {
                   >
                     <div className="otv-sb-thumb-box">
                       {url ? (
-                        <img src={url} alt={item.title} loading="lazy" />
+                        <MediaThumbnail src={url} alt={item.title} />
                       ) : isActive ? (
                         <RiLoader4Line size={18} className="otv-spin" aria-hidden="true" />
                       ) : isQueued ? (
@@ -663,7 +665,7 @@ export const StoryboardView: React.FC = () => {
                     <div className="otv-sb-video-thumb-box">
                       {url ? (
                         <>
-                          <video src={url} muted preload="metadata" playsInline />
+                          <MediaThumbnail src={url} kind="video" />
                           <span className="otv-sb-play-badge" aria-hidden="true">
                             <RiPlayLine size={14} />
                           </span>
@@ -1267,14 +1269,7 @@ export const StoryboardView: React.FC = () => {
                   <div className="otv-sb-visual-stage">
                     {selectedItem.kind === 'video' ? (
                       selectedUrl ? (
-                        <video
-                          key={selectedUrl}
-                          src={selectedUrl}
-                          controls
-                          playsInline
-                          preload="metadata"
-                          className="otv-sb-visual-video"
-                        />
+                        <InlineVideo src={selectedUrl} label={isZh ? '播放' : 'Play'} className="otv-sb-visual-video" />
                       ) : (
                         <div className="otv-sb-visual-empty">
                           {selectedIsQueued ? (
