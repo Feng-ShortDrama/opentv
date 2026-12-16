@@ -1,23 +1,34 @@
+import { createServer } from './fixtures/server.ts';
+import { reserveH3 } from '../server/storage-maintenance.ts';
+import { createHash } from 'node:crypto';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../server/providers/h3-install.ts';
+import { downloadH3Artifact } from '../server/providers/h3-download.ts';
+import { checkAuthenticode, freeVideo, verifyFreeVideo } from '../server/providers/h3-freevideo.ts';
+import { prepareWeights } from '../server/providers/h3-weights.ts';
+import { bundledH3, verifyBundledH3 } from '../server/providers/h3-runtime.ts';
+import { ProviderService } from '../server/providers/store.ts';
+import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
+import { fingerprint, verifiedWeights } from '../scripts/local-h3/weights.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { LocalH3DoctorReport, ProviderConfig } from '../shared/types.ts';
 import {
   clearLocalH3DoctorCache,
   detectLocalVideoEngine,
   generateLocalVideo,
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
   listLocalVideoModels,
   runLocalH3Doctor,
+  verifyLocalH3Engine,
   testLocalVideoConnection,
 } from '../server/providers/local-video.ts';
 
@@ -77,34 +88,321 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     }
   });
 
-  it('launches PowerShell from a path with spaces and maps the Unix-only h3c engine to auto', {
-    skip: process.platform !== 'win32' && 'Requires Windows PowerShell',
-    timeout: 15_000,
-  }, async t => {
-    const root = await makeTempDir('opentv h3 launcher-');
-    t.mock.method(os, 'homedir', () => root);
+  const bytes = Buffer.from('0123456789');
+  const artifact = {
+    url: 'https://github.com/test/model', size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+
+  it('resumes a cancelled download with Range and rechecks cached executables before every launch', async t => {
+    const file = path.join(await makeTempDir('h3 space-'), 'FreeVideo.exe');
+    const abort = new AbortController();
+    const signal = new AbortController().signal;
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      assert.equal(init.redirect, 'manual');
+      if (++calls === 1) return new Response(bytes.subarray(0, 4));
+      assert.equal(headers.get('Range'), 'bytes=4-');
+      return new Response(bytes.subarray(4), { status: 206, headers: { 'Content-Range': 'bytes 4-9/10' } });
+    });
+    const verified: string[] = [];
+    const verify = async (name: string) => { verified.push(name); };
+    await assert.rejects(downloadH3Artifact(file, artifact, abort.signal, () => abort.abort(), verify));
+    assert.deepEqual(await readFile(file + '.part.exe'), bytes.subarray(0, 4));
+    assert.deepEqual(verified, []);
+    await downloadH3Artifact(file, artifact, signal, () => {}, verify);
+    await downloadH3Artifact(file, artifact, signal, () => {}, verify);
+    assert.deepEqual(verified, [file + '.part.exe', file]);
+    assert.deepEqual(await readFile(file), bytes);
+    assert.equal(calls, 2);
+  });
+
+  it('restarts on 200, rejects wrong ranges, hashes, signatures and untrusted redirects before promotion', async t => {
+    const file = path.join(await makeTempDir('h3-invalid-'), 'FreeVideo.exe');
+    const partial = file + '.part.exe';
+    await writeFile(file, 'old');
+    await writeFile(partial, 'bad');
+    let response = new Response(bytes.subarray(3), { status: 206, headers: { 'Content-Range': 'bytes 4-9/10' } });
+    t.mock.method(globalThis, 'fetch', async () => response);
+    const run = (signature = true) => downloadH3Artifact(file, artifact, new AbortController().signal,
+      () => {}, async () => checkAuthenticode('Valid', signature ? freeVideo.signer : 'other'));
+    await assert.rejects(run(), /response/);
+    assert.equal(await readFile(partial, 'utf8'), 'bad');
+    response = Response.redirect('https://github.com.untrusted.invalid/file');
+    await assert.rejects(run(), /origin/);
+    response = new Response('01234567890');
+    await assert.rejects(run(), /Oversized/);
+    await assert.rejects(readFile(partial), { code: 'ENOENT' });
+    response = new Response('XXXXXXXXXX');
+    await assert.rejects(run(), /SHA-256/);
+    await assert.rejects(readFile(partial), { code: 'ENOENT' });
+    response = new Response(bytes);
+    await assert.rejects(run(false), /Authenticode/);
+    assert.equal(await readFile(file, 'utf8'), 'old');
+    assert.throws(() => checkAuthenticode('NotSigned', freeVideo.signer), /Authenticode/);
+    await run();
+    assert.deepEqual(await readFile(file), bytes);
+  });
+
+  it('accepts only exact China mirror CDNs and keeps executable redirects isolated', async t => {
+    const dir = await makeTempDir('h3-cdn-');
+    const signal = new AbortController().signal;
+    const mirror = { ...artifact, url: 'https://hf-mirror.com/test/model' };
+    let host = '';
+    t.mock.method(globalThis, 'fetch', async (url: URL) =>
+      url.hostname === host ? new Response(bytes) : Response.redirect('https://' + host + '/weights'));
+    for (host of ['cdn-lfs-us-1.hf-mirror.com', 'cdn-lfs.hf-mirror.com', 'cas-bridge.xethub.hf-mirror.com', 'hf-cdn.sufy.com']) {
+      await downloadH3Artifact(path.join(dir, host), mirror, signal, () => {});
+      await assert.rejects(downloadH3Artifact(path.join(dir, 'exe'), artifact, signal, () => {}), /origin/);
+    }
+    host = 'cdn-lfs.hf-mirror.com.invalid';
+    await assert.rejects(downloadH3Artifact(path.join(dir, 'file'), mirror, signal, () => {}), /origin/);
+  });
+
+  it('logs network fallback but never retries integrity or filesystem errors through the Hub', async t => {
+    const dir = await makeTempDir('h3-fallback-');
+    const name = 'FL2VA/transformer/model.safetensors';
+    t.mock.property(manifest, 'files', [{ path: name, size: bytes.length, sha256: artifact.sha256 }]);
+    // A small CI disk can fit the fixture and the safety margin, but not the full model.
+    let available = 1024 ** 3 + bytes.length - 1;
+    const disk = t.mock.method(fs, 'statfs', async () => ({ bavail: available, bsize: 1 }));
+    syncBuiltinESMExports();
+    t.after(() => { disk.mock.restore(); syncBuiltinESMExports(); });
+    const requests: string[] = [];
+    const logs: string[] = [];
+    let mode = 'http';
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      requests.push(url.hostname);
+      if (url.hostname === 'hf-mirror.com') {
+        if (mode === 'http') return new Response(null, { status: 503 });
+        if (mode === 'network') throw new TypeError('offline');
+        if (mode === 'redirect') return Response.redirect('https://untrusted.invalid/path');
+        if (mode === 'damage') return new Response('012345678X');
+      }
+      return new Response(bytes);
+    });
+    const file = path.join(dir, name);
+    const run = () => prepareWeights(dir, dir, true, new AbortController().signal, () => {}, false, line => logs.push(line));
+    await assert.rejects(run(), { code: 'ENOSPC' });
+    assert.deepEqual(requests, []);
+    available++;
+    for (mode of ['http', 'network', 'redirect']) {
+      await run();
+      assert.deepEqual(requests.splice(0), ['hf-mirror.com', 'huggingface.co']);
+      assert.match(logs.shift()!, /Retrying .* from huggingface.co/);
+      await rm(file);
+    }
+    mode = 'damage';
+    await assert.rejects(run(), /SHA-256/);
+    assert.deepEqual(requests.splice(0), ['hf-mirror.com']);
+    mode = 'disk';
+    for (const code of ['ENOSPC', 'EACCES']) {
+      const rename = t.mock.method(fs, 'rename', async () => { throw Object.assign(new Error(code), { code }); });
+      await assert.rejects(run(), { code });
+      rename.mock.restore();
+      assert.deepEqual(requests.splice(0), ['hf-mirror.com']);
+      await rm(file + '.part');
+    }
+    assert.deepEqual(logs, []);
+  });
+
+  it('only recommends a bundled H3 on macOS 15+ Apple Silicon with at least 24 GB', async () => {
+    const root = await makeTempDir('h3-mac-');
     const scripts = path.join(root, 'scripts', 'local-h3');
     await mkdir(scripts, { recursive: true });
-    // Exercise the real launcher without starting a model or downloading weights.
-    await writeFile(path.join(scripts, 'start-h3.ps1'), `
-      param($Mirror, $Engine, [int]$Port)
-      $ErrorActionPreference = 'Stop'
-      $result = "fixture $Mirror $Engine $Port"
-      [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'result.txt'), $result)
-      Write-Host $result
-    `);
-    const launch = await launchLocalH3StartScript(root, { mirror: 'cn', engine: 'h3c', port: 8199 });
-    assert.equal(launch.started, true);
-    assert.match(launch.command, /^powershell\.exe -NoProfile /);
-    let status = await getLocalH3LaunchStatus();
-    while (status.exitCode === null && !t.signal.aborted) {
-      await delay(50, undefined, { signal: t.signal });
-      status = await getLocalH3LaunchStatus();
+    for (const file of ['doctor-h3.mjs', 'weights.mjs', 'fl2va.json']) {
+      await copyFile(path.join(REPO_ROOT, 'scripts', 'local-h3', file), path.join(scripts, file));
     }
+    await mkdir(path.join(root, 'h3'));
+    await writeFile(path.join(root, 'h3', 'h3'), 'fixture');
+    const preload = path.join(root, 'mac.mjs');
+    await writeFile(preload, `
+      import os from 'node:os';
+      import child from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      os.platform = () => 'darwin';
+      os.arch = () => process.env.TEST_ARCH;
+      os.release = () => process.env.TEST_RELEASE;
+      os.totalmem = () => Number(process.env.TEST_RAM) * 1024 ** 3;
+      child.execFileSync = () => '';
+      syncBuiltinESMExports();
+      globalThis.fetch = async () => ({ ok: false });
+    `);
+    for (const [arch, release, ram, eligible] of [
+      ['x64', '24.2', '32', false], ['arm64', '24.2', '16', false],
+      ['arm64', '23.6', '32', false], ['arm64', '24.0', '24', true],
+    ] as const) {
+      const { stdout } = await execFileAsync(process.execPath, [
+        '--import', pathToFileURL(preload).href, path.join(scripts, 'doctor-h3.mjs'), '--json', '--install-dir', root,
+      ], { env: { ...process.env, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
+      const report = JSON.parse(stdout) as LocalH3DoctorReport;
+      assert.equal(report.services.find(service => service.engine === 'h3c')?.installed, eligible);
+      assert.equal(report.canRunLocally, eligible);
+      assert.equal(report.recommendedEngine, eligible ? 'h3c' : 'cloud-fallback');
+      if (release === '23.6') assert.equal(report.recommendationCode, 'apple_h3c_os_unsupported');
+    }
+  });
+
+  it('returns a failed connection check if the bundled signature probe fails', async () => {
+    const report = { services: [{ engine: 'h3c', running: true, binaryPath: bundledH3, endpoint: 'h3c://models' }] } as LocalH3DoctorReport;
+    await assert.rejects(verifyBundledH3());
+    assert.equal(await verifyLocalH3Engine(report), false);
+  });
+
+  it('checks --info from the helper directory so Metal resources resolve', {
+    skip: process.platform === 'win32',
+  }, async () => {
+    const dir = await makeTempDir('h3-cwd-');
+    const binaryPath = path.join(dir, 'h3');
+    await writeFile(binaryPath, '#!/bin/sh\ntest "$1" = --info && test -f h3_shaders.metal\n', { mode: 0o755 });
+    await writeFile(path.join(dir, 'h3_shaders.metal'), 'fixture');
+    const report = { services: [{ engine: 'h3c', running: true, binaryPath, endpoint: 'h3c://models' }] } as LocalH3DoctorReport;
+    assert.equal(await verifyLocalH3Engine(report), true);
+  });
+
+  it('recovers stale locks and never replaces corrupt configuration during registration', async () => {
+    const dir = await makeTempDir('h3-stale-');
+    const file = path.join(dir, 'config.json');
+    await mkdir(file + '.lock');
+    await fs.utimes(file + '.lock', 1, 1);
+    await writeFile(file, '{invalid');
+    const service = new ProviderService(file);
+    const provider = { id: 'local-minimax-h3', kind: 'local-video' as const, name: 'Local H3', enabled: true };
+    await assert.rejects(service.upsertProvider(provider), /unreadable/);
+    assert.equal(await readFile(file, 'utf8'), '{invalid');
+    await assert.rejects(fs.stat(file + '.lock'), { code: 'ENOENT' });
+    await writeFile(file, '{}');
+    assert.equal((await service.upsertProvider(provider)).id, provider.id);
+  });
+
+  it('rejects an unsigned executable through Windows trust without running it', {
+    skip: process.platform !== 'win32',
+  }, async () => {
+    const file = path.join(await makeTempDir("h3 untrusted ' file-"), 'unsigned.exe');
+    await writeFile(file, bytes);
+    await assert.rejects(verifyFreeVideo(file, new AbortController().signal));
+  });
+
+  it('validates the pinned shard inventory and invalidates fingerprints after same-size changes', async () => {
+    assert.equal(manifest.files.filter((item) => item.path.endsWith('.safetensors')).length, 29);
+    const dir = await makeTempDir('h3-weights-');
+    const target = path.join(dir, 'model.safetensors');
+    await writeFile(target, bytes);
+    const stamp = fingerprint(target, artifact);
+    await delay(20);
+    await writeFile(target, 'abcdefghij');
+    assert.notEqual(fingerprint(target, artifact), stamp);
+    await writeFile(target, 'short');
+    assert.throws(() => fingerprint(target, artifact), /size/);
+    await assert.rejects(prepareWeights(dir, dir, false, new AbortController().signal, () => {}, true));
+  });
+
+  it('verifies a full miniature manifest on external storage and rejects a stale receipt or extra shard', async t => {
+    const dir = await makeTempDir('h3-receipt-');
+    const model = await makeTempDir('h3-external-');
+    const name = 'FL2VA/transformer/model.safetensors';
+    t.mock.property(manifest, 'files', [{ path: name, size: bytes.length, sha256: artifact.sha256 }]);
+    const file = path.join(model, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+    const signal = new AbortController().signal;
+    await prepareWeights(dir, model, false, signal, () => {}, true);
+    assert.equal(verifiedWeights(dir, model), true);
+    const extra = path.join(model, 'FL2VA/transformer/old.safetensors');
+    await writeFile(extra, bytes);
+    assert.equal(verifiedWeights(dir, model), false);
+    await rm(extra);
+    await delay(30);
+    await writeFile(file, 'abcdefghij');
+    assert.equal(verifiedWeights(dir, model), false);
+    await assert.rejects(prepareWeights(dir, model, false, signal, () => {}, true), /Invalid offline weight/);
+    assert.equal(verifiedWeights(dir, model), false);
+  });
+
+  it('serializes setup requests, cancels without registration and uses the active provider store', async t => {
+    const home = await makeTempDir('h3 lifecycle-');
+    t.mock.method(os, 'homedir', () => home);
+    const cfg = path.join(home, 'candidate', 'config.json');
+    const providers = new ProviderService(cfg);
+    const waitForExit = async () => {
+      for (let i = 0; i < 200 && getLocalH3LaunchStatus().running; i++) await delay(25);
+      assert.equal(getLocalH3LaunchStatus().running, false);
+      return getLocalH3LaunchStatus();
+    };
+    const { baseUrl } = await startMockServer((_req, res) => res.end('{"devices":[]}'));
+    const opts = { port: Number(new URL(baseUrl).port), engine: 'comfyui' as const };
+    assert.throws(() => startLocalH3(providers, { port: -1 }), /Invalid/);
+    assert.equal(startLocalH3(providers, opts).started, true);
+    assert.equal(startLocalH3(providers, opts).alreadyRunning, true);
+    assert.equal(cancelLocalH3(), true);
+    assert.equal((await waitForExit()).failureReason, 'cancelled');
+    await assert.rejects(readFile(cfg), { code: 'ENOENT' });
+    const release = await reserveH3('clean', home);
+    try {
+      startLocalH3(providers, opts);
+      assert.match((await waitForExit()).lines.join(' '), /Local H3 is busy/);
+      await assert.rejects(readFile(cfg), { code: 'ENOENT' });
+    } finally {
+      await release();
+    }
+    const log = getLocalH3LaunchStatus().logPath;
+    await fs.truncate(log, 8 * 1024 ** 2);
+    startLocalH3(providers, opts);
+    const status = await waitForExit();
+    assert.equal((await fs.stat(log + '.1')).size, 8 * 1024 ** 2);
+    assert.deepEqual(await fs.readdir(path.join(home, '.opentv', 'h3-activity')), []);
     assert.equal(status.exitCode, 0, status.lines.join('\n'));
-    assert.ok(status.lines.includes('fixture cn auto 8199'), JSON.stringify(status.lines));
-    const result = await readFile(path.join(scripts, 'result.txt'), 'utf8');
-    assert.equal(result, 'fixture cn auto 8199');
+    const saved = JSON.parse(await readFile(cfg, 'utf8'));
+    assert.ok(saved.providers.some((p: ProviderConfig) => p.id === 'local-minimax-h3' && p.baseUrl === baseUrl));
+    assert.equal(cancelLocalH3(), false);
+  });
+
+  it('accepts empty JSON setup, rejects non-object bodies and guards H3 writes before setup', async t => {
+    const root = await makeTempDir('h3-http-');
+    t.mock.method(os, 'homedir', () => root);
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
+    });
+    const post = (action: string, body: string, headers: Record<string, string> = {}) =>
+      handle.app.request('/api/local-h3/' + action, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body,
+      });
+    try {
+      for (const action of ['start', 'cancel', 'connect']) {
+        assert.equal((await post(action, '{}', { origin: 'https://other.example' })).status, 403);
+        assert.equal((await post(action, '{}', { 'content-type': 'text/plain' })).status, 415);
+      }
+      for (const body of ['null', 'false', '[]', '1', '"x"', '{']) {
+        assert.equal((await post('start', body)).status, 400);
+      }
+      // No outbound traffic or real installer, even if the probe wins the race with cancel.
+      t.mock.method(globalThis, 'fetch', async () => Response.json({ devices: [] }));
+      assert.equal((await post('start', '')).status, 200);
+      assert.equal((await post('cancel', '{}')).status, 200);
+      for (let i = 0; i < 200 && getLocalH3LaunchStatus().running; i++) await delay(25);
+      assert.equal(getLocalH3LaunchStatus().running, false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('registers in the test profile and waits for the provider file lock', async () => {
+    const home = await makeTempDir('opentv-h3-test-profile-');
+    const cfg = path.join(home, '.opentv', 'test', 'config.json');
+    await mkdir(cfg + '.lock', { recursive: true });
+    const registration = execFileAsync(process.execPath, ['scripts/local-h3/register-h3.mjs'], {
+      cwd: REPO_ROOT, env: { ...process.env, HOME: home, USERPROFILE: home, OPENTV_CONFIG_PATH: '', OPENTV_API_ENV: 'test' },
+    });
+    await delay(400);
+    await writeFile(cfg, JSON.stringify({ providers: [{ id: 'other', apiKey: 'preserved' }] }));
+    await rm(cfg + '.lock', { recursive: true });
+    await registration;
+    const { providers } = JSON.parse(await readFile(cfg, 'utf8'));
+    assert.equal(providers[0].apiKey, 'preserved');
+    assert.equal(providers[1]?.id, 'local-minimax-h3');
+    await assert.rejects(readFile(path.join(home, '.opentv', 'config.json')), { code: 'ENOENT' });
   });
 
   it('OPEND-7356 stops before git, make or registration on low disk or an unusable SDK', {
@@ -145,7 +443,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     await writeFile(path.join(weights, 'unrelated.bin'), 'unrelated');
     await assert.rejects(run(65), { code: 20 });
     await addWeightFixture(weights);
-    await assert.rejects(run(5), { code: 21 });
+    await assert.rejects(run(5), { code: 20 });
     await assert.rejects(readFile(path.join(home, 'unexpected')), { code: 'ENOENT' });
     await assert.rejects(readFile(path.join(home, 'config.json')), { code: 'ENOENT' });
   });
@@ -204,9 +502,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     );
     assert.equal(typeof report.canRunLocally, 'boolean');
     assert.ok(report.summary.length > 10);
-    assert.ok(report.setupCommand.includes('setup-h3'));
+    assert.ok(report.setupCommand.includes('opentv_local_h3_status'));
     assert.ok(report.cnSetupCommand.includes('cn'));
-    assert.ok(report.startCommand.includes('start-h3'));
+    assert.ok(report.startCommand.includes('opentv_local_h3_status'));
 
     // Also verify runLocalH3Doctor wrapper
     clearLocalH3DoctorCache();
@@ -253,7 +551,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     );
     const readyReport = JSON.parse(readyOut.stdout) as LocalH3DoctorReport;
     const readyH3c = readyReport.services.find((s) => s.engine === 'h3c');
-    assert.equal(readyH3c?.running, true);
+    assert.equal(readyH3c?.running, false, 'non-empty but truncated single files are not verified weights');
   });
 
   it('register-h3.mjs upserts local-minimax-h3 while preserving existing providers, API keys, and customAgents', async () => {

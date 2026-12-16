@@ -3,6 +3,7 @@ import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
+import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../../shared/api-environment.ts';
 import { storageGroups, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
 
@@ -131,7 +132,17 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
           else if (managed(group, relative, index)) candidates.push(item);
         }
       }
-      if (group !== 'models' || (marker && candidates.length)) {
+      if (group === 'models' && candidates.length) {
+        const install = path.join(paths.home, '.opentv', 'local-h3');
+        const receipt = lstatSync(receiptPath(install), { throwIfNoEntry: false });
+        // New installs carry a fingerprint receipt. Never fall back to an old
+        // completion marker if that receipt is stale or points to another disk.
+        const complete = receipt
+          ? receipt.isFile() && receipt.nlink === 1 && !row.partial && verifiedWeights(install, root)
+          : Boolean(marker);
+        if (!complete) candidates.length = 0;
+      }
+      if (candidates.length) {
         if (marker) candidates.push(marker); // Leave the marker for retries after partial failure.
         for (const entry of candidates) {
           files.push(entry);

@@ -5,11 +5,13 @@ import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, tru
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
+import { fingerprint, receiptPath } from '../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../shared/api-environment.ts';
 import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '../server/mcp/runtime-state.ts';
 import { bundleBody, findActivation, parseLink } from '../desktop/src/activation.ts';
 import { createInventory, storageLayout } from '../desktop/src/storage.ts';
-import { directorySafe, pruneCache, readLogTail, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
+import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
 
 test('a live runtime owner survives a second writer and its shutdown', async t => {
@@ -154,10 +156,10 @@ test('an interrupted first manifest write leaves no partial file and can retry w
 test('H3 retires a dead detached lease before PID reuse and preserves unrelated entries', async t => {
   const { paths } = await fixture(t);
   const root = path.join(paths.home, '.opentv', 'h3-activity');
-  const lease = await reserveH3('use', paths.home);
+  await mkdir(root, { mode: 0o700 });
   const pid = 2147483647;
-  lease.transfer(pid);
-  const [name] = await readdir(root);
+  const name = `use-${pid}-${crypto.randomUUID()}`;
+  await writeFile(path.join(root, name), '');
   const unrelated = path.join(root, 'other-' + name);
   await writeFile(unrelated, 'keep');
   const alias = path.join(root, name.replace('use-', 'clean-'));
@@ -244,6 +246,29 @@ test('H3 cleanup requires a completed managed download and idle workers and pres
   assert.equal(await readFile(custom, 'utf8'), 'custom');
 });
 
+test('H3 receipt cleanup requires current fingerprints in the default model directory', async t => {
+  const { paths, roots, inventory } = await fixture(t);
+  const install = path.join(paths.home, '.opentv', 'local-h3');
+  const root = roots.models[0];
+  const item = { path: 'FL2VA/transformer/model.safetensors', size: 4, sha256: 'a'.repeat(64) };
+  t.mock.property(manifest, 'files', [item]);
+  const file = path.join(root, item.path);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, 'data');
+  const receipt = (directory: string, stamp: string) => writeFile(receiptPath(install), JSON.stringify({
+    revision: manifest.revision, directory, files: { [item.path]: stamp },
+  }));
+  const stamp = fingerprint(file, item);
+  await receipt(paths.projects, stamp);
+  await inventory.clean('models', async () => assert.fail('external directory'));
+  await receipt(root, 'stale');
+  await inventory.clean('models', async () => assert.fail('stale receipt'));
+  await receipt(root, stamp);
+  assert.equal((await inventory.scan()).find(row => row.group === 'models')?.reclaimable, 4);
+  await inventory.clean('models', approve);
+  await assert.rejects(lstat(file), { code: 'ENOENT' });
+});
+
 test('external aliases and overlapping project roots disable destructive actions', async t => {
   const { paths, roots, inventory } = await fixture(t);
   const bundle = path.join(roots.templates[0], hash);
@@ -274,15 +299,14 @@ test('cache retention respects TTL and budget, keeps the current binary, and nev
   for (const file of [current, recent, unknown]) assert.equal(await readFile(file, 'utf8'), 'abc');
 });
 
-test('H3 reads a bounded tail and rotates only oversized logs', async t => {
+test('H3 rotates only oversized logs', async t => {
   const { roots } = await fixture(t);
   const file = path.join(roots.logs[1], 'local-h3.log');
   await writeFile(file, 'first');
   await rotateH3Log(file);
-  assert.equal(await readLogTail(file), 'first');
+  assert.equal(await readFile(file, 'utf8'), 'first');
   await truncate(file, 8 * 1024 ** 2);
-  assert.equal((await readLogTail(file)).length, 64 * 1024);
   await rotateH3Log(file);
   await assert.rejects(readFile(file), { code: 'ENOENT' });
-  assert.equal((await readLogTail(file + '.1')).length, 64 * 1024);
+  assert.equal((await lstat(file + '.1')).size, 8 * 1024 ** 2);
 });

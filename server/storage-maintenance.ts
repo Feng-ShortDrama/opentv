@@ -1,6 +1,5 @@
-import { renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, realpath, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { renameWithRetry } from './rename-with-retry.ts';
@@ -53,7 +52,7 @@ export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
   const root = path.join(home, '.opentv', 'h3-activity');
   await mkdir(root, { recursive: true, mode: 0o700 });
   if (!(await lstat(root)).isDirectory()) throw new Error('Unsafe H3 lease directory');
-  let marker = path.join(root, `${mode}-${process.pid}-${randomUUID()}`);
+  const marker = path.join(root, `${mode}-${process.pid}-${randomUUID()}`);
   await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
   const release = () => unlink(marker).catch(() => undefined);
   try {
@@ -65,7 +64,7 @@ export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
         process.kill(Number(owner[2]), 0);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-          // A detached installer may outlive its parent. Retire its empty
+          // A crashed worker can leave its lease behind. Retire its empty
           // marker before a later process can inherit the same PID.
           const info = await lstat(file).catch(() => null);
           if (info?.isFile() && info.nlink === 1 && info.size === 0) await unlink(file).catch(() => undefined);
@@ -75,35 +74,14 @@ export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
       if (mode === 'use' && owner[1] === 'use') continue;
       throw new Error('Local H3 is busy');
     }
-    // Detached setup can outlive the sidecar. Hand the lease to its actual
-    // process before yielding back to JS, and remove it on child close.
-    return Object.assign(release, {
-      transfer(pid: number | undefined) {
-        if (!pid) return;
-        const next = path.join(root, `${mode}-${pid}-${randomUUID()}`);
-        renameSync(marker, next);
-        marker = next;
-      },
-    });
+    return release;
   } catch (error) {
     await release();
     throw error;
   }
 }
 
-export async function readLogTail(file: string) {
-  const handle = await open(file, 'r');
-  try {
-    const size = (await handle.stat()).size;
-    const buf = Buffer.alloc(Math.min(64 * 1024, size));
-    const { bytesRead } = await handle.read(buf, 0, buf.length, size - buf.length);
-    return buf.toString('utf8', 0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
-// The detached setup process owns the fd until exit. Rotate between launches.
+// Rotate while holding the installation lock, before the first log write.
 export async function rotateH3Log(file: string) {
   const info = await lstat(file).catch(error => {
     if (error.code !== 'ENOENT') throw error;

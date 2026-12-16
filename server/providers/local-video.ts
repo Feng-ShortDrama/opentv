@@ -1,7 +1,9 @@
-import { readLogTail, reserveH3, rotateH3Log } from '../storage-maintenance.ts';
+import { reserveH3 } from '../storage-maintenance.ts';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, writeSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { bundledH3, bundledMediaEnv, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
+import { verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,6 +222,7 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
   const defaultInstallDir = path.join(os.homedir(), '.opentv', 'local-h3');
 
   const binCandidates = [
+    hasBundledH3() ? bundledH3 : undefined,
     notesMap.h3cbin,
     path.join(defaultInstallDir, 'h3.c', exeName),
     path.join(os.homedir(), 'h3.c', exeName),
@@ -248,6 +251,12 @@ export async function testLocalVideoConnection(
   try {
     if (engine === 'h3c') {
       const { bin, modelDir } = resolveH3cPaths(provider.baseUrl, provider.notes);
+      if (bin === bundledH3) {
+        await verifyBundledH3();
+        if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
+          return { ok: false, message: 'Verify FL2VA weights in Local H3 settings.' };
+        }
+      }
       try {
         await execFileAsync(bin, ['--help'], { timeout: 5_000 });
       } catch (err: unknown) {
@@ -976,6 +985,12 @@ function computeH3cDimensions(
 
 async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const { bin, modelDir } = resolveH3cPaths(opts.baseUrl, opts.notes);
+  if (bin === bundledH3) {
+    await verifyBundledH3(opts.signal);
+    if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
+      throw new Error('Verify FL2VA weights in Local H3 settings.');
+    }
+  }
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
@@ -1032,7 +1047,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);
 
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(bin, args, { cwd, env: bin === bundledH3 ? bundledMediaEnv() : process.env, stdio: ['ignore', 'pipe', 'pipe'] });
       let outputTail = '';
 
       const onAbort = () => {
@@ -1262,6 +1277,8 @@ export async function runLocalH3Doctor(
   const scriptPath = path.join(repoRoot, 'scripts', 'local-h3', 'doctor-h3.mjs');
   const { stdout } = await execFileAsync(process.execPath, [scriptPath, '--json'], {
     cwd: repoRoot,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    windowsHide: true,
     timeout: 10_000,
     maxBuffer: 2 * 1024 * 1024,
   });
@@ -1274,318 +1291,13 @@ export async function runLocalH3Doctor(
 export async function verifyLocalH3Engine(report: LocalH3DoctorReport): Promise<boolean> {
   const service = report.services.find((item) => item.engine === 'h3c' && item.running);
   if (!service?.binaryPath || !service.endpoint) return false;
-  return execFileAsync(service.binaryPath, ['--info', '-d', service.endpoint.slice('h3c://'.length)], { timeout: 10_000 })
-    .then(() => true, () => false);
-}
-
-export interface LocalH3LaunchStatus {
-  running: boolean;
-  pid?: number;
-  exitCode: number | null;
-  failureReason?: 'disk' | 'sdk' | 'build';
-  command?: string;
-  logPath: string;
-  startedAt?: string;
-  progressPercent?: number;
-  progressDetail?: string;
-  lines: string[];
-}
-
-let activeH3Launch: {
-  pid?: number;
-  running: boolean;
-  exitCode: number | null;
-  command: string;
-  logPath: string;
-  startedAt: string;
-} | null = null;
-
-function isPidAlive(pid: number | undefined): boolean {
-  if (!pid || pid <= 0) return false;
   try {
-    process.kill(pid, 0);
+    if (service.binaryPath === bundledH3) await verifyBundledH3();
+    await execFileAsync(service.binaryPath, ['--info', '-d', service.endpoint.slice('h3c://'.length)], {
+      cwd: path.dirname(service.binaryPath), timeout: 10_000,
+    });
     return true;
   } catch {
     return false;
   }
-}
-
-async function detectDetachedH3ScriptRunning(): Promise<boolean> {
-  if (process.platform === 'win32') return false;
-  try {
-    const { stdout } = await execFileAsync('pgrep', ['-f', 'scripts/local-h3/(start|setup)-h3\\.sh'], {
-      timeout: 1500,
-    });
-    return stdout.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-
-let lastDiskProgressSample: { kb: number; at: number; speedMbPerSec?: number } | null = null;
-
-function stripAnsi(text: string): string {
-  // Strip CSI escape sequences such as tqdm cursor-up `\x1b[A`
-  return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
-}
-
-function parseLogTail(
-  raw: string,
-  maxLines = 18,
-): { lines: string[]; progressPercent?: number; progressDetail?: string } {
-  const normalized = stripAnsi(raw).replace(/\r\n/g, '\n');
-  const rawLines = normalized.split('\n');
-  const cleaned: string[] = [];
-  for (const line of rawLines) {
-    // Collapse carriage-return progress updates (e.g. curl / tqdm) to the latest segment on that line
-    const segments = line
-      .split('\r')
-      .map((s) => s.trimEnd())
-      .filter((s) => s.trim().length > 0);
-    if (segments.length > 0) {
-      cleaned.push(segments[segments.length - 1]);
-    }
-  }
-  const tail = cleaned.slice(-maxLines);
-  let progressPercent: number | undefined;
-  let progressDetail: string | undefined;
-  for (let i = tail.length - 1; i >= 0; i--) {
-    // Match curl standard progress meter:
-    // % Total % Received % Xferd Average Speed Time Time Time Current
-    // 43 149M  43 65.4M  0  0  382k  0  0:06:40  0:02:55  0:03:45  105k
-    const m = tail[i].match(
-      /^\s*(\d{1,3})\s+(\S+)\s+\d{1,3}\s+(\S+)\s+\S+\s+\S+\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)\s+(\S+)/,
-    );
-    if (m && m[2] !== '0') {
-      progressPercent = Math.min(100, Math.max(0, Number(m[1])));
-      const eta = m[5] && m[5] !== '--:--:--' ? ` · ETA ${m[5]}` : '';
-      progressDetail = `${m[3]} / ${m[2]} · ${m[6] || m[4]}/s${eta}`;
-      break;
-    }
-    const pct = tail[i].match(/(\d{1,3})%/);
-    if (pct) {
-      progressPercent = Math.min(100, Math.max(0, Number(pct[1])));
-      break;
-    }
-  }
-  return { lines: tail, progressPercent, progressDetail };
-}
-
-export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
-  const logPath = path.join(os.homedir(), '.opentv', 'logs', 'local-h3.log');
-  let running = false;
-  const exitCode = activeH3Launch?.exitCode ?? null;
-
-  if (activeH3Launch?.running) {
-    if (isPidAlive(activeH3Launch.pid)) {
-      running = true;
-    } else {
-      activeH3Launch.running = false;
-    }
-  }
-  if (!running) {
-    running = await detectDetachedH3ScriptRunning();
-  }
-
-  let lines: string[] = [];
-  let progressPercent: number | undefined;
-  let progressDetail: string | undefined;
-  try {
-    const slice = await readLogTail(logPath);
-    const parsed = parseLogTail(slice, 16);
-    lines = parsed.lines;
-    progressPercent = running ? parsed.progressPercent : undefined;
-    progressDetail = running ? parsed.progressDetail : undefined;
-  } catch {
-    // Log file does not exist yet
-  }
-
-  // Track true overall disk progress when downloading MiniMax-H3 weights (~134.2 GB)
-  // Always prefer monotonic disk bytes over bouncing per-shard tqdm percentages
-  if (running && process.platform !== 'win32') {
-    const modelDir = path.join(os.homedir(), '.opentv', 'local-h3', 'models', 'MiniMax-H3');
-    const completeMarker = path.join(modelDir, '.fl2va-complete');
-    if (existsSync(modelDir) && !existsSync(completeMarker)) {
-      try {
-        const { stdout } = await execFileAsync('du', ['-sk', modelDir], { timeout: 2000 });
-        const kb = Number.parseInt(stdout.trim().split(/\s+/)[0] || '0', 10);
-        if (Number.isFinite(kb) && kb > 0) {
-          const now = Date.now();
-          let speedMbPerSec = lastDiskProgressSample?.speedMbPerSec;
-          if (lastDiskProgressSample && now - lastDiskProgressSample.at >= 1500) {
-            const deltaKb = kb - lastDiskProgressSample.kb;
-            const deltaSec = (now - lastDiskProgressSample.at) / 1000;
-            if (deltaKb > 0 && deltaSec > 0) {
-              const instantMbPerSec = deltaKb / 1024 / deltaSec;
-              speedMbPerSec =
-                speedMbPerSec !== undefined
-                  ? speedMbPerSec * 0.65 + instantMbPerSec * 0.35
-                  : instantMbPerSec;
-            }
-            lastDiskProgressSample = { kb, at: now, speedMbPerSec };
-          } else if (!lastDiskProgressSample) {
-            lastDiskProgressSample = { kb, at: now };
-          }
-          const downloadedMb = kb / 1024;
-          const downloadedGb = downloadedMb / 1024;
-          const totalGb = 134.2;
-          progressPercent = Math.min(99, Math.max(0, Math.round((downloadedGb / totalGb) * 100)));
-          const sizeLabel =
-            downloadedGb < 1 ? `${Math.round(downloadedMb)} MB` : `${downloadedGb.toFixed(1)} GB`;
-          const speedSuffix =
-            speedMbPerSec !== undefined && speedMbPerSec >= 0.05
-              ? ` · ${speedMbPerSec.toFixed(1)} MB/s`
-              : '';
-          let etaSuffix = '';
-          const remainingMb = Math.max(0, totalGb * 1024 - downloadedMb);
-          if (speedMbPerSec !== undefined && speedMbPerSec >= 0.05 && remainingMb > 0) {
-            const etaSec = Math.round(remainingMb / speedMbPerSec);
-            const hours = Math.floor(etaSec / 3600);
-            const mins = Math.floor((etaSec % 3600) / 60);
-            const secs = etaSec % 60;
-            const etaText =
-              hours > 0 ? `${hours}h ${mins}m` : mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
-            etaSuffix = ` · ETA ~${etaText}`;
-          }
-          progressDetail = `${sizeLabel} / ${totalGb} GB${speedSuffix}${etaSuffix}`;
-        }
-      } catch {
-        // Ignore transient du failure
-      }
-    }
-  } else if (!running) {
-    lastDiskProgressSample = null;
-  }
-
-  const failureReason = exitCode === 20 ? 'disk'
-    : exitCode === 21 ? 'sdk'
-    : exitCode === 22 || (exitCode === 2 && lines.some((line) => line.includes('h3_metal.o'))) ? 'build'
-    : undefined;
-  return {
-    running,
-    pid: activeH3Launch?.pid,
-    exitCode: running ? null : exitCode,
-    failureReason: running ? undefined : failureReason,
-    command: activeH3Launch?.command,
-    logPath,
-    startedAt: activeH3Launch?.startedAt,
-    progressPercent,
-    progressDetail,
-    lines,
-  };
-}
-
-export async function launchLocalH3StartScript(
-  repoRoot: string,
-  opts?: {
-    mirror?: 'default' | 'cn';
-    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-    port?: number;
-  },
-): Promise<{
-  started: boolean;
-  alreadyRunning?: boolean;
-  command: string;
-  logPath: string;
-  message: string;
-}> {
-  const logDir = path.join(os.homedir(), '.opentv', 'logs');
-  mkdirSync(logDir, { recursive: true, mode: 0o700 });
-  const logPath = path.join(logDir, 'local-h3.log');
-
-  const existingStatus = await getLocalH3LaunchStatus();
-  if (existingStatus.running) {
-    return {
-      started: true,
-      alreadyRunning: true,
-      command: existingStatus.command ?? 'scripts/local-h3/start-h3.sh',
-      logPath,
-      message: `Local MiniMax H3 startup/setup script is already running. Logs: ${logPath}`,
-    };
-  }
-
-  const mirror = opts?.mirror ?? 'default';
-  const engine = opts?.engine ?? 'auto';
-  const port = opts?.port ?? 8188;
-
-  let bin: string;
-  let args: string[];
-
-  if (process.platform === 'win32') {
-    const psScript = path.join(repoRoot, 'scripts', 'local-h3', 'start-h3.ps1');
-    bin = 'powershell.exe';
-    args = [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      psScript,
-      '-Mirror',
-      mirror,
-      '-Engine',
-      engine === 'h3c' ? 'auto' : engine,
-      '-Port',
-      String(port),
-    ];
-  } else {
-    const shScript = path.join(repoRoot, 'scripts', 'local-h3', 'start-h3.sh');
-    bin = 'bash';
-    args = [shScript, '--mirror', mirror, '--engine', engine, '--port', String(port)];
-  }
-
-  const command = [bin, ...args.map((a) => (a.includes(' ') ? `"${a}"` : a))].join(' ');
-  const startedAt = new Date().toISOString();
-
-  const release = await reserveH3('use');
-  let logFd: number | undefined;
-  try {
-    await rotateH3Log(logPath);
-    logFd = openSync(logPath, 'a', 0o600);
-    writeSync(logFd, `\n--- [${startedAt}] Launching: ${command} ---\n`);
-    const child = spawn(bin, args, {
-      cwd: repoRoot,
-      // A detached Windows PowerShell can exit successfully without running -File.
-      // Keep the launcher in the current process group and hide its console instead.
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-      stdio: ['ignore', logFd, logFd],
-      env: {
-        ...process.env,
-        ...(mirror === 'cn' ? { HF_ENDPOINT: 'https://hf-mirror.com' } : {}),
-      },
-    });
-    activeH3Launch = {
-      pid: child.pid,
-      running: true,
-      exitCode: null,
-      command,
-      logPath,
-      startedAt,
-    };
-    child.on('exit', (code) => {
-      if (activeH3Launch && activeH3Launch.pid === child.pid) {
-        activeH3Launch.running = false;
-        activeH3Launch.exitCode = code;
-      }
-      clearLocalH3DoctorCache();
-    });
-    child.once('close', release);
-    release.transfer(child.pid);
-    child.unref();
-  } catch (error) {
-    await release();
-    throw error;
-  } finally {
-    if (logFd !== undefined) closeSync(logFd);
-  }
-
-  clearLocalH3DoctorCache();
-
-  return {
-    started: true,
-    command,
-    logPath,
-    message: `Started local MiniMax H3 script in background. Logs: ${logPath}`,
-  };
 }
