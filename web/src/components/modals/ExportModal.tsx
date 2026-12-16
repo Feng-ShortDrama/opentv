@@ -132,6 +132,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
       // Keep server-generated unique paths. The editable name belongs to the download only.
       const asset = await stitchCanvas({
         aspectRatio: ratio, clipPaths: sources.map(a => a.relativePath), nodeId: editor?.id,
+        // Rendering to an editor still uses the size and frame rate shown in this dialog.
+        ...(editor ? { resolution: ratio === '16:9' ? '720p' : '1080p', fps: 24 } : {}),
       });
       if (!asset) {
         setFailed(true);

@@ -126,6 +126,7 @@ import {
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
+import { editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1596,6 +1597,7 @@ export async function createServer(
       const timeline = body.timeline;
       const absClips: StitchClipInput[] = [];
       let absAudios: StitchAudioInput[] = [];
+      let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
       let resolvedSrt = body.subtitlesSrt;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
@@ -1663,10 +1665,12 @@ export async function createServer(
           return Response.json({ error }, { status: 400 });
         }
         const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId, signal);
+        editorSettings = editorRenderSettings(resolved.editorNode.data, project.aspectRatio);
         absClips.push(...resolved.clips);
         const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
         absAudios = explicitEmptyAudio ? [] : resolved.audioTracks;
-        if (!resolvedSrt && !subtitleCues?.length && resolved.shots.length > 0 && (body.generateSrt || body.burnSubtitles)) {
+        // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
+        if (resolvedSrt === undefined && subtitleCues === undefined && body.generateSrt !== false && resolved.shots.length) {
           resolvedSrt = buildSrtFromShots(
             resolved.shots,
             absClips.map((c) => c.durationSec ?? 5),
@@ -1833,13 +1837,14 @@ export async function createServer(
         { signal },
       );
 
-      const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
+      const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? editorSettings?.aspectRatio ?? project.aspectRatio;
       const effectiveResolution = timeline?.resolution ?? body.resolution;
-      const dims =
-        timeline || effectiveResolution
-          ? dimensionsForTimeline(effectiveAspectRatio, effectiveResolution ?? '720p')
+      const dims = timeline || effectiveResolution
+        ? dimensionsForTimeline(effectiveAspectRatio, effectiveResolution ?? '720p')
+        : editorSettings && effectiveAspectRatio === editorSettings.aspectRatio
+          ? editorSettings
           : dimensionsForAspectRatio(effectiveAspectRatio);
-      const effectiveFps = timeline?.fps ?? body.fps ?? 24;
+      const effectiveFps = timeline?.fps ?? body.fps ?? editorSettings?.fps ?? 24;
       const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
 
       const outName = body.outputName?.trim()
@@ -1858,7 +1863,8 @@ export async function createServer(
       if (!resolvedSrt && subtitleCues?.length) {
         resolvedSrt = buildSrtFromCues(subtitleCues);
       }
-      if (!resolvedSrt && (body.generateSrt || body.burnSubtitles || timeline?.burnSubtitles)) {
+      // Only a whole-canvas stitch may discover subtitles outside the selected editor or timeline.
+      if (!body.nodeId && !timeline && !resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
         const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
         if (shots.length > 0) {
           resolvedSrt = buildSrtFromShots(shots);

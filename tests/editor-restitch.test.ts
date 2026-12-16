@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { createServer } from '../server/index.ts';
+import type { AssetRef, CanvasNode, CanvasNodeData, ScriptShot } from '../shared/types.ts';
+
+const exec = promisify(execFile);
+
+async function inspectMovie(file: string) {
+  const { stdout } = await exec('ffprobe', [
+    '-v', 'error', '-show_entries', 'stream=codec_name,width,height,r_frame_rate', '-of', 'json', file,
+  ]);
+  const { streams } = JSON.parse(stdout) as {
+    streams: Array<{ codec_name: string; width: number; height: number; r_frame_rate: string }>;
+  };
+  const video = streams.find(s => s.codec_name === 'h264');
+  assert.ok(video);
+  const subtitles = streams.some(s => s.codec_name === 'mov_text')
+    ? (await exec('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:s:0', '-f', 'srt', '-'])).stdout
+    : '';
+  return { width: video.width, height: video.height, fps: video.r_frame_rate, subtitles };
+}
+
+test('OPEND-7206: card re-stitch preserves node output settings and timed captions', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-restitch-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, executor, store } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Re-stitch', aspectRatio: '16:9' });
+  const clipPaths = [1, 2, 3].map(i => `assets/videos/shot-${i}.mp4`);
+  const first = path.join(project.rootDir, clipPaths[0]);
+  await exec('ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=160x90:d=2:r=24', '-c:v', 'libx264', first,
+  ]);
+  const nodes: CanvasNode[] = [];
+  for (const [index, rel] of clipPaths.entries()) {
+    if (index) await copyFile(first, path.join(project.rootDir, rel));
+    const asset = await store.registerExistingAsset(project.id, rel, {
+      kind: 'video', category: 'video', name: path.basename(rel), durationSec: 2, source: 'uploaded',
+    });
+    nodes.push({
+      id: `video-${index}`, type: 'video', position: { x: 0, y: index * 100 },
+      data: { label: rel, nodeType: 'video', status: 'completed', outputAssets: [asset] },
+    });
+  }
+  const scriptShots: ScriptShot[] = nodes.map((video, i) => ({
+    id: `s${i}`, index: i + 1, title: video.id, scene: '', visualPrompt: '', dialogue: `caption ${i + 1}`,
+    durationSec: 2, videoNodeId: video.id,
+  }));
+  nodes.push({
+    id: 'script', type: 'script', position: { x: 0, y: 400 },
+    data: { label: 'Script', nodeType: 'script', status: 'completed', scriptShots },
+  });
+
+  async function configure(settings: Partial<CanvasNodeData>) {
+    const editor: CanvasNode = {
+      id: 'editor', type: 'editor', position: { x: 400, y: 0 },
+      data: { label: 'Editor', nodeType: 'editor', status: 'idle', ...settings },
+    };
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [...nodes, editor],
+      edges: nodes.map(n => ({ id: `edge-${n.id}`, source: n.id, target: editor.id })),
+    });
+  }
+
+  async function restitch(overrides: Record<string, unknown> = {}) {
+    const response = await app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: 'editor', clipPaths, audioPaths: [], ...overrides }),
+    });
+    assert.equal(response.status, 200);
+    const { asset } = await response.json() as { asset: AssetRef };
+    return inspectMovie(path.join(project.rootDir, asset.relativePath));
+  }
+
+  await configure({ aspectRatio: '9:16', width: 720, height: 1280, fps: 25 });
+  const initial = await executor.runNode(project.id, canvas.id, 'editor');
+  const expected = await inspectMovie(path.join(project.rootDir, initial.node.data.outputAssets![0].relativePath));
+  assert.deepEqual([expected.width, expected.height, expected.fps], [720, 1280, '25/1']);
+  assert.deepEqual(expected.subtitles.match(/\d\d:\d\d:\d\d,\d\d\d(?= -->)/g), [
+    '00:00:00,000', '00:00:02,000', '00:00:04,000',
+  ]);
+  assert.deepEqual(await restitch(), expected);
+  assert.deepEqual(await restitch({ aspectRatio: '16:9', resolution: '720p', fps: 24, generateSrt: false }), {
+    width: 1280, height: 720, fps: '24/1', subtitles: '',
+  });
+
+  await configure({});
+  assert.deepEqual(await restitch({ subtitles: [] }), { width: 1920, height: 1080, fps: '24/1', subtitles: '' });
+
+  // With the script detached and all shot bindings cleared, an explicit request
+  // for automatic captions must not fall back to scanning the whole canvas.
+  for (const shot of scriptShots) delete shot.videoNodeId;
+  await configure({ width: 160, height: 90 });
+  await store.updateCanvas(project.id, canvas.id, {
+    edges: nodes.filter(n => n.type === 'video').map(n => ({ id: `edge-${n.id}`, source: n.id, target: 'editor' })),
+  });
+  assert.equal((await restitch({ generateSrt: true })).subtitles, '');
+  assert.deepEqual(await restitch({
+    timeline: {
+      aspectRatio: '1:1', resolution: '720p', fps: 24, subtitles: [], burnSubtitles: true,
+      clips: [{ track: 'video', assetPath: clipPaths[0], startSec: 0, durationSec: 2 }],
+    },
+  }), { width: 720, height: 720, fps: '24/1', subtitles: '' });
+});
