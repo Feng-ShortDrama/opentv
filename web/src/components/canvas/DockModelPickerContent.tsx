@@ -21,6 +21,7 @@ interface DockModelPickerContentProps {
   modelSearch: string;
   onModelSearchChange: (q: string) => void;
   filteredModels: ModelDescriptor[];
+  localAgentModels?: ModelDescriptor[];
   currentModel?: ModelDescriptor;
   onSelectModel: (model: ModelDescriptor) => void;
   canLogin: boolean;
@@ -32,6 +33,7 @@ interface DockModelPickerContentProps {
   onUpgradeEntryIdRotated: (nextEntryId: string) => void;
   onSignIn: () => void;
   onOpenLocalH3Settings: () => void;
+  onOpenLocalAgentsSettings?: () => void;
 }
 
 export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
@@ -41,6 +43,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
   modelSearch,
   onModelSearchChange,
   filteredModels,
+  localAgentModels = [],
   currentModel,
   onSelectModel,
   canLogin,
@@ -52,7 +55,91 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
   onUpgradeEntryIdRotated,
   onSignIn,
   onOpenLocalH3Settings,
+  onOpenLocalAgentsSettings,
 }) => {
+  const renderModelRow = (m: ModelDescriptor) => {
+    const available = isModelAvailable(m);
+    const active = available && (m === currentModel || (currentModel !== undefined && modelKey(m) === modelKey(currentModel)));
+    const meta = getModelPresentation(m);
+    const summary = isZh ? meta.summaryZh : meta.summaryEn;
+    const primaryTag = meta.tags[0];
+    const priceText =
+      m.priceLabel ??
+      (meta.powerCredits !== undefined ? `⚡ ${meta.powerCredits}` : undefined);
+
+    return (
+      <Button
+        key={modelKey(m)}
+        type="button"
+        variant="plain"
+        disabled={!available}
+        data-available={available ? 'true' : 'false'}
+        data-testid={m.providerKind === 'local-agent' ? `dock-local-agent-${m.id.replace(/^local-agent\//, '')}` : undefined}
+        title={!available ? m.disabledReason || (isZh ? '当前不可用' : 'Unavailable') : undefined}
+        className={cn(
+          'otv-mention-item otv-model-row',
+          active && 'active',
+          !available && 'otv-mention-item--disabled',
+        )}
+        onClick={() => {
+          if (available) onSelectModel(m);
+        }}
+      >
+        <div className="otv-model-row-main">
+          <ModelAvatar
+            modelId={m.id}
+            providerId={m.providerId}
+            size="sm"
+            preferMark
+          />
+          <div className="otv-model-row-text">
+            <div className="otv-model-row-title-line">
+              <span className="otv-model-row-name">{m.displayName}</span>
+              {primaryTag && (
+                <span
+                  className="otv-model-tag"
+                  data-tone={primaryTag.tone}
+                >
+                  {isZh ? primaryTag.labelZh : primaryTag.labelEn}
+                </span>
+              )}
+            </div>
+            <div className="otv-model-row-desc">
+              {!available && m.disabledReason ? m.disabledReason : summary}
+            </div>
+          </div>
+          <span className="otv-sr-only">{m.id}</span>
+        </div>
+
+        <div className="otv-model-row-right">
+          {!available ? (
+            <span className="otv-model-row-unavailable">
+              {isZh ? '不可用' : 'Unavailable'}
+            </span>
+          ) : (
+            <>
+              <div className="otv-model-row-meta">
+                {priceText && (
+                  <span className="otv-model-row-price">{priceText}</span>
+                )}
+                <span className="otv-model-row-eta">~{meta.etaLabel}</span>
+              </div>
+              {active && (
+                <RiCheckLine
+                  size={14}
+                  aria-hidden="true"
+                  className="otv-model-row-check"
+                />
+              )}
+            </>
+          )}
+        </div>
+      </Button>
+    );
+  };
+
+  const showLocalAgentGroup = modelTab === 'text' && localAgentModels.length > 0;
+  const hasAnyModels = showLocalAgentGroup || filteredModels.length > 0;
   return (
     <>
       <div className="otv-model-picker-header">
@@ -143,86 +230,23 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
         )}
 
       <div className="otv-dock-popover-scroll">
-        {filteredModels.length > 0 ? (
-          filteredModels.map((m) => {
-            const available = isModelAvailable(m);
-            const active = available && m === currentModel;
-            const meta = getModelPresentation(m);
-            const summary = isZh ? meta.summaryZh : meta.summaryEn;
-            const primaryTag = meta.tags[0];
-            const priceText =
-              m.priceLabel ??
-              (meta.powerCredits !== undefined ? `⚡ ${meta.powerCredits}` : undefined);
-
-            return (
-              <Button
-                key={modelKey(m)}
-                type="button"
-                variant="plain"
-                disabled={!available}
-                data-available={available ? 'true' : 'false'}
-                title={!available ? m.disabledReason || (isZh ? '当前不可用' : 'Unavailable') : undefined}
-                className={cn(
-                  'otv-mention-item otv-model-row',
-                  active && 'active',
-                  !available && 'otv-mention-item--disabled',
-                )}
-                onClick={() => {
-                  if (available) onSelectModel(m);
-                }}
-              >
-                <div className="otv-model-row-main">
-                  <ModelAvatar
-                    modelId={m.id}
-                    providerId={m.providerId}
-                    size="sm"
-                    preferMark
-                  />
-                  <div className="otv-model-row-text">
-                    <div className="otv-model-row-title-line">
-                      <span className="otv-model-row-name">{m.displayName}</span>
-                      {primaryTag && (
-                        <span
-                          className="otv-model-tag"
-                          data-tone={primaryTag.tone}
-                        >
-                          {isZh ? primaryTag.labelZh : primaryTag.labelEn}
-                        </span>
-                      )}
-                    </div>
-                    <div className="otv-model-row-desc">
-                      {!available && m.disabledReason ? m.disabledReason : summary}
-                    </div>
-                  </div>
-                  <span className="otv-sr-only">{m.id}</span>
+        {hasAnyModels ? (
+          <>
+            {showLocalAgentGroup && (
+              <>
+                <div className="otv-model-group-label" data-testid="dock-local-agents-group">
+                  {isZh ? '本地 Coding Agent' : 'Local Coding Agents'}
                 </div>
-
-                <div className="otv-model-row-right">
-                  {!available ? (
-                    <span className="otv-model-row-unavailable">
-                      {isZh ? '不可用' : 'Unavailable'}
-                    </span>
-                  ) : (
-                    <>
-                      <div className="otv-model-row-meta">
-                        {priceText && (
-                          <span className="otv-model-row-price">{priceText}</span>
-                        )}
-                        <span className="otv-model-row-eta">~{meta.etaLabel}</span>
-                      </div>
-                      {active && (
-                        <RiCheckLine
-                          size={14}
-                          aria-hidden="true"
-                          className="otv-model-row-check"
-                        />
-                      )}
-                    </>
-                  )}
-                </div>
-              </Button>
-            );
-          })
+                {localAgentModels.map(renderModelRow)}
+              </>
+            )}
+            {showLocalAgentGroup && filteredModels.length > 0 && (
+              <div className="otv-model-group-label">
+                {isZh ? '云端 / API 模型' : 'Cloud & API Models'}
+              </div>
+            )}
+            {filteredModels.map(renderModelRow)}
+          </>
         ) : (
           <div className="otv-dock-popover-empty">
             {modelSearch.trim()
@@ -235,6 +259,21 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
           </div>
         )}
       </div>
+
+      {modelTab === 'text' && localAgentModels.length === 0 && !modelSearch.trim() && onOpenLocalAgentsSettings && (
+        <div className="otv-model-local-footer">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            style={{ width: '100%', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}
+            onClick={onOpenLocalAgentsSettings}
+          >
+            <span>{isZh ? '本地 Coding Agent ($0)' : 'Local Coding Agents ($0)'}</span>
+            <span style={{ opacity: 0.75 }}>{isZh ? '去检测 / 配置 →' : 'Detect / Setup →'}</span>
+          </Button>
+        </div>
+      )}
 
       {modelTab === 'video' && !filteredModels.some((m) => m.providerId === 'local-minimax-h3') && (
         <div className="otv-model-local-footer">

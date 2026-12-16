@@ -114,6 +114,7 @@ import type {
   ModelModality,
   Stage3DState,
 } from '@shared/types';
+import { buildLocalCodingAgentModels } from '@shared/local-agent-models';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
@@ -880,6 +881,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
   const providers = useAppStore((s) => s.providers);
+  const localAgents = useAppStore((s) => s.localAgents);
+  const allLocalAgents = useAppStore((s) => s.allLocalAgents);
+  const discoveredLocalAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+  const localAgentTextModels = useMemo(
+    () => buildLocalCodingAgentModels(discoveredLocalAgents),
+    [discoveredLocalAgents],
+  );
+  const allLocalAgentTextModels = useMemo(
+    () => buildLocalCodingAgentModels(discoveredLocalAgents, { includeUnavailable: true }),
+    [discoveredLocalAgents],
+  );
   const plan = useAppStore(planLabel);
   const pricing = useAppStore(showPricing);
   const canLogin = useAppStore(s => s.canLogin);
@@ -979,8 +991,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   useEffect(() => {
     if (openPopKind !== 'models') {
       setModelSearch('');
+    } else if (modelTab === 'text' && discoveredLocalAgents.length === 0) {
+      void useAppStore.getState().refreshAgents();
     }
-  }, [openPopKind]);
+  }, [openPopKind, modelTab, discoveredLocalAgents.length]);
 
   useEffect(() => {
     if (!promptExpanded || openPopKind) return;
@@ -1051,11 +1065,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (nodeModality === 'audio') {
       return selectAudioNodeModel({ models, providers, accountStatus }, modelId, node.data.providerId);
     }
+    if (nodeModality === 'text') {
+      const localMatch = allLocalAgentTextModels.find(
+        (m) =>
+          (!node.data.providerId || m.providerId === node.data.providerId) &&
+          m.id === modelId,
+      );
+      if (localMatch) return localMatch;
+    }
     const candidates = models.filter(model => model.modality === nodeModality &&
       (!node.data.providerId || model.providerId === node.data.providerId));
     return candidates.find(model => model.id === modelId) ??
       candidates.find(model => model.aliases?.some(alias => alias.toLowerCase() === modelId?.toLowerCase()));
-  }, [models, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
+  }, [models, allLocalAgentTextModels, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
     [providers],
@@ -1189,6 +1211,18 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
 
   const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
+
+  const filteredLocalAgentModels = useMemo(() => {
+    if (modelTab !== 'text') return [];
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return localAgentTextModels;
+    return localAgentTextModels.filter(
+      (m) =>
+        m.displayName.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q) ||
+        (m.description ?? '').toLowerCase().includes(q),
+    );
+  }, [localAgentTextModels, modelTab, modelSearch]);
 
   const extendingVideo = node.type === 'video' && canonicalizeVideoMode(node.data.mode) === 'video-extend';
   const filteredModels = useMemo(() => {
@@ -3462,6 +3496,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     modelSearch={modelSearch}
                     onModelSearchChange={setModelSearch}
                     filteredModels={filteredModels}
+                    localAgentModels={filteredLocalAgentModels}
                     currentModel={currentModel}
                     canLogin={canLogin}
                     providers={providers}
@@ -3477,6 +3512,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     onOpenLocalH3Settings={() => {
                       setOpenPop(null);
                       useAppStore.getState().openSettings('local-h3');
+                    }}
+                    onOpenLocalAgentsSettings={() => {
+                      setOpenPop(null);
+                      useAppStore.getState().openSettings('local');
                     }}
                     onSelectModel={(m) => {
                       const route = resolveTrackingBillingRoute(m.providerId);

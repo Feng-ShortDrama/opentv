@@ -1894,6 +1894,18 @@
   flex-shrink: 0;
 }
 
+.otv-model-group-label {
+  padding: var(--od-space-6) var(--od-space-8) var(--od-space-2);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  color: var(--otv-text-3);
+  letter-spacing: 0.01em;
+}
+
+.otv-model-group-label:first-child {
+  padding-top: var(--od-space-2);
+}
+
 .otv-model-row.otv-model-row {
   height: auto;
   min-height: 48px;

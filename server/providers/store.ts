@@ -86,6 +86,11 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import {
+  LOCAL_CODING_AGENT_PROVIDER_ID,
+  parseLocalCodingAgentId,
+} from '../../shared/local-agent-models.ts';
+import { generateLocalAgentText } from './local-agent-text.ts';
+import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
   generateLocalImage,
@@ -2611,6 +2616,21 @@ export class ProviderService {
 
   private async dispatchText(req: TextGenerationRequest): Promise<TextGenerationResult> {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
+    const localAgentId =
+      !req.providerId || req.providerId === LOCAL_CODING_AGENT_PROVIDER_ID
+        ? parseLocalCodingAgentId(requested, req.providerId)
+        : undefined;
+    if (localAgentId) {
+      await req.beforeDispatch?.();
+      return generateLocalAgentText({
+        agentId: localAgentId,
+        messages: req.messages,
+        responseFormat: req.responseFormat,
+        onDelta: req.onDelta,
+        onReasoningDelta: req.onReasoningDelta,
+        signal: req.signal,
+      });
+    }
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
       resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal, {
