@@ -141,7 +141,7 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               const r = el.getBoundingClientRect();
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
             };
-            const composerBox = document.querySelector('aside[aria-label="OpenTV Agent"] .otv-agent-composer-box')!;
+            const composerBox = document.querySelector('aside[aria-label="OpenDesign TV Agent"] .otv-agent-composer-box')!;
             const toolbar = composerBox.querySelector('[data-testid="agent-composer-toolbar"]')!;
             return {
               composerBox: box(composerBox),
@@ -172,7 +172,7 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
         // Narrow desktop sidebar (1180px)
         await page.setViewport({ width: 1180, height: 800, deviceScaleFactor: 2 });
         await page.waitForFunction(
-          () => (document.querySelector('aside[aria-label="OpenTV Agent"]')?.getBoundingClientRect().width ?? 999) <= 420,
+          () => (document.querySelector('aside[aria-label="OpenDesign TV Agent"]')?.getBoundingClientRect().width ?? 999) <= 420,
           { timeout: 5_000 },
         );
         const narrowSnap = await measure();

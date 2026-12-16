@@ -1578,20 +1578,25 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.click('[data-testid="nav-usage"]');
   await page.waitForSelector('[data-testid="usage-view"]');
 
-  // 3. Canvas Header: topbar shows `nexu` + `$42.58` (NOT unlabeled `$0.0000`) and Popover shows both cloud balance & local project spend.
+  // 3. Canvas Header: Row 1 account pill shows `$42.58` (NOT unlabeled `$0.0000`) and Popover shows workspace `nexu`, cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('[data-testid="canvas-cost-pill"]');
   await page.waitForFunction(() => {
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
-    return text.includes('nexu') && text.includes('$42.58');
+    return text.includes('$42.58');
   });
   await capture('after-03-canvas-header-nexu');
 
   // Open Billing & Spend popover and verify clear distinction between cloud balance ($42.5750) and local project spend ($0.2250).
   await page.click('[data-testid="canvas-cost-pill"]');
   await page.waitForSelector('[data-testid="canvas-billing-popover"]', { visible: true });
+  const popWorkspace = await page.$eval(
+    '[data-testid="canvas-popover-workspace-badge"]',
+    (el) => el.textContent?.trim() ?? '',
+  );
+  assert.ok(popWorkspace.includes('nexu'), `Expected popover workspace badge to include nexu, got: ${popWorkspace}`);
   const popCloud = await page.$eval(
     '[data-testid="canvas-popover-cloud-balance"]',
     (el) => el.textContent?.trim(),
@@ -1781,7 +1786,7 @@ test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', 
 
   unavailable = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(sel => /OpenTV 开源社区版|OpenTV Open Source/.test(
+  await page.waitForFunction(sel => /OpenDesign TV 开源社区版|OpenDesign TV Open Source/.test(
     document.querySelector(sel)?.textContent ?? ''), {}, headline);
   assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
 });

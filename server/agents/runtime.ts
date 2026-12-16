@@ -70,6 +70,7 @@ import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
 import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
 import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
+import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
@@ -328,6 +329,7 @@ function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
 
 interface PreparedTurn {
   authorizeText: (route: TextRoute) => Promise<void>;
+  adaptation: boolean;
   canvas: CanvasDocument;
   guard: TurnGuard;
   turn: string;
@@ -1985,6 +1987,7 @@ export class AgentRuntime {
     mode: AgentExecutionMode,
     toolMode: 'native' | 'mcp',
     skipCatalog = false,
+    adaptation = false,
   ): Promise<string> {
     const channelModelGuidance = skipCatalog
       ? 'Call opentv_list_models before choosing a model or voice. Omit model to use the active provider.'
@@ -2038,7 +2041,13 @@ ${choiceHint}
 
 请在完成步骤后简明汇报实际产物、节点 ID、媒体路径与下一步建议。`;
 
-    return systemPrompt;
+    if (!adaptation) return systemPrompt;
+    const sop = loadCreativeSopBundle();
+    return [
+      systemPrompt,
+      'For adaptation work inspect the canvas and model capabilities first. Preserve completed takes and user choices. For review requests only give feedback.',
+      sop.breakdownSop, sop.screenwritingSop, sop.directorSop,
+    ].join('\n');
   }
 
   private async getMutableSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
@@ -2833,6 +2842,11 @@ ${choiceHint}
             costTier: m.costTier,
             priceLabel: m.priceLabel,
             categories: m.categories,
+            ...(m.modality === 'video' ? {
+              durations: m.capabilities?.durations,
+              supportedModes: m.supportedModes,
+              supportsAudioOutput: m.supportsAudioOutput,
+            } : {}),
             ...(m.capabilities?.voices?.length || m.capabilities?.defaultVoice || m.capabilities?.voiceRequired ? { capabilities: m.capabilities } : {}),
           })),
         };
@@ -3457,7 +3471,9 @@ ${choiceHint}
     const maxRounds = 10;
     const { guard, prior, turn, textModelOverride } = context;
     let modelId = textModelOverride || session.modelId;
-    const history: ChatMessage[] = [{ role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native') }];
+    const history: ChatMessage[] = [{
+      role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native', false, context.adaptation),
+    }];
     for (const msg of prior.slice(-14)) {
       if ((msg.role === 'user' || msg.role === 'assistant') && msg.content.trim()) {
         history.push({ role: msg.role, content: msg.content });
@@ -4740,6 +4756,7 @@ ${choiceHint}
       session,
       input,
       { turn: consumed ? buildTurn(consumed) : turn, guard,
+        adaptation: Boolean(project.adaptationMeta || canvas.nodes.some(n => n.id === 'adapt-script')),
         authorizeText: route => this.bindTextRoute(session, route, allowFirst),
         prior: !session.textOnly && pi ? piHistory.slice(leadingReplies.length) : prior,
         canvas: consumed ?? canvas, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
@@ -5023,7 +5040,7 @@ ${choiceHint}
         });
         await callbacks.onMessageComplete(messageId, result.content, 'final_answer');
       } else if (pi) {
-        const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true);
+        const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true, context.adaptation);
         // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
         await yieldToEventLoop();
         // An immediate stop may still be checking the session owner on disk.
@@ -5132,7 +5149,7 @@ ${choiceHint}
         const key = randomUUID();
         url.searchParams.set('turn', key);
         const instructions = [
-          await this.buildCanvasSystemPrompt(turn.mode, 'mcp'),
+          await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation),
           'Use only the OpenTV MCP server for this turn. Do not edit project files directly or bypass a rejected tool.',
           turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
             : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',

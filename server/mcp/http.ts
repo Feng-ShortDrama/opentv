@@ -11,6 +11,7 @@ import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { WorkflowExecutor } from '../workflows/executor.ts';
+import type { AdaptService } from '../remake/adapt.ts';
 import {
   DEFAULT_MCP_TOOL_TIMEOUT_SEC,
   isMacAppTranslocated,
@@ -793,6 +794,8 @@ export async function handleMcpHttp(
     executor: WorkflowExecutor;
     providers: ProviderService;
     templateStore?: TemplateStore;
+    adaptService?: AdaptService;
+    onProjectCreated?: (projectId: string) => void | Promise<void>;
     agentRuntime?: Pick<AgentRuntime, 'getMcpTurn'>;
     tracker?: OpenTvTracker;
   },
@@ -972,6 +975,8 @@ export async function handleMcpHttp(
     executor: serverDeps.executor,
     providers: serverDeps.providers,
     templateStore: serverDeps.templateStore,
+    ...(serverDeps.adaptService ? { adaptService: serverDeps.adaptService } : {}),
+    ...(serverDeps.onProjectCreated ? { onProjectCreated: serverDeps.onProjectCreated } : {}),
     turn,
     state: session?.state ?? (turn ? {} : fallbackState),
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),

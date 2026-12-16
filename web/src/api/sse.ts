@@ -51,7 +51,11 @@ export function openApiEvents(projectId?: string | null): ApiEvents {
   return source;
 }
 
-export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: string | null): () => void {
+export function subscribeEvents(
+  onEvent: (event: AppEvent) => void,
+  projectId?: string | null,
+  options?: { pauseWhenHidden?: boolean },
+): () => void {
   if (typeof EventSource === 'undefined') return () => {};
   let source: ReturnType<typeof openApiEvents> | null = null;
   let closed = false;
@@ -59,7 +63,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
   let failures = 0;
 
   const connect = () => {
-    if (closed) return;
+    if (closed || source || (options?.pauseWhenHidden && document.hidden)) return;
     source = openApiEvents(projectId);
 
     const current = source;
@@ -131,6 +135,12 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
     source = null;
   };
 
+  // An HTTP/1 event stream per background tab can exhaust the browser's
+  // connections, queueing the very requests that launch an adaptation.
+  const onVisibility = () => {
+    if (document.hidden) disconnect();
+    else if (reconnectTimer === null) connect();
+  };
   const unwatch = watchApiSession((event) => {
     if (event === 'dispose') return cleanup();
     disconnect();
@@ -143,9 +153,11 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
     closed = true;
     unwatch?.();
     disconnect();
+    if (options?.pauseWhenHidden) document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('pagehide', cleanup);
   }
   // A cancelled beforeunload must keep the current editor subscribed.
+  if (options?.pauseWhenHidden) document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', cleanup);
 
   connect();
