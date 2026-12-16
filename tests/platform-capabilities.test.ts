@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { createServer } from 'vite';
+import { parseOpenDesignWorkspacesPayload } from '../server/providers/opendesign.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
@@ -197,7 +198,7 @@ async function storeFixture(t: TestContext) {
   const { AttributedOutboundLink } = await vite.ssrLoadModule('/src/components/common/AttributedOutboundLink.tsx');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink, planCheckout };
+  return { vite, store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink, planCheckout };
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
@@ -348,6 +349,42 @@ test('OPEND-7210: dashboard billing notices require the current verified workspa
   assert.doesNotMatch(notice(), /href=/);
 });
 
+test('OPEND-7358: explicit billing permission takes priority over workspace role and plan', async t => {
+  const { store, vite } = await storeFixture(t);
+  const { PricingModal } = await vite.ssrLoadModule('/src/components/modals/PricingModal.tsx');
+  const snapshot = store.useAppStore.getState();
+  snapshot.locale = 'en-US';
+  const render = (workspace: object) => {
+    const [activeWorkspace] = parseOpenDesignWorkspacesPayload({
+      items: [{ workspaceId: 'current', workspaceType: 'team', ...workspace }],
+    });
+    snapshot.accountStatus = { ...signedIn, activeWorkspace };
+    return renderToStaticMarkup(React.createElement(PricingModal));
+  };
+  for (const workspace of [
+    { role: 'Member' },
+    { role: 'owner', permissions: { canManageBilling: false } },
+    { role: 'owner', canManageBilling: false },
+    { role: 'member', canManageBilling: 'true' },
+    {},
+  ]) {
+    const html = render(workspace);
+    assert.match(html, /Contact the workspace owner/);
+    assert.doesNotMatch(html, /before paying/);
+    assert.doesNotMatch(html, /href=/);
+  }
+  for (const workspace of [
+    { role: 'Owner' },
+    { role: 'member', permissions: { canManageBilling: true } },
+    { role: 'member', canManageBilling: true },
+    { role: 'owner', permissions: { canManageBilling: 'false' } },
+  ]) {
+    const html = render(workspace);
+    assert.match(html, /billing=plan.*workspaceId=current/);
+    assert.match(html, /billing=recharge.*workspaceId=current/);
+  }
+});
+
 test('OPEND-7211: a workspace failure refreshes the account without opening provider setup', async t => {
   const { store } = await storeFixture(t);
   const { useAppStore } = store;
@@ -391,6 +428,27 @@ test('standalone account changes discard the previous cloud catalog even when th
   assert.equal(state.modelsLoaded, false);
   assert.equal(state.modelsStatus, 'error');
   assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/agent/tasks'), apiUrl('/models?refresh=true')]);
+});
+
+test('OPEND-7354: the client never requests CLI credit for a non-default personal workspace', async t => {
+  const { store, apiUrl } = await storeFixture(t);
+  const calls: string[] = [];
+  const member = {
+    ...signedIn, plan: undefined, workspaceId: 'member', workspaceType: 'personal', accountScope: 'member',
+    activeWorkspace: { workspaceId: 'member', workspaceType: 'personal', workspaceName: 'Member' },
+    billingSyncWarning: 'Sync failed',
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    if (url === apiUrl('/account/status?refresh=true')) return Response.json({ account: member });
+    if (url === apiUrl('/account/balance')) return Response.json({ availableUsd: 90 });
+    return Response.json({ models: [], tasks: [] });
+  });
+  await store.useAppStore.getState().refreshAccount(true);
+  const state = store.useAppStore.getState();
+  assert.equal(state.accountStatus.billingSyncWarning, member.billingSyncWarning);
+  assert.equal(state.billing.balance, null);
+  assert.equal(calls.includes(apiUrl('/account/balance')), false);
 });
 
 test('account and catalog requests use the mounted product transport exactly once', async t => {

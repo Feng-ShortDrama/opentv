@@ -94,11 +94,64 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 <a id="showcase"></a>
 
-## 🎬 真机实拍案例、内置模板与工作台预览
+## 🎬 210+ 可复刻视频模板与真机实拍案例
 
-内置真机跑通的成片工程（[`examples/`](examples/)）、8 套一键复刻工作流模板（[`featuredCases.ts`](web/src/data/featuredCases.ts)）、5 套纯 Rust **Sculta** 3D 白模布景（[`examples/sets/`](examples/sets/)）与 16 套导演 Skills（[`skills/`](skills/)）。
+OpenDesign TV 内置 **210+ 套一键复刻视频模板**（覆盖短剧、国风漫剧、AI 电影短片、音乐 MV、商业 TVC 与萌宠 IP）、真机跑通的成片工程（[`examples/`](examples/)）、5 套零 GPU **Sculta** 3D 布景（[`examples/sets/`](examples/sets/)）与 16 套导演 Skills（[`skills/`](skills/)）。
 
-### 真机成片案例与 3D 实景工程
+### 精选 210+ 视频模板预览
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="猫眼 — 悬疑反转短片"></a><br>
+<strong>《猫眼 · The Peephole》</strong> · <code>悬疑反转短剧</code> · 作者：Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="格子 GRID — 科幻电影短片"></a><br>
+<strong>《格子 · GRID》</strong> · <code>AI 电影短片 · 01:58</code> · 作者：星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">观看成片预览 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="换骨 — 东方志怪短片"></a><br>
+<strong>《换骨》</strong> · <code>东方志怪国风动画 · 03:31</code> · 作者：都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI 音乐 MV 短片"></a><br>
+<strong>《UnTouchable》</strong> · <code>暗黑赛博 AI MV · 02:38</code> · 作者：Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">观看成片预览 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA 第四集 升龙 — 史诗奇幻动画"></a><br>
+<strong>《GAEA · 升龙》</strong> · <code>史诗奇幻漫剧 · 04:01</code> · 作者：Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="薄情郡主：摄政王别套路我 — 古装爆款漫剧"></a><br>
+<strong>《薄情郡主：摄政王别套路我》</strong> · <code>古装权谋甜宠 · 00:59</code> · 作者：短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">观看成片预览 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="运动相机 TVC 广告"></a><br>
+<strong>《运动相机 TVC》</strong> · <code>商业产品广告 · 00:41</code> · 作者：小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="橘猫豆豆的一家 — 治愈萌宠动画短剧"></a><br>
+<strong>《橘猫豆豆的一家》</strong> · <code>治愈萌宠动画 IP</code> · 作者：大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">观看成片预览 →</a>
+</td>
+</tr>
+</table>
+
+### 本地真机成片工程
 
 <table width="100%">
 <tr>
@@ -115,85 +168,9 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 <a href="examples/comic-drama-cyber-changan/final.mp4">观看 final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">逐镜账单 →</a>
 </td>
 </tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="末班渡轮 Last Ferry — 3D 白模辅助悬疑短片"><br>
-<strong>《末班渡轮 · Last Ferry》</strong> · <code>16:9 悬疑短片 · 3D 白模 + 项目包</code><br>
-可直接导入的双画布工程，结合故事板三镜关键帧与 Sculta 3D 磁带道具双机位（<code>cassette.glb</code>）。<br>
-<a href="examples/last-ferry/README.md">查看拆解指南</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">下载 .opentv.zip →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D 布景 — 唐风亭台"><br>
-<strong>5 套零 GPU Sculta 3D 布景</strong> · <code>.glb 白模 + 多视角机位</code><br>
-内置唐风亭台、赛博街灯、室内分镜房、科幻气闸门与主角道具台，直接拖入 <code>stage3d</code> 节点控构图。<br>
-<a href="examples/sets/README.md">浏览全部 5 套 3D 布景 →</a>
-</td>
-</tr>
 </table>
 
-### 8 套一键复刻短漫剧模板
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="霓虹雨夜模板"><br><strong>霓虹雨夜</strong><br><code>9:16 · ~$0.21</code> · 都市悬疑短剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="赛博长安模板"><br><strong>赛博长安</strong><br><code>16:9 · ~$0.34</code> · 国风赛博漫剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="青锋破云模板"><br><strong>青锋破云</strong><br><code>9:16 · ~$0.26</code> · 仙侠动态漫剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="黑卡归来模板"><br><strong>黑卡归来</strong><br><code>9:16 · ~$0.24</code> · 都市反转爽剧</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="数字人口型同步模板"><br><strong>数字人口播</strong><br><code>9:16 · ~$0.18</code> · 口型同步与广告</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan 同镜对比模板"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 同镜 A/B 盲测</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="铁穹纪元模板"><br><strong>铁穹纪元</strong><br><code>16:9 · ~$0.20</code> · 废土机甲漫剧</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="午夜来电模板"><br><strong>午夜来电</strong><br><code>9:16 · ~$0.14</code> · 心理惊悚短剧</td>
-</tr>
-</table>
-
-### Studio 核心产品界面
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 无限画布工作台"><br>
-<strong>无限画布 DAG</strong> · 8 类节点（含 <code>stage3d</code>）、A/B 同镜对比、v1/v2 多版本与单节点实时计费。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV 分镜故事板"><br>
-<strong>故事板与一致性锁</strong> · 跨镜锁死角色画风，多轨时间轴一键 FFmpeg 导出 1080p + SRT。
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D 3D 白模分镜"><br>
-<strong>Stage3D · Rust Sculta 3D 白模分镜</strong> · 零 GPU 拖拽机位与 <code>A → B</code> 运镜，直连关键帧与视频生成。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV 一键改编短剧工作台"><br>
-<strong>一键改编短剧工作台</strong> · 丢进爆款视频或短篇故事，AI 自动拆解人物与节奏，选角、改编、一键出片。
-</td>
-</tr>
-</table>
-
-<details>
-<summary><strong>展开查看其余 6 张工作台界面与模板 / Skill 清单</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="首页工作台"><br><strong>首页与精选模板库</strong> · 挂载本地目录、导入 <code>.opentv.zip</code> 或一键复刻 8 套短漫剧模板。</td>
-<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent 协作栏"><br><strong>BYOA Agent 协作栏</strong> · <code>@模型 / @节点 / @素材</code> 精准引用，支持侧边停靠或悬浮窗。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV 悬浮参数控制坞"><br><strong>悬浮参数控制坞</strong> · 选中节点即调模型、画幅、时长、口型同步、Ref2V 与预估费用。</td>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="用量与节省统计"><br><strong>10 倍降本统计</strong> · 对比旗舰基准实时追踪每镜花费。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-default-models-zh.png" width="100%" alt="默认模型与供应商设置"><br><strong>默认模型与双模网关</strong> · OpenDesign Go 登录 + AtlasCloud / Fal / WaveSpeed 自带 Key。</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="浅色主题"><br><strong>深浅双主题</strong> · 完整适配画布、故事板、改编工作台与设置中心。</td>
-</tr>
-</table>
-
-> 查看全部 16 套内置导演 Skills（[`skills/catalog.json`](skills/catalog.json)）与工作流模板定义（[`server/projects/templates.ts`](server/projects/templates.ts)）。
-
-</details>
+> 另附 **[《末班渡轮 · Last Ferry》](examples/last-ferry/README.md)**（可直接导入的 3D 白模悬疑项目包 `.opentv.zip`）、**[5 套零 GPU Rust Sculta 3D 布景](examples/sets/README.md)** 与 **[16 套内置导演 Skills](skills/catalog.json)**。
 
 <a id="features"></a>
 

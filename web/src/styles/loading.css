@@ -533,10 +533,12 @@
 
 /* Agent panel skeleton (matches .otv-agent-sidebar & .otv-agent-floating) */
 .otv-route-panel-skeleton {
+  flex: 0 0 var(--otv-agent-w);
   width: var(--otv-agent-w);
-  flex-shrink: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
   border-radius: var(--otv-radius-md);
@@ -549,6 +551,7 @@
   top: var(--od-space-10);
   right: var(--od-space-18);
   bottom: var(--od-space-18);
+  flex: none;
   width: min(356px, calc(100% - var(--otv-rail-w) - var(--od-space-24)));
   max-width: calc(100% - var(--otv-rail-w) - var(--od-space-20));
   max-height: calc(100% - var(--od-space-20));

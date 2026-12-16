@@ -16,6 +16,9 @@ import {
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
 import { Button } from 'open-design-ui/button';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
+import { useAppStore } from '@/store/useAppStore';
 
 export type AgentChoiceCardSubmit = {
   text: string;
@@ -30,6 +33,8 @@ export type AgentChoiceCardDraft = {
 
 export interface ChoiceCardProps {
   card: AgentChoiceCard;
+  chatId?: string;
+  turnId?: string;
   isLatestTurn?: boolean;
   submittedResponse?: AgentChoiceCardResponse;
   disabled?: boolean;
@@ -55,6 +60,8 @@ function selectionsMatchDefaults(
 
 export const ChoiceCard = React.memo<ChoiceCardProps>(({
   card,
+  chatId,
+  turnId,
   isLatestTurn = true,
   submittedResponse,
   disabled = false,
@@ -62,6 +69,7 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
   onSubmit,
   onDraftChange,
 }) => {
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
   const defaultSelections = useMemo(
     () => resolveChoiceCardDefaultSelections(card),
     [card],
@@ -102,6 +110,18 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
   }, [card.submitted, localSubmitted, submittedResponse]);
 
   const isDirty = !selectionsMatchDefaults(card, selections, defaultSelections);
+
+  useElementViewed(
+    Boolean(!resolvedSubmission && isLatestTurn),
+    !resolvedSubmission && isLatestTurn ? `choice_card:${card.id}` : null,
+    'agent_card',
+    'choice_card',
+    {
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+      ...(chatId ? { chat_id: chatId } : {}),
+      ...(turnId ? { turn_id: turnId } : {}),
+    },
+  );
 
   useEffect(() => {
     if (!onDraftChangeRef.current) return;
@@ -222,6 +242,12 @@ export const ChoiceCard = React.memo<ChoiceCardProps>(({
     setSubmitting(true);
 
     const useDefaults = forceDefaults || !isDirty;
+    trackUiClick('agent_card', 'confirm_choice', {
+      option_value: useDefaults ? 'defaults' : 'custom',
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+      ...(chatId ? { chat_id: chatId } : {}),
+      ...(turnId ? { turn_id: turnId } : {}),
+    });
     const chosenSelections = useDefaults ? resolveChoiceCardDefaultSelections(card) : selections;
     const summaryItems = summarizeChoiceCardSelections(card, chosenSelections);
     const header = useDefaults

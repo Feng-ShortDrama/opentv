@@ -803,8 +803,8 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
     await page.keyboard.press('Escape');
-    await page.waitForSelector('.otv-handle-left.otv-port-ch-audio');
-    await page.$eval('.otv-handle-left.otv-port-ch-audio', (el) => {
+    await page.waitForSelector('.otv-handle-left');
+    await page.$eval('.otv-handle-left', (el) => {
       (el as HTMLElement).click();
     });
     await Promise.all([

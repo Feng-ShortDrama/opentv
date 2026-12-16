@@ -17,8 +17,11 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { CanvasSubBar } from '../components/chrome/CanvasSubBar';
 import { LazyBoundary, RouteLoadingFallback } from '../components/common/RouteBoundary';
+import { LazyStyle } from '../components/common/LazyStyle';
+import workspacePanelsCss from '../components/canvas/workspace-panels.css?inline';
 import { LeftToolRail } from '../components/drawers/LeftToolRail';
 import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
+import { trackUiClick } from '../tracking/tracert';
 import { useAppStore } from '../store/useAppStore';
 import { PortalContainer } from '../productRoot';
 import { isHostChromeMode } from '../utils/hostChrome';
@@ -109,6 +112,7 @@ export function WorkspaceLayout() {
   const panelDock = agentDock === 'closed' ? retainedDock : agentDock;
   const openingRect = useRef<DOMRect | null>(null);
   const openAgent = (rect: DOMRect) => {
+    trackUiClick('canvas_header', 'reopen_agent', { work_id: activeProjectId, trigger: 'floating_pill' });
     openingRect.current = rect;
     useAppStore.getState().setAgentDock('sidebar');
   };
@@ -489,6 +493,7 @@ export function WorkspaceLayout() {
 
   return (
     <>
+      <LazyStyle id="workspace-panels" css={workspacePanelsCss} />
       <CanvasSubBar hostChrome={hostChrome} />
       <div
         ref={workspaceRef}

@@ -11,10 +11,10 @@ import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
 import { useNavigate } from 'react-router';
 import type { UsageAnalyticsSummary, UsageCostSources } from '@shared/types';
-import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
 import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { selectUsageProjects } from '../../utils/usageProjectList';
 import { Button } from 'open-design-ui/button';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
@@ -26,6 +26,10 @@ import {
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
 } from '../../utils/accountBilling';
+import {
+  aggregateUsageModels,
+  buildUsageModelLookup,
+} from '../../utils/usageModelDisplay';
 
 const MODALITY_VIZ_COLORS = [
   'var(--otv-viz-1)',
@@ -67,30 +71,11 @@ function formatModalityLabel(mod: string, isZh: boolean): string {
       return isZh ? '音频与配音' : 'Audio';
     case 'text':
       return isZh ? '剧本与对话' : 'Text';
+    case '3d':
+      return isZh ? '3D 生成' : '3D';
     default:
       return mod;
   }
-}
-
-function formatFriendlyModelName(modelId: string, lookup: Map<string, string>): string {
-  const known = lookup.get(modelId);
-  if (known) return known;
-  const parts = modelId.split('/').filter(Boolean);
-  const core = parts.length >= 2 ? parts[1] : parts[0] ?? modelId;
-  return core
-    .split(/[-_]+/)
-    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
-    .join(' ');
-}
-
-function formatModelCategoryHint(modelId: string, isZh: boolean): string {
-  const lower = modelId.toLowerCase();
-  if (lower.includes('image-to-video')) return isZh ? '图生视频' : 'Image to Video';
-  if (lower.includes('text-to-video')) return isZh ? '文生视频' : 'Text to Video';
-  if (lower.includes('text-to-image')) return isZh ? '文生图' : 'Text to Image';
-  if (lower.includes('tts') || lower.includes('speech')) return isZh ? '语音配音' : 'Voice';
-  if (lower.includes('edit')) return isZh ? '图像编辑' : 'Image Edit';
-  return isZh ? '文本与编排' : 'Text & Script';
 }
 
 export function UsageView({ embedded = false }: { embedded?: boolean }) {
@@ -113,16 +98,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
     void refreshUsageAnalytics();
   }, [refreshUsageAnalytics]);
 
-  const modelNameLookup = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const m of CURATED_MODELS) {
-      map.set(m.id, m.displayName);
-    }
-    for (const m of models) {
-      if (!map.has(m.id)) map.set(m.id, m.displayName);
-    }
-    return map;
-  }, [models]);
+  const modelLookup = useMemo(() => buildUsageModelLookup(models), [models]);
 
   const summary: UsageAnalyticsSummary = usageAnalytics ?? {
     totalCostUsd: projects.reduce((acc, p) => acc + (p.totalCostUsd ?? 0), 0),
@@ -153,7 +129,11 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
     [summary.byProject, projectQuery, hideZero, expanded],
   );
 
-  const topModels = summary.byModel.slice(0, 10);
+  const aggregatedModels = useMemo(
+    () => aggregateUsageModels(summary.byModel, summary.byModelModality, modelLookup, isZh),
+    [summary.byModel, summary.byModelModality, modelLookup, isZh],
+  );
+  const topModels = aggregatedModels.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
 
   const pricing = useAppStore(showPricing);
@@ -197,21 +177,29 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            {pricing && (<Button variant="plain"
+            {pricing && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="otv-btn-gold"
+                icon={<RiVipDiamondLine size={13} aria-hidden="true" />}
+                onClick={() => {
+                  trackUiClick('usage', 'open_pricing', { hook_id: 'settings_usage_pricing' });
+                  openModal('pricing', undefined, 'settings_usage_pricing');
+                }}
+              >
+                <span>{t.app.memberCenter}</span>
+              </Button>
+            )}
+            <Button
               type="button"
-              className="otv-btn otv-btn-gold"
-              onClick={() => openModal('pricing')}
-            >
-              <RiVipDiamondLine size={13} />
-              <span>{t.app.memberCenter}</span>
-            </Button>)}
-            <Button variant="plain"
-              type="button"
-              className="otv-btn"
-              disabled={cloudBusy}
+              variant="secondary"
+              size="sm"
+              loading={cloudBusy}
+              icon={cloudBusy ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
               onClick={() => void handleRefreshAll()}
             >
-              <RiRefreshLine size={13} />
               <span>{t.app.refresh}</span>
             </Button>
           </div>
@@ -427,7 +415,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             {pricing && (<Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
-              onClick={() => openModal('pricing')}
+              onClick={() => {
+                trackUiClick('usage', 'open_pricing', { hook_id: 'settings_usage_pricing' });
+                openModal('pricing', undefined, 'settings_usage_pricing');
+              }}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
               <RiArrowRightLine size={12} />
@@ -633,14 +624,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
               {topModels.map((m) => {
                 const details = costDetails(m, m.costUsd, isZh);
                 const ratio = maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0;
-                const friendlyName = formatFriendlyModelName(m.modelId, modelNameLookup);
-                const hint = formatModelCategoryHint(m.modelId, isZh);
                 return (
-                  <div key={m.modelId} className="otv-ledger-row" title={m.modelId}>
+                  <div key={m.key} className="otv-ledger-row" title={m.modelIds.join(', ')}>
                     <div className="otv-ledger-main">
-                      <span className="otv-ledger-title">{friendlyName}</span>
+                      <span className="otv-ledger-title">{m.friendlyName}</span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
-                        <span className="otv-ledger-sub">{hint}</span>
+                        <span className="otv-ledger-sub">{m.categoryHint}</span>
                         {ratio > 0 && (
                           <span className="otv-ledger-bar-track" aria-hidden="true">
                             <span
