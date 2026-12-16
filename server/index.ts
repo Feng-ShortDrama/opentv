@@ -528,10 +528,11 @@ export async function createServer(
     });
   });
 
-  const allowed = (c: Context, id: string) =>
-    isCanonicalProjectId(id) && (options.canAccessProject?.(c.req.raw, id) ?? true);
+  const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
+  // File lookups normalize project IDs, whereas event and job filters compare them verbatim.
+  const canReadProject = (c: Context, id: string) => isCanonicalProjectId(id) && allowed(c, id);
   api.use('/projects/:id/*', async (c, next) => {
-    if (!allowed(c, c.req.param('id'))) return c.notFound();
+    if (!canReadProject(c, c.req.param('id'))) return c.notFound();
     await next();
   });
   // Electron keeps the renderer alive until its sidecar has stopped. End
@@ -1202,7 +1203,7 @@ export async function createServer(
     if (typeof sourceProjectId !== 'string' || !sourceProjectId || !isSafeRelativeAssetPath(relativePath)) {
       return c.json({ error: 'A source project and a relative asset path are required' }, 400);
     }
-    if (!allowed(c, sourceProjectId)) return c.notFound();
+    if (!canReadProject(c, sourceProjectId)) return c.notFound();
     const source = (await store.listProjectAssets(sourceProjectId))
       .find((item) => item.relativePath === relativePath);
     if (!source) return c.json({ error: 'Source asset not found' }, 404);
@@ -1758,7 +1759,7 @@ export async function createServer(
 
         const resolveClipPath = (clip: EditorTimelineClip) => {
           const owner = clip.sourceProjectId || projectId;
-          if (!allowed(c, owner)) throw new Error('Asset not found');
+          if (!canReadProject(c, owner)) throw new Error('Asset not found');
           return store.resolveAssetAbsolutePath(owner, clip.assetPath);
         };
 
@@ -3548,7 +3549,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
-      canAccessProject: id => allowed(c, id),
+      canAccessProject: id => canReadProject(c, id),
       eventsShutdown: eventsShutdown.signal,
       store,
       executor,
