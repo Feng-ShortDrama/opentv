@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { arkTaskBaseUrl, HARYAI_BASE_URL, isArkVideoModel, isHaryAiProvider } from '../shared/compatible-provider.ts';
+import { arkTaskBaseUrl, HARYAI_BASE_URL, isArkVideoModel, isHaryAiProvider, requiresCompatibleKey } from '../shared/compatible-provider.ts';
 import { clearCompatibleModelsCache, listCompatibleModels } from '../server/providers/compatible.ts';
 
 // Rows as HaryAI's /v1/models returns them (trimmed to the fields read here).
@@ -33,6 +33,12 @@ describe('HaryAI provider', () => {
     assert.equal(arkTaskBaseUrl('haryai', HARYAI_BASE_URL), 'https://api.haryai.com/api/v3');
     const ark = 'https://ark.cn-beijing.volces.com/api/v3';
     assert.equal(arkTaskBaseUrl('volcengine-ark', ark), ark);
+  });
+
+  it('needs a key for the preset and for any custom provider on the HaryAI host', () => {
+    assert.equal(requiresCompatibleKey('haryai'), true);
+    assert.equal(requiresCompatibleKey('my-relay', 'https://api.haryai.com/v1'), true);
+    assert.equal(requiresCompatibleKey('my-relay', 'https://example.com/v1'), false);
   });
 
   it('trusts the catalog kind and skips rows this client cannot drive', async () => {
