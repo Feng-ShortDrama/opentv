@@ -388,9 +388,14 @@
 .otv-toast-stack.otv-workflow-errors {
   anchor-name: --otv-workflow-errors;
   position: absolute;
-  top: var(--od-space-12);
-  top: max(var(--od-space-12), calc(anchor(--otv-quick-edit bottom, 0px) + var(--od-space-8)));
+  top: max(var(--od-space-12), var(--quick-edit-offset, 0px) + var(--od-space-8));
   max-width: min(736px, calc(100% - var(--od-space-16)));
+}
+
+@supports (top: anchor(bottom)) {
+  .otv-toast-stack.otv-workflow-errors {
+    top: max(var(--od-space-12), anchor(--otv-quick-edit bottom, var(--quick-edit-offset, 0px)) + var(--od-space-8));
+  }
 }
 
 .otv-workflow-errors .otv-toast {
@@ -1407,7 +1412,7 @@
   box-shadow: var(--otv-shadow-sm);
   overflow: hidden;
   right: 16px;
-  bottom: calc(18px + var(--agent-launcher-space, 0px));
+  bottom: max(var(--otv-bar-bottom) + var(--otv-bar-height) + var(--od-space-16), 18px + var(--agent-launcher-space, 0px));
   margin: 0;
   z-index: 22;
 }

@@ -117,6 +117,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
   const errorMessage = tierFailure ? membership[locale].tierFailure : mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
+  const errorSummary = data.errorCode === 'auth_expired'
+    ? isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)'
+    : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.');
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
@@ -436,16 +439,16 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         const displayError = isOtherWorkspaceTierFailure
           ? errorMessage
           : mediaLimitErr ??
-            formatUserError(errorMessage, isZh ? 'zh-CN' : 'en-US', {
+            formatUserError(errorMessage || errorSummary, isZh ? 'zh-CN' : 'en-US', {
               errorCode: data.errorCode,
               context: 'node',
             });
         return (
         <div role="alert" className="otv-node-error-strip nodrag" title={displayError}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span>{displayError}</span>
+              <span className="otv-node-error-summary">{displayError}</span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||
               showTierUpgrade ||
