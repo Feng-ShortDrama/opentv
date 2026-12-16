@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV 오픈소스 대안 —— AI 영상 제작 비용을 1/10로 절감해 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV 오픈소스 대안 —— 💸 AI 영상 제작 비용을 1/10로 절감, 🚀 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ko.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV 오픈소스 대안. 22개 로컬 AI 에이전트와 1/10 비용 멀티모달 모델로 9:16 숏드라마·모션 코믹·AI 영화를 제작하세요.">

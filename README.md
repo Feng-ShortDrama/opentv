@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Open-Source Alternative to Higgsfield &amp; LibTV — Cut AI Video Cost 10×, Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
+<p align="center"><strong>🎬 Open-Source Alternative to Higgsfield &amp; LibTV — 💸 Cut AI Video Cost 10×, 🚀 Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenDesign TV — Open-Source Alternative to Higgsfield & LibTV. Direct 9:16 short dramas, motion comics, and AI films on an infinite canvas with 22 local AI agents and 1/10-cost multimodal models.">

@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV 开源替代 —— 成本直降 10 倍，打造百万播放爆款与 10 万美金 AI 短剧</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV 开源替代 —— 💸 成本直降 10 倍，🚀 打造百万播放爆款与 10 万美金 AI 短剧</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.zh-CN.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV 开源替代。用 22 个本地 AI Agent 与 1/10 成本多模态模型，在无限画布上一站式创作 9:16 短剧、漫剧与商业大片。">

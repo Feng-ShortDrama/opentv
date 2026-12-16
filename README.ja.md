@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV のオープンソース代替 —— AI 動画制作コストを 1/10 に削減し、100 万再生ヒットと 10 万ドル級ショートドラマを実現</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV のオープンソース代替 —— 💸 AI 動画制作コストを 1/10 に削減、🚀 100 万再生ヒットと 10 万ドル級ショートドラマを実現</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ja.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV のオープンソース代替。22 のローカル AI Agent と 1/10 コストのマルチモーダルモデルで、9:16 ショートドラマ・モーションコミック・AI 映像を制作。">
