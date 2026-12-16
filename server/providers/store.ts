@@ -2429,6 +2429,7 @@ export class ProviderService {
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
       const res = await generateAtlasText({
+        redirect: req.authorizeText ? 'error' : undefined,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model.id,

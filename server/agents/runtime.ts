@@ -116,7 +116,7 @@ import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 export class TurnInProgressError extends Error {}
 export class SessionProviderMismatchError extends Error {
   constructor() {
-    super('Select the new model in this session before sending a message.');
+    super('Select the new model and open a blank conversation before sending.');
   }
 }
 
@@ -4069,6 +4069,8 @@ ${choiceHint}
     }
     if (input.singleReference !== undefined && (!session.textOnly || typeof input.singleReference !== 'string' ||
         input.singleReference.length > 8000)) throw new SessionProviderMismatchError();
+    // Legacy bare model IDs resolve later. bindTextRoute rejects any saved transcript
+    // without a matching binding, including when no provider can be checked here.
     if (!session.textTarget) return;
     const current = await currentTextTarget(this.providers, session.textTarget.providerId).catch(() => null);
     if (!current || current.id !== session.textTarget.id) throw new SessionProviderMismatchError();

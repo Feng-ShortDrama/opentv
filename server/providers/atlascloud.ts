@@ -628,6 +628,7 @@ export interface ChatMessage {
 }
 
 export interface AtlasTextOptions {
+  redirect?: RequestRedirect;
   baseUrl?: string;
   apiKey: string;
   model: string;
@@ -671,7 +672,7 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   };
 
   const response = await fetch(`${baseUrl}/v1/chat/completions`, {
-    redirect: 'error',
+    redirect: opts.redirect,
     method: 'POST',
     headers: atlasHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),

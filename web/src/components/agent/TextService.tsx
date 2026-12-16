@@ -73,6 +73,17 @@ export function TextService(props: Props) {
   const target = useTextTarget(candidate && textServiceId(candidate.id));
   const running = session.state === 'running' || session.state === 'waiting';
   const content = draft.content.trim();
+  // Keep the original draft even when the user cancels the switch and quits.
+  const saveDraft = useRef<Promise<AgentSession | null> | undefined>(undefined);
+  useEffect(() => {
+    if (!switching && !paused) {
+      saveDraft.current = undefined;
+      return;
+    }
+    if (!running && !saveDraft.current && (content || draft.mentions?.length || draft.attachments?.length)) {
+      saveDraft.current = update(session.projectId, session.id, { localDraft: draft });
+    }
+  }, [session.projectId, session.id, update, content, draft, switching, paused, running]);
   const references = props.nodes.flatMap(node => {
     const text = (node.data.outputText || node.data.dialogueText || node.data.prompt || '').trim();
     return text ? [{ id: node.id, label: node.data.label, text }] : [];
@@ -84,8 +95,10 @@ export function TextService(props: Props) {
     try {
       if (switching) {
         if (!target || !candidate) return;
-        const saved = await update(session.projectId, session.id, { localDraft: draft });
-        if (!saved) return;
+        if (saveDraft.current && !await saveDraft.current) {
+          saveDraft.current = undefined;
+          return;
+        }
         await create(session.projectId, {
           canvasId, agentId: 'opentv-native', modelId: candidate.id, mode: 'plan',
           textOnlyTarget: target.id, returnSessionId: session.id,
@@ -131,12 +144,14 @@ export function TextService(props: Props) {
     <strong>{paused ? (isZh ? '服务或账号已变化，发送已暂停' : 'Service or account changed. Sending paused.')
       : preview ? (isZh ? '发送预览' : 'Review message') : (isZh ? '仅文字对话' : 'Text-only chat')}</strong>
     <div>{models.find(m => m.id === session.modelId)?.displayName} · <TextTargetLabel target={session.textTarget} isZh={isZh} /></div>
-    {paused ? <p>{isZh ? '原草稿和引用保留在此。重新选择服务后，从空白对话开始。'
-      : 'Your draft and references stay here. Select a service to start a blank chat.'}</p>
+    {paused ? <>
+      {content && <div>{isZh ? '原草稿' : 'Original draft'}<pre>{content}</pre></div>}
+      <p>{isZh ? '原草稿和引用保留在此。重新选择服务后，从空白对话开始。'
+      : 'Your draft and references stay here. Select a service to start a blank chat.'}</p></>
       : preview ? <>
         <div>{isZh ? '本次正文' : 'Message'}<pre>{content}</pre></div>
         <div>{isZh ? '仅本条引用' : 'One-time reference'}<pre>{quote?.text || (isZh ? '无' : 'None')}</pre></div>
-        <p>{isZh ? '还会发送本对话最近 16 条文字以内的上下文。引用及对应回复不会在下次发送。外部服务可能按其政策留存收到的内容。'
+        <p>{isZh ? '会附上本对话最近的文字，最多 16 条。引用及对应回复不会在下次发送。外部服务可能按其政策留存收到的内容。'
           : 'Includes up to 16 recent messages in this chat. The quote and its reply are excluded from later turns. The service may retain content under its policy.'}</p>
       </> : <>
         <textarea rows={3} value={draft.content} disabled={busy} onChange={e => props.setInput(e.target.value)}
