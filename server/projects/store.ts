@@ -910,11 +910,18 @@ export class ProjectStore {
       edges?: CanvasEdge[];
       viewport?: CanvasViewport;
       activate?: boolean;
+      agentSource?: { canvasId: string; revision: string };
       preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (input.agentSource) {
+        const source = await this.getCanvas(projectId, input.agentSource.canvasId);
+        if (source.revision !== input.agentSource.revision) {
+          throw new CanvasRevisionConflictError(input.agentSource.revision, source.revision ?? '');
+        }
+      }
       const nextOrder =
         project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
       const id = input.id
@@ -950,6 +957,7 @@ export class ProjectStore {
           file,
           order: nextOrder,
           nodeCount: doc.nodes.length,
+          ...(input.agentSource ? { agentSourceCanvasId: input.agentSource.canvasId } : {}),
           updatedAt: now,
         },
       ];
@@ -958,7 +966,7 @@ export class ProjectStore {
       await writeNewCanvas(path.join(project.rootDir, file), doc);
       await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
         ...project,
-        activeCanvasId: input.activate === false ? project.activeCanvasId : id,
+        activeCanvasId: input.agentSource || input.activate === false ? project.activeCanvasId : id,
         canvases: nextCanvases,
         updatedAt: now,
       });
@@ -1324,12 +1332,11 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
-      const nextEdges = canvas.edges.filter((e) => {
-        if (opts.edgeId && e.id === opts.edgeId) return false;
-        if (opts.source && opts.target && e.source === opts.source && e.target === opts.target) {
-          return false;
-        }
-        return true;
+      // A supplied ID and endpoints must describe the same edge. Never remove their union.
+      const nextEdges = canvas.edges.filter(e => {
+        if (opts.edgeId) return e.id !== opts.edgeId || (opts.source !== undefined && opts.source !== e.source) ||
+          (opts.target !== undefined && opts.target !== e.target);
+        return !opts.source || !opts.target || e.source !== opts.source || e.target !== opts.target;
       });
       if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);

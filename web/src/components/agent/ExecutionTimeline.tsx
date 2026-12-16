@@ -1254,7 +1254,7 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
     Object.hasOwn(titles, approval.target)
       ? titles[approval.target as keyof typeof titles]
       : undefined;
-  const paid = mayUseCredits(approval.target);
+  const paid = !approval.charge?.localOnly && mayUseCredits(approval.target);
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
   const [openedAt] = useState(Date.now);
@@ -1319,10 +1319,12 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
               {isZh ? `请在 ${seconds} 秒内确认，超时将不执行` : `Confirm within ${seconds}s or this action will be skipped`}
             </strong>
           )}
-          {paid && <strong className="otv-approval-charge">{copy.charge}</strong>}
+          {approval.charge?.changed && <strong className="otv-approval-charge">{copy.chargeChanged}</strong>}
+          {paid && <strong className="otv-approval-charge">{approval.charge?.workspace
+            ? copy.chargeWorkspace + approval.charge.workspace : copy.charge}</strong>}
           <p className="otv-approval-summary">
             {display.summary}
-            {approval.target !== 'opentv_run_workflow' && approval.detail &&
+            {!approval.charge && approval.target !== 'opentv_run_workflow' && approval.detail &&
               approval.detail.length <= 160 &&
               !display.summary.includes(approval.detail) && (
                 <> · <code>{approval.detail}</code></>
@@ -1331,7 +1333,13 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
         </div>
       </div>
 
-      {display.technicalDetail && (
+      {approval.charge && (
+        <pre className="otv-approval-pre">{approval.charge.settings ?? approval.detail}
+          {approval.charge.videoAudio?.map(({ id, enabled }) =>
+            '\n' + id + ' · ' + (enabled ? copy.audioEnabled : copy.audioDisabled))}
+        </pre>
+      )}
+      {display.technicalDetail && (!approval.charge || approval.charge.settings) && (
         <details className="otv-approval-details">
           <summary className="otv-approval-details-toggle">
             <span>{isZh ? '查看技术详情' : 'View details'}</span>
@@ -1354,15 +1362,17 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
           <Check size={14} />
           <span>{isZh ? '确认执行' : 'Approve'}</span>
         </Button>
-        <Button
-          variant="plain"
-          type="button"
-          className="otv-approval-btn"
-          disabled={busy || sending}
-          onClick={() => void act('approve', true)}
-        >
-          <span>{isZh ? '本会话始终允许' : 'Always allow'}</span>
-        </Button>
+        {!approval.charge && (
+          <Button
+            variant="plain"
+            type="button"
+            className="otv-approval-btn"
+            disabled={busy || sending}
+            onClick={() => void act('approve', true)}
+          >
+            <span>{isZh ? '本会话始终允许' : 'Always allow'}</span>
+          </Button>
+        )}
         <Button
           variant="plain"
           type="button"

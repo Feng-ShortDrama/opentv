@@ -5,7 +5,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
-import type { TurnGuard } from '../agents/turn-guard.ts';
+import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
@@ -1254,6 +1254,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const canvas = await deps.projectStore.createCanvas(String(args.projectId), {
         name: args.name,
         activate: args.activate,
+        agentSource: deps.turn?.binding,
       });
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -2710,7 +2711,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name, providers: deps.providers },
+          { name: args.name, providers: deps.providers, agentSource: deps.turn?.binding },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -3338,6 +3339,13 @@ export async function callOpenTvMcpTool(
     );
     deps.signal?.throwIfAborted();
     const { turn } = deps;
+    // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
+    const projectId = parsed.projectId || deps.state?.currentProjectId;
+    if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && projectId) {
+      const project = await deps.projectStore.getProject(String(projectId));
+      if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
+      parsed.canvasId = project.canvases[0].id;
+    }
     const run = () => tool.handler(turn ? {
       ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,
       expectedRevision: turn.binding.revision,

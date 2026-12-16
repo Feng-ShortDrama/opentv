@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/store.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { extractProjectEntities } from '../server/projects/entities.ts';
+import { MissingProviderCredentialsError } from '../server/providers/errors.ts';
 import { LinkError } from '../server/providers/link.ts';
 import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
@@ -125,6 +127,26 @@ test('an uncertain result blocks automatic resubmission across requests and rest
   await fresh.runNode(...ids, 'a', { expectedRevision: (await store.getCanvas(...ids)).revision });
   await fresh.runNode(...ids, 'a', { guarded: true });
   assert.deepEqual(calls, ['a', 'a', 'a']);
+});
+
+test('OPEND-7235: a rejected Link credential releases the guarded text receipt', async t => {
+  const { ids, store, providers, executor } = await setup(t);
+  await store.addNode(...ids, { id: 'text', type: 'text', data: { mode: 'llm', prompt: 'Write' } });
+  const options = { guarded: true, idempotencyKey: 'text-attempt' };
+  providers.generateText = async () => { throw new LinkError(401); };
+  await assert.rejects(executor.runNode(...ids, 'text', options), LinkError);
+  providers.generateText = async () => ({ text: 'ok', model: 'text' });
+  const result = await executor.runNode(...ids, 'text', options);
+  assert.equal(result.node.data.outputText, 'ok');
+});
+
+test('OPEND-7235: entity extraction propagates a charge rejection without fallback writes', async t => {
+  const { ids, store, providers } = await setup(t);
+  providers.generateText = async () => { throw new MissingProviderCredentialsError('workspace changed'); };
+  const before = await store.getProject(ids[0]);
+  await assert.rejects(extractProjectEntities(store, providers, ids[0], { text: 'A detective enters.' }),
+    MissingProviderCredentialsError);
+  assert.deepEqual((await store.getProject(ids[0])).entities, before.entities);
 });
 
 test('explicit OpenDesign billing and auth rejections preserve CTA codes and permit a new attempt', async t => {
