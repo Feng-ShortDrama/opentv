@@ -1,6 +1,6 @@
 import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
-import { isModelAvailable } from '../../../shared/model-capabilities.ts';
+import { isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 
@@ -34,7 +34,7 @@ export function rememberProvider(model: ModelDescriptor) {
   }
 }
 
-export function pinnedKey(kind: ModelModality, id?: string): string | undefined {
+function pinnedModel(kind: ModelModality, id?: string): ModelRef | undefined {
   if (!id) return;
   let pin: ModelRef | null | undefined;
   try {
@@ -42,18 +42,34 @@ export function pinnedKey(kind: ModelModality, id?: string): string | undefined 
   } catch {
     pin = pins.get(kind);
   }
-  if (pin?.id === id && typeof pin.providerId === 'string' && pin.providerId) return modelKey(pin);
+  if (pin?.id === id && typeof pin.providerId === 'string' && pin.providerId) return pin;
+}
+
+export function pinnedKey(kind: ModelModality, id?: string): string | undefined {
+  const pin = pinnedModel(kind, id);
+  return pin && modelKey(pin);
 }
 
 export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): ModelCatalog['defaults'] {
   const defaults: Record<string, string> = {};
   for (const kind of ['text', 'image', 'video', 'audio'] as const) {
     const id = preferred?.[kind];
-    const key = pinnedKey(kind, id);
-    const candidates = models.filter((m) => m.modality === kind);
-    const matches = candidates.filter((m) => key ? modelKey(m) === key : m.id === id);
-    if (matches.length > 1 || (key && !matches.length)) continue;
-    const selected = matches[0] ?? candidates.find((m) => m.isDefault) ?? (!id ? candidates[0] : undefined);
+    const pin = pinnedModel(kind, id);
+    const candidates = models.filter((m) => m.modality === kind && (!pin || m.providerId === pin.providerId));
+    const matches = candidates.filter((m) => m.id === id);
+    if (matches.length > 1) continue;
+    // A keyless preset can match by ID. Use the workspace catalog for the
+    // effective default while keeping the saved preference for later.
+    let selected = matches.find(isModelAvailable);
+    if (!selected) {
+      const account = candidates.filter((m) => m.providerKind === 'opendesign-account' && isModelAvailable(m));
+      selected = kind === 'text'
+        ? account.find((m) => m.isDefault) ?? account[0]
+        : selectMediaModel(account, [], true, kind, id);
+    }
+    if (!selected && !pin) {
+      selected = candidates.find((m) => m.isDefault && isModelAvailable(m)) ?? (!id ? candidates.find(isModelAvailable) : undefined);
+    }
     if (selected) defaults[kind] = modelKey(selected);
   }
   return defaults;
