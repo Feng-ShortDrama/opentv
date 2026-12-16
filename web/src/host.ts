@@ -21,7 +21,6 @@ interface Preload {
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
-  openPath?: (path: string) => Promise<OpenResult>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
   windowClose?: () => Promise<void>;
@@ -49,7 +48,6 @@ export const apiEnvironment = 'opentv.apiEnvironment@1';
 export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
 export const appInfo = 'opentv.appInfo@1';
-export const localPath = 'opentv.path@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
 
@@ -92,7 +90,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   if (desktop?.platform === 'win32' || desktop?.platform === 'linux') {
     providers.push({ id: projectShortcuts, methods: {} });
   }
-  const { getAppInfo, setLocale, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
+  const { getAppInfo, setLocale, setTheme, openExternal, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
   const switchEnvironment = desktop?.switchApiEnvironment;
@@ -162,12 +160,6 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     providers.push({
       id: external,
       methods: { openExternal: async ({ url }) => typeof url === 'string' ? hostOk(await openExternal(url)) : invalid },
-    });
-  }
-  if (typeof openPath === 'function') {
-    providers.push({
-      id: localPath,
-      methods: { openPath: async ({ path }) => typeof path === 'string' ? hostOk(await openPath(path)) : invalid },
     });
   }
   const controls: Record<string, Handler> = {};

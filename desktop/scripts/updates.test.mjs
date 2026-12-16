@@ -568,7 +568,7 @@ describe('desktop update entry points', () => {
     let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
-      mainFrame: {}, getURL: () => 'http://localhost/',
+      mainFrame: { url: 'http://localhost/projects/one' },
       async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
@@ -701,11 +701,11 @@ describe('desktop update entry points', () => {
     const record = handlers.get('opentv:renderer-error');
     const file = path.join(logs, 'renderer.log');
     await record({ ...event, senderFrame: {} }, 'route_boundary', {});
-    const getURL = event.sender.getURL;
-    event.sender.getURL = () => 'https://example.invalid';
+    const url = event.senderFrame.url;
+    event.senderFrame.url = 'https://example.invalid';
     await record(event, 'window_error', {});
     await bridge.exportDiagnostics();
-    event.sender.getURL = getURL;
+    event.senderFrame.url = url;
     await record(event, 'arbitrary', {});
     await assert.rejects(readFile(file), { code: 'ENOENT' });
     await bridge.rendererError('route_boundary', { name: 'TypeError', message: 'private' });
@@ -775,6 +775,21 @@ describe('desktop update entry points', () => {
     assert.doesNotMatch(text, /"status":null/);
     assert.match(text, /"status":502/);
     assert.equal(text.match(/"category":"runtime"/g).length, 6);
+  });
+
+  test('desktop IPC has no path opener and only accepts the app main frame', async t => {
+    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    assert.equal(handlers.has('opentv:open-path'), false);
+    assert.equal(bridge.openPath, undefined);
+    for (const [channel, handler] of handlers) {
+      assert.equal(handler({ ...event, sender: {} }), undefined, channel);
+      assert.equal(handler({ ...event, senderFrame: { ...event.senderFrame } }), undefined, channel);
+      assert.equal(handler({ ...event, senderFrame: null }), undefined, channel);
+    }
+    for (const url of ['http://localhost:9999', 'https://other.example', 'about:blank', 'file:///etc/passwd', 'app://localhost']) {
+      event.senderFrame.url = url;
+      for (const [channel, handler] of handlers) assert.equal(handler(event), undefined, channel);
+    }
   });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {

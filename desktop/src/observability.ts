@@ -1,4 +1,4 @@
-import { app, crashReporter, dialog, ipcMain, shell, type BrowserWindow, type MessageBoxOptions, type SaveDialogOptions } from 'electron';
+import { app, crashReporter, dialog, shell, type BrowserWindow, type MessageBoxOptions, type SaveDialogOptions } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import { mkdirSync, watchFile, unwatchFile } from 'node:fs';
 import path from 'node:path';
@@ -22,7 +22,7 @@ function previousMarker(value: Marker | null): Marker | undefined {
 
 export function startDiagnostics(options: {
   logs: string; crashDumps: string; config: string; dist: string; channel: string;
-  zh: () => boolean; window: () => BrowserWindow | null; origin: () => string | null;
+  zh: () => boolean; window: () => BrowserWindow | null;
   archive: (client?: unknown) => Promise<Buffer | undefined>; stopping: () => boolean;
 }) {
   const { logs, crashDumps, config, channel, zh } = options;
@@ -191,13 +191,6 @@ export function startDiagnostics(options: {
     logger.log('main', 'info', 'quit');
   });
 
-  function trusted(event: { sender: BrowserWindow['webContents']; senderFrame: unknown }) {
-    const win = options.window();
-    const url = options.origin();
-    if (!win || win.isDestroyed() || !url || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return false;
-    try { return new URL(event.sender.getURL()).origin === new URL(url).origin; } catch { return false; }
-  }
-
   let lastError = 0;
   let sidecarFault = false;
   return {
@@ -223,16 +216,12 @@ export function startDiagnostics(options: {
         if (options.window() && !options.stopping()) void recovery(false);
       },
     },
+    rendererError(reason: unknown, fault: unknown) {
+      if (typeof reason !== 'string' || !rendererFaults.some(item => item === reason) || Date.now() - lastError < 250) return;
+      lastError = Date.now();
+      capture('renderer', reason, fault, false);
+    },
     ready() {
-      ipcMain.handle('opentv:export-diagnostics', (event, client) => {
-        if (trusted(event)) return exportArchive(client);
-      });
-      ipcMain.handle('opentv:open-logs-dir', event => { if (trusted(event)) return openLogs(); });
-      ipcMain.handle('opentv:renderer-error', (event, reason, fault) => {
-        if (!trusted(event) || !rendererFaults.includes(reason) || Date.now() - lastError < 250) return;
-        lastError = Date.now();
-        capture('renderer', reason, fault, false);
-      });
       void app.getGPUInfo('basic').catch(() => undefined).then(info => {
         gpu = gpuSnapshot(app.getGPUFeatureStatus(), info);
         logger.state('gpu-info.json', gpu);

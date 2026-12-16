@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { listFalModels } from '../server/providers/fal.ts';
 
 async function fixture(context: TestContext) {

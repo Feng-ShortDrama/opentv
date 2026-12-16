@@ -5,8 +5,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
+import { createServer } from './fixtures/server.ts';
 import { resolveTimelineClipMediaCandidates } from '../web/src/components/workbenches/videoeditor/timelineUtils.ts';
-import { createServer } from '../server/index.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import type { CanvasNode, ImportedBlockedNode, ProjectMetadata } from '../shared/types.ts';
 
