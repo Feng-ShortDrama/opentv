@@ -102,7 +102,7 @@ test('owned 0775 storage supports cleanup and pruning while shared and foreign d
     await inventory.clean('templates', async () => assert.fail('world writable'));
     await chmod(cache, 0o755);
     const uid = process.getuid!();
-    t.mock.method(process, 'getuid', () => uid + 1);
+    t.mock.method(process as { getuid(): number }, 'getuid', () => uid + 1);
     assert.equal(await directorySafe(cache, paths), false);
   });
 
