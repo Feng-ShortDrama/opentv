@@ -706,6 +706,8 @@ export const AgentPanel: React.FC = () => {
       const switchingEngine = next.agentId !== ctx.currentAgentId;
       if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
           ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
+        // Enter can arrive before React commits the service-switch confirmation.
+        latestCtxRef.current = { ...ctx, isolated: true };
         setServiceChoice({ sessionId: ctx.activeSession.id, modelId: next.modelId });
         return;
       }

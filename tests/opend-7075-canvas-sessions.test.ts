@@ -492,7 +492,9 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         canvasId: 'canvas-1',
         title: '雨夜追踪分镜搭建',
         agentId: 'opentv-native',
+        modelId: 'byok:mock:' + offlineTextFallback.id,
       });
+      assert.equal(c1Session.textTarget?.providerId, 'mock');
       const nowIso = new Date().toISOString();
       c1Session.messages = [
         {
