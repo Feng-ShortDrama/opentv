@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from './fixtures/server.ts';
 import { ffmpegMedia } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
@@ -1562,12 +1562,11 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       '/usr/bin/chromium',
     ].filter((p): p is string => Boolean(p && existsSync(p)));
     if (chromeCandidates.length > 0 && existsSync(path.resolve('web', 'dist', 'index.html'))) {
-      const browser = await puppeteer.launch({
+      const browser = await launchBrowser(t, {
         executablePath: chromeCandidates[0],
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox'],
       });
-      try {
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
       await page.setRequestInterception(true);
@@ -1641,9 +1640,6 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       const sfxUnavailableBanner = await page.$('[data-testid="dock-model-unavailable-banner"]');
       assert.equal(sfxUnavailableBanner, null, 'OpenDesign SFX node must not show unavailable banner');
       await page.close();
-      } finally {
-        await browser.close().catch(() => undefined);
-      }
     }
   });
 });

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createServer } from '../server/index.ts';
+import { startTestViteProxy } from './helpers/vite-loader.ts';
 
 async function fixture(t: TestContext, hosted = false, trustedOrigins?: readonly string[]) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-guard-'));
@@ -126,20 +127,13 @@ test('uploads and empty actions have narrow media type exceptions', async t => {
 
 test('the Vite proxy translates only its own origin, including a dynamically selected port', async t => {
   const { port } = await fixture(t);
-  const { createServer: createVite } = await import('vite');
   const previous = process.env.OPENTV_PORT;
   process.env.OPENTV_PORT = String(port);
   t.after(() => {
     if (previous === undefined) delete process.env.OPENTV_PORT;
     else process.env.OPENTV_PORT = previous;
   });
-  const vite = await createVite({
-    configFile: 'web/vite.config.ts',
-    server: { hmr: false, watch: null, port: 0 },
-    optimizeDeps: { noDiscovery: true },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const vite = await startTestViteProxy(t);
   const address = vite.httpServer!.address();
   assert.ok(address && typeof address !== 'string');
   const url = 'http://127.0.0.1:' + address.port;

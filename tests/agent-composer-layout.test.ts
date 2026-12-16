@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -101,12 +101,16 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
       tracking: { spmA: null },
     });
 
-    let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
+    let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
 
-    try {
+    t.after(async () => {
+      await browser?.close().catch(() => undefined);
+      await handle.close().catch(() => undefined);
+    });
+    {
       const { project } = await handle.store.createProject({ name: 'Composer Overlap Regression' });
       const { url } = await handle.listen(0, '127.0.0.1');
-      browser = await puppeteer.launch({
+      browser = await launchBrowser(t, {
         executablePath: chromePath,
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
@@ -230,9 +234,6 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
         assert.deepEqual(pageErrors, [], `[${locale}] Expected zero page errors`);
         await page.close();
       }
-    } finally {
-      await browser?.close().catch(() => undefined);
-      await handle.close().catch(() => undefined);
     }
   });
 });

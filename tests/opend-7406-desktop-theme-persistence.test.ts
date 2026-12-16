@@ -1,3 +1,4 @@
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -5,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import {
   readPersistedDesktopPreferences,
   resolveDesktopConfigPath,
@@ -50,14 +51,8 @@ function createMemoryPreferences(initial: Record<string, string> = {}) {
 }
 
 async function loadUiPreferencesSync(t: TestContext) {
-  const { createServer } = await import('vite');
-  const server = await createServer({
-    configFile: 'web/vite.config.ts',
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-  });
+  const server = await createTestViteModuleLoader(t);
   t.after(async () => {
-    await server.close();
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'window');
   });
@@ -600,12 +595,11 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       await mkdir(captureDir, { recursive: true });
     }
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
     });
-    t.after(() => browser.close());
 
     const startIsolatedServer = async (cfgFile: string) => {
       const handle = await createServer({

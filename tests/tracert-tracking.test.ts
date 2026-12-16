@@ -10,7 +10,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createSessionHealth } from '../desktop/src/sessionHealth.ts';
 import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
@@ -2022,13 +2022,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       enableWatcher: false,
     });
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: CHROME_PATH,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
     });
 
-    try {
+    {
       let unconfPage: Awaited<ReturnType<typeof browser.newPage>> | null = null;
       try {
         const { url: unconfUrl } = await unconfiguredHandle.listen(0, '127.0.0.1');
@@ -2759,8 +2759,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         await handle.close();
         await collector.close();
       }
-    } finally {
-      await browser.close();
     }
   });
 
