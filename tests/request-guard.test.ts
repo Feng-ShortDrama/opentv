@@ -5,12 +5,12 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createServer } from '../server/index.ts';
 
-async function fixture(t: TestContext, hosted = false) {
+async function fixture(t: TestContext, hosted = false, trustedOrigins?: readonly string[]) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-guard-'));
   const server = await createServer({
     projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'), enableWatcher: false,
-    canAccessProject: hosted ? () => false : undefined,
+    trustedOrigins, canAccessProject: hosted ? () => false : undefined,
   });
   t.after(async () => {
     await server.close();
@@ -27,7 +27,7 @@ const foreign = 'https://other.example';
 test('both API prefixes and separately mounted routes reject foreign writes before dispatch', async t => {
   const { url } = await fixture(t);
   for (const [method, route] of [
-    ['POST', '/api/projects'], ['PUT', '/api/opentv/projects/p'],
+    ['POST', '/api/agents/custom'], ['POST', '/api/projects'], ['PUT', '/api/opentv/projects/p'],
     ['PATCH', '/api/settings'], ['DELETE', '/api/projects/p'],
     ['POST', '/api/billing/recharge'], ['POST', '/api/remake/sessions'],
     ['POST', '/api/skills/import'], ['POST', '/api/agent-models/restore'],
@@ -44,6 +44,7 @@ test('standalone checks the socket, Host and exact application origin', async t 
   const { app, url } = await fixture(t);
   const route = url + '/api/projects';
   for (const headers of [
+    { 'sec-fetch-site': 'same-site' }, { origin: url.replace('http:', 'https:') },
     { origin: 'null' }, { origin: url + '/' }, { origin: 'http://localhost:1' },
     { 'sec-fetch-site': 'cross-site' }, { origin: foreign, 'x-forwarded-host': 'other.example', 'x-forwarded-proto': 'https' },
   ] as Record<string, string>[]) {
@@ -63,8 +64,8 @@ test('standalone checks the socket, Host and exact application origin', async t 
 
 test('writes check media type before parsing JSON or reading an upload', async t => {
   const { url } = await fixture(t);
-  for (const route of ['/api/projects', '/api/projects/import', '/api/projects/p/assets', '/api/skills/sync', '/mcp']) {
-    for (const type of ['text/plain', 'text/plain; note=application/json', 'application/jsonp']) {
+  for (const route of ['/api/agents/custom', '/api/projects', '/api/projects/import', '/api/projects/p/assets', '/api/skills/sync', '/mcp']) {
+    for (const type of ['application/x-www-form-urlencoded', 'text/plain', 'text/plain; note=application/json', 'application/jsonp']) {
       const response = await fetch(url + route, { method: 'POST', headers: { 'content-type': type }, body: ping });
       assert.equal(response.status, 415, route);
     }
@@ -95,6 +96,7 @@ test('hosted writes use the gateway origin and retain project and skills restric
   });
   const self = 'https://studio.example';
   assert.equal((await post('/projects', foreign)).status, 403);
+  assert.equal((await post('/projects', 'null')).status, 403);
   assert.equal((await post('/projects', self, 'text/plain')).status, 415);
   assert.equal((await post('/projects', self)).status, 201);
   assert.equal((await post('/projects/private/export', self)).status, 404);
@@ -141,6 +143,10 @@ test('the Vite proxy translates only its own origin, including a dynamically sel
   const address = vite.httpServer!.address();
   assert.ok(address && typeof address !== 'string');
   const url = 'http://127.0.0.1:' + address.port;
+  assert.equal((await fetch(url + '/api/settings')).status, 200);
+  assert.equal((await fetch(url + '/api/projects', {
+    method: 'POST', headers: { ...json, referer: url + '/studio' }, body: '{}',
+  })).status, 201);
   for (const route of ['/api/projects', '/api/opentv/projects', '/api/agent-models/restore', '/mcp']) {
     const send = (origin: string) => fetch(url + route, {
       method: 'POST', headers: { ...json, origin }, body: route === '/mcp' ? ping : '{}',
@@ -148,5 +154,79 @@ test('the Vite proxy translates only its own origin, including a dynamically sel
     assert.equal((await send(foreign)).status, 403, route);
     const status = route === '/mcp' ? 200 : route.endsWith('/restore') ? 400 : 201;
     assert.equal((await send(url)).status, status, route);
+  }
+});
+
+test('standalone reads and writes require a loopback peer and the listening authority', async t => {
+  const { app, url, port } = await fixture(t);
+  for (const [host, remoteAddress, allowed] of [
+    ['[::1]', '::1', true], ['LOCALHOST', '::ffff:127.0.0.1', true], ['127.0.0.1', '127.0.0.1', true],
+    ['127.0.0.2', '127.0.0.1', false], ['sub.localhost', '127.0.0.1', false],
+    ['localhost.', '127.0.0.1', false], ['other.example', '127.0.0.1', false], ['localhost', '192.0.2.1', false],
+  ] as const) {
+    const authority = host + ':' + port;
+    const env = { incoming: { socket: { localPort: port, remoteAddress } } };
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      const write = method === 'POST';
+      const response = await app.request(url + (write ? '/api/projects' : '/api/opentv/settings'), {
+        method, headers: write ? { ...json, host: authority, origin: 'http://' + authority.toLowerCase() } : { host: authority },
+        body: write ? '{}' : undefined,
+      }, env);
+      assert.equal(response.status, allowed ? (write ? 201 : 200) : 403, method + ' ' + host);
+    }
+  }
+  assert.equal((await fetch(url + '/api/settings')).status, 200);
+  assert.equal((await fetch(url + '/api/providers', { method: 'HEAD' })).status, 200);
+  assert.equal((await app.request('/api/settings', { headers: { host: 'localhost:1' } },
+    { incoming: { socket: { localPort: port, remoteAddress: '127.0.0.1' } } })).status, 403);
+});
+
+test('Referer supplies the origin only when Origin is absent', async t => {
+  for (const hosted of [false, true]) {
+    const { url } = await fixture(t, hosted);
+    for (const [referer, allowed] of [[url + '/studio?x=1', true], [foreign, false], ['malformed', false]] as const) {
+      const post = (route: string) => fetch(url + route, { method: 'POST', headers: { ...json, referer },
+        body: route === '/mcp' ? ping : '{}' });
+      assert.equal((await post('/api/projects')).status, allowed ? 201 : 403);
+      assert.equal((await post('/mcp')).status, allowed ? 200 : 403);
+    }
+    const explicit = await fetch(url + '/api/projects', {
+      method: 'POST', headers: { ...json, origin: foreign, referer: url }, body: '{}',
+    });
+    assert.equal(explicit.status, 403);
+  }
+});
+
+test('hosted origins normalize gateway authorities and a configured list overrides forwarded headers', async t => {
+  const self = 'https://studio.example';
+  const { app } = await fixture(t, true);
+  for (const [proto, forwarded, origin, status] of [
+    ['https', undefined, self, 201], ['HTTPS', 'Studio.EXAMPLE:443', self, 201],
+    ['http', 'studio.example:80', 'http://studio.example', 201],
+    ...['user@studio.example', 'studio.example/path', 'studio.example?x', 'studio.example#x',
+      'studio.example, other.example'].map(host => ['https', host, self, 403] as const),
+  ] as const) {
+    const response = await app.request('/api/opentv/projects', {
+      method: 'POST', body: '{}', headers: { ...json, host: 'studio.example', origin, 'x-forwarded-proto': proto,
+        ...(forwarded && { 'x-forwarded-host': forwarded }) },
+    });
+    assert.equal(response.status, status, forwarded);
+  }
+  const { url } = await fixture(t, true, [self]);
+  for (const [origin, status] of [[self, 201], [foreign, 403]] as const) {
+    const response = await fetch(url + '/api/projects', {
+      method: 'POST', body: '{}', headers: { ...json, origin, 'x-forwarded-host': 'other.example', 'x-forwarded-proto': 'https' },
+    });
+    assert.equal(response.status, status);
+  }
+});
+
+test('untyped DELETE bodies fail before dispatch for both fixed and chunked framing', async t => {
+  const { app, url, port } = await fixture(t);
+  for (const [name, value] of [['content-length', '2'], ['transfer-encoding', 'chunked']]) {
+    const response = await app.request(url + '/api/projects/missing', {
+      method: 'DELETE', headers: { host: new URL(url).host, [name]: value }, body: new Uint8Array([123, 125]),
+    }, { incoming: { socket: { localPort: port, remoteAddress: '127.0.0.1' } } });
+    assert.equal(response.status, 415);
   }
 });

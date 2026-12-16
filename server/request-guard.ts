@@ -24,26 +24,46 @@ export function loopbackPort(host: string) {
   return port > 0 && port <= 65535 ? port : undefined;
 }
 
-function hostedOrigin(req: Request): string | undefined {
-  // The authenticated gateway strips incoming forwarding headers and sets this
-  // pair from its public request URL. Standalone must never consult either.
-  const host = req.headers.get('x-forwarded-host');
-  const proto = req.headers.get('x-forwarded-proto');
-  if (host === null && proto === null) return new URL(req.url).origin;
-  if (!host || (proto !== 'http' && proto !== 'https')) return;
-  const value = `${proto}://${host}`;
-  return URL.parse(value)?.origin === value ? value : undefined;
+function httpOrigin(value: string): string | undefined {
+  // Check the raw authority too, before URL parsing can discard dot segments.
+  if (!/^https?:\/\/[^\s,/@?#\\]+$/i.test(value)) return;
+  const parsed = URL.parse(value);
+  if (!parsed || parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) return;
+  return parsed.origin;
 }
 
-export function trustedSource(req: Request, peer: Peer | undefined, hosted: boolean): boolean {
+function hostedOrigin(req: Request): string | undefined {
+  // Without an explicit allowlist, the gateway must replace forwarding headers.
+  const forwarded = req.headers.get('x-forwarded-host');
+  const proto = req.headers.get('x-forwarded-proto')?.toLowerCase();
+  if (forwarded === null && proto === undefined) return new URL(req.url).origin;
+  const host = forwarded ?? req.headers.get('host');
+  if (!host || (proto !== 'http' && proto !== 'https')) return;
+  return httpOrigin(proto + '://' + host);
+}
+
+function localRequestPort(req: Request, peer: Peer | undefined) {
+  const port = loopbackPort(req.headers.get('host') ?? '');
+  if (port && port === peer?.localPort && isLoopback(peer.remoteAddress)) return port;
+}
+
+export function trustedSource(req: Request, peer: Peer | undefined, hosted: boolean, origins?: ReadonlySet<string>): boolean {
   const site = req.headers.get('sec-fetch-site')?.toLowerCase();
   if (site === 'cross-site') return false;
-  const origin = req.headers.get('origin');
-  if (origin === null && site === 'same-site') return false;
-  if (hosted) return origin === null || origin === hostedOrigin(req);
+  let origin = req.headers.get('origin');
+  if (origin === null) {
+    if (site === 'same-site') return false;
+    const referer = req.headers.get('referer');
+    if (referer !== null) {
+      const page = URL.parse(referer);
+      if (!page || !['http:', 'https:'].includes(page.protocol)) return false;
+      origin = page.origin;
+    }
+  }
+  if (hosted) return origin === null || (origins ? origins.has(origin) : origin === hostedOrigin(req));
 
-  const port = loopbackPort(req.headers.get('host') ?? '');
-  if (!port || port !== peer?.localPort || !isLoopback(peer.remoteAddress)) return false;
+  const port = localRequestPort(req, peer);
+  if (!port) return false;
   if (origin === null) return true;
   const suffix = port === 80 ? '' : ':' + port;
   return ['127.0.0.1', 'localhost', '[::1]'].some(name => origin === 'http://' + name + suffix);
@@ -88,10 +108,15 @@ function acceptsBody(req: Request, route: string) {
   return type === 'application/json';
 }
 
-export function guardApiWrites(hosted: boolean): MiddlewareHandler {
+export function guardApiRequests(hosted: boolean, trustedOrigins?: readonly string[]): MiddlewareHandler {
+  const origins = trustedOrigins && new Set(trustedOrigins.map(httpOrigin).filter(origin => origin !== undefined));
   return async (c, next) => {
-    if (['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) return next();
-    if (!trustedSource(c.req.raw, peerSocket(c), hosted)) {
+    if (c.req.method === 'OPTIONS') return next();
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') {
+      if (hosted || localRequestPort(c.req.raw, peerSocket(c))) return next();
+      return c.json({ error: 'Forbidden request source' }, 403);
+    }
+    if (!trustedSource(c.req.raw, peerSocket(c), hosted, origins)) {
       return c.json({ error: 'Forbidden request source' }, 403);
     }
     const pattern = routePath(c, -1);

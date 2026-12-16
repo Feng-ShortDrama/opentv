@@ -57,11 +57,13 @@ export default defineConfig({
         configure(proxy) {
           // Translate only requests from this Vite listener, including fallback ports.
           proxy.on('proxyReq', (outgoing, incoming) => {
-            const { origin, host } = incoming.headers;
+            const { origin, host, referer } = incoming.headers;
             const port = incoming.socket.localPort;
-            if (port && (host === '127.0.0.1:' + port || host === 'localhost:' + port) &&
-                origin === 'http://' + host) {
-              outgoing.setHeader('Origin', apiOrigin);
+            if (!port || (host !== '127.0.0.1:' + port && host !== 'localhost:' + port)) return;
+            const uiOrigin = 'http://' + host;
+            if (origin === uiOrigin) outgoing.setHeader('Origin', apiOrigin);
+            if (origin === undefined && referer && URL.parse(referer)?.origin === uiOrigin) {
+              outgoing.setHeader('Referer', apiOrigin + '/');
             }
           });
         },

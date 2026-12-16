@@ -1,4 +1,4 @@
-import { guardApiWrites, mediaType, peerSocket } from './request-guard.ts';
+import { guardApiRequests, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -197,6 +197,9 @@ export interface ServerOptions {
   // Standalone owns the entire local store. A hosted adapter must supply
   // authorization before sharing a backend between users.
   canAccessProject?: (request: Request, projectId: string) => boolean;
+  // Hosted browser origins, e.g. ['https://studio.example']. When omitted,
+  // the gateway must strip client forwarding headers and set its public authority.
+  trustedOrigins?: readonly string[];
   // Resolve both IDs from an authenticated host session. Missing identity
   // hides private libraries, including unowned standalone data.
   getUserDataScope?: (request: Request) => UserDataScope | undefined;
@@ -420,7 +423,7 @@ export async function createServer(
 
   const app = new Hono();
   // Also covers /api/opentv and the independently mounted billing and remake routes.
-  app.use(standaloneApiPrefix + '/*', guardApiWrites(!!options.canAccessProject));
+  app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
   const diagnosticsRecorder = new DiagnosticsRecorder(150);
 
