@@ -48,6 +48,7 @@ async function createRealMediaFixtures(dir: string) {
 
   const pngPath = path.join(dir, 'grid.png');
   const mp4Path = path.join(dir, 'ball-video.mp4');
+  const mp3Path = path.join(dir, 'TV98-PR112.mp3');
 
   await execFileAsync(ffmpeg, [
     '-y', '-f', 'lavfi', '-i', 'color=c=#224466:s=64x64:d=0.1', '-frames:v', '1', pngPath,
@@ -57,15 +58,18 @@ async function createRealMediaFixtures(dir: string) {
     ...(await videoEncoderArgs(ffmpeg, 64, 64, 12)),
     '-pix_fmt', 'yuv420p', mp4Path,
   ]);
+  await execFileAsync(ffmpeg, [
+    '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', mp3Path,
+  ]);
 
   const pngBytes = await readFile(pngPath);
   const mp4Bytes = await readFile(mp4Path);
-  // The release FFmpeg can decode MP3 but ships without an MP3 encoder.
-  const mp3Bytes = VALID_MP3_BUFFER;
+  const mp3Bytes = await readFile(mp3Path);
 
   return {
     pngPath,
     mp4Path,
+    mp3Path,
     pngBytes,
     mp4Bytes,
     mp3Bytes,
@@ -909,7 +913,7 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
     ]);
     const opusPath = path.join(dir, 'valid.opus');
     await execFileAsync(ffmpeg, [
-      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'opus', '-strict', 'experimental', opusPath,
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'libopus', opusPath,
     ]);
     const vorbisPath = path.join(dir, 'valid-vorbis.ogg');
     await execFileAsync(ffmpeg, [
