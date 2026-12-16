@@ -972,6 +972,15 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       };
     });
     assert.deepEqual(layout, { divider: true, logo: true, animation: 'none' });
+    const rail = '.otv-composer-rail-track';
+    await page.waitForSelector(rail + '[data-fade-right]');
+    assert.equal(await page.$('[data-testid^="home-query-rail-"]'), null);
+    await page.hover(rail);
+    await page.mouse.wheel({ deltaY: 240 });
+    await page.waitForSelector(rail + '[data-fade-left]');
+    assert.ok(await page.$eval(rail, el => el.scrollLeft > 0));
+    await page.mouse.wheel({ deltaX: -480 });
+    await page.waitForFunction(selector => document.querySelector(selector)?.scrollLeft === 0, {}, rail);
     await page.$eval('.otv-home-main', el => { el.scrollTop = 180; });
     assert.ok(await page.$eval('.otv-home-main', el => el.scrollTop > 0));
     await page.click('[data-testid="nav-projects"]');

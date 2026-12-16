@@ -1159,7 +1159,7 @@ export function HomeView() {
             )}
           </div>
 
-          <PillRail variant="examples">
+          <PillRail>
             <Button
               type="button"
               variant="plain"
