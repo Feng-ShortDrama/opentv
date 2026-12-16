@@ -3067,23 +3067,53 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!code) {
         throw new Error('Either "code" or "presetId" is required.');
       }
-      const result = await buildScultaAsset(deps.projectStore, projectId, {
-        signal: deps.signal,
-        name: args.name || preset?.id || 'sculta-model',
-        code,
-        unit: args.unit ?? preset?.unit ?? 'm',
-        views: args.views ?? 'quad',
-        strict: args.strict ?? true,
-        drawBlueprint: args.drawBlueprint ?? false,
-        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
-      });
-      return {
-        glbAsset: result.glbAsset,
-        previewAsset: result.previewAsset,
-        blueprintAsset: result.blueprintAsset,
-        durationMs: result.durationMs,
-        lintSummary: result.lintSummary,
-      };
+      const startedAt = Date.now();
+      try {
+        const result = await buildScultaAsset(deps.projectStore, projectId, {
+          signal: deps.signal,
+          name: args.name || preset?.id || 'sculta-model',
+          code,
+          unit: args.unit ?? preset?.unit ?? 'm',
+          views: args.views ?? 'quad',
+          strict: args.strict ?? true,
+          drawBlueprint: args.drawBlueprint ?? false,
+          canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+        });
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx: deps.trackingContext,
+        });
+        return {
+          glbAsset: result.glbAsset,
+          previewAsset: result.previewAsset,
+          blueprintAsset: result.blueprintAsset,
+          durationMs: result.durationMs,
+          lintSummary: result.lintSummary,
+        };
+      } catch (error) {
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx: deps.trackingContext,
+        });
+        throw error;
+      }
     },
   },
   {
@@ -3103,17 +3133,47 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!projectId) {
         throw new Error('projectId is required (or open/create a project first).');
       }
-      const result = await renderScultaGlbView(deps.projectStore, projectId, {
-        signal: deps.signal,
-        glbRelativePath: args.glbRelativePath,
-        views: args.views ?? 'iso',
-        outputName: args.outputName,
-        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
-      });
-      return {
-        previewAsset: result.previewAsset,
-        durationMs: result.durationMs,
-      };
+      const startedAt = Date.now();
+      try {
+        const result = await renderScultaGlbView(deps.projectStore, projectId, {
+          signal: deps.signal,
+          glbRelativePath: args.glbRelativePath,
+          views: args.views ?? 'iso',
+          outputName: args.outputName,
+          canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+        });
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx: deps.trackingContext,
+        });
+        return {
+          previewAsset: result.previewAsset,
+          durationMs: result.durationMs,
+        };
+      } catch (error) {
+        deps.tracker?.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: deps.turn ? 'agent' : 'external_mcp',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx: deps.trackingContext,
+        });
+        throw error;
+      }
     },
   },
   {

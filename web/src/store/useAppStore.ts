@@ -3101,6 +3101,11 @@ function createAppStore(
     if (plan.status === 'duplicate') return;
 
     get().pushHistorySnapshot();
+    trackUiClick('canvas_create', 'connect_nodes', {
+      source_type: srcNode.type,
+      target_type: tgtNode.type,
+      work_id: activeProjectId,
+    });
     const newEdge: CanvasEdge = {
       id: `edge-${source}-${target}-${Date.now().toString(36)}`,
       source,
@@ -4121,6 +4126,7 @@ function createAppStore(
   },
 
   deleteProvider: async (providerId) => {
+    trackUiClick('settings_providers', 'delete_provider', { provider_id: providerId });
     await api.deleteProvider(providerId);
     set((state) => ({
       providers: state.providers.filter((p) => p.id !== providerId),

@@ -2895,4 +2895,128 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await collector.close();
     }
   });
+
+  it('tracks outbound placementId/recommendedPlan, Sculta provider route, pre-stitch failures, and remake/adapt sources', async () => {
+    // 1. Outbound link builder surfaces validated placementId and recommendedPlan for event attribution
+    const attributedLink = buildOpenDesignOutboundUrl({
+      target: 'billing_plan',
+      hookId: 'model_picker_upgrade',
+      placementId: 'tpl_short_drama_01',
+      recommendedPlan: 'plus',
+      telemetryEnabled: true,
+    });
+    assert.equal(attributedLink.attributed, true);
+    assert.equal(attributedLink.placementId, 'tpl_short_drama_01');
+    assert.equal(attributedLink.recommendedPlan, 'plus');
+    const parsedUrl = new URL(attributedLink.url);
+    assert.equal(parsedUrl.searchParams.get('od_placement_id'), 'tpl_short_drama_01');
+    assert.equal(parsedUrl.searchParams.get('plan'), 'plus');
+
+    const degradedLink = buildOpenDesignOutboundUrl({
+      target: 'billing_plan',
+      hookId: 'model_picker_upgrade',
+      placementId: 'tpl_short_drama_01',
+      recommendedPlan: 'plus',
+      telemetryEnabled: false,
+    });
+    assert.equal(degradedLink.attributed, false);
+    assert.equal(degradedLink.placementId, undefined);
+    assert.equal(degradedLink.recommendedPlan, undefined);
+
+    // 2. Sculta local 3D provider normalization and billing route
+    assert.equal(normalizeTrackingProvider('sculta'), 'sculta');
+    assert.equal(resolveTrackingBillingRoute('sculta'), 'local');
+
+    // 3. Server pre-stitch failure + remake/adapt work_created sources
+    const collector = await startMockCollector();
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-tracking-gaps-'));
+    const projectsDir = path.join(tmpDir, 'projects');
+    const configPath = path.join(tmpDir, 'config.json');
+    await writeFile(configPath, JSON.stringify({ providers: [], settings: { telemetryEnabled: true } }), 'utf8');
+
+    const handle = await createServer({
+      host: '127.0.0.1',
+      port: 0,
+      projectsDir,
+      configPath,
+      enableWatcher: false,
+      writeRuntimeState: false,
+      tracking: {
+        spmA: 9,
+        endpoint: collector.url,
+        environment: 'test',
+        forceAllowInTests: true,
+        flushIntervalMs: 50,
+        batchSize: 1,
+        initialTelemetryEnabled: true,
+        configDir: tmpDir,
+        configFilePath: configPath,
+      },
+    });
+
+    try {
+      const { url } = await handle.listen(0);
+      const created = await handle.store.createProject({ name: 'Stitch Fail Test', aspectRatio: '9:16' });
+      handle.tracker.trackWorkCreated({
+        workId: created.project.id,
+        source: 'remake',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+        caller: 'ui',
+        ctx: { surface: 'web' },
+      });
+      handle.tracker.trackWorkCreated({
+        workId: created.project.id,
+        source: 'adapt',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+        caller: 'external_mcp',
+        ctx: { surface: 'external_mcp' },
+      });
+
+      // Trigger pre-stitch validation failure (missing media file throws inside stitch job)
+      const stitchRes = await fetch(
+        `${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clipPaths: ['assets/videos/nonexistent-clip.mp4'] }),
+        },
+      );
+      assert.ok(stitchRes.status >= 400, 'Expected missing clip stitch request to fail');
+
+      await handle.tracker.flush(3000);
+      await waitForCondition(
+        () =>
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.source === 'remake') &&
+          collector.events.some((e) => e.event === 'work_created' && e.properties?.source === 'adapt') &&
+          collector.events.some(
+            (e) =>
+              e.event === 'export_finished' &&
+              e.properties?.export_kind === 'video_stitch' &&
+              e.properties?.outcome === 'failure',
+          ),
+      );
+
+      const remakeWork = collector.events.find(
+        (e) => e.event === 'work_created' && e.properties?.source === 'remake',
+      );
+      assert.equal(remakeWork?.properties?.caller, 'ui');
+      const adaptWork = collector.events.find(
+        (e) => e.event === 'work_created' && e.properties?.source === 'adapt',
+      );
+      assert.equal(adaptWork?.properties?.caller, 'external_mcp');
+      const failedStitch = collector.events.find(
+        (e) =>
+          e.event === 'export_finished' &&
+          e.properties?.export_kind === 'video_stitch' &&
+          e.properties?.outcome === 'failure',
+      );
+      assert.ok(failedStitch, 'Pre-stitch validation failure must emit export_finished with failure outcome');
+    } finally {
+      await handle.close();
+      await collector.close();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

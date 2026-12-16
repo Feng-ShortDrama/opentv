@@ -54,6 +54,7 @@ import type {
 import { api } from '@/api/client';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
 import {
   Director3DViewport,
@@ -837,6 +838,10 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
       return;
     }
     if (!viewportRef.current || capturing) return;
+    trackUiClick('director_3d', 'capture_view', {
+      option_value: viewMode,
+      work_id: project.id,
+    });
     setCapturing(true);
     try {
       const targetAspect: DirectorAspectRatio =
@@ -906,6 +911,10 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
       return;
     }
     if (!viewportRef.current || syncingAll) return;
+    trackUiClick('director_3d', 'sync_all_cameras', {
+      camera_count: stage.cameras.length,
+      work_id: project.id,
+    });
 
     setSyncingAll(true);
     try {
@@ -1909,7 +1918,12 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     type="button"
                     variant="outline"
                     size="xs"
-                    onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+                    onClick={() => {
+                      trackUiClick('director_3d', 'open_sculta', {
+                        work_id: project?.id,
+                      });
+                      openModal('sculta-3d', stage.glbRelativePath);
+                    }}
                     icon={<RiCodeSSlashLine size={12} aria-hidden="true" />}
                   >
                     {isZh ? '建模代码' : 'Modeling Code'}

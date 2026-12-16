@@ -3478,6 +3478,8 @@ export class WorkflowExecutor {
         const nodes = await repairOnce({
           project, canvas: finalCanvas, store: this.store, providers: this.providers,
           selected: targetIds ?? known, key: workflowIdempotencyKey, signal, check, asRef: toAssetRef,
+          tracker: this.tracker,
+          tracking: options.tracking,
           report: message => { job = this.upsertJob({ ...job, progress: 98, message }); },
           bill: async cost => {
             totalCostUsd += cost;

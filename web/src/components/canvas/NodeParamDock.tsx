@@ -2788,7 +2788,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         type="button"
                         variant="plain"
                         className={cn('otv-seg-tab', modelTab === m.id && 'active')}
-                        onClick={() => setModelTab(m.id)}
+                        onClick={() => {
+                          setModelTab(m.id);
+                          trackUiClick('node_dock', 'switch_model_tab', {
+                            option_value: m.id,
+                            node_type: node.type,
+                          });
+                        }}
                       >
                         {m.label}
                       </Button>

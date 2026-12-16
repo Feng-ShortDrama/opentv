@@ -1586,13 +1586,16 @@ export async function createServer(
 
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+      const stitchStartedMs = Date.now();
+      let stitchTracked = false;
+      const absClips: StitchClipInput[] = [];
+      let resolvedSrt = body.subtitlesSrt;
+      try {
       const project = await store.getProject(projectId);
       let canvas = await store.getCanvas(projectId, canvasId);
 
       const timeline = body.timeline;
-      const absClips: StitchClipInput[] = [];
       let absAudios: StitchAudioInput[] = [];
-      let resolvedSrt = body.subtitlesSrt;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
       if (timeline) {
@@ -1872,8 +1875,6 @@ export async function createServer(
         emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job } });
       }
 
-      const stitchStartedMs = Date.now();
-
       let stitched;
       try {
         stitched = await ffmpegMedia.stitchClips({
@@ -1896,6 +1897,7 @@ export async function createServer(
           signal.throwIfAborted();
         }
       } catch (error) {
+        stitchTracked = true;
         tracker.trackExportFinished({
           workId: projectId,
           exportKind: 'video_stitch',
@@ -2061,6 +2063,7 @@ export async function createServer(
         emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job: completedJob } });
       }
 
+      stitchTracked = true;
       tracker.trackExportFinished({
         workId: projectId,
         exportKind: 'video_stitch',
@@ -2074,6 +2077,23 @@ export async function createServer(
       });
 
       return { job: completedJob, asset, canvas };
+      } catch (error) {
+        if (!stitchTracked) {
+          tracker.trackExportFinished({
+            workId: projectId,
+            exportKind: 'video_stitch',
+            format: 'mp4',
+            caller: 'ui',
+            durationMs: Date.now() - stitchStartedMs,
+            outcome: signal.aborted ? 'cancelled' : 'failure',
+            clipCount: absClips.length,
+            hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+            error,
+            ctx: stitchCtx,
+          });
+        }
+        throw error;
+      }
     });
   });
 
@@ -2197,6 +2217,7 @@ export async function createServer(
       name?: string;
       locale?: string;
     };
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'template-canvas', projectId, message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
       const result = await templateStore.instantiateCanvas(
         store,
@@ -2218,6 +2239,16 @@ export async function createServer(
         projectId,
         canvasId: result.canvas.id,
         payload: { canvas: result.canvas },
+      });
+      tracker.trackWorkCreated({
+        workId: projectId,
+        source: 'template',
+        kind: project.kind,
+        templateId: result.template.id,
+        isOfficialTemplate: result.template.source !== 'custom',
+        aspectRatio: project.aspectRatio,
+        caller: 'ui',
+        ctx,
       });
       return result;
     }, 201);
@@ -2389,18 +2420,50 @@ export async function createServer(
     if (!body?.code?.trim()) {
       return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
     }
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      return buildScultaAsset(store, projectId, {
-        signal,
-        onPersist: () => progress(90, '正在保存素材', false),
-        name: body.name,
-        code: body.code,
-        unit: body.unit,
-        views: body.views,
-        strict: body.strict,
-        drawBlueprint: body.drawBlueprint,
-        canvasId: body.canvasId,
-      });
+      const startedAt = Date.now();
+      try {
+        const result = await buildScultaAsset(store, projectId, {
+          signal,
+          onPersist: () => progress(90, '正在保存素材', false),
+          name: body.name,
+          code: body.code,
+          unit: body.unit,
+          views: body.views,
+          strict: body.strict,
+          drawBlueprint: body.drawBlueprint,
+          canvasId: body.canvasId,
+        });
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
     }, 201);
   });
 
@@ -2415,15 +2478,47 @@ export async function createServer(
     if (!body?.glbRelativePath?.trim()) {
       return c.json({ error: 'glbRelativePath is required.' }, 400);
     }
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      return renderScultaGlbView(store, projectId, {
-        signal,
-        onPersist: () => progress(90, '正在保存素材', false),
-        glbRelativePath: body.glbRelativePath,
-        views: body.views,
-        outputName: body.outputName,
-        canvasId: body.canvasId,
-      });
+      const startedAt = Date.now();
+      try {
+        const result = await renderScultaGlbView(store, projectId, {
+          signal,
+          onPersist: () => progress(90, '正在保存素材', false),
+          glbRelativePath: body.glbRelativePath,
+          views: body.views,
+          outputName: body.outputName,
+          canvasId: body.canvasId,
+        });
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
     });
   });
 
@@ -3079,8 +3174,8 @@ export async function createServer(
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 
-  const remakeService = new RemakeService(store, providers);
-  const adaptService = new AdaptService(store, providers, remakeService);
+  const remakeService = new RemakeService(store, providers, tracker);
+  const adaptService = new AdaptService(store, providers, remakeService, { tracker });
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
       const project = await store.getProject(projectId).catch(() => null);
@@ -3107,6 +3202,7 @@ export async function createServer(
     providers,
     remakeService,
     adaptService,
+    tracker,
     onProjectCreated: watchCreatedProject,
   });
 

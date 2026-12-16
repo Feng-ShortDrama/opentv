@@ -228,6 +228,7 @@ export const UI_CLICK_REGISTRY = {
   canvas_create: {
     add_node: { tier: 'core', navTarget: 'none' },
     add_preset_chain: { tier: 'core', navTarget: 'none' },
+    connect_nodes: { tier: 'core', navTarget: 'none' },
   },
   canvas_run: {
     run_node: { tier: 'core', navTarget: 'none' },
@@ -239,6 +240,7 @@ export const UI_CLICK_REGISTRY = {
   },
   node_dock: {
     select_model: { tier: 'core', navTarget: 'none' },
+    switch_model_tab: { tier: 'utility', navTarget: 'none' },
     select_take: { tier: 'core', navTarget: 'none' },
   },
   canvas_node_error: {
@@ -256,6 +258,28 @@ export const UI_CLICK_REGISTRY = {
     open_director_3d: { tier: 'core', navTarget: 'modal' },
     sync_cameras: { tier: 'core', navTarget: 'none' },
     build_scene: { tier: 'core', navTarget: 'none' },
+  },
+  director_3d: {
+    capture_view: { tier: 'core', navTarget: 'none' },
+    sync_all_cameras: { tier: 'core', navTarget: 'none' },
+    open_sculta: { tier: 'core', navTarget: 'modal' },
+  },
+  video_editor: {
+    render_export: { tier: 'core', navTarget: 'none' },
+  },
+  asset_drawer: {
+    switch_tab: { tier: 'navigation', navTarget: 'none' },
+    switch_scope: { tier: 'utility', navTarget: 'none' },
+    upload_asset: { tier: 'core', navTarget: 'none' },
+    insert_asset: { tier: 'core', navTarget: 'none' },
+  },
+  remake: {
+    create_session: { tier: 'core', navTarget: 'none' },
+    generate_cast: { tier: 'core', navTarget: 'none' },
+    start_job: { tier: 'core', navTarget: 'none' },
+    analyze_reference: { tier: 'core', navTarget: 'none' },
+    draft_script: { tier: 'core', navTarget: 'none' },
+    build_workflow: { tier: 'core', navTarget: 'canvas' },
   },
   storyboard: {
     stitch_all: { tier: 'core', navTarget: 'none' },
@@ -340,6 +364,11 @@ export const UI_CLICK_REGISTRY = {
   settings_providers: {
     save_provider: { tier: 'core', navTarget: 'none' },
     test_provider: { tier: 'core', navTarget: 'none' },
+    delete_provider: { tier: 'utility', navTarget: 'none' },
+  },
+  settings_models: {
+    set_default_model: { tier: 'core', navTarget: 'none' },
+    set_default_agent: { tier: 'core', navTarget: 'none' },
   },
   settings_account: {
     open_go: { tier: 'core', navTarget: 'external' },

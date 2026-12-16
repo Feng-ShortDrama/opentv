@@ -1279,6 +1279,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     ...process.env,
     OPEN_DESIGN_AMR_PROFILE: 'prod',
     VELA_PROFILE: 'prod',
+    OPENTV_TRACKING_HOOK_ID: hookId,
+    OPENTV_TRACKING_ENTRY_ID: entryId,
+    OPENTV_TRACKING_ENTRY_AT: entryOccurredAt,
   };
   const child = spawn(bin, ['login'], {
     env,

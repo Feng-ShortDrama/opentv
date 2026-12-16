@@ -153,6 +153,8 @@ export interface BuiltOutboundLink {
   readonly utmSource: typeof OPENTV_PRODUCT;
   readonly utmMedium: string;
   readonly utmCampaign: string;
+  readonly placementId?: string;
+  readonly recommendedPlan?: string;
 }
 
 export type TracertEnvironment = 'prod' | 'test';
@@ -207,6 +209,7 @@ const KNOWN_PROVIDER_IDS = new Set([
   'deepseek',
   'comfyui',
   'local-minimax-h3',
+  'sculta',
   'openai-compatible',
   'volcengine-ark',
   'ark',
@@ -559,6 +562,7 @@ export function resolveTrackingBillingRoute(
     pid === 'local-minimax-h3' ||
     pid === 'local-h3' ||
     pid === 'comfyui' ||
+    pid === 'sculta' ||
     kind === 'local-video'
   ) {
     return 'local';
@@ -1206,12 +1210,15 @@ export function buildOpenDesignOutboundUrl(
   parsed.searchParams.set('utm_campaign', utmCampaign);
   parsed.searchParams.set('utm_content', input.hookId);
   const safePlacement = (input.placementId ?? '').trim().slice(0, 128);
-  if (safePlacement && /^[A-Za-z0-9_.:-]{1,128}$/.test(safePlacement)) {
-    parsed.searchParams.set('od_placement_id', safePlacement);
+  const validPlacement =
+    safePlacement && /^[A-Za-z0-9_.:-]{1,128}$/.test(safePlacement) ? safePlacement : undefined;
+  if (validPlacement) {
+    parsed.searchParams.set('od_placement_id', validPlacement);
   }
   const safePlan = (input.recommendedPlan ?? '').trim().toLowerCase();
-  if (safePlan && /^(free|go|plus|pro|max|ultra)$/.test(safePlan)) {
-    parsed.searchParams.set('plan', safePlan);
+  const validPlan = safePlan && /^(free|go|plus|pro|max|ultra)$/.test(safePlan) ? safePlan : undefined;
+  if (validPlan) {
+    parsed.searchParams.set('plan', validPlan);
   }
 
   return Object.freeze({
@@ -1225,6 +1232,8 @@ export function buildOpenDesignOutboundUrl(
     utmSource: OPENTV_PRODUCT,
     utmMedium,
     utmCampaign,
+    ...(validPlacement ? { placementId: validPlacement } : {}),
+    ...(validPlan ? { recommendedPlan: validPlan } : {}),
   });
 }
 
