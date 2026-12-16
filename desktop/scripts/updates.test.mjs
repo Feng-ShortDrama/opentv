@@ -500,9 +500,13 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
   }
   const updates = createDesktopUpdates(options);
   const stop = updates.start(monitor);
+  t.mock.timers.tick(11_999);
+  await flush();
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(1);
   await flush();
   assert.deepEqual(calls, ['check']);
-  t.mock.timers.tick(interval);
+  t.mock.timers.tick(interval - 12_000);
   monitor.emit('resume');
   t.mock.timers.tick(30_000);
   const manual = updates.check('manual');
@@ -591,6 +595,11 @@ describe('desktop update entry points', () => {
     const dialogs = [];
     const actions = [];
     const healthEvents = [];
+    const launches = [];
+    const splashes = [];
+    const proxyCalls = [];
+    const electronReady = Promise.withResolvers();
+    let starts = 0;
     const navigations = [];
     const pages = [];
     const errors = [];
@@ -603,13 +612,18 @@ describe('desktop update entry points', () => {
     let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
     const defaultSession = {
+      async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
       setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
     };
     const sender = Object.assign(new EventEmitter(), {
       session: defaultSession,
       mainFrame: { url: 'http://localhost/projects/one' },
       getURL() { return this.mainFrame.url; },
-      async executeJavaScript() { actions.push('save'); return true; },
+      async executeJavaScript(code) {
+        if (code.includes('home-view')) return true;
+        actions.push('save');
+        return true;
+      },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
     });
@@ -639,6 +653,9 @@ describe('desktop update entry points', () => {
       session: { defaultSession },
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
+        commandLine: { appendSwitch(name, value) {
+          assert.deepEqual([name, value], ['ignore-connections-limit', '127.0.0.1,localhost']);
+        } },
         getGPUInfo: async () => ({}), getGPUFeatureStatus: () => ({}),
         requestSingleInstanceLock(data) {
           lockRequests.push(data);
@@ -678,7 +695,7 @@ describe('desktop update entry points', () => {
           assert.deepEqual([...args], ['--']);
           return startup.protocol ?? true;
         },
-        isReady: () => true, whenReady: async () => {},
+        isReady: () => true, whenReady: () => electronReady.promise,
       }),
       BrowserWindow: class extends EventEmitter {
         static getFocusedWindow() { return null; }
@@ -689,7 +706,11 @@ describe('desktop update entry points', () => {
           if (options.modal) {
             this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
             pages.push(this);
-          } else window = this;
+          } else {
+            assert.equal(options.show, true);
+            assert.equal(options.webPreferences.v8CacheOptions, 'bypassHeatCheck');
+            window = this;
+          }
         }
         destroy() { this.destroyed = true; this.emit('closed'); }
         hide() { this.visible = false; actions.push('hide'); }
@@ -711,6 +732,11 @@ describe('desktop update entry points', () => {
         }
         async loadURL(url) {
           if (pages.includes(this)) { this.url = url; return; }
+          if (url.startsWith('data:text/html')) {
+            splashes.push(url);
+            await startup.splash?.promise;
+            return;
+          }
           navigations.push(url);
           await startup.load?.promise;
           this.url = url;
@@ -764,11 +790,17 @@ describe('desktop update entry points', () => {
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: () => ({
         isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
-        capture: (event, facts) => healthEvents.push({ event, ...facts }),
+        capture: (event, facts) => (event === 'desktop_startup' ? launches : healthEvents).push({ event, ...facts }),
       }) },
-      './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
+      './updateTracking.ts': startup.tracking
+        ? { then: resolve => startup.tracking.promise.then(resolve) }
+        : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
-        constructor(options) { sidecarDir = options.projectsDir; sidecarDiagnostics = options.diagnostics; }
+        constructor(options) {
+          sidecarDir = options.projectsDir;
+          sidecarDiagnostics = options.diagnostics;
+          this.resolveProxy = options.resolveProxy;
+        }
         async stop() {
           actions.push('stop');
           startup.sidecar?.reject(new Error('Stopped before healthy'));
@@ -776,7 +808,14 @@ describe('desktop update entry points', () => {
           await startup.stopping?.promise;
         }
         async archive() { return undefined; }
-        async start() { return startup.sidecar?.promise ?? { appUrl: 'http://localhost' }; }
+        async healthy() { return true; }
+        isRunning() { return startup.exited !== true || starts > 1; }
+        async start() {
+          starts++;
+          void this.resolveProxy('https://example.invalid/');
+          if (starts === 1 && startup.sidecar) return startup.sidecar.promise;
+          return { appUrl: 'http://localhost', managed: true };
+        }
       } },
       './updates.ts': {
         createShutdown,
@@ -794,7 +833,7 @@ describe('desktop update entry points', () => {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
-        loader: 'ts', format: 'cjs', platform: 'node',
+        loader: 'ts', format: 'cjs', platform: 'node', supported: { 'dynamic-import': false },
         define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false', __OPENTV_UPDATE_CHANNEL__: JSON.stringify(channel) },
       });
       try {
@@ -817,11 +856,18 @@ describe('desktop update entry points', () => {
         return { forwarded: lockRequests[0] };
       }
     }
+    t.after(() => electron.app.emit('will-quit'));
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(starts, 1);
+    assert.deepEqual(proxyCalls, []);
+    electronReady.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(proxyCalls, ['https://example.invalid/']);
+    assert.equal(splashes.length, 1);
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : [profileName, 'OpenDesign TV']);
-    t.after(() => electron.app.emit('will-quit'));
     return {
+      launches, splashes, get starts() { return starts; },
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
       home, electron, pages, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
       app: electron.app, window, navigations, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
@@ -830,6 +876,58 @@ describe('desktop update entry points', () => {
       get toast() { return toast; }, get activate() { return activate; },
       native: electron.autoUpdater, get checks() { return checks; },
     };
+  }
+
+  test('the splash follows the native locale before the workspace loads', async t => {
+    for (const [locale, text] of [['en-US', 'Starting…'], ['zh-CN', '正在启动…'], ['ja-JP', '起動中…'], ['ko-KR', '시작 중…']]) {
+      const { splashes } = await desktopFixture(t, 'linux', false, 'silent', {}, locale);
+      assert.ok(decodeURIComponent(splashes[0]).includes(text));
+    }
+  });
+
+  test('a splash crash and interrupted navigation share a single fatal startup path', async t => {
+    const splash = Promise.withResolvers();
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { splash });
+    f.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+    splash.reject(new Error('ERR_ABORTED'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.navigations, []);
+    assert.deepEqual(f.healthEvents.map(item => item.outcome), ['failure']);
+    assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
+    assert.equal(f.dialogs.length, 1);
+    assert.match(f.dialogs[0].detail, /Incident ID/);
+  });
+
+  test('the first home frame is measured once even if the update module is late', async t => {
+    const tracking = Promise.withResolvers();
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { tracking });
+    assert.deepEqual(f.navigations, ['http://localhost/']);
+    assert.deepEqual(f.launches.map(item => item.event), ['desktop_startup']);
+    assert.ok(f.launches[0].home_interactive_ms >= f.launches[0].window_shown_ms);
+    tracking.resolve({ createUpdateTracking: () => ({ report() {}, flush() {} }) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.launches.length, 1);
+  });
+
+  for (const state of ['failed', 'exited', 'pending']) {
+    test('Mac reopen after closing the splash shares or retries a ' + state + ' boot', async t => {
+      const sidecar = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { sidecar, exited: state === 'exited' });
+      const closed = once(f.window, 'closed');
+      f.window.close();
+      await closed;
+      assert.deepEqual(f.actions, []);
+      assert.deepEqual(f.dialogs, []);
+      if (state === 'failed') sidecar.reject(new Error('first boot failed'));
+      if (state === 'exited') sidecar.resolve({ appUrl: 'http://old', managed: true });
+      await new Promise(resolve => setImmediate(resolve));
+      f.app.emit('activate');
+      if (state === 'pending') sidecar.resolve({ appUrl: 'http://localhost', managed: true });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.starts, state === 'pending' ? 1 : 2);
+      assert.deepEqual(f.navigations, ['http://localhost/']);
+      assert.deepEqual(f.errors, []);
+    });
   }
 
   test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
@@ -1146,6 +1244,17 @@ describe('desktop update entry points', () => {
     });
   }
 
+  test('closing during navigation away from the splash skips the canvas save probe', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { load: Promise.withResolvers() });
+    f.window.webContents.getURL = () => f.splashes[0];
+    const closed = once(f.window, 'closed');
+    f.window.close();
+    await closed;
+    assert.deepEqual(f.actions, []);
+    assert.deepEqual(f.dialogs, []);
+    assert.deepEqual(f.healthEvents, []);
+  });
+
   test('closing a loading Mac window drops the launch without forcing app quit', async t => {
     const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { load: Promise.withResolvers() });
     const closed = once(f.window, 'closed');
@@ -1163,6 +1272,9 @@ describe('desktop update entry points', () => {
     const message = t.mock.method(f.electron.dialog, 'showMessageBox');
     const save = t.mock.fn(async () => ({ canceled: true }));
     f.electron.dialog.showSaveDialog = save;
+    assert.equal(f.window.isVisible(), true);
+    // Simulate a hidden startup window. Both native dialogs must remain accessible.
+    f.window.visible = false;
     assert.equal(f.window.isVisible(), false);
     f.sidecarDiagnostics.message({ type: 'fault', reason: 'startup_failed', fault: { name: 'TypeError' } });
     f.sidecarDiagnostics.exited(1, null);
@@ -1535,7 +1647,7 @@ describe('desktop update entry points', () => {
       const { dialogs, result, updater, updates, actions, native } = fixture;
       updater.emit('update-downloaded');
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
-      await new Promise(resolve => setImmediate(resolve));
+      await updates.check('startup');
       assert.equal(fixture.menuCount, 2, 'ZIP ready, Squirrel verification deferred until shutdown');
       native.emit('update-downloaded');
       await new Promise(resolve => setImmediate(resolve));
@@ -1592,7 +1704,7 @@ describe('desktop update entry points', () => {
         ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', toastRequest(['--', ...args]));
       second(toastUri);
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
-      await new Promise(resolve => setImmediate(resolve));
+      await fixture.updates.check('startup');
       const { toast, activate } = fixture;
       assert.match(toast.toastXml, /activationType="protocol"/);
       const uri = toast.toastXml.match(/launch="([^"]+)"/)[1];
@@ -1721,7 +1833,7 @@ describe('desktop update entry points', () => {
       const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { protocol: false });
       const { result, actions, dialogs } = fixture;
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
-      await new Promise(resolve => setImmediate(resolve));
+      await fixture.updates.check('startup');
       const { toast, activate } = fixture;
       assert.match(toast.toastXml, /<audio silent="true"/);
       assert.ok(toast.toastXml.includes(toast.title) && toast.toastXml.includes(toast.body));
@@ -1920,6 +2032,7 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
       process.send({ type: 'opentv:secret', id: '1', operation: 'seal', data: 'private-value' });
       console.log('OpenTV server listening private-stdout access_token=private-value');
       console.error('ENOSPC private-stderr');
+      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT });
     });
     process.on('message', () => process.exit(0));
   `);

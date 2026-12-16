@@ -125,7 +125,7 @@ jobs:
               esac
 
               case "$file" in
-                desktop/*|shared/*|server/media/*|server/executables.ts|server/providers/opendesign.ts|package.json|package-lock.json|.github/workflows/ci.yml)
+                desktop/*|shared/*|server/*|mcp/*|web/*|package.json|package-lock.json|.github/workflows/ci.yml)
                   run_desktop=true
                   ;;
               esac
@@ -351,6 +351,9 @@ jobs:
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
+          node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+          if [ ! -s web/dist/index.html ]; then npm run build; fi
+          (cd desktop && node scripts/build.mjs && node scripts/smoke-main.mjs && node --experimental-strip-types scripts/check-budgets.mjs)
 
       - name: Build and check the OpenDesign product
         if: needs.scope.outputs.run_product != 'false'

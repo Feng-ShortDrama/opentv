@@ -83,7 +83,7 @@ const optionalBodies = new Set([
     '/projects/:id/agent/sessions/:sid/' + action),
 ]);
 
-const multipartRoutes = new Set([
+export const multipartRoutes: ReadonlySet<string> = new Set([
   'POST /remake/sessions', 'PATCH /remake/sessions/:projectId/roles/:roleId',
   'POST /remake/sessions/:projectId/swap-actor', 'POST /remake/adapt/analyze',
   'POST /remake/adapt/:analysisId/upload-cast',

@@ -29,12 +29,15 @@ test('a managed exit notifies once, reuses its fallback port and ignores a reque
   await writeFile(path.join(root, 'server/index.mjs'), `
     import { createServer } from 'node:http';
     process.on('message', () => process.exit(0));
-    createServer((req, res) => res.end(JSON.stringify({ok: true, pid: process.pid})))
-      .listen(+process.env.PORT, '127.0.0.1');
+    createServer((req, res) => res.end(JSON.stringify({ok: req.url === '/api/health?media=0', pid: process.pid})))
+      .listen(+process.env.PORT, '127.0.0.1', () => {
+        process.send({type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT});
+      });
   `);
   const exits = [];
   manager.onUnexpectedExit = () => exits.push('exit');
   const { appUrl } = await manager.start();
+  assert.equal(await manager.healthy(), true);
   const child = manager.child;
   const exited = once(child, 'exit');
   child.kill('SIGKILL');
@@ -43,6 +46,29 @@ test('a managed exit notifies once, reuses its fallback port and ignores a reque
   assert.equal((await manager.start()).appUrl, appUrl);
   await Promise.all([manager.stop(), manager.stop()]);
   assert.deepEqual(exits, ['exit']);
+});
+
+test('shutdown aborts an IPC wait and reaps the unready managed child', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-abort-'));
+  const spawned = Promise.withResolvers();
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, packaged: true, onSpawn: () => spawned.resolve(manager.child),
+  });
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server/index.mjs'), `
+    process.on('message', message => { if (message === 'opentv:shutdown') process.exit(0); });
+  `);
+  const controller = new AbortController();
+  const starting = manager.start(controller.signal);
+  const child = await spawned.promise;
+  controller.abort();
+  await Promise.all([assert.rejects(starting, /cancelled/), manager.stop()]);
+  assert.equal(manager.isRunning(), false);
+  assert.equal(child.exitCode, 0);
 });
 
 test('shutdown during async port allocation cancels the pending spawn', async t => {
@@ -212,6 +238,44 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
     { reason: 'crashed', code: 1, paused: false }, { reason: 'oom', code: 1, paused: false },
     { reason: 'launch-failed', code: 1, paused: true },
   ]);
+});
+
+test('early supervised boot shares one child and follows a restart during splash', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const splash = Promise.withResolvers();
+  const loads = [];
+  let starts = 0;
+  let stops = 0;
+  const manager = {
+    async start() { return { managed: true, appUrl: 'http://127.0.0.1:' + (41000 + ++starts) }; },
+    isRunning: () => true,
+    async stop() { stops++; },
+  };
+  const recovery = desktopRecovery({
+    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
+    shuttingDown: () => false, publish() {}, ready() {},
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: new EventEmitter(), isDestroyed: () => false,
+    async loadURL(url) { loads.push(url); if (url === 'splash') await splash.promise; },
+  });
+  await recovery.start();
+  const opening = recovery.open(win, assert.fail, { splash: 'splash' });
+  assert.equal(recovery.canFlush(), false);
+  assert.deepEqual([starts, stops], [1, 0]);
+  assert.deepEqual(loads, ['splash']);
+  manager.onUnexpectedExit();
+  await settle();
+  splash.resolve();
+  await settle();
+  assert.deepEqual(loads, ['splash']);
+  t.mock.timers.tick(1000);
+  await opening;
+  assert.deepEqual(loads, ['splash', 'http://127.0.0.1:41002/']);
+  assert.deepEqual([starts, stops], [2, 1]);
+  assert.equal(recovery.canFlush(), true);
+  await recovery.stop();
+  assert.equal(stops, 2);
 });
 
 test('same-port recovery preserves the canvas, a moved origin uses the save guard and retains the route', async t => {

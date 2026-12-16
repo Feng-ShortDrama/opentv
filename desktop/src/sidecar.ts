@@ -6,7 +6,10 @@ import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { toolchainDirs } from '../../server/toolchain.ts';
+import { access } from 'node:fs/promises';
+import { prewarmAppImage } from './prewarm.ts';
+import { readSidecarRss, waitForSidecar } from './sidecar-ipc.ts';
+import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -50,19 +53,20 @@ export function resolveSidecarRuntimeBinary(options: {
   return execPath;
 }
 
-export function augmentDesktopPath(
+export async function augmentDesktopPath(
   basePath = process.env.PATH || '',
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): Promise<string> {
   const delimiter = platform === 'win32' ? ';' : path.delimiter;
-  const candidates = toolchainDirs(env, platform);
+  const candidates = await asyncToolchainDirs(env, platform);
+  const available = await Promise.all(candidates.map(dir => access(dir).then(() => true, () => false)));
   const existing = basePath.split(delimiter).filter(Boolean);
   const seen = new Set(existing.map(dir => (platform === 'win32' ? dir.toLowerCase() : dir)));
   const merged = [...existing];
-  for (const dir of candidates) {
+  for (const [i, dir] of candidates.entries()) {
     const key = platform === 'win32' ? dir.toLowerCase() : dir;
-    if (existsSync(dir) && !seen.has(key)) {
+    if (available[i] && !seen.has(key)) {
       seen.add(key);
       merged.push(dir);
     }
@@ -118,24 +122,14 @@ export async function findFreePort(host = '127.0.0.1'): Promise<number> {
   });
 }
 
-export async function waitForServerHealth(
-  origin: string,
-  options: { timeoutMs?: number; isAlive?: () => boolean; pid?: number } = {},
-): Promise<void> {
-  const timeoutMs = options.timeoutMs ?? 45_000;
+// An external development API has no parent IPC channel.
+async function waitForDevServer(origin: string, signal?: AbortSignal) {
+  const timeoutMs = 45_000;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
-  let slow = false;
-
   while (Date.now() < deadline) {
-    if (options.isAlive && !options.isAlive()) {
-      throw new Error('OpenDesign TV backend process exited before becoming healthy.');
-    }
-    if (!slow && Date.now() >= deadline - timeoutMs + 10_000) {
-      slow = true;
-      console.warn('[opentv-sidecar] still waiting for startup after 10s');
-    }
-    if (await checkServerHealth(origin, options.pid)) return;
+    signal?.throwIfAborted();
+    if (await checkServerHealth(origin)) return;
     const waitMs = HEALTH_POLL_INTERVALS_MS[Math.min(attempt, HEALTH_POLL_INTERVALS_MS.length - 1)]!;
     attempt += 1;
     await new Promise(resolve => setTimeout(resolve, waitMs));
@@ -184,6 +178,8 @@ export class DesktopSidecarManager {
   readonly appVersion?: string;
   readonly isPackaged: boolean;
   private readonly onFocusStudio?: (payload: FocusStudioMessage) => void;
+  private readonly cacheDir?: string;
+  private readonly onSpawn?: () => void;
   private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
@@ -198,6 +194,8 @@ export class DesktopSidecarManager {
   }
 
   constructor(options: {
+    cacheDir?: string;
+    onSpawn?: () => void;
     diagnostics?: SidecarDiagnostics;
     storage?: DesktopStorage;
     resolveProxy?: ResolveProxy;
@@ -209,6 +207,8 @@ export class DesktopSidecarManager {
     isPackaged?: boolean;
     onFocusStudio?: (payload: FocusStudioMessage) => void;
   }) {
+    this.cacheDir = options.cacheDir;
+    this.onSpawn = options.onSpawn;
     this.diagnostics = options.diagnostics;
     this.storage = options.storage;
     this.resolveProxy = options.resolveProxy;
@@ -234,6 +234,10 @@ export class DesktopSidecarManager {
 
   get appUrl(): string {
     return this._appUrl;
+  }
+
+  readRss() {
+    return readSidecarRss(this.child);
   }
 
   isRunning(): boolean {
@@ -262,7 +266,7 @@ export class DesktopSidecarManager {
     if (!this.packaged && !desktopEnvironment?.candidate && devUrl && devApi) {
       this._appUrl = devUrl;
       this._origin = devApi;
-      await waitForServerHealth(devApi);
+      await waitForDevServer(devApi, signal);
       return { appUrl: devUrl, apiOrigin: devApi, managed: false };
     }
 
@@ -272,8 +276,12 @@ export class DesktopSidecarManager {
       throw new Error(`OpenDesign TV server entry not found at ${serverEntry}`);
     }
 
-    const networkEnv = await sidecarNetworkEnv(process.env, this.resolveProxy);
-    const { port } = await resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort);
+    const [{ port }, desktopPath, networkEnv] = await Promise.all([
+      resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort),
+      process.env.PATH === '' ? '' : augmentDesktopPath(),
+      sidecarNetworkEnv(process.env, this.resolveProxy),
+      this.packaged && prewarmAppImage(this.appRoot),
+    ]);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
     const origin = `http://127.0.0.1:${port}`;
     this._origin = origin;
@@ -295,7 +303,8 @@ export class DesktopSidecarManager {
     const desktopAppPath = resolveDesktopAppBundlePath(process.execPath, process.platform, this.isPackaged);
     const env: NodeJS.ProcessEnv = {
       ...networkEnv,
-      PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
+      PATH: desktopPath,
+      ...(this.cacheDir && !isTranslocated ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),
       OPENTV_PORT: String(port),
@@ -332,6 +341,7 @@ export class DesktopSidecarManager {
     });
     watchSidecarGroups(child);
     this.child = child;
+    this.onSpawn?.();
 
     if (this.storage) attachSecretBridge(child, this.storage);
     if (!this.packaged) {
@@ -373,11 +383,7 @@ export class DesktopSidecarManager {
     });
 
     try {
-      await waitForServerHealth(origin, {
-        timeoutMs: this.packaged ? 90_000 : 45_000,
-        pid: child.pid,
-        isAlive: () => !spawnError && this.child === child && this.isRunning(),
-      });
+      await waitForSidecar(child, origin, this.packaged ? 90_000 : 45_000, signal);
       if (this.child !== child || !this.isRunning()) throw new Error('Sidecar startup cancelled');
       this.lastPort = port;
       ready = true;

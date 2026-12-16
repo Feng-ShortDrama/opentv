@@ -14,6 +14,7 @@ export function resolveNativeLocale(locale: UiLocale, system: () => string): Nat
 
 export const nativeStrings = {
   'en-US': {
+    starting: 'Starting…',
     serviceUnavailable: 'Local service unavailable',
     workspaceUnavailable: 'Workspace unavailable',
     lowMemory: 'Memory ran low. Close other apps and try again.',
@@ -111,6 +112,7 @@ export const nativeStrings = {
     restartButtons: ['Restart now', 'Later'],
   },
   'zh-CN': {
+    starting: '正在启动…',
     serviceUnavailable: '本地服务无法连接',
     workspaceUnavailable: '无法显示工作区',
     lowMemory: '内存不足。请关闭其他应用后重试。',
@@ -208,6 +210,7 @@ export const nativeStrings = {
     restartButtons: ['立即重启', '稍后'],
   },
   'ja-JP': {
+    starting: '起動中…',
     serviceUnavailable: 'ローカルサービスに接続できません',
     workspaceUnavailable: 'ワークスペースを表示できません',
     lowMemory: 'メモリが不足しています。他のアプリを閉じてからもう一度お試しください。',
@@ -305,6 +308,7 @@ export const nativeStrings = {
     restartButtons: ['今すぐ再起動', '後で'],
   },
   'ko-KR': {
+    starting: '시작 중…',
     serviceUnavailable: '로컬 서비스에 연결할 수 없습니다',
     workspaceUnavailable: '작업 공간을 표시할 수 없습니다',
     lowMemory: '메모리가 부족합니다. 다른 앱을 닫고 다시 시도하세요.',

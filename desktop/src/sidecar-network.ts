@@ -61,7 +61,7 @@ export async function sidecarNetworkEnv(
 // A one-off agent keeps managed health checks off its global proxy dispatcher.
 export async function checkServerHealth(origin: string, pid?: number): Promise<boolean> {
   try {
-    const url = new URL(`${origin}/api/health`);
+    const url = new URL(`${origin}/api/health?media=0`);
     const signal = AbortSignal.timeout(2500);
     if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
       // Only an unmanaged development API can be remote.

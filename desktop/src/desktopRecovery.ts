@@ -22,6 +22,7 @@ export function desktopRecovery(options: {
 }) {
   const { diagnostics, Window, dialogs, locale, shuttingDown } = options;
 
+  let abandonedBoot = false;
   let view: { canFlush(): boolean; resume(): void; unavailable(): void; reload(): void } | undefined;
   const service = superviseSidecar(options.manager, {
     offline(reason) {
@@ -34,8 +35,9 @@ export function desktopRecovery(options: {
   });
 
   async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>, {
-    closing, initialUrl, launch,
+    closing, initialUrl, launch, splash,
   }: {
+    splash?: string;
     closing?: () => boolean;
     initialUrl?: (origin: string) => string;
     launch?: { sidecarReady(): void; loaded(): void; failed(error: unknown): void };
@@ -170,14 +172,24 @@ export function desktopRecovery(options: {
     });
     guardNavigation(win, () => service.url);
     win.on('closed', () => {
+      if (launch && !loadedUrl) abandonedBoot = true;
       view = undefined;
       options.publish(null);
       dismiss();
     });
 
+    if (splash) {
+      // A close can interrupt the data URL. The splash has no editor to flush.
+      await win.loadURL(splash).catch(() => {});
+      if (!live() || paused) return;
+    }
     let started;
     try {
-      started = await service.start();
+      // Closing the initial window can leave a failed boot without a UI.
+      // A deliberate reopen can retry it. Pending boots and restarts are shared.
+      const retryBoot = abandonedBoot && service.paused;
+      abandonedBoot = false;
+      started = await (retryBoot ? service.retry() : service.start());
     } catch (error) {
       if (!live()) return;
       if (launch) return launch.failed(error);
@@ -185,7 +197,8 @@ export function desktopRecovery(options: {
     if (!live()) return;
     // A live renderer can already have edits before the initial load resolves.
     view = {
-      canFlush: () => live() && (!needsLoad || (!!launch && awaitingWorkspace())),
+      canFlush: () => live() && (!needsLoad ||
+        (!!launch && awaitingWorkspace() && !win.webContents.getURL().startsWith('data:'))),
       resume, unavailable, reload,
     };
     if (!started) return unavailable();
@@ -194,6 +207,7 @@ export function desktopRecovery(options: {
   }
 
   return {
+    start: service.start,
     open,
     stop: service.stop,
     reload: () => view?.reload(),

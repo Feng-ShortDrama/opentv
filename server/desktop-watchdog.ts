@@ -14,7 +14,7 @@ export function parentGone(raw: string | undefined, probe = process.kill): boole
 }
 
 // Install before awaiting startup. The parent can disappear before listen().
-export function watchDesktopParent(close: () => Promise<void>) {
+export function watchDesktopParent(close: () => Promise<void>, refresh?: () => void) {
   let closing = false;
   const shutdown = () => {
     if (closing) return;
@@ -25,7 +25,12 @@ export function watchDesktopParent(close: () => Promise<void>) {
   };
   if (process.connected) {
     process.on('message', message => {
+      if (closing) return;
       if (message === 'opentv:shutdown') shutdown();
+      if (message === 'opentv:refresh-projects') refresh?.();
+      if (message === 'opentv:rss' && process.connected) {
+        process.send?.({ type: 'opentv:rss', rss: process.memoryUsage.rss() }, error => { if (error) shutdown(); });
+      }
     });
     process.once('disconnect', shutdown);
   }

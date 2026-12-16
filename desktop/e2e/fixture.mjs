@@ -2,6 +2,7 @@ import { test as base, expect, _electron } from '@playwright/test';
 import { launchPackaged, shellRuntime } from './launch.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { checkBudgets } from '../scripts/budgets.cjs';
 import { readRuntime, tempDirectory } from './lifecycle.mjs';
 import { dirname, join } from 'node:path';
 import { randomInt } from 'node:crypto';
@@ -74,13 +75,15 @@ export const test = base.extend({
     const { env } = options;
     const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate', 'test', 'config.json') : env.OPENTV_CONFIG_PATH;
     const errors = [];
+    const linux = process.platform === 'linux';
     let current;
-    async function start({ locale = 'en-US', settings, providers, activation } = {}) {
+    async function start({ locale = 'en-US', settings, providers, activation, measure } = {}) {
       expect(current).toBeUndefined();
       if (!existsSync(config)) {
         for (const dir of [dirname(config), env.APPDATA, env.LOCALAPPDATA]) await mkdir(dir, { recursive: true });
         await writeFile(config, JSON.stringify({ settings: { locale, telemetryEnabled: false, ...settings }, providers }));
       }
+      const started = performance.now();
       const launch = { ...options, args: activation ? [...options.args, activation] : options.args };
       const app = asar ? await _electron.launch(launch) : undefined;
       current = app ? { child: app.process(), context: app.context(), close: () => app.close() }
@@ -98,7 +101,16 @@ export const test = base.extend({
       const page = app ? await app.firstWindow({ timeout: 60_000 }) : current.page;
       page.setDefaultTimeout(30_000);
       const ui = id => page.getByTestId(id);
+      let healthyMs;
+      if (linux && measure) {
+        // The first window may still be displaying the local startup page.
+        await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { waitUntil: 'commit' });
+        const probe = await page.request.get(new URL('/api/health', page.url()).href);
+        expect((await probe.json()).ok).toBe(true);
+        healthyMs = Math.ceil(performance.now() - started);
+      }
       await (activation ? page.locator('.react-flow') : ui('home-view')).waitFor();
+      if (linux && measure) checkBudgets(measure, { healthyMs, homeMs: Math.ceil(performance.now() - started) });
       const origin = new URL(page.url()).origin;
       expect(new URL(origin).hostname).toBe('127.0.0.1');
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());

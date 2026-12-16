@@ -3,7 +3,6 @@ import type { ChildProcess } from 'node:child_process';
 import { lstatSync, readdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import JSZip from 'jszip';
 import { logFiles, maxBytes, redactDesktopText } from './logger.ts';
 
 export function incidentId() {
@@ -83,6 +82,8 @@ export async function createDesktopArchive(options: {
   logs: string; crashDumps: string; includeMemory: boolean; incidentId: string; channel: string;
   version: string; gpu?: ReturnType<typeof gpuSnapshot>; marker?: object; sidecar?: Buffer;
 }) {
+  // ZIP support is only needed after the user chooses an export destination.
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const errors: string[] = [];
   if (options.sidecar) {

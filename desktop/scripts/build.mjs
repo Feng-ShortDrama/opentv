@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { endpoints } from '../src/sentry.ts';
 import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
@@ -8,7 +9,7 @@ import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 await access('../web/dist/index.html');
@@ -35,28 +36,46 @@ if (rootSpki !== null) {
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
-const common = { sourcemap: 'external', platform: 'node', target: 'node22', bundle: true };
-for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
-  await build({
-    ...common,
-    // The updater's YAML parser and JSZip's stream adapter require Node builtins.
-    // Keep require local to the ESM main process, never expose it in preload.
-    ...(name === 'main' ? {
-      ...environment,
-      banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
-    } : {}),
-    define: {
-      ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
-      __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
-      __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
-      __OPENTV_SENTRY_DSN__: JSON.stringify(name === 'main' ? publicDsn : ''),
-    },
-    entryPoints: [`src/${name}.ts`],
-    outfile: `dist/${name}.${ext}`,
-    format,
-    external: ['electron', 'electron-updater'],
-  });
-}
+const common = { charset: 'utf8', sourcemap: 'external', platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
+const desktopDefines = {
+  ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+  __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
+  __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
+};
+const mainBuild = await build({
+  ...common,
+  minifyIdentifiers: true,
+  keepNames: true,
+  metafile: true,
+  ...environment,
+  define: { ...desktopDefines, __OPENTV_SENTRY_DSN__: JSON.stringify(publicDsn) },
+  entryPoints: { main: 'src/bootstrap.ts' },
+  outdir: 'dist',
+  outExtension: { '.js': '.mjs' },
+  format: 'esm',
+  splitting: true,
+  // The Windows updater's YAML parser requires Node builtins. Give each ESM
+  // chunk a module-local require, including lazy imports, never the preload.
+  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  external: ['electron', 'electron-updater'],
+});
+// Execute the emitted module. Source tests alone miss CommonJS interop errors
+// in split ESM chunks that would break NSIS update checks at runtime.
+const publisher = Object.entries(mainBuild.metafile.outputs)
+  .find(([, output]) => output.entryPoint === 'src/updatePublisher.ts')?.[0];
+if (!publisher) throw new Error('Missing Windows publisher verification module');
+const { verifyUpdatePublisher } = await import(pathToFileURL(publisher).href);
+verifyUpdatePublisher('publisherName: [Example]');
+assert.throws(() => verifyUpdatePublisher('publisherName: []'), /signing publisher/);
+
+await build({
+  ...common,
+  define: { ...desktopDefines, __OPENTV_SENTRY_DSN__: JSON.stringify('') },
+  entryPoints: ['src/preload.ts'],
+  outfile: 'dist/preload.cjs',
+  format: 'cjs',
+  external: ['electron'],
+});
 
 // Bundle the server, MCP and offline packaging probe with shared chunks
 // outside the asar so Electron's Node runtime needs no install at first run.
@@ -84,6 +103,24 @@ const { metafile } = await build({
   // CommonJS dependencies can still require Node built-ins.
   banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; globalThis.require ??= createSidecarRequire(import.meta.url);" },
 });
+
+// Keep AppImage read-ahead aligned with esbuild's static server graph.
+function startupFiles(graph, dir, entries) {
+  const files = new Set(entries.map(entry => dir + '/' + entry));
+  for (const file of files) {
+    for (const dependency of graph.outputs[file].imports) {
+      if (!dependency.external && dependency.kind === 'import-statement') files.add(dependency.path);
+    }
+  }
+  return [...files].map(file => file.slice(dir.length + 1));
+}
+await writeFile('.stage/startup-files.json', JSON.stringify(startupFiles(metafile, '.stage', ['server/index.mjs'])));
+// The bootstrap dynamically imports main, which loads update tracking on stable builds.
+const mainEntries = Object.entries(mainBuild.metafile.outputs)
+  .filter(([, output]) => /^src\/(bootstrap|main|updateTracking)\.ts$/.test(output.entryPoint ?? ''))
+  .map(([name]) => name.slice('dist/'.length));
+if (mainEntries.length < 2) throw new Error('Missing main startup modules');
+await writeFile('dist/startup-files.json', JSON.stringify(startupFiles(mainBuild.metafile, 'dist', mainEntries)));
 
 // Pi walks up from config.js's import.meta.url to find its version. Follow
 // the emitted code even if esbuild moves it out of the shared chunks.

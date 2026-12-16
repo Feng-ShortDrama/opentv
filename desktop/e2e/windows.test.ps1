@@ -62,6 +62,7 @@ function Get-ItemPropertyValue($LiteralPath, $Name) {
 function Get-Item($LiteralPath) {
   if ($LiteralPath -notin @($protocolKeys | ForEach-Object { "$_\shell\open\command" })) { throw "Unknown command key $LiteralPath" }
   $key = [pscustomobject]@{ Command = $installedCommand }
+  if ($LiteralPath -eq "$oldKey\shell\open\command") { $key.Command = '"' + (Join-Path $Work 'old/OpenTV.exe') + '" -- "%1"' }
   if ($LiteralPath -in @($modified | ForEach-Object { "$_\shell\open\command" })) { $key.Command += ' --extra' }
   $key | Add-Member ScriptMethod GetValue { param($name) if ($name -eq '') { return $this.Command } }
   return $key
@@ -78,6 +79,12 @@ foreach ($suffix in '', '-candidate') {
   $protocolKeys = $machine + $merged
   & $driver VerifyProtocol -Root $target -Scope HKLM
   foreach ($i in 0, 1) {
+    $protocolKeys = $user + $merged
+    $oldKey = $user[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target } "Wrong $($names[$i]) protocol command in HKCU"
+    $oldKey = $null
+    $protocolKeys = $user + $merged + $machine[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target } "Stale $($names[$i]) protocol in HKLM"
     $protocolKeys = $machine + $merged + $user[$i]
     Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Stale $($names[$i]) protocol in HKCU"
     $protocolKeys = $machine + $merged

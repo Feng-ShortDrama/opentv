@@ -12,6 +12,34 @@ import { getWindowsInstallationDirName } from 'app-builder-lib/out/targets/targe
 import { stageH3, useBundledEncoder } from './build-h3.mjs';
 import { generateLicenses } from './licenses.mjs';
 
+test('main smoke checks the first app call and evaluates the whole split entry', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-main-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const dist = path.join(root, 'dist');
+  const smoke = path.join(root, 'scripts', 'smoke-main.mjs');
+  await mkdir(path.dirname(smoke));
+  await mkdir(dist);
+  await copyFile(new URL('./smoke-main.mjs', import.meta.url), smoke);
+  const run = () => spawnSync(process.execPath, [smoke], { encoding: 'utf8', timeout: 10_000 });
+  const entry = path.join(dist, 'main.mjs');
+  const chunk = path.join(dist, 'main-TEST.mjs');
+  const bootstrap = `import { app } from 'electron'; app.getPath('appData');`;
+  const main = `import { app } from 'electron'; app.on('before-quit', () => {}); void app.whenReady();`;
+  await writeFile(entry, bootstrap + `await import('./main-TEST.mjs');`);
+  // A failure even after lifecycle registration must escape the dynamic import.
+  await writeFile(chunk, main + `await Promise.resolve(); throw new Error('Dynamic require of "process" is not supported');`);
+  const broken = run();
+  assert.equal(broken.status, 1, broken.stderr);
+  assert.match(broken.stderr, /Error: Dynamic require of "process" is not supported/);
+  await writeFile(chunk, main);
+  const healthy = run();
+  assert.equal(healthy.status, 0, healthy.stderr);
+  await writeFile(entry, bootstrap);
+  assert.equal(run().status, 1, 'missing main implementation');
+  await writeFile(entry, `import { app } from 'electron'; app.getVersion(); app.getPath('appData'); await import('./main-TEST.mjs');`);
+  assert.equal(run().status, 1, 'wrong first app call');
+});
+
 test('builder keeps the NSIS install identity and expands the renamed artifacts', async () => {
   const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
   await packager.validateConfig();

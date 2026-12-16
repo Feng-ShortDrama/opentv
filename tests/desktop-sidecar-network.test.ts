@@ -38,7 +38,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     const { HOST, PORT, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
     http.createServer((req, res) => res.end(JSON.stringify({
       ok: true, pid: process.pid, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
-    }))).listen(+PORT, HOST);
+    }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
     process.on('message', () => process.exit(0));
   `);
   const original = process.env;
@@ -153,7 +153,7 @@ test('Node sends external fetch through the proxy while loopback and parent heal
   });
   const address = await listen(t, proxy);
   const local = await listen(t, http.createServer((req, res) => {
-    res.end(req.url === '/api/health' ? JSON.stringify({ ok: true, pid: 123 }) : 'local');
+    res.end(req.url === '/api/health?media=0' ? JSON.stringify({ ok: true, pid: 123 }) : 'local');
   }));
   const env = await sidecarNetworkEnv(cleanEnv, async () => 'PROXY ' + address, noSettings);
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `

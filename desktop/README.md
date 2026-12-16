@@ -220,6 +220,59 @@ packaged stitch endpoint. It decodes the first 1080×1920 frame and checks
 every Y, U and V sample against limited-range black (16, 128, 128) with
 a tolerance of four levels for H.264 compression.
 
+## Startup budgets
+
+Run the PR checks locally after installing both sets of dependencies.
+
+```sh
+npm --prefix desktop run build
+node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+node --experimental-strip-types desktop/scripts/check-budgets.mjs
+```
+
+The budget script reports JSON in the job log and fails on missing or over-budget
+measurements. The table shows the larger of the production and candidate
+measurements on Linux x64 with desktop recovery, proxy support and native
+translations and crash diagnostics. The build emits UTF-8 directly. The main
+build shortens local identifiers and preserves function
+and class names for diagnostics.
+The main startup budget counts the bootstrap, main module, update tracking and
+their static imports. The total includes the lazy YAML parser used to verify
+the Windows installer publisher and the 135 KB JSZip module for diagnostics.
+The total limit allows about 10% over the new baseline. Exporting diagnostics
+works without a running sidecar, so the shell needs its own ZIP code. It loads
+only after the user chooses a destination, keeping the startup limit unchanged.
+
+| Uncompressed JavaScript or CSS | Baseline bytes | Limit |
+| --- | ---: | ---: |
+| Scripts and module preloads in index.html | 1,041,121 | 1,140,000 |
+| Stylesheets in index.html | 230,510 | 255,000 |
+| Main process startup modules | 206,001 | 210,000 |
+| All main process modules | 460,565 | 510,000 |
+| Sidecar entry | 994,254 | 1,270,000 |
+| Sidecar entry and transitive static imports | 3,282,008 | 3,680,000 |
+| All shared and lazy sidecar chunks | 13,927,593 | 15,450,000 |
+
+The PR probe measures fork through IPC readiness with an isolated profile.
+Each platform's packaging hook measures process entry through listen inside
+Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Linux
+renderer smoke also measures launch through the full health response (6 s)
+and visible home (9 s), on fresh and reused profiles. Sidecar RSS limits
+are 250 MiB on home and 384 MiB on canvas. Renderer processes together
+have a 512 MiB limit at each checkpoint. Time and memory warn above 80%.
+These are initial safety ceilings for heterogeneous runners. Review job
+logs and explain any intentional increase alongside the corresponding change.
+
+Only an external development API uses HTTP readiness checks. The bundled
+sidecar announces its bound origin over IPC. A single supervisor starts
+the service while Electron initializes and checks its PID every 15 seconds
+using `/api/health?media=0` to skip media tool discovery. The Linux AppImage
+warms static server imports on FUSE. AppImage and macOS App Translocation
+skip the path-dependent Node cache. Other installations keep a per-version
+cache in the profile, with a separate profile for test builds.
+See [desktop telemetry](../docs/TRACKING.md#48-桌面启动与内存) for the
+runtime sampling boundaries.
+
 ## Other platforms still to verify
 
 - macOS — sign the app and helpers with Developer ID, check hardened
@@ -231,7 +284,7 @@ a tolerance of four levels for H.264 compression.
 
 ## Updates
 
-Production builds check the stable R2 feed after the first window loads,
+Production builds check the stable R2 feed 12 seconds after the first window loads,
 every four hours and 30 seconds after waking from sleep. Background failures
 are silent. Development builds and packages with `update_channel=none` skip checks.
 
@@ -244,7 +297,7 @@ are silent. Development builds and packages with `update_channel=none` skip chec
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
-- OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
+- OpenDesign TV checks the running Mac app once per process with `codesign` and waits for Squirrel
   to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
   then updates an original `OpenTV.app` in place and treats a fresh

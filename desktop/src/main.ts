@@ -8,6 +8,7 @@ import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { isUiUrl, secureWindow } from './window-security.ts';
 import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
+import { flushCompileCache } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +20,10 @@ import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
-import { createUpdateTracking } from './updateTracking.ts';
+import { observeHome, splashUrl, startupTiming } from './startup.ts';
+import { startMemorySampler } from './memory-sampler.ts';
+import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
+import type { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
@@ -73,6 +77,8 @@ function resolveProjectsDir(): string {
   return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 }
 
+// SSE and video ranges can occupy all six HTTP/1.1 slots on the app origin.
+app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1,localhost');
 const initialArgs = process.argv.slice(1);
 const toastLaunch = platform === 'win32' ? toastRequest(initialArgs) : undefined;
 const singleLock = toastLaunch ? app.requestSingleInstanceLock(toastLaunch) : app.requestSingleInstanceLock();
@@ -146,6 +152,9 @@ function desktopTargetRoute(target: DesktopOpenTarget): string {
 
 let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArgs);
 
+const timing = startupTiming();
+const cacheDir = cacheDirectory(profile, app.getVersion());
+const warmProfile = existsSync(path.join(profile, 'Preferences'));
 const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
 let startupFailed = false;
@@ -159,7 +168,13 @@ const diagnostics = startDiagnostics({
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   diagnostics: diagnostics.sidecar,
   storage: safeStorage,
-  resolveProxy: url => session.defaultSession.resolveProxy(url),
+  cacheDir,
+  onSpawn: () => timing.mark('sidecar_spawn'),
+  resolveProxy: async url => {
+    // Port selection and OS proxy reads can start before Electron's session exists.
+    await app.whenReady();
+    return session.defaultSession.resolveProxy(url);
+  },
   appRoot,
   packaged: app.isPackaged,
   projectsDir,
@@ -265,9 +280,24 @@ async function drainActivations(): Promise<void> {
 // Installation errors can arrive after the sidecar has exited.
 const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable');
 app.on('quit', () => health?.end());
-const updateTracking = tracker && !candidate && updateChannel === 'stable'
-  ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
-  : undefined;
+// Launch health and performance share one tracker. Neither depends on the
+// lazy updater module being ready when the renderer first paints.
+const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
+let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
+async function initializeUpdates() {
+  if (!performanceTracker) return;
+  const { createUpdateTracking } = await import('./updateTracking.ts');
+  updateTracking = createUpdateTracking(appRoot, profile, app.getVersion(), performanceTracker);
+}
+
+let observedHome = false;
+async function reportHome(win: BrowserWindow) {
+  if (observedHome || !performanceTracker?.isActive()) return;
+  if (!await observeHome(win) || win.isDestroyed() || shutdown.active || startupFailed) return;
+  observedHome = true;
+  if (performanceTracker.isActive()) timing.home(performanceTracker, warmProfile);
+}
+
 let switchCandidate: (() => void) | undefined;
 const recovery = desktopRecovery({
   diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
@@ -276,6 +306,7 @@ const recovery = desktopRecovery({
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
+    if (mainWindow) void reportHome(mainWindow).catch(() => {});
     void drainActivations();
   },
 });
@@ -295,9 +326,18 @@ shutdown = createShutdown(
       reason === 'failed' ? t.verificationFailed : t.installFailed;
     dialog.showErrorBox('OpenDesign TV', detail);
   },
-  updateTracking && { ...updateTracking, staged: () => updates?.staged },
+  {
+    report: event => updateTracking?.report(event),
+    flush: () => updateTracking?.flush(),
+    staged: () => updates?.staged,
+  },
   async mode => updates ? updates.prepareInstall(mode) : { status: 'withdrawn' },
 );
+
+// open() joins this supervised launch and handles any failure with the window.
+void recovery.start().then(started => {
+  if (started) timing.mark('sidecar_ready');
+}, () => {});
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 
@@ -331,7 +371,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     height: 920,
     minWidth: 960,
     minHeight: 620,
-    show: false,
+    show: true,
     title: 'OpenDesign TV',
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
@@ -343,6 +383,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      v8CacheOptions: 'bypassHeatCheck',
     },
   };
 
@@ -658,13 +699,16 @@ function installMenu(): void {
 }
 
 function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
-  return opening ??= createMainWindow(preferences, initial).then(() => {
+  if (startupFailed || shutdown.active) return Promise.resolve();
+  if (mainWindow) return opening ?? Promise.resolve();
+  // A Mac window can close before its service is ready. Its pending launch
+  // must neither block a reopen nor drain activations for the replacement.
+  const task = createMainWindow(preferences, initial).finally(() => {
+    if (opening !== task) return;
     opening = undefined;
     void drainActivations();
-  }, error => {
-    opening = undefined;
-    throw error;
   });
+  return opening = task;
 }
 
 async function createMainWindow(preferences: typeof startupPreferences, initial: boolean): Promise<void> {
@@ -683,6 +727,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   nativeTheme.themeSource = startupTheme.themeSource;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
+  timing.mark('window_shown');
   secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url));
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
@@ -692,7 +737,6 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   win.on('session-end', () => health?.end());
   win.once('ready-to-show', () => {
     if (closing || startupFailed || shutdown.active) return;
-    win.show();
     health?.windowRevealed();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
       try {
@@ -716,11 +760,13 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
+      opening = undefined;
       health?.cancelLaunch();
     }
   });
 
   await recovery.open(win, afterCanvasSave, {
+    splash: splashUrl(currentTheme === 'light', currentLocale()),
     closing: () => closing,
     initialUrl(origin) {
       const target = pendingOpenTarget;
@@ -1021,6 +1067,7 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  timing.mark('electron_ready');
   health?.electronReady();
   if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
@@ -1028,8 +1075,15 @@ void app.whenReady().then(async () => {
   diagnostics.ready();
   registerIpc();
   installMenu();
-  await openMainWindow(startupPreferences, true);
+  if (performanceTracker) {
+    app.on('will-quit', startMemorySampler(performanceTracker, () => app.getAppMetrics(), () => sidecar.readRss()));
+  }
+  await Promise.all([openMainWindow(startupPreferences, true), initializeUpdates()]);
   if (startupFailed || shutdown.active) return;
+  if (cacheDir) {
+    flushCompileCache();
+    void pruneOldCaches(cacheDir).catch(() => {});
+  }
   app.on('browser-window-focus', () => sidecar.refreshProjects());
   powerMonitor.on('resume', () => sidecar.refreshProjects());
   const stopUpdates = updates.start(powerMonitor);

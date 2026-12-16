@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { detach, json, readRuntime, tempDirectory, until } from './lifecycle.mjs';
+import { detach, json, readRuntime, tempDirectory, until, verifyInstalledWindow } from './lifecycle.mjs';
 import { fileURLToPath } from 'node:url';
 import { launchPackaged } from './launch.mjs';
 import security from '../scripts/security.cjs';
@@ -87,11 +87,10 @@ async function smoke(installer) {
   async function launch(overwriteRunning = false) {
     const { child, page, close } = await launchPackaged(options);
     try {
-      await page.getByTestId('home-view').waitFor();
-      const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
-      assert.equal(info.appVersion, version);
-      if (win && !process.argv.includes('--public')) target.windows('VerifyProtocol');
-      assert.equal(info.projectsDir, env.OPENTV_PROJECTS_DIR);
+      await verifyInstalledWindow(page, {
+        version, projectsDir: env.OPENTV_PROJECTS_DIR,
+        windows: win ? target.windows : undefined, isPublic: process.argv.includes('--public'),
+      });
       const origin = new URL(page.url()).origin;
       seed ??= await seedProject(origin);
       await verifyProject(seed, config, origin);
