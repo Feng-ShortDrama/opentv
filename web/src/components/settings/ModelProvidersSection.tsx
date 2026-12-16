@@ -785,7 +785,9 @@ export function ModelProvidersSection() {
                           <div className="otv-sc-model-name">{m.name}</div>
                           <div className="otv-sc-model-meta">
                             {m.id}
-                            {m.priceLabel ? ` · ${m.priceLabel}` : ''}
+                            {m.priceLabel
+                              ? ` · ${m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel}`
+                              : ''}
                             {!available && m.disabledReason ? ` · ${m.disabledReason}` : ''}
                           </div>
                         </div>
@@ -800,7 +802,17 @@ export function ModelProvidersSection() {
                             </span>
                           )}
                           <span className="otv-sc-pill">
-                            {m.modality.charAt(0).toUpperCase() + m.modality.slice(1)}
+                            {isZh
+                              ? m.modality === 'text'
+                                ? '文本'
+                                : m.modality === 'image'
+                                  ? '图片'
+                                  : m.modality === 'video'
+                                    ? '视频'
+                                    : m.modality === 'audio'
+                                      ? '音频'
+                                      : m.modality
+                              : m.modality.charAt(0).toUpperCase() + m.modality.slice(1)}
                           </span>
                           <Button
                             type="button"
