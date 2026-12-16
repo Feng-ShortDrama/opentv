@@ -20,7 +20,7 @@
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign YouTube" /></a>
 </p>
 
-<p align="center"><a href="#quick-start">빠른 시작</a> · <a href="#agent-wall">지원 에이전트</a> · <a href="#showcase">제작 사례</a> · <a href="#features">핵심 기능</a> · <a href="#publish-monetize">글로벌 플랫폼 &amp; 로드맵</a> · <a href="#technical-guide">MCP 설정</a> · <a href="#community">커뮤니티</a></p>
+<p align="center"><a href="#workspace">작업 화면</a> · <a href="#quick-start">빠른 시작</a> · <a href="#agent-wall">지원 에이전트</a> · <a href="#showcase">제작 사례</a> · <a href="#features">핵심 기능</a> · <a href="#publish-monetize">글로벌 플랫폼 &amp; 로드맵</a> · <a href="#technical-guide">MCP 설정</a> · <a href="#community">커뮤니티</a></p>
 
 <div align="center">
 
@@ -36,6 +36,50 @@
 - 🎬 **210+ 원클릭 리믹스 숏드라마 워크플로우.** 210+개 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
 - 🌍 **숏드라마 한 편으로 글로벌 수익화:** 🎨 제작 → 🗣️ 다국어 현지화 → 💰 글로벌 배포. **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
+
+<a id="workspace"></a>
+
+## 🎛️ OpenDesign TV 작업 화면
+
+<details open>
+<summary><strong>화면 미리보기 (6장)</strong></summary>
+
+<table width="100%">
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/workspace.ko.webp"><img src="docs/assets/readme/workspace.ko.webp" width="100%" alt="OpenDesign TV 캔버스 왼쪽의 인물과 의상 참고 이미지, 가운데의 배경과 스토리보드, 오른쪽의 영상 두 장면과 AI 감독 패널"></a><br>
+<strong>작업 캔버스</strong> (Zeno의 MV 템플릿 <a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">〈UnTouchable〉</a> 중 일부)
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/home.ko.webp"><img src="docs/assets/readme/studio/home.ko.webp" width="100%" alt="새 캔버스, 로컬 파일 또는 추천 템플릿으로 작업 시작"></a><br>
+<strong>홈</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/adapt.ko.webp"><img src="docs/assets/readme/studio/adapt.ko.webp" width="100%" alt="동영상 링크, 이야기, 샘플 또는 로컬 동영상으로 숏드라마 제작"></a><br>
+<strong>숏드라마 각색</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.ko.webp"><img src="docs/assets/readme/studio/editor.ko.webp" width="100%" alt="타임라인에서 장면 순서와 길이를 조정하고 편집 결과 미리 보기"></a><br>
+<strong>동영상 편집</strong>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/media.ko.webp"><img src="docs/assets/readme/studio/media.ko.webp" width="100%" alt="〈UnTouchable〉의 참고 이미지 8장과 동영상 클립 2개"></a><br>
+<strong>프로젝트 미디어</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/export.ko.webp"><img src="docs/assets/readme/studio/export.ko.webp" width="100%" alt="영상을 미리 보고 파일 형식, 해상도, 프레임 속도 설정"></a><br>
+<strong>내보내기 및 공유</strong>
+</td>
+</tr>
+</table>
+
+</details>
 
 <a id="quick-start"></a>
 
