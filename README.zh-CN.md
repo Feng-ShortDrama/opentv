@@ -28,7 +28,7 @@
 
 </div>
 
-# 认识 OpenDesign TV
+# 📺 认识 OpenDesign TV
 
 OpenDesign TV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，也是面向 **ReelShort、DramaBox、PineDrama、红果短剧** 等平台的**最佳开源短漫剧创作与观看工具——不仅能以 1/10 成本一站式制作，还能在本地影院直接追看与复刻**。
 

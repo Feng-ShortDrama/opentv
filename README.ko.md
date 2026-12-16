@@ -28,7 +28,7 @@
 
 </div>
 
-# OpenDesign TV 소개
+# 📺 OpenDesign TV 소개
 
 OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 

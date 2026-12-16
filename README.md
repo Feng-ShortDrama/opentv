@@ -28,7 +28,7 @@
 
 </div>
 
-# Introducing OpenDesign TV
+# 📺 Introducing OpenDesign TV
 
 OpenDesign TV is the **open-source, local-first alternative to Higgsfield & LibTV** — and the **best open-source tool to both make and watch hit short dramas & motion comics** for **ReelShort, DramaBox, PineDrama, and Hongguo Short Drama** at **1/10 the production cost**.
 

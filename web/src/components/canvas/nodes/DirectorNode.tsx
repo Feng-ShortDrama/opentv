@@ -103,7 +103,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           checked={nodeData.autoCreateWorkflow !== false}
           onChange={(e) => updateNode(id, { autoCreateWorkflow: e.target.checked })}
         />
-        <span className="otv-muted">{isZh ? '自动搭建分镜工作流' : 'Auto-build shot workflow'}</span>
+        <span className="otv-muted">{isZh ? '自动搭建分镜工作流，保留已有分支' : 'Build shot workflow and keep existing branches'}</span>
       </label>
 
       {(upstreamText || upstreamRefImages.length > 0) && (

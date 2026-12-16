@@ -2279,6 +2279,36 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.deepEqual(blockedRuns.map((e) => e.properties?.option_value), ['image_t2i_missing_prompt']);
 
+      const runClicks = (workId: unknown) => collector.events.filter(e =>
+        e.event === 'element_clicked' && e.properties?.area === 'canvas_run' &&
+        e.properties.work_id === workId && ['run_all', 'run_selected'].includes(String(e.properties.element)),
+      ).map(e => [e.properties?.element, e.properties?.option_value]);
+      assert.deepEqual(runClicks(correlatedWork.properties?.work_id), [['run_all', undefined]]);
+
+      // The director shortcut and explicit Run All share the same bar but have different scopes.
+      const branches = await handle.store.createProject({
+        name: 'Director scopes',
+        initialNodes: [
+          { id: 'director', type: 'director', position: { x: 0, y: 0 }, data: {
+            nodeType: 'director', label: 'Director', status: 'completed',
+            scriptShots: [{ id: 'shot', index: 1, title: 'Shot', scene: '', visualPrompt: '', durationSec: 5, imageNodeId: 'current' }],
+          } },
+          ...['current', 'old'].map((id, i) => ({
+            id, type: 'image' as const, position: { x: 600, y: i * 500 },
+            data: { nodeType: 'image' as const, label: 'Image', status: 'idle' as const },
+          })),
+        ],
+        initialEdges: ['current', 'old'].map(target => ({ id: target, source: 'director', target })),
+      });
+      await page.goto(`${url}/projects/${branches.project.id}/canvas/${branches.canvas.id}`);
+      await page.locator('.otv-bar-run-btn').click();
+      await waitForCondition(() => runClicks(branches.project.id).length >= 1, 10_000);
+      assert.deepEqual(runClicks(branches.project.id), [['run_selected', 'current_shots']]);
+      await page.locator('[data-testid="director-run-options"]').click();
+      await page.locator('[data-testid="director-run-all"]').click();
+      await waitForCondition(() => runClicks(branches.project.id).length >= 2, 10_000);
+      assert.deepEqual(runClicks(branches.project.id), [['run_selected', 'current_shots'], ['run_all', undefined]]);
+
       // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
       const customProjectRawId = 'imported-client-drama';
       const expectedCustomWorkId = toTrackingWorkId(customProjectRawId);

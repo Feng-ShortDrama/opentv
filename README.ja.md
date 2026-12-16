@@ -28,7 +28,7 @@
 
 </div>
 
-# OpenDesign TV とは
+# 📺 OpenDesign TV とは
 
 OpenDesign TV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
 
