@@ -23,7 +23,7 @@ import {
   type NodeTypes,
   type OnConnectStartParams,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
+import reactFlowCss from '@xyflow/react/dist/style.css?inline';
 import RiVideoLine from 'open-design-ui/icons/video-line';
 import RiCursorLine from 'open-design-ui/icons/cursor-line';
 import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
@@ -1776,6 +1776,7 @@ const CanvasInner: React.FC = () => {
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
       <RunReviewDialog />
+      <LazyStyle id="react-flow" css={reactFlowCss} />
       <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
