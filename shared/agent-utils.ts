@@ -357,7 +357,7 @@ export function classifyAgentTool(
     case 'opentv_run_node':
       return {
         category: 'media',
-        label: 'Generated node output',
+        label: 'Generate node output',
         readOnly: false,
         healKey: `opentv:run_node:${opentvNodeId ?? 'node'}`,
         summary: opentvNodeId,
@@ -366,7 +366,7 @@ export function classifyAgentTool(
     case 'opentv_run_workflow':
       return {
         category: 'media',
-        label: 'Executed canvas workflow',
+        label: 'Run canvas workflow',
         readOnly: false,
         healKey: 'opentv:run_workflow',
         summary: Array.isArray(args.nodeIds) ? `${args.nodeIds.length} nodes` : undefined,
@@ -1205,11 +1205,11 @@ export function describeAgentApproval(
       heading: isZh ? '运行画布工作流' : 'Run canvas workflow',
       summary: isZh
         ? count > 0
-          ? `将按拓扑顺序依次执行选中的 ${count} 个节点并生成素材。`
-          : '将按拓扑顺序依次运行当前画布中的上游至下游节点。'
+          ? `将按依赖顺序运行指定的 ${count} 个节点。`
+          : parsed?.all === true ? '将运行当前画布的全部节点。' : '将运行当前画布的工作流。'
         : count > 0
-          ? `Execute ${count} workflow nodes in topological order.`
-          : 'Execute the workflow pipeline on the active canvas.',
+          ? `Run ${count} workflow nodes in dependency order.`
+          : parsed?.all === true ? 'Run all nodes on the current canvas.' : 'Run the workflow on the current canvas.',
       target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : approval.target,
       technicalDetail: rawDetail || undefined,
     };
@@ -1345,6 +1345,8 @@ const TOOL_LABELS_ZH: Record<string, string> = {
   'Disconnected workflow nodes': '断开节点连线',
   'Built canvas workflow': '搭建画布工作流',
   'Generated node output': '生成节点素材',
+  'Run canvas workflow': '运行画布工作流',
+  'Generate node output': '生成节点输出',
   'Executed canvas workflow': '执行画布工作流',
   'Stitched final video with FFmpeg': 'FFmpeg 合成最终视频',
   'Extracted characters & story entities': '提取角色与场景设定',

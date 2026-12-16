@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { actionBlockMessage, generationLabel, mayUseCredits } from '@shared/agent-action';
 import { getTranslations } from '@/i18n';
 import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
@@ -578,8 +579,10 @@ const ToolStepRow = React.memo<{
   const isRunning = ev.status === 'running' && !ev.waitingApproval;
   const hasDetail = Boolean(ev.command || ev.inputPreview || ev.outputPreview || ev.files?.length);
   const isOpen = hasDetail && expanded;
-  const localizedLabel = localizeAgentToolLabel(ev.label || ev.tool, isZh);
-  const summary = ev.summary === CANVAS_EDIT_DECLINED ? localizeAgentToolLabel(ev.summary, isZh) : ev.summary;
+  const summary = msg.actionBlockReason
+    ? actionBlockMessage(msg.actionBlockReason, isZh)
+    : ev.summary === CANVAS_EDIT_DECLINED ? localizeAgentToolLabel(ev.summary, isZh) : ev.summary;
+  const localizedLabel = generationLabel(ev, msg.actionBlockReason, isZh) ?? localizeAgentToolLabel(ev.label || ev.tool, isZh);
   const fileOp = ev.fileOp ?? ev.files?.[0];
 
   const headerContent = (
@@ -601,7 +604,7 @@ const ToolStepRow = React.memo<{
           {isZh ? '等待确认' : 'Awaiting approval'}
         </span>
       )}
-      {!ev.waitingApproval && summary && summary !== ev.label && summary !== localizedLabel && (
+      {ev.status !== 'failed' && !ev.waitingApproval && summary && summary !== ev.label && summary !== localizedLabel && (
         <span className="otv-tool-summary" title={summary}>
           {summary}
         </span>
@@ -672,6 +675,9 @@ const ToolStepRow = React.memo<{
         )}
       </div>
 
+      {ev.status === 'failed' && summary && summary !== ev.label && (
+        <div className="otv-tool-failure">{summary}</div>
+      )}
       {isOpen && (
         <div className="otv-tool-body">
           {ev.command && (
@@ -1248,12 +1254,12 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
     Object.hasOwn(titles, approval.target)
       ? titles[approval.target as keyof typeof titles]
       : undefined;
-  const paid =
-    approval.target === 'opentv_run_node' ||
-    approval.target === 'opentv_run_workflow' ||
-    approval.target === 'opentv_extract_entities';
+  const paid = mayUseCredits(approval.target);
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
+  const [openedAt] = useState(Date.now);
+  const elapsed = useLiveElapsedMs(openedAt, Boolean(approval.expiresAt));
+  const seconds = Math.max(0, Math.ceil(((approval.expiresAt ?? 0) - openedAt - elapsed) / 1000));
   const display = useMemo(() => describeAgentApproval(approval, isZh), [approval, isZh]);
 
   useElementViewed(true, `approval_card:${approval.id}`, 'agent_card', 'approval_card', {
@@ -1308,10 +1314,15 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
               </span>
             )}
           </div>
+          {approval.expiresAt && (
+            <strong role="timer" className="otv-approval-timer">
+              {isZh ? `请在 ${seconds} 秒内确认，超时将不执行` : `Confirm within ${seconds}s or this action will be skipped`}
+            </strong>
+          )}
           {paid && <strong className="otv-approval-charge">{copy.charge}</strong>}
           <p className="otv-approval-summary">
             {display.summary}
-            {approval.detail &&
+            {approval.target !== 'opentv_run_workflow' && approval.detail &&
               approval.detail.length <= 160 &&
               !display.summary.includes(approval.detail) && (
                 <> · <code>{approval.detail}</code></>
@@ -1697,9 +1708,9 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
 
         {turn.assistantItems.map((assistant) => {
           const declinedCopy = getTranslations(isZh ? 'zh-CN' : 'en-US').agentFeedback.declined;
-          const cleanedText = assistant.approvalDeclined
-            ? declinedCopy
-            : stripStreamingChoiceCardFence(assistant.content || '');
+          const cleanedText = assistant.actionBlockReason
+            ? actionBlockMessage(assistant.actionBlockReason, isZh)
+            : assistant.approvalDeclined ? declinedCopy : stripStreamingChoiceCardFence(assistant.content || '');
           return (
             <div key={assistant.id} className="otv-assistant-turn otv-msg-assistant">
               {cleanedText.trim() && (

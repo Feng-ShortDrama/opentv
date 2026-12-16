@@ -614,7 +614,7 @@ export const AgentPanel: React.FC = () => {
     const values = { ...choices };
     if (patch.mode) {
       values.mode = patch.mode;
-      if (values.executionScope === 'all') delete values.executionScope;
+      if (patch.mode === 'plan' || values.executionScope === 'all') delete values.executionScope;
     }
     if (!activeSession) {
       if (patch.mode) setDraftMode(patch.mode);
@@ -926,6 +926,12 @@ export const AgentPanel: React.FC = () => {
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
+      const turnChoices = { ...ctx.choices };
+      if (ctx.currentMode === 'plan') delete turnChoices.executionScope;
+      if (turnChoices.executionScope === 'selected' && !ctx.selectedNodes.length) {
+        pushToast(ctx.isZh ? '请先选择本轮允许运行的节点。' : 'Select nodes to allow for this turn.', 'warning');
+        return false;
+      }
       const pending = hasPendingSelection(canvasKey(ctx.activeProjectId, ctx.activeCanvasId));
       if (!pending && ctx.activeSession && !ctx.currentModelId) {
         const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
@@ -992,7 +998,7 @@ export const AgentPanel: React.FC = () => {
       };
 
       const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
-      const explicitSettings = Object.values(ctx.choices).some(Boolean) ? ctx.choices : undefined;
+      const explicitSettings = Object.values(turnChoices).some(Boolean) ? turnChoices : undefined;
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
       scheduleScrollToBottom(true);
@@ -1831,8 +1837,8 @@ export const AgentPanel: React.FC = () => {
                     ? '搭建节点、修改画布或生成素材前逐一展示详情并等待确认。'
                     : 'Pause and show a plain-language summary before each canvas or media action.'
                   : isZh
-                    ? '按计划连续自动执行所有工具步骤，无需中途弹窗确认。'
-                    : 'Run all canvas and media actions continuously without pausing.'}
+                    ? '自动执行已授权的步骤。额外扣费或删除操作可能需要确认。'
+                    : 'Run authorized steps automatically. Additional charges or deletions may require confirmation.'}
               </p>
             </div>
 
