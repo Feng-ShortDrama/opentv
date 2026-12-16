@@ -45,6 +45,8 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
+import { confirmRun, reviewRun } from './workflows/run-review.ts';
+import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
@@ -1368,6 +1370,25 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
+  api.on('POST', [
+    '/projects/:id/agent/sessions', '/projects/:id/agent/sessions/:sid/turn', '/projects/:id/agent/sessions/:sid/messages',
+  ], async (c, next) => {
+    const expected = c.req.header('X-OpenTV-Account-Scope');
+    if (expected) {
+      const accountChanged = () =>
+        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      try {
+        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+          return accountChanged();
+        }
+      } catch (err) {
+        if (err instanceof MissingProviderCredentialsError) return accountChanged();
+        throw err;
+      }
+    }
+    await next();
+  });
+
   api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
     // Bind before HttpJobs queues the callback, including clients without a scope header.
@@ -1386,6 +1407,36 @@ export async function createServer(
     return assetResponse(c, result);
   });
 
+  async function checkRun(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
+    if (!revision || typeof revision !== 'string') throw new NodeValidationError('Check the canvas revision again.');
+    const { models, warnings } = await providers.listModelsWithWarnings({ refresh: true });
+    const canvas = await store.getCanvas(projectId, canvasId);
+    if (warnings.some(w => w.code === 'media_catalog_failed') && canvas.nodes.some(n =>
+      ('all' in scope || scope.nodeIds.includes(n.id)) &&
+      (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
+      throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
+    }
+    const review = await reviewRun(store, projectId, canvasId, scope, revision, models);
+    return { review, models };
+  }
+
+  async function checkedSelection(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>,
+    revision: unknown, confirmation: RunConfirmation) {
+    const { review, models } = await checkRun(projectId, canvasId, scope, revision);
+    const canvas = await store.getCanvas(projectId, canvasId);
+    if (canvas.revision !== revision) throw new NodeValidationError('The canvas changed. Review it again.');
+    return confirmRun(review, confirmation, canvas, models, await store.getProject(projectId));
+  }
+
+  api.post('/projects/:id/canvases/:cid/run-review', async c => {
+    const body = await c.req.json<{ expectedRevision?: string; nodeIds?: string[]; all?: true }>();
+    let scope;
+    try { scope = parseWorkflowScope(body); }
+    catch { return c.json({ error: 'Invalid run scope' }, 400); }
+    const { review } = await checkRun(c.req.param('id'), c.req.param('cid'), scope, body.expectedRevision);
+    return c.json(review);
+  });
+
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -1398,7 +1449,12 @@ export async function createServer(
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, ...overrides } = rawBody;
+    const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, ...overrides } = rawBody;
+    if (confirmation !== undefined) {
+      if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
+      const checked = await checkedSelection(projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
+      Object.assign(overrides, checked.overrides.get(nodeId));
+    }
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
@@ -1453,6 +1509,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
       idempotencyKey?: string;
+      confirmation?: RunConfirmation;
       nodeIds?: string[];
       all?: boolean;
       expectedRevision?: string;
@@ -1469,6 +1526,9 @@ export async function createServer(
     if (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
+    const checked = body.confirmation !== undefined
+      ? await checkedSelection(projectId, canvasId, scope, body.expectedRevision, body.confirmation)
+      : undefined;
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const ctx = extractRequestTrackingContext(c.req.raw);
@@ -1476,11 +1536,11 @@ export async function createServer(
       return executor.runWorkflow(projectId, canvasId, {
         jobId,
         idempotencyKey,
-        ...scope,
+        ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides } : scope),
         expectedRevision: body.expectedRevision,
         expectedVideoSpecs: body.expectedVideoSpecs,
         concurrency: body.concurrency,
-        stopOnError: body.stopOnError,
+        stopOnError: checked ? true : body.stopOnError,
         signal,
         tracking: {
           ctx,
@@ -2232,6 +2292,7 @@ export async function createServer(
     c.header('Cache-Control', 'no-store');
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
+    await agentRuntime.refreshAgentAccount();
     return c.json({ account });
   });
 
@@ -2271,7 +2332,8 @@ export async function createServer(
 
   api.post('/account/logout', async (c) => {
     // Stop dispatch synchronously, even while the account CLI is still logging out.
-    const [, account] = await Promise.all([agentRuntime.invalidateAccountTurns(), providers.logoutAccount()]);
+    agentRuntime.invalidateAccountTurns();
+    const account = await providers.logoutAccount();
     return c.json({ account });
   });
 
@@ -2281,6 +2343,7 @@ export async function createServer(
     if (!workspaceId) {
       return c.json({ error: 'workspaceId is required.' }, 400);
     }
+    agentRuntime.invalidateAccountTurns();
     const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
     return c.json({ account });
   });

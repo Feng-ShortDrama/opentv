@@ -9,6 +9,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { generateAtlasText } from '../server/providers/atlascloud.ts';
 import { generateCompatibleText } from '../server/providers/compatible.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 test('text requests use the same normalized chat address as the recipient preview', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-address-'));
@@ -60,7 +61,7 @@ test('concurrent target lookups publish one complete key and recover a truncated
 
 test('native aliases and padded model IDs are checked before a PATCH changes the session', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-selection-'));
-  t.after(() => rm(dir, { force: true, recursive: true }));
+  manageOpenDesignFixture(t, dir).setEnvironment({ HOME: dir, USERPROFILE: dir, PATH: process.env.PATH });
   const config = path.join(dir, 'config.json');
   await writeFile(config, JSON.stringify({
     providers: [{ id: 'custom', kind: 'openai-compatible', enabled: true, baseUrl: 'http://localhost/v1', apiKey: 'test' }],
@@ -94,7 +95,7 @@ test('native aliases and padded model IDs are checked before a PATCH changes the
 
 test('a new recipient cannot inherit a native conversation, even at the same model and provider ID', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-service-'));
-  t.after(() => rm(dir, { force: true, recursive: true }));
+  manageOpenDesignFixture(t, dir).setEnvironment({ HOME: dir, USERPROFILE: dir, PATH: process.env.PATH });
   const config = path.join(dir, 'config.json');
   const providers = new ProviderService(config);
   const store = new ProjectStore(path.join(dir, 'projects'));
@@ -180,4 +181,28 @@ test('a new recipient cannot inherit a native conversation, even at the same mod
   const reopened = new AgentRuntime({ projectStore: store, providers });
   assert.deepEqual((await reopened.getSession(project.id, old.id))?.localDraft, draft);
   assert.equal((await reopened.getSession(project.id, fresh.id))?.textOnly, true);
+});
+
+test('account reauthorization keeps the recipient but never accepts a stale runtime credential', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-renew-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const providers = new ProviderService(path.join(dir, 'config.json'));
+  const providerId = 'opendesign-account';
+  let owner = 'A';
+  let runtimeKey = 'original-key';
+  const workspaceId = 'studio-one';
+  const linkBaseUrl = 'https://test.invalid';
+  t.mock.method(providers, 'listProviders', async () => [{ id: providerId, enabled: true, kind: providerId }]);
+  t.mock.method(providers, 'getAgentSessionIdentity', async () => ({ owner, login: runtimeKey }));
+  t.mock.method(providers, 'getAgentLinkProfile', async () => ({ runtimeKey, linkBaseUrl, workspaceId }));
+  const route = { providerId, baseUrl: linkBaseUrl + '/v1', workspaceId, apiKey: runtimeKey };
+  const original = await currentTextTarget(providers, providerId, route);
+  assert.ok(original);
+  runtimeKey = 'renewed-key';
+  assert.equal(await currentTextTarget(providers, providerId, route), null);
+  const resumed = { ...route, apiKey: runtimeKey };
+  assert.deepEqual(await currentTextTarget(providers, providerId, resumed), original);
+  assert.equal(await currentTextTarget(providers, providerId, { ...resumed, workspaceId: 'studio-two' }), null);
+  owner = 'B';
+  assert.notEqual((await currentTextTarget(providers, providerId, resumed))?.id, original.id);
 });

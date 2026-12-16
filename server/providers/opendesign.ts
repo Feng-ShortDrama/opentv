@@ -787,14 +787,6 @@ async function resolveActiveCredentials(): Promise<{
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
 }
 
-// Workspace changes within an account are handled by charge confirmation.
-// A different login must never inherit an in-flight agent conversation.
-export async function agentLoginIdentity() {
-  const { profile } = await resolveActiveCredentials();
-  if (!profile || profile.pendingLogin || !nonEmptyString(profile.controlKey)) return undefined;
-  return hashToken(JSON.stringify([profile.user?.id, profile.controlKey, profile.runtimeKey, profile.linkBaseUrl, profile.linkUrl]));
-}
-
 function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {
   return rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
     rejectedCatalog.runtimeHash === hashToken(nonEmptyString(runtimeKey));
@@ -853,6 +845,26 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions, gen
       nonEmptyString(profile?.linkUrl) ||
       'https://amr-link.open-design.ai',
     ...(workspaceId ? { workspaceId } : {}),
+  };
+}
+
+// A conversation belongs to the person and workspace. A running operation
+// additionally belongs to one login, even if the same person signs in again.
+export async function getAgentSessionIdentity(options?: GetAccountStatusOptions) {
+  const { profile } = await resolveActiveCredentials();
+  const control = nonEmptyString(profile?.controlKey);
+  if (!profile || !control || profile.pendingLogin) return;
+  const link = await withWorkflowAccount(options ?? {}, undefined, () => getAgentLinkProfile(options));
+  // A signed-in profile with an unverified workspace must not open offline history.
+  if (!link) throw new MissingProviderCredentialsError('OpenDesign workspace is unavailable.');
+  const current = (await resolveActiveCredentials()).profile;
+  if (current?.controlKey !== control || current.pendingLogin || current.runtimeKey !== profile?.runtimeKey) {
+    throw new MissingProviderCredentialsError('OpenDesign sign-in changed.');
+  }
+  const user = nonEmptyString(profile?.user?.id) || hashToken(control);
+  return {
+    owner: createHash('sha256').update(JSON.stringify([user, link.workspaceId])).digest('hex'),
+    login: hashToken(JSON.stringify([user, control, link.runtimeKey, profile.linkBaseUrl, profile.linkUrl, link.workspaceId])),
   };
 }
 

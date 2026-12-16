@@ -87,6 +87,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
+import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { useTemplateAutoLayout } from './useTemplateAutoLayout';
@@ -1763,6 +1764,7 @@ const CanvasInner: React.FC = () => {
 
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
+      <RunReviewDialog />
       <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}

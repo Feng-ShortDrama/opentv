@@ -1,8 +1,10 @@
+import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprint } from './run-review.ts';
+import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { type ExpectedVideoSpecs, parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { type ExpectedVideoSpecs, type VideoSpec, parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -244,6 +246,7 @@ export interface RunNodeOptions extends ExecutionOptions {
 
 export interface RunWorkflowOptions extends ExecutionOptions {
   expectedVideoSpecs?: ExpectedVideoSpecs;
+  reviewedOverrides?: ReadonlyMap<string, RunChoice>;
   onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
   signal?: AbortSignal;
@@ -824,12 +827,12 @@ export class WorkflowExecutor {
     let missingRef = false;
     const seenPaths = new Set<string>();
 
-    const pushAssetPath = async (relativePath?: string, label?: string) => {
+    const pushAssetPath = async (relativePath?: string, label?: string, owner = project.id) => {
       if (!relativePath) return;
       const displayLabel = label?.trim() || path.basename(relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          project.id,
+          owner,
           relativePath,
         );
         if (!existsSync(abs)) {
@@ -894,7 +897,7 @@ export class WorkflowExecutor {
           }
           for (const out of refNode?.data.outputAssets ?? []) {
             if (out.kind === 'image') {
-              await pushAssetPath(out.relativePath, out.name);
+              await pushAssetPath(out.relativePath, out.name, out.sourceProjectId);
             }
           }
         }
@@ -1110,7 +1113,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
+          entry.ref.sourceProjectId || projectId,
           entry.ref.relativePath,
         );
         if (!existsSync(abs)) {
@@ -1166,7 +1169,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
+          entry.ref.sourceProjectId || projectId,
           entry.ref.relativePath,
         );
         if (!existsSync(abs)) {
@@ -1249,7 +1252,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
+          entry.ref.sourceProjectId || projectId,
           entry.ref.relativePath,
         );
         if (!existsSync(abs)) {
@@ -1607,6 +1610,7 @@ export class WorkflowExecutor {
     take: Pick<NodeTake, 'modelId' | 'prompt' | 'durationSec'>, outputs: GeneratedMediaOutput[],
   ) {
     const savedRefs: AssetRef[] = [];
+    let measured = false;
     for (let i = 0; i < outputs.length; i++) {
       const out = outputs[i];
       const ext = extFromMime(out.mimeType, '.mp4');
@@ -1636,11 +1640,12 @@ export class WorkflowExecutor {
           saved.relativePath,
           {
             ...saved,
-            durationSec: probe.durationSec || take.durationSec,
+            durationSec: probe.hasVideo && probe.durationSec > 0 ? probe.durationSec : take.durationSec,
             width: probe.width || undefined,
             height: probe.height || undefined,
           },
         );
+        if (i === 0) measured = probe.hasVideo && probe.durationSec > 0;
         emittedAsset = enriched;
         savedRefs.push(toAssetRef(enriched));
       } catch {
@@ -1653,7 +1658,7 @@ export class WorkflowExecutor {
         payload: { asset: emittedAsset },
       });
     }
-    return savedRefs;
+    return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
   }
 
   private async recordVideoOrder(projectId: string, order: VideoOrder) {
@@ -1692,12 +1697,12 @@ export class WorkflowExecutor {
       const history = node.data.takeHistory ?? [];
       let canvas = current;
       if (!history.some(take => take.id === order.take.id)) {
-        const outputAssets = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
+        const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
           [{ buffer, mimeType: 'video/mp4' }]);
         canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
           ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
           ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
-          outputAssets, takeHistory: [...history, { ...order.take, outputAssets }], activeTakeIndex: history.length,
+          outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
           lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
           staleReason: undefined, staleSince: undefined,
         }, undefined, new ExecutionRevision(current.revision));
@@ -1818,6 +1823,9 @@ export class WorkflowExecutor {
       return { node: targetNode, canvas, job: previous.job };
     }
 
+    const reviewInputs = effectiveNode.type === 'image' || effectiveNode.type === 'video'
+      ? await captureRunInputs(this.store, project, canvas, effectiveNode).catch(() => undefined)
+      : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const receipt = new ExecutionReceipt(project.rootDir, canvas.id, nodeId, options.idempotencyKey?.trim());
@@ -1837,6 +1845,7 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let videoOrder: VideoOrder | undefined;
+    let videoMetadataSource: NodeTake['outputMetadataSource'];
     const setVideoOrder = (order: VideoOrder) => {
       videoOrder = order;
       return this.recordVideoOrder(project.id, order);
@@ -1870,11 +1879,11 @@ export class WorkflowExecutor {
     let usedModel = effectiveNode.data.model;
     let usedProviderId = effectiveNode.data.providerId;
     const checkCurrent = async () => {
+      await options.checkLogin?.();
       await revision.check(readCanvas);
       controller.signal.throwIfAborted();
     };
     const beforeDispatch: BeforeVideoDispatch = async submission => {
-      await options.checkLogin?.();
       await checkCurrent();
       dispatched = true;
       if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
@@ -1905,6 +1914,7 @@ export class WorkflowExecutor {
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
       // Effective generation params resolved for the provider call, persisted on the take.
       let resolvedTakeAspectRatio: AspectRatio | undefined;
+      let submittedVideoSpec: Partial<VideoSpec> | undefined;
       let resolvedTakeResolution = effectiveNode.data.resolution;
       let resolvedTakeDurationSec: number | undefined;
 
@@ -2113,6 +2123,7 @@ export class WorkflowExecutor {
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
+        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -2136,6 +2147,7 @@ export class WorkflowExecutor {
             }
             resolvedTakeDurationSec = spec.durationSec ?? durationSec;
             resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
+            submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
             if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
             if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
             await beforeDispatch(submission);
@@ -2159,7 +2171,7 @@ export class WorkflowExecutor {
           prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
-          resolution: effectiveNode.data.resolution ?? (atlasUpscalerId('video', effectiveNode.data) ? undefined : '720p'),
+          resolution: resolvedTakeResolution,
           durationSec,
           generateAudio: effectiveNode.data.generateAudio ?? false,
           firstFramePath,
@@ -2179,8 +2191,11 @@ export class WorkflowExecutor {
         usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
-        updatePatch.outputAssets = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
-          { modelId: usedModel, prompt: combinedPrompt, durationSec: resolvedTakeDurationSec }, res.outputs);
+        // Retain the gateway duration for asset indexing if probing fails, but never label it as measured.
+        const savedVideo = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
+          { modelId: usedModel, prompt: combinedPrompt, durationSec: videoOrder?.take.durationSec }, res.outputs);
+        updatePatch.outputAssets = savedVideo.outputAssets;
+        videoMetadataSource = savedVideo.outputMetadataSource;
         costUsd = videoOrder?.take.costUsd ?? res.costUsd ??
           (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
       } else if (effectiveNode.type === 'audio') {
@@ -2375,6 +2390,13 @@ export class WorkflowExecutor {
         ...(isVisualNode && resolvedTakeResolution !== undefined
           ? { resolution: resolvedTakeResolution }
           : {}),
+        ...(effectiveNode.type === 'image' || effectiveNode.type === 'video'
+          ? {
+              mode: validationContext.mode,
+              outputMetadataSource: effectiveNode.type === 'video' ? videoMetadataSource : 'file' as const,
+              ...(effectiveNode.type === 'image' ? { outscale: effectiveNode.data.outscale } : {}),
+            }
+          : {}),
         ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
         resolvedTakeDurationSec !== undefined
           ? { durationSec: resolvedTakeDurationSec }
@@ -2389,6 +2411,11 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
+      if (reviewInputs && updatePatch.outputAssets?.length) {
+        const inputFingerprint = reviewFingerprint(reviewInputs, submittedVideoSpec);
+        take.inputFingerprint = await takeFingerprint(this.store, project.id, inputFingerprint, updatePatch.outputAssets)
+          .catch(() => undefined);
+      }
       const nextTakes = [...(latestNode.data.takeHistory ?? []), take];
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
@@ -2637,13 +2664,19 @@ export class WorkflowExecutor {
           ...(enrichedOutputs.assets ? { outputAssets: enrichedOutputs.assets } : {}),
           ...(nextTakeHistory ? { takeHistory: nextTakeHistory } : {}),
           ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-          ...(chosen.modelId ? { model: chosen.modelId, providerId: chosen.providerId } : {}),
-          ...(chosen.aspectRatio !== undefined ? { aspectRatio: chosen.aspectRatio } : {}),
-          ...(chosen.resolution !== undefined ? { resolution: chosen.resolution } : {}),
-          ...(chosen.durationSec !== undefined ? { durationSec: chosen.durationSec } : {}),
           ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
           ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
         };
+        // Selecting a visual result must not replace the next run's settings.
+        if (existing.type !== 'image' && existing.type !== 'video') {
+          if (chosen.modelId) {
+            dataPatch.model = chosen.modelId;
+            dataPatch.providerId = chosen.providerId;
+          }
+          if (chosen.aspectRatio !== undefined) dataPatch.aspectRatio = chosen.aspectRatio;
+          if (chosen.resolution !== undefined) dataPatch.resolution = chosen.resolution;
+          if (chosen.durationSec !== undefined) dataPatch.durationSec = chosen.durationSec;
+        }
         if (existing.type === 'audio') {
           if (chosen.providerId) dataPatch.providerId = chosen.providerId;
           reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
@@ -2993,7 +3026,8 @@ export class WorkflowExecutor {
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
         for (const original of batch) {
-          const { node, requiredProviderId } = bindExecutionProvider(original, options);
+          const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+          const { node, requiredProviderId } = bindExecutionProvider(requested, options);
           try {
             const { upstream, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
               project,
@@ -3134,6 +3168,7 @@ export class WorkflowExecutor {
                 requiredProviderId: options.requiredProviderId,
                 requiredProviderIds: options.requiredProviderIds,
                 conversationKey: options.conversationKey,
+                overrides: options.reviewedOverrides?.get(node.id),
                 autoCreateWorkflow: false,
                 signal,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,

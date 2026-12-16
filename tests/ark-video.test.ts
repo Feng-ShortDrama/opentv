@@ -58,6 +58,12 @@ async function setup(context: TestContext, responses: Response[] = []) {
 }
 
 async function graph(context: TestContext) {
+  // Never read the developer's workspace when binding a native session.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-native-'));
+  context.mock.property(process, 'env', {
+    HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'), OPENTV_PI_AGENT: '0', OPENTV_TELEMETRY: '0',
+  });
+  context.after(() => rm(home, { recursive: true, force: true }));
   const { service, root, calls } = await setup(context);
   const projectStore = new ProjectStore(root);
   const { project, canvas } = await projectStore.createProject({ name: 'Rain' });
@@ -110,11 +116,6 @@ test('OPEND-7187 explicitly rejected ASR cannot use the channel default, omitted
 });
 
 test('OPEND-7192 native fallback uses this turn’s graph results, including blockers before the last tool', async context => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-native-'));
-  context.mock.property(process, 'env', {
-    HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'), OPENTV_PI_AGENT: '0', OPENTV_TELEMETRY: '0',
-  });
-  context.after(() => rm(home, { recursive: true, force: true }));
   const { service, runtime, project, session, calls, projectStore } = await graph(context);
   const batch = { nodes: [
     { id: 'frame', type: 'image', providerId, model: image },

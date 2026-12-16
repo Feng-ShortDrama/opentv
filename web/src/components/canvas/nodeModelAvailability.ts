@@ -911,7 +911,7 @@ export function evaluateNodeModelAvailability(
   return { ready: true, catalogState };
 }
 
-export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean) {
+export function videoSettingChanges(nodes: CanvasNode[], specs: ExpectedVideoSpecs) {
   const changes: string[] = [];
   for (const { id, data } of nodes) {
     const next = specs[id];
@@ -921,6 +921,11 @@ export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSp
     if (duration === next.durationSec && resolution.toLowerCase() === next.resolution.toLowerCase()) continue;
     changes.push(`${data.label || data.title || id} · ${duration}s ${resolution} → ${next.durationSec}s ${next.resolution}`);
   }
+  return changes;
+}
+
+export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean) {
+  const changes = videoSettingChanges(nodes, specs);
   if (!changes.length) return true;
   const message = isZh
     ? '当前模型不支持原视频规格。确定使用以下规格运行，或取消后在节点参数中重新选择。'

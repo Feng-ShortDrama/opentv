@@ -10,6 +10,7 @@ import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from
 import { useMediaPreviewUrl } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
+import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 
 export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
@@ -23,6 +24,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
+  const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const { url: imgUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
   const eyebrowRight =
@@ -50,13 +52,14 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const activeNatural = naturalDims?.url === imgUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = resolveMediaStageLayout({
-    aspectRatio: nodeData.aspectRatio,
+    aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
     asset: imgUrl ? output : null,
     natural: activeNatural,
   });
-  const modelShort = formatShortModelName(nodeData.model, models);
-  const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
-  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase()]
+  const previewSubtitle = [
+    formatShortModelName(take?.modelId, models),
+    measuredSpecs('image', isZh, mediaWidth, mediaHeight),
+  ]
     .filter(Boolean)
     .join(' · ');
 

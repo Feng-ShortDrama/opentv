@@ -1,3 +1,4 @@
+import { outputDuration } from '../../utils/takeSpecs.ts';
 import type {
   AssetItem,
   AssetRef,
@@ -101,7 +102,9 @@ export function buildMediaBrowserItems(params: {
       const kind: MediaItemKind = node.type;
       const title = (node.data.label || output?.name || node.id).trim();
       const prompt = (node.data.dialogueText || node.data.prompt || '').trim() || undefined;
-      const durationSec = output?.durationSec ?? node.data.durationSec;
+      const durationSec = kind === 'video' && output
+        ? outputDuration(node.data)
+        : output?.durationSec ?? node.data.durationSec;
 
       items.push({
         id: `node:${node.id}`,
