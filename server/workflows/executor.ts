@@ -1,10 +1,10 @@
-import { fingerprint as reviewFingerprint, takeFingerprint } from './run-review.ts';
+import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprint } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { type ExpectedVideoSpecs, parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { type ExpectedVideoSpecs, type VideoSpec, parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -1771,8 +1771,8 @@ export class WorkflowExecutor {
       return { node: targetNode, canvas, job: previous.job };
     }
 
-    const inputFingerprint = effectiveNode.type === 'image' || effectiveNode.type === 'video'
-      ? await reviewFingerprint(this.store, project, canvas, effectiveNode).catch(() => undefined)
+    const reviewInputs = effectiveNode.type === 'image' || effectiveNode.type === 'video'
+      ? await captureRunInputs(this.store, project, canvas, effectiveNode).catch(() => undefined)
       : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
@@ -1862,6 +1862,7 @@ export class WorkflowExecutor {
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
       // Effective generation params resolved for the provider call, persisted on the take.
       let resolvedTakeAspectRatio: AspectRatio | undefined;
+      let submittedVideoSpec: Partial<VideoSpec> | undefined;
       let resolvedTakeResolution = effectiveNode.data.resolution;
       let resolvedTakeDurationSec: number | undefined;
 
@@ -2094,6 +2095,7 @@ export class WorkflowExecutor {
             }
             resolvedTakeDurationSec = spec.durationSec ?? durationSec;
             resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
+            submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
             if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
             if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
             await beforeDispatch(submission);
@@ -2357,7 +2359,8 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
-      if (inputFingerprint && updatePatch.outputAssets?.length) {
+      if (reviewInputs && updatePatch.outputAssets?.length) {
+        const inputFingerprint = reviewFingerprint(reviewInputs, submittedVideoSpec);
         take.inputFingerprint = await takeFingerprint(this.store, project.id, inputFingerprint, updatePatch.outputAssets)
           .catch(() => undefined);
       }

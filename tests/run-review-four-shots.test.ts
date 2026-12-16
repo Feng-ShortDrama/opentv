@@ -18,7 +18,7 @@ const editor = 'google/nano-banana-3/edit';
 const video = 'minimax/h3-developer/text-to-video';
 const providerId = 'atlascloud';
 
-async function fourShots(t: TestContext) {
+async function fourShots(t: TestContext, afterReferenceRead?: (path: string) => Promise<void>) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-four-shots-'));
   const env = t.mock.property(process, 'env');
   env.env = {
@@ -54,6 +54,7 @@ async function fourShots(t: TestContext) {
   t.mock.method(providers, 'generateImage', async (request: ImageGenerationRequest) => {
     await request.beforeDispatch?.();
     imageCalls.push(request);
+    if (typeof request.referenceImages?.[0] === 'string') await afterReferenceRead?.(request.referenceImages[0]);
     return {
       modelId: request.model!, providerId, estimatedCostUsd: 0,
       outputs: [{ buffer: makeValidPng(20, 40, imageCalls.length), mimeType: 'image/png' }],
@@ -330,6 +331,27 @@ test('a missing upstream output is only required when its owner is outside the r
   assert.equal(((await all.json()) as RunReview).rows[0].state, 'run');
   assert.equal((await check({ nodeIds: ['03'] })).status, 400);
   zeroDispatch();
+});
+
+test('a same-path replacement during generation cannot become the input of the completed take', async t => {
+  const replacement = makeValidPng(64, 32, 4);
+  const { studio, original, read, referencePath } = await fourShots(t, path => writeFile(path, replacement));
+  const initial = await readFile(referencePath);
+  await studio.store.updateNode(original.projectId, original.id, '03', { data: { model: editor, mode: 'image-to-image' } });
+  await studio.executor.runNode(original.projectId, original.id, '03');
+  assert.deepEqual(await readFile(referencePath), replacement);
+  const expectedRevision = (await read()).revision;
+  const review = async () => {
+    const res = await studio.app.request(`/api/projects/${original.projectId}/canvases/${original.id}/run-review`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: ['03'], expectedRevision }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json() as RunReview).rows[0].state;
+  };
+  assert.equal(await review(), 'run');
+  await writeFile(referencePath, initial);
+  assert.equal(await review(), 'reuse');
 });
 
 test('a legacy reference is checked and dispatched from its owner even with a same-path local file', async t => {

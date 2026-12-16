@@ -27,6 +27,7 @@ import {
   NoAccountModelError,
 } from '../server/providers/store.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '../shared/types.ts';
+import type { RunReview } from '../shared/run-review.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2591,6 +2592,39 @@ test('OPEND-7140: persist submitted video settings per take and on the reopened 
   await studio.executor.runNode(project.id, canvas.id, node.id);
   assert.deepEqual((await reopen()).takeHistory?.map(take => [take.durationSec, take.resolution]),
     [[4, '480p'], [5, '720p']]);
+});
+
+test('OPEND-7140: run-review reuses the saved gateway settings until the video request changes', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.videoContent = VALID_MP4_BUFFER;
+  const post = async (route: string, body: object) => {
+    const { revision } = await studio.store.getCanvas(project.id, canvas.id);
+    const res = await studio.app.request(`/api/projects/${project.id}/canvases/${canvas.id}/${route}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, expectedRevision: revision }),
+    });
+    assert.equal(res.status, 200, res.ok ? undefined : await res.text());
+    return res;
+  };
+  const review = async () => {
+    const res = await post('run-review', { all: true });
+    return (await res.json() as RunReview).rows[0].state;
+  };
+  const spec = { durationSec: 4, resolution: '480p' };
+  await post(`nodes/${node.id}/run?wait=1`, { expectedVideoSpecs: { [node.id]: spec } });
+  const saved = await reopen();
+  assert.deepEqual([saved.durationSec, saved.resolution], [4, '480p']);
+  assert.ok(saved.takeHistory?.[0]?.inputFingerprint);
+  assert.equal(await review(), 'reuse');
+  await studio.store.updateNode(project.id, canvas.id, node.id, { data: { durationSec: 5 } });
+  assert.equal(await review(), 'run');
+  assert.equal(state.videoSubmissions.length, 1);
+
+  // A one-off 4s override must not turn the saved 5s request into a cache hit.
+  await post(`nodes/${node.id}/run?wait=1`, { ...spec, expectedVideoSpecs: { [node.id]: spec } });
+  assert.equal((await reopen()).durationSec, 5);
+  assert.equal(await review(), 'run');
+  assert.equal(state.videoSubmissions.length, 2);
 });
 
 test('OPEND-7140: node list and Run All ask before adjusting a legacy video', async t => {
