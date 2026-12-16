@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
+import { MacUpdater } from 'electron-updater/out/MacUpdater.js';
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
 import { statSync } from 'node:fs';
@@ -1199,6 +1200,52 @@ test('test prereleases enforce a reachable floor, with manual fallback when down
     assert.equal(updates.mandatory, true);
     assert.deepEqual(prompts, [['1.0.0-test.10', !failed, feedUrl('test') + 'latest/OpenDesign-TV-win-x64-setup.exe']]);
   }
+});
+
+test('MacUpdater configures the local ZIP feed before deferred native verification', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-mac-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const downloadedFile = path.join(dir, 'test.zip');
+  const contents = 'local update fixture';
+  await writeFile(downloadedFile, contents);
+  const calls = [];
+  let feed;
+  const native = Object.assign(new EventEmitter(), {
+    setFeedURL(config) { feed = config; calls.push('feed'); },
+    async checkForUpdates() {
+      calls.push('native');
+      const response = await fetch(feed.url, { headers: feed.headers });
+      const { url } = await response.json();
+      assert.equal(new URL(url).origin, feed.url);
+      assert.equal(await (await fetch(url)).text(), contents);
+      this.emit('update-downloaded');
+    },
+  });
+  // Exercise the installed MacUpdater's real authenticated loopback proxy
+  // without importing Electron's native runtime or signing a bundle.
+  const updater = Object.assign(Object.create(MacUpdater.prototype), {
+    nativeUpdater: native,
+    _logger: { info() {}, warn() {} },
+    dispatchUpdateDownloaded() { calls.push('downloaded'); },
+    async checkForUpdates() {
+      calls.push('check');
+      return {
+        isUpdateAvailable: true, updateInfo: { version: '1.0.1' },
+        downloadPromise: this.autoDownload
+          ? this.updateDownloaded({ url: new URL(stable + 'test.zip'), info: {} }, { downloadedFile }) : null,
+      };
+    },
+  });
+  t.after(() => updater.closeServerIfExists());
+  const updates = createDesktopUpdates({
+    packaged: true, platform: 'darwin', signed: async () => true, nativeMacUpdater: native,
+    load: async () => updater, showReady() {},
+  });
+  await updates.check('startup');
+  assert.deepEqual(calls, ['check', 'feed', 'downloaded']);
+  assert.equal(new URL(feed.url).hostname, '127.0.0.1');
+  assert.equal((await updates.prepareInstall()).status, 'ready');
+  assert.deepEqual(calls, ['check', 'feed', 'downloaded', 'check', 'native']);
 });
 
 test('Mac never hands a ZIP to Squirrel before the final online check and waits for verification', async () => {

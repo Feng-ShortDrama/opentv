@@ -82,6 +82,14 @@ export function promotionTarget(tag: string, channel: string, staged: boolean, r
   return release;
 }
 
+// R2 directories carry the version only. Do not guess a tag when both
+// spellings exist, or when there is no published release to restore.
+export function rollbackTag(version: string, releases: { tag_name: string; draft: boolean }[]) {
+  const matching = releases.filter(r => !r.draft && (r.tag_name === version || r.tag_name === 'v' + version));
+  if (matching.length !== 1) throw new Error('Expected one published rollback tag for ' + version);
+  return matching[0].tag_name;
+}
+
 export function moveLatest(release: Release, request = api) {
   if (release.draft || release.prerelease) throw new Error('Expected a published stable release');
   request(String(release.id), 'PATCH', JSON.stringify({ make_latest: 'true' }));

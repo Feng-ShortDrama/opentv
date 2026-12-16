@@ -10,6 +10,7 @@ type Options = {
   channel: string;
   tag?: string;
   rollbackTo?: string;
+  rollbackTag?: (version: string) => string;
   feedsOnly: boolean;
   percentage?: Rollout;
   fromVersion?: string;
@@ -98,10 +99,11 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
     // release date when the original channel manifest is no longer current.
     const mac = parse(readFileSync(join(files, 'latest-mac.yml'), 'utf8'), { maxAliasCount: 0 });
     manifest = plan({
-      tag_name: 'v' + version, prerelease: channel === 'test', draft: false, assets,
+      tag_name: options.rollbackTag?.(version) ?? (current.version === version ? current.tag : 'v' + version),
+      prerelease: channel === 'test', draft: false, assets,
       published_at: current.version === version ? current.publishedAt : mac.releaseDate,
     }, origin);
-    if (manifest.channel !== channel) throw new Error('Rollback channel mismatch');
+    if (manifest.channel !== channel || manifest.version !== version) throw new Error('Rollback channel or version mismatch');
     if (current.minVersion && compareVersions(current.minVersion, version) <= 0) setFloor(manifest, current.minVersion);
     const revoked = new Set(current.revokedVersions);
     if (current.version !== version) revoked.add(current.version);

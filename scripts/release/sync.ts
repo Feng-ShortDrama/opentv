@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
-import { completeRelease, moveLatest, promotionTarget, updateNotes, type Release } from './github.ts';
+import { completeRelease, moveLatest, promotionTarget, rollbackTag, updateNotes, type Release } from './github.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { updatePointers } from './pointers.ts';
 import { latestKey, publish, r2Store } from './r2.ts';
@@ -19,6 +19,15 @@ const dryRun = env.DRY_RUN !== 'false';
 const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
 const staged = partial(percentage);
 if (env.MIN_VERSION && staged) throw new Error('Set min_version only at full rollout');
+
+const repo = 'nexu-io/opendesign-tv';
+
+function listReleases() {
+  const releases = execFileSync('gh', [
+    'api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {tag_name, prerelease, draft}',
+  ], { encoding: 'utf8' });
+  return releases.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
 
 function promoted(release: Release) {
   if (!staged && !release.prerelease) moveLatest(release);
@@ -55,6 +64,7 @@ switch (process.argv[2]) {
       channel: env.POINTER_CHANNEL!, tag: env.RELEASE_TAG, rollbackTo: env.ROLLBACK_TO,
       origin: env.PUBLIC_ORIGIN || undefined, feedsOnly, percentage,
       fromVersion: env.FROM_VERSION, minVersion: env.MIN_VERSION,
+      rollbackTag: dryRun ? undefined : version => rollbackTag(version, listReleases()),
       preflight(candidate) {
         if (!dryRun) target = promotionTarget(candidate.tag, candidate.channel, staged);
       },
@@ -73,7 +83,6 @@ switch (process.argv[2]) {
   case 'prepare': {
     const tag = env.RELEASE_TAG!;
     versionOf(tag);
-    const repo = 'nexu-io/opendesign-tv';
     const release: Release = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' }));
     if (release.tag_name !== tag) throw new Error('Release tag mismatch');
     inspectRelease(release, env.PUBLIC_ORIGIN || undefined);
@@ -85,10 +94,7 @@ switch (process.argv[2]) {
     summary(`### Verified ${tag} · R2 plan\n\n${manifest.files.map(f => `- ${f.url} (${f.size} bytes)`).join('\n')}`);
     const recovered = manifest.files.filter(f => !release.assets.some(a => a.name === f.name));
     if (recovered.length) summary('Recovered from R2: ' + recovered.map(f => f.name).join(', '));
-    const releases = execFileSync('gh', [
-      'api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {tag_name, prerelease, draft}',
-    ], { encoding: 'utf8' });
-    const latestRelease = isLatestRelease(manifest, releases.trim().split('\n').map(line => JSON.parse(line)));
+    const latestRelease = isLatestRelease(manifest, listReleases());
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `latest_release=${latestRelease}\n`);
     if (latestRelease) {
       const { copies, feeds } = channelObjects(manifest, files, percentage);

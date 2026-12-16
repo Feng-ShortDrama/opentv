@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 import { channelFeed, compareVersions, isLatestRelease, rollout, stagingPercentage } from '../scripts/release/channel.ts';
 import { buildCard, send } from '../scripts/release/feishu-release-card.ts';
-import { completeRelease, installerNotes, moveLatest, promotionTarget, updateNotes, type Release } from '../scripts/release/github.ts';
+import { completeRelease, installerNotes, moveLatest, promotionTarget, rollbackTag, updateNotes, type Release } from '../scripts/release/github.ts';
 import { inspectRelease, plan, sums, verify } from '../scripts/release/manifest.ts';
 import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
@@ -914,6 +914,29 @@ test('public withdrawal preview and rollback agree, clear the rollout and ignore
   const second = await updatePointers(temp(t), { ...options, fromVersion: '0.1.2' }, store);
   assert.deepEqual(second.manifest.revokedVersions, ['0.1.2']);
   assert.equal(second.previous, '0.1.2');
+});
+
+test('rollback verifies and restores the published tag even without a v prefix', async t => {
+  const { store, root, manifest, objects } = existingChannel();
+  const release = { ...githubRelease(manifest), tag_name: '0.1.0' };
+  const releases = [release, { tag_name: 'v0.1.0', draft: true }];
+  assert.throws(() => rollbackTag('0.1.1', releases), /one published/);
+  assert.throws(() => rollbackTag('0.1.0', [...releases, githubRelease(manifest)]), /one published/);
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.2.0', tag: 'v0.2.0' }));
+  const calls: string[] = [];
+  const outcome = await updatePointers(temp(t), {
+    channel: 'stable', feedsOnly: false, rollbackTo: '0.1.0', fromVersion: '0.2.0',
+    rollbackTag: version => rollbackTag(version, releases),
+    preflight(candidate) {
+      promotionTarget(candidate.tag, candidate.channel, false, path => {
+        calls.push(path);
+        return JSON.stringify(release);
+      });
+    },
+  }, store);
+  assert.deepEqual(calls, ['tags/0.1.0']);
+  assert.equal(outcome.manifest.tag, release.tag_name);
+  assert.equal(JSON.parse(objects.get(root + 'latest.json')!).tag, release.tag_name);
 });
 
 test('rollback requires exact confirmation, revokes the bad tag and checks GitHub Latest', async t => {
