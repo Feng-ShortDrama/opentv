@@ -189,8 +189,106 @@ test('manual clicks join a pending check, including startup, and allow retry aft
   assert.deepEqual(calls, ['check', 'current', 'check', 'current']);
 });
 
+test('only packaged releases check at launch, every four hours and 30 seconds after resume', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const monitor = new EventEmitter();
+  const interval = 4 * 60 * 60 * 1000;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const calls = [];
+  const pending = Promise.withResolvers();
+  const updater = Object.assign(new EventEmitter(), {
+    async checkForUpdates() {
+      calls.push('check');
+      if (calls.length === 1) return pending.promise;
+      throw new Error('offline');
+    },
+  });
+  const options = {
+    packaged: true, platform: 'win32', env: {},
+    load: async () => updater,
+    notify: async notice => { calls.push(notice); },
+  };
+  for (const disabled of [{ candidate: true }, { packaged: false }]) {
+    const updates = createDesktopUpdates({ ...options, ...disabled });
+    const stop = updates.start(monitor);
+    assert.equal(monitor.listenerCount('resume'), 0);
+    t.mock.timers.tick(interval);
+    await flush();
+    assert.deepEqual(calls, []);
+    await updates.check('manual');
+    assert.deepEqual(calls.splice(0), ['development']);
+    stop();
+  }
+  const updates = createDesktopUpdates(options);
+  const stop = updates.start(monitor);
+  await flush();
+  assert.deepEqual(calls, ['check']);
+  t.mock.timers.tick(interval);
+  monitor.emit('resume');
+  t.mock.timers.tick(30_000);
+  const manual = updates.check('manual');
+  pending.resolve({ isUpdateAvailable: false });
+  await manual;
+  assert.deepEqual(calls, ['check', 'current']);
+  t.mock.timers.tick(interval - 30_001);
+  await flush();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(calls, ['check', 'current', 'check']);
+  monitor.emit('resume');
+  t.mock.timers.tick(29_999);
+  await flush();
+  assert.equal(calls.length, 3);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(calls, ['check', 'current', 'check', 'check']);
+  monitor.emit('resume');
+  stop();
+  assert.equal(monitor.listenerCount('resume'), 0);
+  t.mock.timers.tick(interval);
+  await flush();
+  assert.equal(calls.length, 4);
+});
+
+test('scheduled checks do not repeat a deferred prompt or download, while manual and newer releases still prompt', async t => {
+  const userData = await mkdtemp(path.join(os.tmpdir(), 'opentv-recheck-'));
+  t.after(() => rm(userData, { recursive: true, force: true }));
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const prompts = [];
+    const downloads = [];
+    let version = '1.2.3';
+    const updater = Object.assign(new EventEmitter(), {
+      async checkForUpdates() {
+        return {
+          isUpdateAvailable: true, updateInfo: { version },
+          downloadPromise: this.autoDownload ? this.downloadUpdate() : null,
+        };
+      },
+      async downloadUpdate() { downloads.push(version); return ['installer']; },
+    });
+    const updates = createDesktopUpdates({
+      packaged: true, platform, env: { APPIMAGE: 'app' }, userData,
+      signed: async () => true, load: async () => updater,
+      confirmRestart: async v => { prompts.push(v); return false; },
+      promptRelease: async v => { prompts.push(v); return 'later'; },
+      notify: assert.fail,
+    });
+    await updates.check('startup');
+    await updates.check('scheduled');
+    assert.deepEqual(prompts, ['1.2.3']);
+    await updates.check('manual');
+    assert.deepEqual(prompts, ['1.2.3', '1.2.3']);
+    version = '1.2.4';
+    await updates.check('scheduled');
+    await updates.check('scheduled');
+    assert.deepEqual(prompts, ['1.2.3', '1.2.3', '1.2.4']);
+    assert.deepEqual(downloads, platform === 'darwin' ? ['1.2.3', '1.2.4'] : []);
+  }
+});
+
 // Execute both entry points against the same in-memory Electron channels.
-test('menu and main-frame IPC share a localized check and replay progress to Settings', async () => {
+test('menu and main-frame IPC share a localized check and replay progress to Settings', async t => {
   for (const platform of ['darwin', 'win32', 'linux']) {
     const zh = platform !== 'win32';
     const handlers = new Map();
@@ -216,7 +314,7 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
         isDestroyed() { return false; }
         async loadURL() {}
       },
-      nativeTheme: {},
+      nativeTheme: {}, powerMonitor: new EventEmitter(),
       Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; } },
       dialog: { async showMessageBox(_win, options) { dialogs.push(options); } },
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
@@ -252,6 +350,7 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
       });
     }
     await new Promise(resolve => setImmediate(resolve));
+    t.after(() => electron.app.emit('will-quit'));
     const handler = handlers.get('opentv:check-for-updates');
     assert.ok(handler);
     assert.equal(handler({ ...event, sender: {} }), undefined);

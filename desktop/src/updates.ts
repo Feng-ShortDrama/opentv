@@ -12,6 +12,7 @@ interface Updater {
     downloadPromise?: Promise<string[]> | null;
     updateInfo: { version: string };
   } | null>;
+  downloadUpdate(): Promise<string[]>;
   quitAndInstall(): void;
 }
 
@@ -88,10 +89,11 @@ type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'down
 interface UpdateOptions {
   notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
+  candidate?: boolean;
   userData: string;
   promptRelease: (version: string) => Promise<'open' | 'skip' | 'later'>;
   openExternal: (url: string) => Promise<void>;
-  confirmRestart: (version: string) => Promise<boolean>;
+  confirmRestart: (version: string) => Promise<boolean | undefined>;
   restartAndInstall: (updater: Updater) => Promise<void>;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -100,16 +102,19 @@ interface UpdateOptions {
 }
 
 export function createDesktopUpdates({
-  packaged, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
+  packaged, candidate = false, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
   platform = process.platform, env = process.env, signed = hasDeveloperId,
   load = async () => (await import('electron-updater')).default.autoUpdater,
 }: UpdateOptions) {
   let updater: Updater | undefined;
   let pending: Promise<void> | undefined;
   let manual = false;
+  let downloaded: string | undefined;
+  const prompted = new Set<string>();
+  const enabled = packaged && !candidate;
 
   async function run(): Promise<UpdateNotice | void> {
-    if (!packaged) return 'development';
+    if (!enabled) return 'development';
     const canInstall = platform === 'darwin' && await signed();
     if (!canInstall) {
       // Until NSIS has a trusted publisher and AppImage verifies a signed
@@ -123,28 +128,34 @@ export function createDesktopUpdates({
       updater = await load();
       // electron-updater also emits errors for rejected checks and downloads.
       updater.on('error', () => {});
-      updater.autoDownload = canInstall;
       updater.autoInstallOnAppQuit = false;
     }
+    // Once Squirrel has a staged update, inspect metadata before downloading
+    // again. A newer version still gets the normal signed Mac download.
+    updater.autoDownload = canInstall && !downloaded;
     const result = await updater.checkForUpdates();
     if (!result) return 'failed';
     if (!result.isUpdateAvailable) return 'current';
-    if (canInstall) {
-      if (!result.downloadPromise) return 'download';
+    const version = displayVersion(result.updateInfo.version);
+    if (canInstall && (!downloaded || (version && version !== downloaded))) {
       try {
-        await result.downloadPromise;
+        const download = downloaded ? updater.downloadUpdate() : result.downloadPromise;
+        if (!download) return 'download';
+        await download;
+        downloaded = version;
       } catch {
         return 'download';
       }
     }
-    const version = displayVersion(result.updateInfo.version);
     if (!version) return 'failed';
+    if (!manual && prompted.has(version)) return;
 
     if (!canInstall) {
       const file = path.join(userData, 'skipped-release.txt');
       const skipped = await readFile(file, 'utf8').catch(() => '');
       if (!manual && skipped === version) return;
       const choice = await promptRelease(version);
+      prompted.add(version);
       if (choice === 'skip') await writeFile(file, version, 'utf8');
       if (choice === 'open') {
         const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
@@ -157,11 +168,13 @@ export function createDesktopUpdates({
       return;
     }
 
-    if (await confirmRestart(version)) await restartAndInstall(updater);
+    const restart = await confirmRestart(version);
+    if (restart !== undefined) prompted.add(version);
+    if (restart) await restartAndInstall(updater);
   }
 
-  function check(source: 'startup' | 'manual') {
-    // A click can join the startup check, including its download and prompt.
+  function check(source: 'startup' | 'scheduled' | 'manual') {
+    // A click can join a background check, including its download and prompt.
     if (source === 'manual') manual = true;
     pending ??= run()
       .catch(() => 'failed' as const)
@@ -175,5 +188,23 @@ export function createDesktopUpdates({
     return pending;
   }
 
-  return { check, get manual() { return manual; } };
+  function start(monitor: Pick<typeof import('electron').powerMonitor, 'on' | 'removeListener'>) {
+    if (!enabled) return () => {};
+    void check('startup').catch(() => {});
+    const recheck = () => { void check('scheduled').catch(() => {}); };
+    const interval = setInterval(recheck, 4 * 60 * 60 * 1000);
+    let wake: ReturnType<typeof setTimeout> | undefined;
+    const resume = () => {
+      clearTimeout(wake);
+      wake = setTimeout(recheck, 30_000);
+    };
+    monitor.on('resume', resume);
+    return () => {
+      clearInterval(interval);
+      clearTimeout(wake);
+      monitor.removeListener('resume', resume);
+    };
+  }
+
+  return { check, start, get manual() { return manual; } };
 }

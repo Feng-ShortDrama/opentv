@@ -1,5 +1,5 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -547,7 +547,8 @@ function createUpdates() {
 
   return createDesktopUpdates({
     // A release update would replace a candidate with a production-only app.
-    packaged: app.isPackaged && !candidate,
+    packaged: app.isPackaged,
+    candidate: Boolean(candidate),
     async notify(notice) {
       if (shutdown.active) return;
       const details = {
@@ -585,7 +586,7 @@ function createUpdates() {
       return response === 2 ? 'skip' : 'later';
     },
     async confirmRestart(version) {
-      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return false;
+      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
       const result = await show({
         type: 'info',
         message: zh ? `OpenDesign TV ${version} 已下载，是否重启安装？` : `Restart to install OpenDesign TV ${version}?`,
@@ -612,7 +613,8 @@ void app.whenReady().then(async () => {
   registerIpc();
   installMenu();
   await openMainWindow();
-  if (!candidate) void updates.check('startup').catch(() => {});
+  const stopUpdates = updates.start(powerMonitor);
+  app.on('will-quit', stopUpdates);
 }).catch(error => {
   dialog.showErrorBox('OpenTV', String(error));
   app.quit();

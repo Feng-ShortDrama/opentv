@@ -159,13 +159,15 @@ a tolerance of four levels for H.264 compression.
 ## Updates
 
 After the first window loads, installed NSIS, AppImage and Developer ID
-Mac builds check the stable R2 feed once per launch. Missing access, missing
-metadata and failed downloads are silent. Portable Windows and unpacked
+Mac builds check the stable R2 feed. They check again every four hours
+and 30 seconds after waking from sleep. Background failures are silent.
+Choosing Later suppresses further background prompts for that version
+until the next launch. A staged Mac update is reused on repeat checks. Portable Windows and unpacked
 Linux skip checks.
 
 Select **Check for Updates…** below About in the macOS application menu
 or in Help on Windows and Linux. Settings → About also offers **Check for
-Updates** on desktop. A manual check shares any pending startup request,
+Updates** on desktop. A manual check shares any pending background request,
 reports the current version or a brief failure reason, and shows available
 releases even if previously skipped. It follows the same download and
 installation rules as startup. Development and candidate builds never

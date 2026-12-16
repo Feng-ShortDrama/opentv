@@ -137,6 +137,11 @@ declare module 'electron' {
     exposeInMainWorld(apiKey: string, api: unknown): void;
   };
 
+  export const powerMonitor: {
+    on(event: 'resume', listener: () => void): void;
+    removeListener(event: 'resume', listener: () => void): void;
+  };
+
   export const nativeTheme: {
     readonly shouldUseDarkColors: boolean;
     themeSource: 'system' | 'light' | 'dark';
