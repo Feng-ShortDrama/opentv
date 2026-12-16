@@ -25,6 +25,7 @@ import {
   PROP_CATALOG,
 } from '../web/src/components/workbenches/director3d/sceneBuilder.ts';
 import {
+  buildExportTimeline,
   buildInitialTimelineFromCanvas,
   computeActualContentEndSec,
   computeFitPxPerSec,
@@ -37,6 +38,8 @@ import {
   formatTimecode,
   getPreviewCssFilter,
   importSubtitlesFromCanvas,
+  matchesMediaTarget,
+  resolveMediaTrack,
   MAX_TIMELINE_PX_PER_SEC,
   MIN_TIMELINE_DURATION_SEC,
   MIN_TIMELINE_PX_PER_SEC,
@@ -66,6 +69,35 @@ function makeCanvasNode(
 }
 
 describe('Workbenches, Timeline & 3D Scene Builder Tests', () => {
+  it('routes audio to the requested lane while preserving SFX on the shared A2 lane', () => {
+    const audio = { kind: 'audio' } as const;
+    assert.equal(resolveMediaTrack(audio, 'audio-bgm', 'audio-vo'), 'audio-bgm');
+    assert.equal(resolveMediaTrack({ ...audio, role: 'bgm' }, 'audio-vo'), 'audio-vo');
+    assert.equal(resolveMediaTrack({ ...audio, role: 'sfx' }, 'audio-bgm'), 'audio-sfx');
+    assert.equal(resolveMediaTrack(audio, null), 'audio-vo');
+    assert.equal(resolveMediaTrack(audio, null, 'audio-sfx'), 'audio-sfx');
+    assert.equal(matchesMediaTarget('image', 'video'), true);
+    assert.equal(matchesMediaTarget('audio', 'video'), false);
+    assert.equal(matchesMediaTarget('video', 'audio-bgm'), false);
+    assert.equal(matchesMediaTarget('audio', 'audio-vo'), true);
+  });
+
+  it('keeps hidden or blank subtitles out of both preview and export without losing edits', () => {
+    const line = { id: 'line', startSec: 0, endSec: 2, text: 'Hello' };
+    const blank = { ...line, id: 'draft', text: '  ' };
+    const timeline: EditorTimelineState = {
+      aspectRatio: '9:16', resolution: '720p', fps: 24, clips: [], subtitles: [line, blank],
+    };
+    assert.deepEqual(findActiveClipsAtTime(timeline, 1).subtitles, [line]);
+    assert.deepEqual(buildExportTimeline(timeline).subtitles, [line]);
+    for (const state of [{ ...timeline, burnSubtitles: false }, { ...timeline, subtitles: [blank] }]) {
+      assert.deepEqual(findActiveClipsAtTime(state, 1).subtitles, []);
+      assert.deepEqual(buildExportTimeline(state).subtitles, []);
+      assert.equal(buildExportTimeline(state).burnSubtitles, false);
+    }
+    assert.deepEqual(timeline.subtitles, [line, blank]);
+  });
+
   it('builds initial multi-track timeline from wired canvas nodes and falls back when unwired', () => {
     const scriptNode = makeCanvasNode('script-1', 'script', 100, {
       scriptShots: [

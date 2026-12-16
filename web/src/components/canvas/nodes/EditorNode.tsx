@@ -15,7 +15,7 @@ import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
 import {
   buildInitialTimelineFromCanvas,
-  rippleCompactVideoTrack,
+  buildExportTimeline,
 } from '@/components/workbenches/videoeditor/timelineUtils';
 import { useAppStore } from '@/store/useAppStore';
 import { displayNodeLabel, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
@@ -148,10 +148,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const handleStitch = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (savedTimeline && savedTimeline.clips.some((c) => c.track === 'video')) {
-      const compacted: EditorTimelineState = {
-        ...savedTimeline,
-        clips: rippleCompactVideoTrack(savedTimeline.clips),
-      };
+      const compacted = buildExportTimeline(savedTimeline);
       void stitchCanvas({
         nodeId: id,
         timeline: compacted,
