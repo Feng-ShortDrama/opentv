@@ -1545,7 +1545,9 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.evaluate(() => {
     document.querySelectorAll<HTMLButtonElement>('.otv-toast button').forEach((b) => b.click());
   });
-  await page.click('[data-testid="account-refresh-btn"]');
+  // The workspace balance renders before the account's model and voice refresh finishes.
+  // Wait for an actionable button so a click during the disabled state cannot be lost.
+  await page.locator('[data-testid="account-refresh-btn"]:enabled').click();
   await page.waitForFunction(
     () => document.querySelector('[data-testid="account-cloud-balance"]')?.textContent?.trim() === '$42.5750',
   );
