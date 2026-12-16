@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,6 +219,10 @@ describe('OpenDesign TV CLI (opentv)', () => {
       mkdir(amrDir, { recursive: true }),
       mkdir(workDir, { recursive: true }),
     ]);
+    // Created while HOME is still the real user home so it sits outside Desktop/Downloads/Documents/...
+    const externalRoot = await mkdtemp(path.join(os.homedir(), 'opentv-cli-http-outside-'));
+    const externalFrame = path.join(externalRoot, 'external-frame.png');
+    await writeFile(externalFrame, TINY_PNG_BYTES);
 
     const prevEnv = {
       HOME: process.env.HOME,
@@ -238,6 +242,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       }
       clearOpenDesignCaches();
       await rm(tmpRoot, { recursive: true, force: true });
+      await rm(externalRoot, { recursive: true, force: true });
     });
 
     process.env.HOME = tmpRoot;
@@ -477,7 +482,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
     await writeFile(endPng, TINY_PNG_BYTES);
     const outMp4 = path.join(workDir, 'shot.mp4');
     const vidRes = await runCli(
-      ['video', 'Camera pushes in smoothly', '--image', outPng, '--last-frame', endPng, '--duration', '5', '--out', outMp4],
+      ['video', 'Camera pushes in smoothly', '--image', externalFrame, '--last-frame', endPng, '--duration', '5', '--out', outMp4],
       { cwd: workDir, env: process.env },
     );
     assert.equal(vidRes.exitCode, CLI_EXIT.OK, vidRes.stdout + vidRes.stderr);
@@ -539,6 +544,48 @@ describe('OpenDesign TV CLI (opentv)', () => {
     });
     assert.equal(dshRes.exitCode, CLI_EXIT.OK);
     assert.equal((dshRes.payload?.data as { mode: string }).mode, 'dsh-panel');
+  });
+
+  it('stages CLI-referenced local media outside default allowlisted roots for asset import and media inspect', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-cli-staging-'));
+    const workDir = path.join(tmpRoot, 'work');
+    const projectsRoot = path.join(tmpRoot, 'projects');
+    const configPath = path.join(tmpRoot, 'config.json');
+    await Promise.all([
+      mkdir(workDir, { recursive: true }),
+      mkdir(projectsRoot, { recursive: true }),
+    ]);
+    const externalRoot = await mkdtemp(path.join(os.homedir(), 'opentv-cli-outside-'));
+    t.after(async () => {
+      await rm(tmpRoot, { recursive: true, force: true });
+      await rm(externalRoot, { recursive: true, force: true });
+    });
+
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    const externalMedia = path.join(externalRoot, 'cover.webp');
+    await copyFile(path.join(repoRoot, 'skills', 'opentv-cli', 'assets', 'cover.webp'), externalMedia);
+
+    const run = (argv: string[]) =>
+      runCli(argv, { cwd: workDir, forceLocal: true, projectsRoot, configPath });
+
+    const created = await run(['project', 'create', 'CLI Staging Test', '--use']);
+    assert.equal(created.exitCode, CLI_EXIT.OK, created.stdout + created.stderr);
+
+    const imported = await run(['asset', 'import', externalMedia, '--role', 'reference']);
+    assert.equal(imported.exitCode, CLI_EXIT.OK, imported.stdout + imported.stderr);
+    const importData = imported.payload?.data as { asset?: { name?: string; relativePath?: string } };
+    assert.equal(importData.asset?.name, 'cover.webp');
+    assert.ok(importData.asset?.relativePath?.endsWith('.webp'));
+
+    const inspected = await run(['media', 'inspect', '--file', externalMedia]);
+    assert.equal(inspected.exitCode, CLI_EXIT.OK, inspected.stdout + inspected.stderr);
+    const inspectData = inspected.payload?.data as { filePath?: string };
+    assert.equal(inspectData.filePath, externalMedia);
+
+    // Directories are rejected cleanly instead of being staged/copied.
+    const dirImport = await run(['asset', 'import', externalRoot]);
+    assert.notEqual(dirImport.exitCode, CLI_EXIT.OK);
+    assert.equal((dirImport.payload?.error as { code?: string })?.code, 'INVALID_FILE');
   });
 
   it('installs managed ~/.opentv/bin/opentv shim and installs opentv-cli skill without altering host MCP configs', async (t) => {
@@ -611,6 +658,21 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.ok(winSpecial.includes('%%TEMP%%'));
     assert.equal(shouldSyncCliShimOnStartup({ env: { OPENTV_DEV_MODE: '1' } }), false);
     assert.equal(shouldSyncCliShimOnStartup({ env: { OPENTV_APP_TRANSLOCATED: '1' }, platform: 'darwin' }), false);
+    assert.equal(shouldSyncCliShimOnStartup({ platform: 'win32', env: {} }), true);
+    assert.equal(
+      shouldSyncCliShimOnStartup({
+        platform: 'win32',
+        env: { PORTABLE_EXECUTABLE_DIR: 'C:\\Users\\a\\AppData\\Local\\Temp\\portable' },
+      }),
+      false,
+    );
+    assert.equal(
+      shouldSyncCliShimOnStartup({
+        platform: 'win32',
+        env: { PORTABLE_EXECUTABLE_FILE: 'C:\\Temp\\OpenDesign-TV-portable.exe' },
+      }),
+      false,
+    );
 
     if (process.platform !== 'win32') {
       assert.equal(shim.linkedPath, path.join(localBin, 'opentv'));
@@ -635,6 +697,74 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.equal(existsSync(path.join(opentvHome, 'run-mcp.mjs')), false);
     assert.equal(existsSync(path.join(opentvHome, 'install-state.json')), false);
     assert.equal(await readFile(codexConfig, 'utf8'), '# untouched user config\n');
+  });
+
+  it('propagates packaged app version into POSIX/Windows CLI shims and offline update checks', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-cli-packaged-shim-'));
+    t.after(() => rm(tmpRoot, { recursive: true, force: true }));
+    const packagedRoot = path.join(tmpRoot, 'resources', 'app-server');
+    await mkdir(packagedRoot, { recursive: true });
+    assert.equal(existsSync(path.join(packagedRoot, 'package.json')), false);
+
+    const homePosix = path.join(tmpRoot, 'home-posix');
+    const homeWin = path.join(tmpRoot, 'home-win');
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: tmpRoot,
+      USERPROFILE: tmpRoot,
+    };
+    delete baseEnv.OPENTV_APP_VERSION;
+
+    const posixShim = await installManagedCliShim({
+      repoRoot: packagedRoot,
+      home: homePosix,
+      projectsDir: path.join(tmpRoot, 'projects'),
+      nodeBinary: process.execPath,
+      appVersion: '0.1.5',
+      platform: 'darwin',
+      env: baseEnv,
+    });
+    const posixSource = await readFile(posixShim.shimPath, 'utf8');
+    assert.ok(posixSource.includes("OPENTV_APP_VERSION='0.1.5'"));
+    const posixState = JSON.parse(
+      await readFile(path.join(homePosix, 'cli-state.json'), 'utf8'),
+    ) as { appVersion?: string };
+    assert.equal(posixState.appVersion, '0.1.5');
+
+    const winShim = await installManagedCliShim({
+      repoRoot: packagedRoot,
+      home: homeWin,
+      projectsDir: path.join(tmpRoot, 'projects'),
+      nodeBinary: process.execPath,
+      appVersion: '0.1.5',
+      platform: 'win32',
+      env: baseEnv,
+    });
+    const winCmdSource = await readFile(winShim.cmdShimPath!, 'utf8');
+    assert.ok(winCmdSource.includes('OPENTV_APP_VERSION=0.1.5'));
+    const winPosixSource = await readFile(path.join(homeWin, 'bin', 'opentv'), 'utf8');
+    assert.ok(winPosixSource.includes("OPENTV_APP_VERSION='0.1.5'"));
+    const winState = JSON.parse(
+      await readFile(path.join(homeWin, 'cli-state.json'), 'utf8'),
+    ) as { appVersion?: string };
+    assert.equal(winState.appVersion, '0.1.5');
+
+    // Re-syncing without explicit appVersion/env preserves the stored non-fallback version.
+    await installManagedCliShim({
+      repoRoot: packagedRoot,
+      home: homePosix,
+      projectsDir: path.join(tmpRoot, 'projects'),
+      nodeBinary: process.execPath,
+      platform: 'darwin',
+      env: baseEnv,
+    });
+    const preservedSource = await readFile(posixShim.shimPath, 'utf8');
+    assert.ok(preservedSource.includes("OPENTV_APP_VERSION='0.1.5'"));
+
+    const update = await checkClientUpdate({
+      env: { ...baseEnv, OPENTV_HOME: homePosix, OPENTV_UPDATE_FEED_URL: 'http://127.0.0.1:1' },
+    });
+    assert.equal(update.currentVersion, '0.1.5');
   });
 
   it('checks Desktop client updates via release manifest, caches 24h, surfaces in status, and fails open offline', async (t) => {
@@ -698,6 +828,18 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.ok(updateData.updateHint?.includes('9.9.9'));
     assert.equal(hits, 1);
 
+    // 1b. Bare `opentv update check` honors the 24h cache by default
+    const cachedUpdateRes = await runCli(['update', 'check'], {
+      cwd: tmpRoot,
+      env: envWithFeed,
+      forceLocal: true,
+    });
+    assert.equal(cachedUpdateRes.exitCode, CLI_EXIT.OK);
+    const cachedUpdateData = cachedUpdateRes.payload?.data as { latestVersion: string; cached: boolean };
+    assert.equal(cachedUpdateData.latestVersion, '9.9.9');
+    assert.equal(cachedUpdateData.cached, true);
+    assert.equal(hits, 1);
+
     // 2. Subsequent `opentv status` reuses 24h cache without hitting network again
     const statusRes = await runCli(['status'], {
       cwd: tmpRoot,
@@ -713,7 +855,19 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.equal(statusClient?.cached, true);
     assert.equal(hits, 1);
 
-    // 3. Unreachable feed fails open gracefully without throwing
+    // 3. `--refresh` bypasses the cache and hits the feed again
+    const refreshedRes = await runCli(['update', 'check', '--refresh'], {
+      cwd: tmpRoot,
+      env: envWithFeed,
+      forceLocal: true,
+    });
+    assert.equal(refreshedRes.exitCode, CLI_EXIT.OK);
+    const refreshedData = refreshedRes.payload?.data as { latestVersion: string; cached: boolean };
+    assert.equal(refreshedData.latestVersion, '9.9.9');
+    assert.equal(refreshedData.cached, false);
+    assert.equal(hits, 2);
+
+    // 4. Unreachable feed fails open gracefully without throwing
     const offline = await checkClientUpdate({
       env: { ...envWithFeed, OPENTV_UPDATE_FEED_URL: 'http://127.0.0.1:1' },
       refresh: true,

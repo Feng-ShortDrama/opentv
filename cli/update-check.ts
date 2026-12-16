@@ -112,6 +112,25 @@ async function readCache(cachePath: string, expectedFeedUrl: string): Promise<Up
   }
 }
 
+function normalizeStoredAppVersion(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return undefined;
+  if (trimmed === '0.1.0') return undefined;
+  return trimmed;
+}
+
+async function readCliStateAppVersion(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const cliStatePath = path.join(resolveOpenTvHome(env), 'cli-state.json');
+  if (!existsSync(cliStatePath)) return undefined;
+  try {
+    const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as { appVersion?: unknown };
+    return normalizeStoredAppVersion(parsed.appVersion);
+  } catch {
+    return undefined;
+  }
+}
+
 async function writeCache(cachePath: string, record: UpdateCacheRecord): Promise<void> {
   try {
     await mkdir(path.dirname(cachePath), { recursive: true });
@@ -133,7 +152,11 @@ export async function checkClientUpdate(options: {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
-  const currentVersion = options.currentVersion?.trim() || OPENTV_INSTALLER_APP_VERSION;
+  const currentVersion =
+    options.currentVersion?.trim() ||
+    env.OPENTV_APP_VERSION?.trim() ||
+    (await readCliStateAppVersion(env)) ||
+    OPENTV_INSTALLER_APP_VERSION;
   const downloadUrl = getDesktopDownloadUrl(platform, arch);
   const desktopAppPath = await discoverDesktopAppPath({ env, platform }).catch(() => null);
   const desktopInstalled = Boolean(desktopAppPath);

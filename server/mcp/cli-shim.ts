@@ -23,6 +23,7 @@ export interface CliShimOptions {
   execPath?: string;
   env?: NodeJS.ProcessEnv;
   linkToBinDir?: string;
+  appVersion?: string;
 }
 
 export interface CliShimInstallResult {
@@ -76,6 +77,16 @@ function escapeCmdSetValue(value: string): string {
   return value.replaceAll('%', '%%');
 }
 
+export function isEphemeralWindowsPortable(options: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+} = {}): boolean {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32') return false;
+  const env = options.env ?? process.env;
+  return Boolean(env.PORTABLE_EXECUTABLE_DIR?.trim() || env.PORTABLE_EXECUTABLE_FILE?.trim());
+}
+
 export function shouldSyncCliShimOnStartup(options: {
   repoRoot?: string;
   platform?: NodeJS.Platform;
@@ -85,7 +96,13 @@ export function shouldSyncCliShimOnStartup(options: {
   const env = options.env ?? process.env;
   if (env.CI || env.NODE_TEST_CONTEXT || env.OPENTV_DEV_MODE === '1') return false;
   if (desktopEnvironment?.candidate) return false;
-  if (isMacAppTranslocated(options) || isEphemeralLinuxAppImage(options)) return false;
+  if (
+    isMacAppTranslocated(options) ||
+    isEphemeralLinuxAppImage(options) ||
+    isEphemeralWindowsPortable(options)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -94,6 +111,7 @@ export function buildManagedCliPosixShim(options: {
   projectsDir: string;
   nodeCommand: string;
   nodeEnv?: Record<string, string>;
+  appVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
   const projectsDir = path.resolve(options.projectsDir);
@@ -103,6 +121,12 @@ export function buildManagedCliPosixShim(options: {
     for (const [k, v] of Object.entries(options.nodeEnv)) {
       envLines.push(`export ${assertSafeEnvKey(k)}=${shellQuote(v)}`);
     }
+  }
+  const appVersion = options.appVersion?.trim();
+  if (appVersion) {
+    envLines.push(
+      `if [ -z "\${OPENTV_APP_VERSION:-}" ]; then export OPENTV_APP_VERSION=${shellQuote(appVersion)}; fi`,
+    );
   }
   envLines.push(
     `if [ -z "\${OPENTV_PROJECTS_DIR:-}" ]; then export OPENTV_PROJECTS_DIR=${shellQuote(projectsDir)}; fi`,
@@ -123,6 +147,7 @@ export function buildManagedCliWindowsCmdShim(options: {
   projectsDir: string;
   nodeCommand: string;
   nodeEnv?: Record<string, string>;
+  appVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
   const projectsDir = path.resolve(options.projectsDir);
@@ -135,6 +160,10 @@ export function buildManagedCliWindowsCmdShim(options: {
     for (const [k, v] of Object.entries(options.nodeEnv)) {
       lines.push(`set "${assertSafeEnvKey(k)}=${escapeCmdSetValue(v)}"`);
     }
+  }
+  const appVersion = options.appVersion?.trim();
+  if (appVersion) {
+    lines.push(`if not defined OPENTV_APP_VERSION set "OPENTV_APP_VERSION=${escapeCmdSetValue(appVersion)}"`);
   }
   lines.push(`if not defined OPENTV_PROJECTS_DIR set "OPENTV_PROJECTS_DIR=${escapeCmdSetValue(projectsDir)}"`);
   lines.push(`${cmdQuote(options.nodeCommand)} ${entryArgs.map(cmdQuote).join(' ')} %*`);
@@ -156,17 +185,37 @@ function isDirInPath(dir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platf
     });
 }
 
-async function readExistingDesktopAppPath(cliStatePath: string): Promise<string | undefined> {
-  if (!existsSync(cliStatePath)) return undefined;
+interface ExistingCliState {
+  desktopAppPath?: string;
+  appVersion?: string;
+}
+
+function normalizeStoredAppVersion(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return undefined;
+  if (trimmed === '0.1.0') return undefined;
+  return trimmed;
+}
+
+async function readExistingCliState(cliStatePath: string): Promise<ExistingCliState> {
+  if (!existsSync(cliStatePath)) return {};
   try {
-    const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as { desktopAppPath?: unknown };
+    const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as {
+      desktopAppPath?: unknown;
+      appVersion?: unknown;
+    };
+    const state: ExistingCliState = {};
     if (typeof parsed.desktopAppPath === 'string' && parsed.desktopAppPath.trim() && existsSync(parsed.desktopAppPath.trim())) {
-      return parsed.desktopAppPath.trim();
+      state.desktopAppPath = parsed.desktopAppPath.trim();
     }
+    const appVersion = normalizeStoredAppVersion(parsed.appVersion);
+    if (appVersion) state.appVersion = appVersion;
+    return state;
   } catch {
     // Ignore corrupt state
+    return {};
   }
-  return undefined;
 }
 
 export async function installManagedCliShim(options: CliShimOptions = {}): Promise<CliShimInstallResult> {
@@ -191,12 +240,21 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
       execPath,
     });
 
+    const cliStatePath = path.join(home, 'cli-state.json');
+    const existingState = await readExistingCliState(cliStatePath);
+    const appVersion =
+      options.appVersion?.trim() ||
+      env.OPENTV_APP_VERSION?.trim() ||
+      existingState.appVersion ||
+      OPENTV_INSTALLER_APP_VERSION;
+
     const posixShimPath = path.join(binDir, 'opentv');
     const posixSource = buildManagedCliPosixShim({
       repoRoot,
       projectsDir,
       nodeCommand: nodeRuntime.command,
       nodeEnv: nodeRuntime.env,
+      appVersion,
     });
     await writeTextAtomic(posixShimPath, posixSource);
     if (platform !== 'win32') {
@@ -211,23 +269,23 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
         projectsDir,
         nodeCommand: nodeRuntime.command,
         nodeEnv: nodeRuntime.env,
+        appVersion,
       });
       await writeTextAtomic(cmdShimPath, cmdSource);
     }
 
     // Preserve any existing valid desktopAppPath when syncing from a non-desktop server.
-    const cliStatePath = path.join(home, 'cli-state.json');
     const desktopAppPath =
       options.desktopAppPath?.trim() ||
       env.OPENTV_DESKTOP_APP_PATH?.trim() ||
-      (await readExistingDesktopAppPath(cliStatePath));
+      existingState.desktopAppPath;
 
     await writeTextAtomic(
       cliStatePath,
       JSON.stringify(
         {
           managedBy: '@opentv/installer',
-          appVersion: OPENTV_INSTALLER_APP_VERSION,
+          appVersion,
           repoRoot,
           projectsDir,
           binDir,

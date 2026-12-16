@@ -60,10 +60,11 @@ export async function runCli(
     quiet = getBoolFlag(parsed, 'quiet', false);
 
     if (getBoolFlag(parsed, 'version', false)) {
-      const payload = { ok: true, version: OPENTV_INSTALLER_APP_VERSION };
+      const version = env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION;
+      const payload = { ok: true, version };
       return {
         exitCode: CLI_EXIT.OK,
-        stdout: human ? `opentv ${OPENTV_INSTALLER_APP_VERSION}\n` : JSON.stringify(payload, null, 2) + '\n',
+        stdout: human ? `opentv ${version}\n` : JSON.stringify(payload, null, 2) + '\n',
         stderr: '',
         payload,
       };

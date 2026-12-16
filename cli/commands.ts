@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,7 @@ import {
   OPENTV_INSTALLER_APP_VERSION,
   SUPPORTED_MCP_HOSTS,
 } from '../server/mcp/hosts.ts';
+import { resolveOpenTvHome } from '../server/mcp/runtime-state.ts';
 import { resolveDefaultDimensions } from '../server/mcp/tools.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import {
@@ -197,6 +198,143 @@ async function copyOutputIfRequested(
   return resolvedOut;
 }
 
+const MAX_STAGED_LOCAL_MEDIA_BYTES = 500 * 1024 * 1024;
+
+function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
+  const target = path.resolve(targetPath);
+  const root = path.resolve(rootPath);
+  if (process.platform === 'win32') {
+    const t = target.toLowerCase();
+    const r = root.toLowerCase();
+    return t === r || t.startsWith(r + path.sep);
+  }
+  return target === root || target.startsWith(root + path.sep);
+}
+
+async function resolveRealDirIfExists(dirPath: string): Promise<string | null> {
+  const resolved = path.resolve(dirPath);
+  if (!existsSync(resolved)) return null;
+  try {
+    return await realpath(resolved);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveMediaDirRoots(paths: string[]): Promise<string[]> {
+  const roots: string[] = [];
+  for (const candidate of paths) {
+    if (!candidate) continue;
+    const real = await resolveRealDirIfExists(candidate);
+    if (real && !roots.includes(real)) roots.push(real);
+  }
+  return roots;
+}
+
+async function resolveAllowedMediaRoots(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const homeDir = os.homedir();
+  const extraDirs = [process.env.OPENTV_IMPORT_ALLOWED_DIRS, env.OPENTV_IMPORT_ALLOWED_DIRS]
+    .filter((raw): raw is string => Boolean(raw))
+    .flatMap((raw) => raw.split(path.delimiter))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return await resolveMediaDirRoots([
+    os.tmpdir(),
+    ...(process.platform === 'win32' ? [] : ['/tmp']),
+    path.join(homeDir, 'Desktop'),
+    path.join(homeDir, 'Downloads'),
+    path.join(homeDir, 'Documents'),
+    path.join(homeDir, 'Movies'),
+    path.join(homeDir, 'Pictures'),
+    ...extraDirs,
+  ]);
+}
+
+async function resolveDeniedMediaRoots(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const homeDir = os.homedir();
+  return await resolveMediaDirRoots([
+    resolveOpenTvHome(env),
+    path.join(homeDir, '.ssh'),
+    path.join(homeDir, '.aws'),
+    path.join(homeDir, '.gnupg'),
+    path.join(homeDir, '.config'),
+    path.join(homeDir, '.claude'),
+    path.join(homeDir, '.codex'),
+    path.join(homeDir, '.gemini'),
+    '/etc',
+    '/private/etc',
+    '/proc',
+    '/dev',
+    '/sys',
+  ]);
+}
+
+interface StagedLocalMediaContext {
+  originalPath: string;
+  toolPath: string;
+  staged: boolean;
+}
+
+async function withStagedLocalMedia<T>(
+  rawPath: string,
+  rt: CommandRuntime,
+  fn: (context: StagedLocalMediaContext) => Promise<T>,
+): Promise<T> {
+  const originalPath = path.resolve(rawPath);
+  let info;
+  try {
+    info = await lstat(originalPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new CliError('FILE_NOT_FOUND', `Local media file not found: ${originalPath}`, {
+        exitCode: CLI_EXIT.USAGE,
+      });
+    }
+    throw error;
+  }
+  if (info.isSymbolicLink()) {
+    throw new CliError('INVALID_FILE', `Symbolic links are not supported for local media: ${originalPath}`, {
+      exitCode: CLI_EXIT.USAGE,
+    });
+  }
+  if (!info.isFile()) {
+    throw new CliError('INVALID_FILE', `Path is not a regular file: ${originalPath}`, {
+      exitCode: CLI_EXIT.USAGE,
+    });
+  }
+  if (info.size > MAX_STAGED_LOCAL_MEDIA_BYTES) {
+    throw new CliError(
+      'FILE_TOO_LARGE',
+      `File exceeds max import size (${Math.round(MAX_STAGED_LOCAL_MEDIA_BYTES / (1024 * 1024))} MB): ${originalPath}`,
+      { exitCode: CLI_EXIT.USAGE },
+    );
+  }
+
+  const realFile = await realpath(originalPath);
+  const deniedRoots = await resolveDeniedMediaRoots(rt.env);
+  if (deniedRoots.some((root) => isPathInsideRoot(realFile, root))) {
+    throw new CliError('ACCESS_DENIED', `Access denied for protected directory: ${originalPath}`, {
+      exitCode: CLI_EXIT.USAGE,
+    });
+  }
+
+  const allowedRoots = await resolveAllowedMediaRoots(rt.env);
+  if (allowedRoots.some((root) => isPathInsideRoot(realFile, root))) {
+    return await fn({ originalPath, toolPath: originalPath, staged: false });
+  }
+
+  const stagingBase = process.platform !== 'win32' && existsSync('/tmp') ? '/tmp' : os.tmpdir();
+  const tempDir = await mkdtemp(path.join(stagingBase, 'opentv-cli-media-'));
+  try {
+    const stagedPath = path.join(tempDir, path.basename(originalPath));
+    await copyFile(originalPath, stagedPath);
+    return await fn({ originalPath, toolPath: stagedPath, staged: true });
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 function extractPrimaryAsset(node: unknown): { relativePath?: string; kind?: string; mimeType?: string } | undefined {
   if (!node || typeof node !== 'object') return undefined;
   const data = (node as { data?: { outputAssets?: Array<{ relativePath?: string; kind?: string; mimeType?: string }> } }).data;
@@ -296,21 +434,23 @@ async function handleQuickGenerate(
         exitCode: CLI_EXIT.USAGE,
       });
     }
-    const imported = await rt.client.callTool<{
-      canvasId?: string;
-      node?: { id: string };
-    }>('opentv_import_asset', {
-      projectId,
-      ...(canvasId ? { canvasId } : {}),
-      sourcePath: abs,
-      role,
-      createNode: true,
-      nodeLabel,
+    await withStagedLocalMedia(abs, rt, async ({ toolPath }) => {
+      const imported = await rt.client.callTool<{
+        canvasId?: string;
+        node?: { id: string };
+      }>('opentv_import_asset', {
+        projectId,
+        ...(canvasId ? { canvasId } : {}),
+        sourcePath: toolPath,
+        role,
+        createNode: true,
+        nodeLabel,
+      });
+      if (imported.canvasId) canvasId = imported.canvasId;
+      if (imported.node?.id) {
+        wiredInputs.push({ sourceNodeId: imported.node.id, targetHandle, sourcePath: abs });
+      }
     });
-    if (imported.canvasId) canvasId = imported.canvasId;
-    if (imported.node?.id) {
-      wiredInputs.push({ sourceNodeId: imported.node.id, targetHandle, sourcePath: abs });
-    }
   };
 
   if (firstFramePath) {
@@ -455,7 +595,7 @@ export async function dispatchCommand(
       }
       const checked = await checkClientUpdate({
         env: rt.env,
-        refresh: getBoolFlag(parsed, 'refresh', true),
+        refresh: getBoolFlag(parsed, 'refresh', false),
         currentVersion: rt.client.runtime?.version,
       });
       return checked as unknown as Record<string, unknown>;
@@ -1154,17 +1294,19 @@ export async function dispatchCommand(
         const attachTarget = getStringFlag(parsed, 'attach-target');
         const nodeLabel = getStringFlag(parsed, 'label');
         const createNode = getBoolFlag(parsed, 'create-node', false);
-        return await rt.client.callTool('opentv_import_asset', {
-          projectId: ctx.projectId,
-          ...(ctx.canvasId ? { canvasId: ctx.canvasId } : {}),
-          sourcePath: resolved,
-          ...(category ? { category } : {}),
-          ...(role ? { role } : {}),
-          ...(attachToNodeId ? { attachToNodeId } : {}),
-          ...(attachTarget ? { attachTarget } : {}),
-          ...(createNode ? { createNode: true } : {}),
-          ...(nodeLabel ? { nodeLabel } : {}),
-        });
+        return await withStagedLocalMedia(resolved, rt, async ({ toolPath }) =>
+          rt.client.callTool('opentv_import_asset', {
+            projectId: ctx.projectId,
+            ...(ctx.canvasId ? { canvasId: ctx.canvasId } : {}),
+            sourcePath: toolPath,
+            ...(category ? { category } : {}),
+            ...(role ? { role } : {}),
+            ...(attachToNodeId ? { attachToNodeId } : {}),
+            ...(attachTarget ? { attachTarget } : {}),
+            ...(createNode ? { createNode: true } : {}),
+            ...(nodeLabel ? { nodeLabel } : {}),
+          }),
+        );
       }
       throw new CliError('USAGE_ERROR', `Unknown asset subcommand "${sub ?? ''}". Use: list | import`, {
         exitCode: CLI_EXIT.USAGE,
@@ -1177,7 +1319,7 @@ export async function dispatchCommand(
           exitCode: CLI_EXIT.USAGE,
         });
       }
-      const target = rest[0]?.trim();
+      const target = rest[0]?.trim() || getStringFlag(parsed, 'file');
       if (!target) {
         throw new CliError('USAGE_ERROR', 'Usage: opentv media inspect <filePath|relativePath|nodeId>', {
           exitCode: CLI_EXIT.USAGE,
@@ -1185,7 +1327,15 @@ export async function dispatchCommand(
       }
       const resolvedFile = path.resolve(rt.cwd, target);
       if (existsSync(resolvedFile)) {
-        return await rt.client.callTool('opentv_inspect_media', { filePath: resolvedFile });
+        return await withStagedLocalMedia(resolvedFile, rt, async ({ toolPath, originalPath, staged }) => {
+          const inspected = await rt.client.callTool<Record<string, unknown>>('opentv_inspect_media', {
+            filePath: toolPath,
+          });
+          if (staged && typeof inspected.filePath === 'string') {
+            return { ...inspected, filePath: originalPath };
+          }
+          return inspected;
+        });
       }
       const ctx = await resolveProjectCanvas(parsed, rt.cwd, { required: true, env: rt.env });
       const looksLikePath = target.includes('/') || target.includes('\\') || /\.[a-z0-9]{2,5}$/i.test(target);
@@ -1434,7 +1584,7 @@ export async function dispatchCommand(
           exitCode: CLI_EXIT.USAGE,
         });
       }
-      const target = rest[0]?.trim();
+      const target = rest[0]?.trim() || getStringFlag(parsed, 'file');
       if (!target) {
         throw new CliError('USAGE_ERROR', 'Usage: opentv ref analyze <videoUrl|filePath> [--start N --end N --max-shots N]', {
           exitCode: CLI_EXIT.USAGE,
@@ -1446,15 +1596,27 @@ export async function dispatchCommand(
       const endSec = getNumberFlag(parsed, 'end', 'end-sec');
       const maxDurationSec = getNumberFlag(parsed, 'max-duration');
       const maxShots = getNumberFlag(parsed, 'max-shots');
-      return await rt.client.callTool('opentv_analyze_reference', {
+      const baseArgs = {
         projectId: ctx.projectId,
         ...(ctx.canvasId ? { canvasId: ctx.canvasId } : {}),
-        ...(isUrl ? { videoUrl: target } : { filePath: path.resolve(rt.cwd, target) }),
         ...(startSec !== undefined ? { startSec } : {}),
         ...(endSec !== undefined ? { endSec } : {}),
         ...(maxDurationSec !== undefined ? { maxDurationSec } : {}),
         ...(maxShots !== undefined ? { maxShots } : {}),
-      });
+      };
+      if (isUrl) {
+        return await rt.client.callTool('opentv_analyze_reference', {
+          ...baseArgs,
+          videoUrl: target,
+        });
+      }
+      const resolvedFile = path.resolve(rt.cwd, target);
+      return await withStagedLocalMedia(resolvedFile, rt, async ({ toolPath }) =>
+        rt.client.callTool('opentv_analyze_reference', {
+          ...baseArgs,
+          filePath: toolPath,
+        }),
+      );
     }
 
     // ==================== UNIVERSAL TOOL ESCAPE HATCH ====================
