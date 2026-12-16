@@ -1,27 +1,73 @@
 import { createHmac } from 'node:crypto';
 import { platforms, type Manifest } from './manifest.ts';
 
-export function buildCard(manifest: Manifest, synced: boolean) {
-  const { version, tag, channel, publishedAt, files } = manifest;
+function cleanItem(text: string) {
+  const cleaned = text
+    .replace(/(?:https?:\/\/)?github\.com\/[^/\s]+\/[^/\s]+\/(?:pull|actions\/runs|commit)\/[\w./?=&%#-]+/gi, '')
+    .replace(/\[[^[\]]*\]\(\)|<>/g, '')
+    .replace(/\b(?:PR|(?:Actions\s+)?run)\s*#?\d+|#\d+|(?:\bcommit\s+)?\b[\da-f]{7,}\b/gi, '')
+    .replace(/\b[A-Z][A-Z0-9]+-\d+\b/g, '')
+    .replace(/`\s*`/g, '')
+    .replace(/\(\s*\)|（\s*）/g, '')
+    .replace(/\s+([，。！？,.!?])/g, '$1')
+    .replace(/\s+/g, ' ').trim();
+  return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
+}
+
+function releaseItems(body: string) {
+  const summary = /<!--\s*feishu-summary\s*-->([\s\S]*?)<!--\s*\/feishu-summary\s*-->/.exec(body);
+  const bullet = /^\s*(?:[-*+]|\d+[.)])\s+(.+)/;
+  if (summary) {
+    return summary[1].split(/\r?\n/).map(line => cleanItem(bullet.exec(line)?.[1] ?? '')).filter(Boolean);
+  }
+
+  const chinese: string[] = [];
+  const english: string[] = [];
+  let section: string[] | undefined;
+  for (const line of body.split(/\r?\n/)) {
+    const heading = /^#{1,6}\s+(.+)/.exec(line)?.[1].trim();
+    if (heading) {
+      if (/^(新功能与改进|问题修复)$/.test(heading)) section = chinese;
+      else if (/^(what['’]s new|fixes)$/i.test(heading)) section = english;
+      else section = undefined;
+      continue;
+    }
+    if (!section) continue;
+    const lead = /^\*\*(.+?)\*\*/.exec(bullet.exec(line)?.[1] ?? '')?.[1];
+    const item = lead && cleanItem(lead);
+    if (item) section.push(item);
+  }
+  // Bilingual notes repeat the same list. Keep the Chinese version when available.
+  return chinese.length ? chinese : english;
+}
+
+function highlights(body: string, releaseUrl: string) {
+  const items = releaseItems(body);
+  let truncated = items.length > 6;
+  const lines = items.slice(0, 6).map(item => {
+    const chars = Array.from(item);
+    if (chars.length <= 60) return '- ' + item;
+    truncated = true;
+    return '- ' + chars.slice(0, 59).join('') + '…';
+  });
+  if (truncated || !lines.length) lines.push(`[查看完整说明](${releaseUrl})`);
+  return ['**本次更新**', ...lines].join('\n');
+}
+
+export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null) {
+  const { version, tag, channel, files } = manifest;
   const test = channel === 'test';
-  const title = test ? 'OpenDesign TV 客户端测试版发布' : 'OpenDesign TV 客户端正式版发布';
+  const title = `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
   const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
+  const releaseUrl = `${releases}/tag/${tag}`;
   const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
-  const origin = new URL(files[0].url).origin;
-  const installScriptUrl = `${origin}/opentv/desktop/test/install.sh`;
-  const useMacCurl = test && synced;
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
-  const manualMacLinks: string[] = [];
   const buttons = platforms.flatMap(({ id, label }) => {
     const file = files.find(f => f.platform === id);
     if (!file) return [];
     const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
     mirrors.push(`[${label}](${mirror}/${file.name})`);
-    if (useMacCurl && id.startsWith('mac-')) {
-      manualMacLinks.push(`[${label} DMG](${url})`);
-      return [];
-    }
     return {
       tag: 'button', text: { tag: 'plain_text', content: label },
       type: id === 'mac-arm64' ? 'primary_filled' : 'default', width: 'fill',
@@ -29,37 +75,23 @@ export function buildCard(manifest: Manifest, synced: boolean) {
       behaviors: [{ type: 'open_url', default_url: url, pc_url: url, ios_url: url, android_url: url }],
     };
   });
-  mirrors.push('[历史版本](https://ops.inner.nexu.space/mirror/search?q=opentv)');
-  const date = new Date(publishedAt).toISOString().slice(0, 16).replace('T', ' ');
+  mirrors.push(`[GitHub 发布页](${releaseUrl})`);
   return {
     msg_type: 'interactive',
     card: {
       schema: '2.0',
-      config: { summary: { content: `${title} · v${version}` } },
+      config: { summary: { content: title } },
       header: { template: test ? 'blue' : 'green', title: { tag: 'plain_text', content: title } },
       body: {
         direction: 'vertical',
         elements: [
-          markdown(`**版本**　v${version}\n**发布时间**　${date} UTC`),
-          ...(useMacCurl ? [markdown([
-            '**macOS 一键安装（推荐，自动校验签名与 SHA-256）**',
-            `\`curl -fsSL ${installScriptUrl} | bash\``,
-            `<font color='grey'>内网极速源：\`curl -fsSL ${installScriptUrl} | bash -s -- --mirror\`</font>`,
-          ].join('\n'))] : []),
+          markdown(highlights(body ?? '', releaseUrl)),
           ...buttons,
-          ...(manualMacLinks.length > 0 ? [markdown(`**macOS 手动下载**\n${manualMacLinks.join(' · ')}`)] : []),
-          markdown(`**内网极速下载（Mirror）**\n${mirrors.join(' · ')}`),
-          { tag: 'hr' },
-          markdown([
-            '**安装提示**',
-            test
-              ? 'macOS 测试版默认签名并通过 Apple 公证。手动安装时，将 OpenDesign TV（OpenDesign TV.app）拖入「应用程序」后直接打开。\n' +
-                '仅当发布者确认该包未公证且首次打开被拦截时，请先核对 SHA256SUMS.txt，再执行 `xattr -dr com.apple.quarantine \'/Applications/OpenDesign TV.app\'`。'
-              : 'macOS 已签名并公证，拖入「应用程序」后直接打开。',
-            'Windows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。',
-            ...(files.some(f => f.platform === 'linux-x64') ? ['Linux 运行 `chmod +x OpenDesign-TV-*.AppImage` 后打开。'] : []),
-          ].join('\n')),
-          markdown(`[GitHub 发布页](${releases}/tag/${tag})${test ? " · <font color='grey'>测试版不自动更新，请手动下载新版本。</font>" : ''}`),
+          ...(test ? [markdown('测试版不自动更新，请手动下载新版本。')] : []),
+          {
+            ...markdown(`<font color='grey'>内网镜像下载 ${mirrors.join(' · ')}</font>`),
+            text_size: 'notation',
+          },
         ],
       },
     },
