@@ -59,13 +59,14 @@ test('the packaged provider checks stable R2 feeds and resolves both Mac blockma
   }
 });
 
-async function nsisFixture(t) {
+async function nsisFixture(t, signatureError = null) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-nsis-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const appUpdateConfigPath = path.join(dir, 'app-update.yml');
-  const { publish, nsis } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
+  const { publish, nsis, win } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
   assert.equal(nsis.perMachine, false);
-  await writeFile(appUpdateConfigPath, JSON.stringify({ ...publish, updaterCacheDirName: 'cache' }));
+  const publisherName = win.signtoolOptions?.publisherName;
+  await writeFile(appUpdateConfigPath, JSON.stringify({ ...publish, publisherName, updaterCacheDirName: 'cache' }));
   const contents = Buffer.from('offline installer fixture');
   const url = '1.2.3/OpenDesign-TV-1.2.3-win-x64-setup.exe';
   const sha512 = createHash('sha512').update(contents).digest('base64');
@@ -80,9 +81,14 @@ async function nsisFixture(t) {
   });
   updater.logger = null;
   updater.disableDifferentialDownload = true;
+  const signatures = [];
+  updater.verifyUpdateCodeSignature = async names => {
+    signatures.push(names);
+    return signatureError;
+  };
   updater.spawnLog = async (installer, args) => { calls.push([path.basename(installer), args]); };
-  // Keep the real updater, digest verification and quit handler. Redirect only
-  // the network transport to loopback and capture the installer invocation.
+  // Keep the real updater, digest verification and quit handler. Substitute
+  // the OS signature check, redirect downloads to loopback and capture launches.
   const server = createServer((_req, res) => res.end(contents)).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -103,7 +109,7 @@ async function nsisFixture(t) {
     confirmRestart: async v => { calls.push('confirm ' + v); return false; },
   });
   return {
-    url, sha512, calls, checks, updates, updater, events,
+    url, sha512, calls, checks, updates, updater, events, signatures,
     publish(file, version = '1.2.3') { feed = { version, files: [file] }; },
     get quit() { return quit; },
     click() { restart(); },
@@ -123,17 +129,30 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   assert.deepEqual(calls.splice(0), [stable + url, 'download']);
   assert.equal(fixture.quit, undefined);
   assert.equal(fixture.events.at(-1).error_category, 'checksum');
+  assert.deepEqual(fixture.signatures, []);
   publish({ url, sha512 });
   await updates.check('scheduled');
+  assert.deepEqual(fixture.signatures, [['上海智启心源人工智能科技有限公司']]);
   assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
   fixture.quit(0);
   assert.deepEqual(calls, [[path.basename(url), ['--updated', '/S']]]);
 });
 
+test('NSIS rejects a matching digest with the wrong signer before staging or registering a quit hook', async t => {
+  const fixture = await nsisFixture(t, 'unexpected signer');
+  await fixture.updates.check('manual');
+  assert.deepEqual(fixture.calls, [stable + fixture.url, 'download']);
+  assert.equal(fixture.events.at(-1).error_category, 'signature');
+  assert.equal(fixture.updates.staged, undefined);
+  assert.equal(fixture.quit, undefined);
+});
+
 test('NSIS treats a rollback to the original OpenTV feed as current without accepting other legacy names', async t => {
-  const { publish, sha512, updates, calls } = await nsisFixture(t);
+  const { publish, sha512, updates, calls, updater } = await nsisFixture(t);
+  updater.allowDowngrade = true; // Setting an updater channel can enable this.
   publish({ url: '0.1.0/OpenTV-0.1.0-win-x64-setup.exe', sha512 }, '0.1.0');
   await updates.check('manual');
+  assert.equal(updater.allowDowngrade, false);
   assert.deepEqual(calls.splice(0), ['current']);
   publish({ url: '1.2.3/OpenTV-1.2.3-win-x64-setup.exe', sha512 });
   await updates.check('manual');
