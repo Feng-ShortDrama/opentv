@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Play } from 'lucide-react';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiPlayFill from 'open-design-ui/icons/play-fill';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { useLocation, useNavigate } from 'react-router';
 import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
@@ -280,6 +281,10 @@ export function FeaturedTemplateWall({
   const remainingCount = items.length - displayedItems.length;
 
   const onOpenCanvas = async (item: FeaturedCanvasCase) => {
+    if (item.route) {
+      void navigate(item.route);
+      return;
+    }
     if (busy) return;
     onOpeningChange(item.id);
     try {
@@ -368,7 +373,7 @@ export function FeaturedTemplateWall({
             {zh
               ? (featuredItems.length > 8 ? `全部模板 (${featuredItems.length})` : '全部模板')
               : (featuredItems.length > 8 ? `All templates (${featuredItems.length})` : 'All templates')}
-            <ArrowRight size={13} aria-hidden="true" />
+            <RiArrowRightLine size={13} aria-hidden="true" />
           </Button>
         </div>
       )}
@@ -460,7 +465,7 @@ export function FeaturedTemplateWall({
                   >
                     {sample && (
                       <span className="otv-featured-play" aria-hidden="true">
-                        <Play size={18} fill="currentColor" />
+                        <RiPlayFill size={18} />
                       </span>
                     )}
                   </Button>
@@ -516,7 +521,7 @@ export function FeaturedTemplateWall({
               }}
             >
               {zh ? `查看全部 ${items.length} 个模板` : `View all ${items.length} templates`}
-              <ArrowRight size={13} aria-hidden="true" />
+              <RiArrowRightLine size={13} aria-hidden="true" />
             </Button>
           ) : (
             <Button

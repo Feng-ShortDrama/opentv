@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Check, Sparkles } from 'lucide-react';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { MATERIAL_CATEGORY_TABS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
@@ -92,7 +93,7 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
           data-has-selection={matchedQuickPromptId ? 'true' : 'false'}
           onClick={() => onSelectTab('quick')}
         >
-          <Sparkles size={11} aria-hidden="true" />
+          <RiSparkling2Line size={11} aria-hidden="true" />
           <span>{translations.workspace.quickPromptsTab}</span>
           {matchedQuickPromptId && (
             <span
@@ -124,7 +125,7 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
                       {tpl.prompt.slice(0, 56)}…
                     </span>
                   </div>
-                  {selected && <Check size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
+                  {selected && <RiCheckLine size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
                 </Button>
               );
             })
@@ -159,7 +160,7 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
                       </span>
                     </div>
                   </div>
-                  {selected && <Check size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
+                  {selected && <RiCheckLine size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
                 </Button>
               );
             });

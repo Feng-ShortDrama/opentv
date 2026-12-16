@@ -1,5 +1,9 @@
+import type { AdaptWorkflowResult } from '../../../shared/remake-types.ts';
+import type { ProjectAdaptationMeta } from '../../../shared/types.ts';
+
 export type HomeTab =
   | 'home'
+  | 'remake'
   | 'projects'
   | 'assets'
   | 'mcp'
@@ -13,6 +17,7 @@ export type ViewMode = 'canvas' | 'storyboard';
 
 export const HOME_TAB_PATHS: Record<HomeTab, string> = {
   home: '/',
+  remake: '/remake',
   projects: '/projects',
   assets: '/assets',
   mcp: '/mcp-hub',
@@ -63,6 +68,39 @@ export function buildWorkspacePath(
     return `${base}/${encodeURIComponent(canvasId)}`;
   }
   return base;
+}
+
+export function buildAdaptStoryboardPath(
+  workflow: Pick<AdaptWorkflowResult, 'projectId' | 'canvasId' | 'runId'>,
+  session?: string,
+  fallbackRun?: string | null,
+): string {
+  const path = buildWorkspacePath(workflow.projectId, 'storyboard', workflow.canvasId);
+  // Rebuilding a draft can create a new run, distinct from the draft still in memory.
+  const run = workflow.runId ?? fallbackRun;
+  if (!session || !run) return path;
+  return path + '?' + new URLSearchParams({ from: 'remake', session, run });
+}
+
+export function storyboardAdaptReturnPath(
+  search: string,
+  canvasId: string | null,
+  meta?: ProjectAdaptationMeta,
+): string | null {
+  const params = new URLSearchParams(search);
+  // Bookmarks created before the return link carry no query. A known
+  // adaptation canvas still identifies its exact source and run.
+  const linked = params.get('from') === 'remake';
+  if (!linked && (params.has('from') || params.has('session') || params.has('run') || meta?.canvasId !== canvasId)) return null;
+  const session = linked ? params.get('session') : meta?.sourceAnalysisId;
+  const run = linked ? params.get('run') : meta?.runId;
+  if (!canvasId || !session || !run) return null;
+  const validId = /^[a-zA-Z0-9_-]{4,80}$/;
+  if (!validId.test(session) || !validId.test(run)) return null;
+  // Migrated workflows can predate project metadata. Otherwise only return to this canvas's run.
+  if (meta && (meta.sourceAnalysisId !== session || meta.runId !== run ||
+      (meta.canvasId && meta.canvasId !== canvasId))) return null;
+  return homeTabToPath('remake') + '?' + new URLSearchParams({ session, run });
 }
 
 export interface ParsedWorkspaceRoute {

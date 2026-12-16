@@ -12,6 +12,11 @@ interface WatchedProject {
 
 export class ProjectWatcher {
   private watchers: Map<string, WatchedProject> = new Map();
+  private rootWatcher: FSWatcher | null = null;
+  private rootDir: string | null = null;
+  private rootDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private rootPollTimer: ReturnType<typeof setInterval> | null = null;
+  private knownProjectIds: Set<string> = new Set();
   private debounceTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private suppressedUntil: Map<string, number> = new Map();
   private debounceMs: number;
@@ -24,9 +29,70 @@ export class ProjectWatcher {
     this.suppressedUntil.set(projectId, Date.now() + windowMs);
   }
 
-  async syncProjects(store: ProjectStore): Promise<void> {
+  watchProjectsRoot(store: ProjectStore, pollIntervalMs = 1500): void {
+    const dir = store.projectsRoot;
+    if (this.rootWatcher && this.rootDir === dir) return;
+    if (this.rootWatcher) {
+      try {
+        this.rootWatcher.close();
+      } catch {
+        // ignore
+      }
+      this.rootWatcher = null;
+    }
+    if (this.rootPollTimer) {
+      clearInterval(this.rootPollTimer);
+      this.rootPollTimer = null;
+    }
+    if (!existsSync(dir)) return;
+    this.rootDir = dir;
+
+    const reconcile = async () => {
+      const changed = await this.syncProjects(store).catch(() => false);
+      if (changed) {
+        emitEvent({
+          type: 'project:updated',
+          payload: { source: 'fs-watch', reason: 'projects-root-changed' },
+        });
+      }
+    };
+
+    try {
+      const watcher = watch(dir, { recursive: false }, (_eventType, filename) => {
+        const name = filename ? String(filename) : '';
+        if (name && (name.endsWith('.DS_Store') || name.includes('.tmp-') || name.endsWith('.lock'))) return;
+        if (this.rootDebounceTimer) clearTimeout(this.rootDebounceTimer);
+        this.rootDebounceTimer = setTimeout(() => {
+          this.rootDebounceTimer = null;
+          void reconcile();
+        }, this.debounceMs);
+      });
+      watcher.on('error', () => {
+        if (this.rootWatcher === watcher) {
+          this.rootWatcher = null;
+          this.rootDir = null;
+        }
+      });
+      this.rootWatcher = watcher;
+    } catch {
+      // ignore unsupported fs watch
+    }
+
+    if (pollIntervalMs > 0) {
+      this.rootPollTimer = setInterval(() => {
+        void reconcile();
+      }, pollIntervalMs);
+      this.rootPollTimer.unref?.();
+    }
+  }
+
+  async syncProjects(store: ProjectStore): Promise<boolean> {
     const projects = await store.listProjects();
     const activeIds = new Set(projects.map((p) => p.id));
+    const changed =
+      activeIds.size !== this.knownProjectIds.size ||
+      [...activeIds].some((id) => !this.knownProjectIds.has(id));
+    this.knownProjectIds = activeIds;
 
     for (const [id] of this.watchers) {
       if (!activeIds.has(id)) {
@@ -36,6 +102,7 @@ export class ProjectWatcher {
     for (const project of projects) {
       this.watchProject(project);
     }
+    return changed;
   }
 
   watchProject(project: ProjectMetadata): void {
@@ -84,6 +151,23 @@ export class ProjectWatcher {
   }
 
   closeAll(): void {
+    if (this.rootDebounceTimer) {
+      clearTimeout(this.rootDebounceTimer);
+      this.rootDebounceTimer = null;
+    }
+    if (this.rootPollTimer) {
+      clearInterval(this.rootPollTimer);
+      this.rootPollTimer = null;
+    }
+    if (this.rootWatcher) {
+      try {
+        this.rootWatcher.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.rootWatcher = null;
+      this.rootDir = null;
+    }
     for (const timer of this.debounceTimers.values()) {
       clearTimeout(timer);
     }

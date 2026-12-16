@@ -566,8 +566,7 @@
 .otv-picker-model-name {
   color: var(--otv-text-1);
   font-weight: 600;
-  flex: 0 0 auto;
-  max-width: calc(100% - var(--od-space-48));
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -594,7 +593,8 @@
 
 .otv-picker-popover {
   position: fixed;
-  z-index: 160;
+  /* Stay above transient error toasts (z-index: 200) when switching models after a failed turn. */
+  z-index: 210;
   display: flex;
   flex-direction: column;
   background: var(--otv-elevated);
@@ -825,6 +825,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .otv-picker-cap-note {
@@ -3394,11 +3395,6 @@
 
 /* Composer Settings Popover */
 .otv-composer-settings-popover {
-  position: absolute;
-  right: 10px;
-  left: 10px;
-  bottom: calc(100% + 6px);
-  z-index: 50;
   display: flex;
   flex-direction: column;
   gap: var(--od-space-10);
@@ -3409,6 +3405,12 @@
   background: var(--otv-elevated);
   border: 1px solid var(--otv-border);
   box-shadow: var(--otv-shadow-lg);
+}
+
+.otv-od-positioner .otv-composer-settings-popover {
+  width: min(calc(var(--anchor-width) - var(--od-space-20)), var(--available-width));
+  max-height: min(340px, var(--available-height));
+  overscroll-behavior: contain;
 }
 
 .otv-composer-settings-group {

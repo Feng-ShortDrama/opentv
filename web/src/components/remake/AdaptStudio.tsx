@@ -1,0 +1,2840 @@
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import ArrowLeft from 'open-design-ui/icons/arrow-left-line';
+import ArrowRight from 'open-design-ui/icons/arrow-right-line';
+import Check from 'open-design-ui/icons/check-line';
+import Copy from 'open-design-ui/icons/file-copy-line';
+import FileText from 'open-design-ui/icons/file-text-line';
+import Film from 'open-design-ui/icons/film-line';
+import FolderOpen from 'open-design-ui/icons/folder-open-line';
+import Link2 from 'open-design-ui/icons/link';
+import Loader2 from 'open-design-ui/icons/loader-4-line';
+import Plus from 'open-design-ui/icons/add-line';
+import RefreshCw from 'open-design-ui/icons/refresh-line';
+import RotateCcw from 'open-design-ui/icons/restart-line';
+import Sparkles from 'open-design-ui/icons/sparkling-2-line';
+import Trash2 from 'open-design-ui/icons/delete-bin-line';
+import Upload from 'open-design-ui/icons/upload-line';
+import { Alert } from 'open-design-ui/alert';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { useNavigate } from 'react-router';
+import type {
+  AdaptAnalysis,
+  AdaptBeatStage,
+  AdaptCharacter,
+  AdaptDraft,
+  AdaptRelationship,
+  AdaptRunSummary,
+  AdaptSessionDetail,
+  AdaptSessionSummary,
+  AdaptWorkflowResult,
+  AdaptedCharacterSpec,
+  AdaptedShotSpec,
+  RemakeLibraryItem,
+  RemakeSample,
+} from '@shared/remake-types';
+import { formatFileSize, remakeApi, remakeErrorMessage } from '../../api/remake';
+import { LIVE_ACTION_STYLE, liveGenre, preferDirectScene, supportsCastPortrait } from '@shared/adapt-production';
+import {
+  episodeLimitWarning, MAX_EPISODE_SEC, planShotTiming, preferredSceneModel, runtimeSec, supportsTimedTakes, timingNote,
+} from '@shared/adapt-timing';
+import type { AdaptProductionSettings } from '@shared/types';
+import { buildAdaptStoryboardPath } from '../../router/paths';
+import { useAppStore } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
+import { AdaptProductionStage } from './AdaptProductionStage';
+import { portraitError, runPortraitQueue } from './cast-portraits';
+import { ElapsedTime, sourceClock } from './ElapsedTime';
+import { directVideoNotice, reviewNotice } from './film-review';
+import {
+  fitsScene, modelOption, ProductionSettings, productionDefaults, requiresDirect, ScriptVideoModel, useProductionModels,
+} from './ProductionSettings';
+
+type SourceTab = 'link' | 'story' | 'sample' | 'upload';
+type WorkspaceStep = 1 | 2 | 3;
+/** Where opening a source lands: its breakdown page, the open adaptation's furthest step, or by run count. */
+type Landing = 'source' | 'latest' | 'auto';
+type OpenOutcome = 'opened' | 'failed' | 'superseded';
+
+const ACTIVE_SESSION_KEY = 'opentv_adapt_active_id';
+const HASH_MAX_BYTES = 150 * 1024 * 1024;
+const LOOKUP_DEBOUNCE_MS = 450;
+
+const reviewReason = {
+  truncated: '复核结果被截断',
+  timeout: '自动复核超时',
+  malformed: '自动复核结果无法读取',
+  provider: '复核服务暂不可用',
+};
+
+const STAGE_LABEL: Record<AdaptBeatStage, string> = {
+  hook: '黄金钩子',
+  setup: '建立局势',
+  escalation: '矛盾升级',
+  twist: '高能反转',
+  climax: '情绪爆发',
+  cliffhanger: '悬念收尾',
+  resolution: '故事收束',
+};
+
+const RUN_STAGE_LABEL: Record<AdaptRunSummary['stage'], string> = {
+  drafted: '剧本草稿',
+  ready: '已开拍',
+};
+
+const SOURCE_KIND_LABEL: Record<AdaptAnalysis['sourceKind'], string> = {
+  url: '视频链接',
+  upload: '本地视频',
+  sample: '内置样片',
+  story: '短篇故事',
+};
+
+const WORKSPACE_STEPS: Array<{ step: WorkspaceStep; title: string }> = [
+  { step: 1, title: '拆解与改编' },
+  { step: 2, title: '选角与剧本' },
+  { step: 3, title: '开拍成片' },
+];
+
+const DIRECTION_TAGS = [
+  '豪门真假千金反转',
+  '校园奇幻时间循环',
+  '末世庇护所信任博弈',
+  '悬疑刑侦双强破案',
+  '轻喜沙雕反套路',
+];
+
+const DEMO_STORIES: Array<{ label: string; title: string; text: string }> = [
+  {
+    label: '会议室反杀总监',
+    title: '实习生会议室反杀总监',
+    text: '凌晨三点的写字楼，实习生林夏刚把熬了七天的核心方案交上去。第二天全员评审会上，设计总监陈墨竟把方案署名改成自己，还当着集团总裁的面嘲讽林夏“只会端茶倒水”。全场哄笑，林夏却没有争辩，而是冷静走上台点开投影的隐藏版本日志——不仅暴露了陈墨偷稿的时间戳，更现场放出一页故意埋下的“致命数据错漏”测试陷阱，逼得陈墨当场说不出核心公式。总裁拍案叫停，直接任命林夏接手项目，而陈墨走出会议室时，手机突然收到一条神秘短信：“她早就知道你在替谁做事。”',
+  },
+  {
+    label: '雨夜赛博档案反转',
+    title: '霓虹雨夜：失窃芯片',
+    text: '暴雨倾盆的赛博旧城，女侦探沈雾被雇主陆渊约在天台交易一枚加密记忆芯片。陆渊声称芯片里藏着害死她姐姐的真凶名单，条件是她交出警局内部密钥。交接瞬间，埋伏在暗处的狙击红点锁死了沈雾眉心——陆渊冷笑承认当年就是他灭口。沈雾却微笑按下袖口按钮，整栋大楼的全息广告屏瞬间亮起，实时直播着陆渊刚才的供词。原来芯片是假的，真正要引蛇出洞的人是她。可就在陆渊被包围时，他看着大屏角落闪过的代号低语：“你确定，你姐姐真的死了吗？”',
+  },
+];
+
+function extractFirstUrl(raw: string): string | null {
+  const match = raw.match(/https?:\/\/[^\s"'<>，。；！）】]+/i);
+  if (!match) return null;
+  try {
+    return new URL(match[0]).toString();
+  } catch {
+    return null;
+  }
+}
+
+interface BootTarget {
+  id: string;
+  runId: string | null;
+  /** True when the address bar named the source, false when it is only the last one opened. */
+  fromUrl: boolean;
+}
+
+function readBootTarget(): BootTarget | null {
+  try {
+    const params = new URL(window.location.href).searchParams;
+    const fromUrl = params.get('session') || params.get('adapt');
+    if (fromUrl) return { id: fromUrl, runId: params.get('run'), fromUrl: true };
+    const stored = localStorage.getItem(ACTIVE_SESSION_KEY);
+    return stored ? { id: stored, runId: null, fromUrl: false } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sha256Hex(file: File): Promise<string | null> {
+  if (file.size > HASH_MAX_BYTES || !globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function formatRelativeTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return '刚刚';
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} 小时前`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay === 1) return '昨天';
+  if (diffDay < 7) return `${diffDay} 天前`;
+  const date = new Date(ts);
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === new Date().getFullYear() ? monthDay : `${date.getFullYear()}年${monthDay}`;
+}
+
+/** SVG text cannot ellipsize itself, so widths are estimated: CJK glyphs count 1, Latin about half. */
+function textUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) units += ch.charCodeAt(0) > 0x2e7f ? 1 : 0.56;
+  return units;
+}
+
+function clampUnits(text: string, maxUnits: number): string {
+  let units = 0;
+  let out = '';
+  for (const ch of text) {
+    const width = ch.charCodeAt(0) > 0x2e7f ? 1 : 0.56;
+    if (units + width > maxUnits) return `${out.trimEnd()}…`;
+    units += width;
+    out += ch;
+  }
+  return out;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function activateOnKey(handler: () => void) {
+  return (e: ReactKeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handler();
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Relationship graph
+// ---------------------------------------------------------------------------
+
+const GRAPH_W = 960;
+const GRAPH_H = 440;
+const GRAPH_H_COMPACT = 232;
+const NODE_W = 212;
+const NODE_H = 76;
+const PORT_GAP = 5;
+const AVATAR_R = 20;
+const AVATAR_CX = -NODE_W / 2 + 16 + AVATAR_R;
+const NODE_TEXT_X = AVATAR_CX + AVATAR_R + 12;
+
+interface GraphPoint {
+  x: number;
+  y: number;
+}
+
+type GraphFocus = { kind: 'rel'; index: number } | { kind: 'char'; id: string } | null;
+
+/** One or two characters sit on a single row, so the stage does not need the full height. */
+function graphHeight(count: number): number {
+  return count <= 2 ? GRAPH_H_COMPACT : GRAPH_H;
+}
+
+function defaultGraphLayout(characters: AdaptCharacter[]): Map<string, GraphPoint> {
+  const cx = GRAPH_W / 2;
+  const cy = graphHeight(characters.length) / 2;
+  const presets: Record<number, GraphPoint[]> = {
+    1: [{ x: cx, y: cy }],
+    2: [
+      { x: cx - 230, y: cy },
+      { x: cx + 230, y: cy },
+    ],
+    3: [
+      { x: cx, y: 92 },
+      { x: cx - 280, y: 340 },
+      { x: cx + 280, y: 340 },
+    ],
+    4: [
+      { x: 200, y: 100 },
+      { x: 760, y: 100 },
+      { x: 760, y: 340 },
+      { x: 200, y: 340 },
+    ],
+  };
+  const preset = presets[characters.length];
+  const coords = new Map<string, GraphPoint>();
+  characters.forEach((c, idx) => {
+    if (preset) {
+      coords.set(c.id, preset[idx]);
+      return;
+    }
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / characters.length;
+    coords.set(c.id, { x: cx + Math.cos(angle) * 344, y: cy + Math.sin(angle) * 166 });
+  });
+  return coords;
+}
+
+function cubicPoint(p0: GraphPoint, c1: GraphPoint, c2: GraphPoint, p3: GraphPoint, t: number): GraphPoint {
+  const mt = 1 - t;
+  const a = mt * mt * mt;
+  const b = 3 * mt * mt * t;
+  const c = 3 * mt * t * t;
+  const d = t * t * t;
+  return {
+    x: a * p0.x + b * c1.x + c * c2.x + d * p3.x,
+    y: a * p0.y + b * c1.y + c * c2.y + d * p3.y,
+  };
+}
+
+/** Leaves each card through the side facing the other card, so curves never cut across a node. */
+function edgeCurve(a: GraphPoint, b: GraphPoint, shift: number) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (Math.abs(dx) / NODE_W >= Math.abs(dy) / NODE_H) {
+    const dir = dx >= 0 ? 1 : -1;
+    const limit = NODE_H / 2 - 12;
+    const spread = clamp(dy * 0.12, -limit, limit);
+    const p0 = { x: a.x + dir * (NODE_W / 2 + PORT_GAP), y: a.y + clamp(spread + shift, -limit, limit) };
+    const p3 = { x: b.x - dir * (NODE_W / 2 + PORT_GAP), y: b.y + clamp(shift - spread, -limit, limit) };
+    const reach = Math.max(32, Math.abs(p3.x - p0.x) * 0.45);
+    return { p0, c1: { x: p0.x + dir * reach, y: p0.y }, c2: { x: p3.x - dir * reach, y: p3.y }, p3 };
+  }
+  const dir = dy >= 0 ? 1 : -1;
+  const limit = NODE_W / 2 - 28;
+  const spread = clamp(dx * 0.12, -limit, limit);
+  const p0 = { x: a.x + clamp(spread + shift, -limit, limit), y: a.y + dir * (NODE_H / 2 + PORT_GAP) };
+  const p3 = { x: b.x + clamp(shift - spread, -limit, limit), y: b.y - dir * (NODE_H / 2 + PORT_GAP) };
+  const reach = Math.max(32, Math.abs(p3.y - p0.y) * 0.45);
+  return { p0, c1: { x: p0.x, y: p0.y + dir * reach }, c2: { x: p3.x, y: p3.y - dir * reach }, p3 };
+}
+
+function RelationshipGraph({
+  characters,
+  relationships,
+  selectedCharId,
+  onSelectChar,
+  characterPortraits,
+}: {
+  characters: AdaptCharacter[];
+  relationships: AdaptRelationship[];
+  selectedCharId: string | null;
+  onSelectChar: (id: string | null) => void;
+  characterPortraits: Map<string, string>;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    moved: boolean;
+  } | null>(null);
+
+  const [hoveredCharId, setHoveredCharId] = useState<string | null>(null);
+  const [hoveredRelIdx, setHoveredRelIdx] = useState<number | null>(null);
+  const [selectedRelIdx, setSelectedRelIdx] = useState<number | null>(null);
+  const [overrides, setOverrides] = useState<Record<string, GraphPoint>>({});
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const graphH = graphHeight(characters.length);
+
+  const positions = useMemo(() => {
+    const coords = defaultGraphLayout(characters);
+    for (const [id, point] of Object.entries(overrides)) {
+      if (coords.has(id)) coords.set(id, point);
+    }
+    return coords;
+  }, [characters, overrides]);
+
+  const edges = useMemo(() => {
+    const pairTotals = new Map<string, number>();
+    for (const rel of relationships) {
+      const key = [rel.from, rel.to].sort().join('::');
+      pairTotals.set(key, (pairTotals.get(key) ?? 0) + 1);
+    }
+    const pairSeen = new Map<string, number>();
+    const placedLabels: Array<{ x: number; y: number; w: number }> = [];
+
+    return relationships.map((rel, index) => {
+      const a = positions.get(rel.from);
+      const b = positions.get(rel.to);
+      if (!a || !b || rel.from === rel.to) return null;
+
+      const key = [rel.from, rel.to].sort().join('::');
+      const total = pairTotals.get(key) ?? 1;
+      const seen = pairSeen.get(key) ?? 0;
+      pairSeen.set(key, seen + 1);
+      const shift = total > 1 ? (seen - (total - 1) / 2) * 20 : 0;
+
+      const { p0, c1, c2, p3 } = edgeCurve(a, b, shift);
+      const labelText = clampUnits(rel.label, 10);
+      const labelW = Math.max(44, textUnits(labelText) * 11.5 + 22);
+      const clashes = (pt: GraphPoint) =>
+        placedLabels.some(
+          (other) =>
+            Math.abs(other.x - pt.x) < (other.w + labelW) / 2 + 6 && Math.abs(other.y - pt.y) < 26,
+        );
+      const labelAt =
+        [0.5, 0.36, 0.64, 0.26, 0.74]
+          .map((t) => cubicPoint(p0, c1, c2, p3, t))
+          .find((pt) => !clashes(pt)) ?? cubicPoint(p0, c1, c2, p3, 0.5);
+      placedLabels.push({ x: labelAt.x, y: labelAt.y, w: labelW });
+
+      return {
+        index,
+        rel,
+        labelText,
+        labelW,
+        labelAt,
+        d: `M ${p0.x} ${p0.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${p3.x} ${p3.y}`,
+      };
+    });
+  }, [relationships, positions]);
+
+  const focus: GraphFocus =
+    hoveredRelIdx !== null
+      ? { kind: 'rel', index: hoveredRelIdx }
+      : hoveredCharId
+        ? { kind: 'char', id: hoveredCharId }
+        : selectedRelIdx !== null
+          ? { kind: 'rel', index: selectedRelIdx }
+          : selectedCharId
+            ? { kind: 'char', id: selectedCharId }
+            : null;
+
+  const focusRel = focus?.kind === 'rel' ? relationships[focus.index] ?? null : null;
+  const focusChar = focus?.kind === 'char' ? characters.find((c) => c.id === focus.id) ?? null : null;
+  const nameOf = (id: string) => characters.find((c) => c.id === id)?.name || id;
+
+  const isEdgeActive = (rel: AdaptRelationship, index: number) =>
+    focus?.kind === 'rel'
+      ? focus.index === index
+      : focus?.kind === 'char'
+        ? rel.from === focus.id || rel.to === focus.id
+        : false;
+
+  const isNodeRelated = (id: string) => {
+    if (!focus) return true;
+    if (focus.kind === 'rel') return focusRel ? focusRel.from === id || focusRel.to === id : true;
+    if (focus.id === id) return true;
+    return relationships.some(
+      (r) => (r.from === focus.id && r.to === id) || (r.to === focus.id && r.from === id),
+    );
+  };
+
+  const selectChar = (id: string) => {
+    setSelectedRelIdx(null);
+    onSelectChar(selectedCharId === id ? null : id);
+  };
+
+  const selectRel = (index: number) => {
+    onSelectChar(null);
+    setSelectedRelIdx((prev) => (prev === index ? null : index));
+  };
+
+  const toSvgPoint = (clientX: number, clientY: number): GraphPoint | null => {
+    const matrix = svgRef.current?.getScreenCTM();
+    if (!matrix) return null;
+    const pt = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+    return { x: pt.x, y: pt.y };
+  };
+
+  const handleNodePointerDown = (e: ReactPointerEvent<SVGGElement>, id: string) => {
+    if (e.button !== 0) return;
+    const pt = toSvgPoint(e.clientX, e.clientY);
+    const pos = positions.get(id);
+    if (!pt || !pos) return;
+    dragRef.current = {
+      id,
+      startX: pt.x,
+      startY: pt.y,
+      offsetX: pt.x - pos.x,
+      offsetY: pt.y - pos.y,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleNodePointerMove = (e: ReactPointerEvent<SVGGElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const pt = toSvgPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    if (!drag.moved && Math.hypot(pt.x - drag.startX, pt.y - drag.startY) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      setDraggingId(drag.id);
+    }
+    const next = {
+      x: clamp(pt.x - drag.offsetX, NODE_W / 2 + 8, GRAPH_W - NODE_W / 2 - 8),
+      y: clamp(pt.y - drag.offsetY, NODE_H / 2 + 8, graphH - NODE_H / 2 - 8),
+    };
+    setOverrides((prev) => ({ ...prev, [drag.id]: next }));
+  };
+
+  const handleNodePointerEnd = (e: ReactPointerEvent<SVGGElement>, id: string, cancelled: boolean) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    setDraggingId(null);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (drag && !drag.moved && !cancelled) selectChar(id);
+  };
+
+  const hasCustomLayout = Object.keys(overrides).length > 0;
+  const focusPortrait = focusChar ? characterPortraits.get(focusChar.id) : undefined;
+
+  return (
+    <div className="adp-graph">
+      {hasCustomLayout && (
+        <div className="adp-graph-tools">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<RotateCcw size={12} aria-hidden="true" />}
+            onClick={() => setOverrides({})}
+          >
+            重置布局
+          </Button>
+        </div>
+      )}
+
+      <svg
+        ref={svgRef}
+        className="adp-graph-svg"
+        viewBox={`0 0 ${GRAPH_W} ${graphH}`}
+        role="group"
+        aria-label="人物关系图"
+        data-dragging={draggingId !== null}
+      >
+        <defs>
+          <filter id={`${uid}-shadow`} x="-12%" y="-30%" width="124%" height="170%">
+            <feDropShadow className="adp-graph-shadow" dx="0" dy="2" stdDeviation="4" />
+          </filter>
+          <clipPath id={`${uid}-avatar`}>
+            <circle cx={AVATAR_CX} cy={0} r={AVATAR_R} />
+          </clipPath>
+          {(['idle', 'active'] as const).map((tone) => (
+            <marker
+              key={tone}
+              id={`${uid}-arrow-${tone}`}
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="8"
+              markerHeight="8"
+              markerUnits="userSpaceOnUse"
+              orient="auto"
+            >
+              <path className={`adp-graph-arrow adp-graph-arrow-${tone}`} d="M 2 1.5 L 9 5 L 2 8.5" />
+            </marker>
+          ))}
+        </defs>
+
+        <rect
+          className="adp-graph-backdrop"
+          width={GRAPH_W}
+          height={graphH}
+          onClick={() => {
+            setSelectedRelIdx(null);
+            onSelectChar(null);
+          }}
+        />
+
+        {edges.map((edge) => {
+          if (!edge) return null;
+          const active = isEdgeActive(edge.rel, edge.index);
+          return (
+            <g
+              key={`edge-${edge.index}`}
+              className="adp-graph-edge"
+              data-active={active}
+              data-dimmed={Boolean(focus) && !active}
+              onPointerEnter={() => setHoveredRelIdx(edge.index)}
+              onPointerLeave={() => setHoveredRelIdx(null)}
+              onClick={() => selectRel(edge.index)}
+            >
+              <path className="adp-graph-edge-hit" d={edge.d} />
+              <path
+                className="adp-graph-edge-path"
+                d={edge.d}
+                markerEnd={`url(#${uid}-arrow-${active ? 'active' : 'idle'})`}
+              />
+            </g>
+          );
+        })}
+
+        {edges.map((edge) => {
+          if (!edge) return null;
+          const active = isEdgeActive(edge.rel, edge.index);
+          return (
+            <g
+              key={`label-${edge.index}`}
+              className="adp-graph-label"
+              transform={`translate(${edge.labelAt.x} ${edge.labelAt.y})`}
+              data-active={active}
+              data-dimmed={Boolean(focus) && !active}
+              role="button"
+              tabIndex={0}
+              aria-label={`${nameOf(edge.rel.from)} 对 ${nameOf(edge.rel.to)}：${edge.rel.label}`}
+              aria-pressed={selectedRelIdx === edge.index}
+              onPointerEnter={() => setHoveredRelIdx(edge.index)}
+              onPointerLeave={() => setHoveredRelIdx(null)}
+              onClick={() => selectRel(edge.index)}
+              onKeyDown={activateOnKey(() => selectRel(edge.index))}
+            >
+              <rect
+                className="adp-graph-label-pill"
+                x={-edge.labelW / 2}
+                y={-10.5}
+                width={edge.labelW}
+                height={21}
+                rx={10.5}
+              />
+              <text className="adp-graph-label-text" textAnchor="middle" dy="0.36em">
+                {edge.labelText}
+              </text>
+            </g>
+          );
+        })}
+
+        {characters.map((c, idx) => {
+          const pos = positions.get(c.id);
+          if (!pos) return null;
+          const portrait = characterPortraits.get(c.id);
+          const related = isNodeRelated(c.id);
+          const active =
+            focus?.kind === 'char'
+              ? focus.id === c.id
+              : focusRel
+                ? focusRel.from === c.id || focusRel.to === c.id
+                : false;
+          return (
+            <g
+              key={c.id}
+              className="adp-graph-node"
+              transform={`translate(${pos.x} ${pos.y})`}
+              data-selected={selectedCharId === c.id}
+              data-active={active}
+              data-dimmed={!related}
+              data-lead={idx === 0}
+              role="button"
+              tabIndex={0}
+              aria-label={`${c.name}，${c.archetype}`}
+              aria-pressed={selectedCharId === c.id}
+              onPointerEnter={() => setHoveredCharId(c.id)}
+              onPointerLeave={() => setHoveredCharId(null)}
+              onPointerDown={(e) => handleNodePointerDown(e, c.id)}
+              onPointerMove={handleNodePointerMove}
+              onPointerUp={(e) => handleNodePointerEnd(e, c.id, false)}
+              onPointerCancel={(e) => handleNodePointerEnd(e, c.id, true)}
+              onKeyDown={activateOnKey(() => selectChar(c.id))}
+            >
+              <rect
+                className="adp-graph-node-card"
+                x={-NODE_W / 2}
+                y={-NODE_H / 2}
+                width={NODE_W}
+                height={NODE_H}
+                rx={14}
+                filter={`url(#${uid}-shadow)`}
+              />
+              {portrait ? (
+                <image
+                  href={portrait}
+                  x={AVATAR_CX - AVATAR_R}
+                  y={-AVATAR_R}
+                  width={AVATAR_R * 2}
+                  height={AVATAR_R * 2}
+                  preserveAspectRatio="xMidYMid slice"
+                  clipPath={`url(#${uid}-avatar)`}
+                />
+              ) : (
+                <>
+                  <circle className="adp-graph-avatar" cx={AVATAR_CX} cy={0} r={AVATAR_R} />
+                  <text className="adp-graph-avatar-text" x={AVATAR_CX} textAnchor="middle" dy="0.36em">
+                    {c.name.trim().slice(0, 1)}
+                  </text>
+                </>
+              )}
+              <circle className="adp-graph-avatar-ring" cx={AVATAR_CX} cy={0} r={AVATAR_R} />
+              <text className="adp-graph-node-name" x={NODE_TEXT_X} y={-12}>
+                {clampUnits(c.name, 9.4)}
+              </text>
+              <text className="adp-graph-node-role" x={NODE_TEXT_X} y={5}>
+                {clampUnits(c.archetype, 11)}
+              </text>
+              <text className="adp-graph-node-note" x={NODE_TEXT_X} y={22}>
+                {clampUnits(c.motivation, 11)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="adp-inspector" aria-live="polite">
+        {focusRel ? (
+          <>
+            <div className="adp-inspector-id">
+              <div className="adp-inspector-who">
+                <span className="adp-inspector-name">
+                  {nameOf(focusRel.from)}
+                  <ArrowRight size={13} aria-hidden="true" />
+                  {nameOf(focusRel.to)}
+                </span>
+                <span className="adp-inspector-role">{focusRel.label}</span>
+              </div>
+            </div>
+            <p className="adp-inspector-text" title={focusRel.tension}>
+              {focusRel.tension}
+            </p>
+          </>
+        ) : focusChar ? (
+          <>
+            <div className="adp-inspector-id">
+              {focusPortrait ? (
+                <img className="adp-avatar" src={focusPortrait} alt="" />
+              ) : (
+                <span className="adp-avatar">{focusChar.name.trim().slice(0, 1)}</span>
+              )}
+              <div className="adp-inspector-who">
+                <span className="adp-inspector-name">{focusChar.name}</span>
+                <span className="adp-inspector-role">{focusChar.archetype}</span>
+              </div>
+            </div>
+            <dl className="adp-inspector-facts">
+              <div>
+                <dt>外貌</dt>
+                <dd title={focusChar.appearance}>{focusChar.appearance}</dd>
+              </div>
+              <div>
+                <dt>动机</dt>
+                <dd title={focusChar.motivation}>{focusChar.motivation}</dd>
+              </div>
+              <div>
+                <dt>弧光</dt>
+                <dd title={focusChar.arc}>{focusChar.arc}</dd>
+              </div>
+            </dl>
+          </>
+        ) : (
+          <p className="adp-inspector-hint">点击人物或关系线查看详情，拖动卡片可以调整布局。</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Story tension curve
+// ---------------------------------------------------------------------------
+
+const CURVE_W = 960;
+const CURVE_H = 172;
+const CURVE_TOP = 38;
+const CURVE_BASE = 128;
+
+function StoryTensionCurve({
+  shots,
+  activeShotIdx,
+  onSelectShot,
+}: {
+  shots: AdaptedShotSpec[];
+  activeShotIdx: number | null;
+  onSelectShot: (idx: number) => void;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const { points, lineD, areaD, columnW } = useMemo(() => {
+    const padX = 48;
+    const count = Math.max(1, shots.length);
+    const pts = shots.map((shot, idx) => {
+      const score = clamp(shot.tensionScore ?? 60, 20, 100);
+      const x = count === 1 ? CURVE_W / 2 : padX + (idx * (CURVE_W - padX * 2)) / (count - 1);
+      const y = CURVE_BASE - ((score - 15) / 85) * (CURVE_BASE - CURVE_TOP);
+      return { x, y, shot, idx };
+    });
+    if (!pts.length) return { points: pts, lineD: '', areaD: '', columnW: 0 };
+    let d = `M ${pts[0].x} ${pts[0].y}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const mid = (pts[i].x + pts[i + 1].x) / 2;
+      d += ` C ${mid} ${pts[i].y}, ${mid} ${pts[i + 1].y}, ${pts[i + 1].x} ${pts[i + 1].y}`;
+    }
+    return {
+      points: pts,
+      lineD: d,
+      areaD: `${d} L ${pts[pts.length - 1].x} ${CURVE_BASE} L ${pts[0].x} ${CURVE_BASE} Z`,
+      columnW: count === 1 ? CURVE_W - padX * 2 : (CURVE_W - padX * 2) / (count - 1),
+    };
+  }, [shots]);
+
+  return (
+    <svg className="adp-curve" viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} role="group" aria-label="情绪张力曲线">
+      <defs>
+        <linearGradient id={`${uid}-wash`} x1="0" y1="0" x2="0" y2="1">
+          <stop className="adp-curve-wash-top" offset="0%" />
+          <stop className="adp-curve-wash-bottom" offset="100%" />
+        </linearGradient>
+      </defs>
+
+      <line className="adp-curve-base" x1={0} y1={CURVE_BASE} x2={CURVE_W} y2={CURVE_BASE} />
+      {areaD && <path d={areaD} fill={`url(#${uid}-wash)`} />}
+      {lineD && <path className="adp-curve-line" d={lineD} />}
+
+      {points.map((pt) => {
+        const active = activeShotIdx === pt.idx;
+        const label = `S${String(pt.shot.index).padStart(2, '0')}`;
+        return (
+          <g
+            key={pt.shot.index}
+            className="adp-curve-point"
+            data-active={active}
+            role="button"
+            tabIndex={0}
+            aria-label={`${label} ${pt.shot.title}`}
+            aria-pressed={active}
+            onClick={() => onSelectShot(pt.idx)}
+            onKeyDown={activateOnKey(() => onSelectShot(pt.idx))}
+          >
+            <rect
+              className="adp-curve-hit"
+              x={pt.x - columnW / 2}
+              y={0}
+              width={columnW}
+              height={CURVE_H}
+            />
+            <line className="adp-curve-stem" x1={pt.x} y1={pt.y} x2={pt.x} y2={CURVE_BASE} />
+            {active && <circle className="adp-curve-halo" cx={pt.x} cy={pt.y} r={11} />}
+            <circle className="adp-curve-dot" cx={pt.x} cy={pt.y} r={active ? 5 : 3.5} />
+            {pt.shot.stage && (
+              <text className="adp-curve-stage" x={pt.x} y={pt.y - 14} textAnchor="middle">
+                {STAGE_LABEL[pt.shot.stage]}
+              </text>
+            )}
+            <text className="adp-curve-index" x={pt.x} y={CURVE_BASE + 22} textAnchor="middle">
+              {label}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Source gallery card
+// ---------------------------------------------------------------------------
+
+function SourceCard({
+  item,
+  loading,
+  disabled,
+  onOpen,
+}: {
+  item: AdaptSessionSummary;
+  loading: boolean;
+  disabled: boolean;
+  onOpen: () => void;
+}) {
+  const [coverFailed, setCoverFailed] = useState(false);
+  const title = item.sourceTitle || '未命名原片';
+  const cover = item.coverUrl && !coverFailed ? item.coverUrl : null;
+  const latest =
+    item.runCount > 0
+      ? `最近：${item.adaptedTitle || '未命名改编版'} · ${RUN_STAGE_LABEL[item.stage === 'ready' ? 'ready' : 'drafted']}`
+      : '已拆解，等待选方向';
+  const meta = [SOURCE_KIND_LABEL[item.sourceKind], formatRelativeTime(item.updatedAt)]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <Button
+      type="button"
+      variant="plain"
+      className="adp-proj"
+      disabled={disabled}
+      data-loading={loading}
+      onClick={onOpen}
+      data-testid={`adapt-project-card-${item.analysisId}`}
+    >
+      <span className="adp-proj-thumb">
+        {cover ? (
+          <img src={cover} alt="" loading="lazy" onError={() => setCoverFailed(true)} />
+        ) : (
+          <span className="adp-proj-poster">
+            <span className="adp-proj-poster-kicker">{SOURCE_KIND_LABEL[item.sourceKind] ?? '原片'}</span>
+            <span className="adp-proj-poster-title">{title}</span>
+          </span>
+        )}
+        {item.aspectRatio && <span className="adp-proj-tag">{item.aspectRatio}</span>}
+        <span className="adp-proj-status" data-filled={item.runCount > 0}>
+          {item.runCount > 0 ? `${item.runCount} 个改编版` : '未改编'}
+        </span>
+        {loading && (
+          <span className="adp-proj-veil">
+            <Loader2 size={18} className="adp-spin" aria-hidden="true" />
+          </span>
+        )}
+      </span>
+      <span className="adp-proj-body">
+        <span className="adp-proj-title" title={title}>
+          {title}
+        </span>
+        <span className="adp-proj-logline" title={latest}>
+          {latest}
+        </span>
+        <span className="adp-proj-meta">{meta}</span>
+      </span>
+    </Button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Studio
+// ---------------------------------------------------------------------------
+
+export function AdaptStudio() {
+  const navigate = useNavigate();
+  const catalog = useProductionModels();
+  const pushToast = useAppStore((s) => s.pushToast);
+  const refreshProjects = useAppStore((s) => s.refreshProjects);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [boot] = useState<BootTarget | null>(readBootTarget);
+  const [restoring, setRestoring] = useState(Boolean(boot));
+
+  const [sourceTab, setSourceTab] = useState<SourceTab>('link');
+  const [samples, setSamples] = useState<RemakeSample[]>([]);
+  const [libraryChars, setLibraryChars] = useState<RemakeLibraryItem[]>([]);
+  const [selectedSampleId, setSelectedSampleId] = useState<string>('');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [storyText, setStoryText] = useState('');
+  const [storyTitle, setStoryTitle] = useState('');
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoHash, setVideoHash] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<{ key: string; match: AdaptSessionSummary | null } | null>(null);
+  const [dropActive, setDropActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeStatus, setAnalyzeStatus] = useState('');
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<AdaptAnalysis | null>(null);
+  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
+
+  const [selectedSugId, setSelectedSugId] = useState<string>('');
+  const [useCustomOnly, setUseCustomOnly] = useState(false);
+  const [preferenceHint, setPreferenceHint] = useState('');
+  const [seenSuggestionTitles, setSeenSuggestionTitles] = useState<string[]>([]);
+  const [regeneratingSuggestions, setRegeneratingSuggestions] = useState(false);
+  const [customDirection, setCustomDirection] = useState('');
+  const [liveAction, setLiveAction] = useState(true);
+  const [shotCount, setShotCount] = useState<number | 'auto'>('auto');
+  const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9'>('9:16');
+
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<AdaptDraft | null>(null);
+  const [runs, setRuns] = useState<AdaptRunSummary[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [loadingRunId, setLoadingRunId] = useState<string | null>(null);
+  const [duplicating, setDuplicating] = useState(false);
+  const [activeShotIdx, setActiveShotIdx] = useState<number | null>(0);
+  const portraitLock = useRef<AbortController | null>(null);
+  const [activePortrait, setActivePortrait] = useState<{ id: string; progress?: string }>();
+  const [portraitErrors, setPortraitErrors] = useState(new Map<string, {
+    name: string; model: string; message: string; remaining: number;
+  }>());
+  const [uploadingCharIds, setUploadingCharIds] = useState<Record<string, boolean>>({});
+  const [openLibForCharId, setOpenLibForCharId] = useState<string | null>(null);
+  const castFileRef = useRef<HTMLInputElement>(null);
+  const castUploadTargetRef = useRef<string | null>(null);
+  const shotRefs = useRef(new Map<number, HTMLElement>());
+
+  const [building, setBuilding] = useState(false);
+  const [buildError, setBuildError] = useState<string | null>(null);
+  const [workflow, setWorkflow] = useState<AdaptWorkflowResult | null>(null);
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const [activeStep, setActiveStep] = useState<WorkspaceStep>(1);
+
+  const [preferences, setPreferences] = useState<AdaptProductionSettings | null>(null);
+  // A new script on the same source must never change the open production's settings.
+  const [scriptModelId, setScriptModelId] = useState<string>();
+
+  const [historySessions, setHistorySessions] = useState<AdaptSessionSummary[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
+
+  // The debounced draft save is cancelled when the draft is replaced, so leaving the
+  // workspace or switching adaptations has to flush an edit made in the last 800 ms itself.
+  const pendingSaveRef = useRef(false);
+  const latestDraftRef = useRef<AdaptDraft | null>(null);
+  latestDraftRef.current = draft;
+  // The draft exactly as the server last returned it. Saving bumps `updatedAt`, which decides
+  // which adaptation counts as the latest, so merely opening one must not save it.
+  const cleanDraftRef = useRef<AdaptDraft | null>(null);
+  const analysisIdRef = useRef<string | null>(null);
+  analysisIdRef.current = analysis?.id ?? null;
+  const sessionRequestRef = useRef(0);
+  const hashRequestRef = useRef(0);
+
+  useEffect(() => () => portraitLock.current?.abort(), [activeStep]);
+
+  const adoptDraft = (next: AdaptDraft | null) => {
+    portraitLock.current?.abort();
+    setPortraitErrors(new Map());
+    cleanDraftRef.current = next;
+    setDraft(next);
+  };
+
+  const flushPendingSave = async (): Promise<boolean> => {
+    const pending = latestDraftRef.current;
+    if (!pendingSaveRef.current || !pending?.analysisId) return false;
+    pendingSaveRef.current = false;
+    cleanDraftRef.current = pending;
+    await remakeApi.saveAdaptDraft(pending.analysisId, pending).catch(() => {});
+    return true;
+  };
+
+  const syncSessionUrl = (id: string | null, runId: string | null) => {
+    try {
+      if (id) localStorage.setItem(ACTIVE_SESSION_KEY, id);
+      else localStorage.removeItem(ACTIVE_SESSION_KEY);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('adapt');
+      if (id) url.searchParams.set('session', id);
+      else url.searchParams.delete('session');
+      if (id && runId) url.searchParams.set('run', runId);
+      else url.searchParams.delete('run');
+      window.history.replaceState(null, '', url.pathname + url.search);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const refreshHistory = () => {
+    void remakeApi
+      .listAdaptSessions()
+      .then((list) => setHistorySessions(list))
+      .catch(() => {})
+      .finally(() => setHistoryLoaded(true));
+  };
+
+  const refreshRuns = (analysisId: string) => {
+    void remakeApi
+      .getAdaptSession(analysisId)
+      .then((state) => {
+        if (analysisIdRef.current === analysisId) setRuns(state.runs);
+      })
+      .catch(() => {});
+  };
+
+  const applySession = (state: AdaptSessionDetail, landing: Landing) => {
+    const wf = state.workflow;
+    setAnalysis(state.analysis);
+    adoptDraft(state.draft);
+    setRuns(state.runs);
+    setActiveRunId(state.activeRunId ?? state.draft?.runId ?? null);
+    if (analysis?.id !== state.analysis.id) {
+      setLiveAction(true);
+      setShotCount('auto');
+      setScriptModelId(undefined);
+    }
+    setWorkflow(wf);
+    setSelectedCharId(null);
+    setSelectedSugId(state.draft?.suggestionId || state.analysis.suggestions[0]?.id || '');
+    setUseCustomOnly(false);
+    setSeenSuggestionTitles(state.analysis.suggestions.map((s) => `${s.genreTag}：${s.title}`));
+    if (state.analysis.aspectRatio === '16:9' || state.analysis.aspectRatio === '9:16') {
+      setAspectRatio(state.analysis.aspectRatio);
+    }
+    setPreferences(wf?.videoModel && wf.imageModel && wf.audioModel ? {
+      imageModel: wf.imageModel, videoModel: wf.videoModel, audioModel: wf.audioModel,
+      audioSyncMode: wf.audioSyncMode ?? 'tts', burnSubtitles: wf.burnSubtitles ?? false,
+      directVideo: wf.directVideo, autoFilmReview: wf.autoFilmReview, autoRetake: wf.autoRetake,
+    } : null);
+    setActiveShotIdx(0);
+    setOpenLibForCharId(null);
+    const toSource = landing === 'source' || (landing === 'auto' && state.runs.length >= 2);
+    setActiveStep(toSource ? 1 : wf ? 3 : state.draft ? 2 : 1);
+  };
+
+  const openSession = async (
+    id: string,
+    opts: { runId?: string; landing: Landing; silent?: boolean },
+  ): Promise<OpenOutcome> => {
+    const request = ++sessionRequestRef.current;
+    setLoadingHistoryId(id);
+    setAnalyzeError(null);
+    setDraftError(null);
+    setBuildError(null);
+    try {
+      await flushPendingSave();
+      const state = await remakeApi.getAdaptSession(id, opts.runId);
+      if (request !== sessionRequestRef.current) return 'superseded';
+      applySession(state, opts.landing);
+      return 'opened';
+    } catch (err) {
+      if (request !== sessionRequestRef.current) return 'superseded';
+      if (!opts.silent) pushToast(remakeErrorMessage(err, '打开原片失败'), 'error');
+      return 'failed';
+    } finally {
+      if (request === sessionRequestRef.current) setLoadingHistoryId(null);
+    }
+  };
+
+  const openSource = (item: AdaptSessionSummary) =>
+    openSession(item.analysisId, {
+      runId: item.runCount === 1 ? item.latestRunId : undefined,
+      landing: item.runCount >= 2 ? 'source' : 'latest',
+    });
+
+  const openRun = async (run: AdaptRunSummary) => {
+    if (!analysis || loadingRunId) return;
+    if (run.runId === activeRunId && draft) {
+      setActiveStep(workflow ? 3 : 2);
+      return;
+    }
+    setLoadingRunId(run.runId);
+    try {
+      await openSession(analysis.id, { runId: run.runId, landing: 'latest' });
+    } finally {
+      setLoadingRunId(null);
+    }
+  };
+
+  const handleBackToHub = () => {
+    sessionRequestRef.current += 1;
+    setLoadingHistoryId(null);
+    void flushPendingSave().then((saved) => {
+      if (saved) refreshHistory();
+    });
+    setAnalysis(null);
+    adoptDraft(null);
+    setWorkflow(null);
+    setRuns([]);
+    setActiveRunId(null);
+    setActiveStep(1);
+    setAnalyzeError(null);
+    setDraftError(null);
+    setBuildError(null);
+    setOpenLibForCharId(null);
+    syncSessionUrl(null, null);
+    refreshHistory();
+  };
+
+  const refreshLibrary = () => {
+    void remakeApi
+      .listLibrary({ kind: 'character' })
+      .then((res) => setLibraryChars(res.items.filter((i) => Boolean(i.imageUrl))))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    void remakeApi
+      .listSamples()
+      .then((list) => {
+        setSamples(list);
+        if (list[0]) setSelectedSampleId(list[0].id);
+      })
+      .catch(() => {});
+    refreshLibrary();
+    refreshHistory();
+    if (boot) {
+      void (async () => {
+        const landing: Landing = !boot.fromUrl ? 'auto' : boot.runId ? 'latest' : 'source';
+        let outcome = await openSession(boot.id, { runId: boot.runId ?? undefined, landing, silent: true });
+        // The adaptation named in the address may be gone while its source is still there.
+        if (outcome === 'failed' && boot.runId) {
+          outcome = await openSession(boot.id, { landing: 'source', silent: true });
+        }
+        if (outcome === 'superseded') return;
+        if (outcome === 'failed') syncSessionUrl(null, null);
+        setRestoring(false);
+      })();
+    }
+    return () => {
+      void flushPendingSave();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!analysis?.id) return;
+    syncSessionUrl(analysis.id, activeRunId);
+    refreshHistory();
+  }, [analysis?.id, activeRunId, draft?.adaptedTitle, workflow?.projectId]);
+
+  useEffect(() => {
+    if (!draft?.analysisId || draft === cleanDraftRef.current) {
+      pendingSaveRef.current = false;
+      return;
+    }
+    pendingSaveRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (!pendingSaveRef.current) return;
+      pendingSaveRef.current = false;
+      cleanDraftRef.current = draft;
+      void remakeApi.saveAdaptDraft(draft.analysisId, draft).catch(() => {});
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [draft]);
+
+  const lookupTarget = useMemo(() => {
+    if (sourceTab === 'link') {
+      const url = extractFirstUrl(videoUrl);
+      return url ? { key: `link:${url}`, body: { videoUrl: url } } : null;
+    }
+    if (sourceTab === 'sample') {
+      return selectedSampleId ? { key: `sample:${selectedSampleId}`, body: { sampleId: selectedSampleId } } : null;
+    }
+    if (sourceTab === 'upload') {
+      return videoHash ? { key: `upload:${videoHash}`, body: { fileHash: videoHash } } : null;
+    }
+    return null;
+  }, [sourceTab, videoUrl, selectedSampleId, videoHash]);
+  const lookupKey = lookupTarget?.key ?? null;
+  const inHub = !analysis;
+
+  // Quietly asks whether this exact source was broken down before. A hit only shows a hint;
+  // reusing it stays the user's call.
+  useEffect(() => {
+    if (!lookupTarget || !inHub) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(
+      () => {
+        void remakeApi
+          .lookupAdaptSource(lookupTarget.body, controller.signal)
+          .then((res) => setLookup({ key: lookupTarget.key, match: res.match }))
+          .catch(() => {});
+      },
+      sourceTab === 'link' ? LOOKUP_DEBOUNCE_MS : 0,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [lookupKey, inHub]);
+
+  const maxUnlockedStep: WorkspaceStep = workflow ? 3 : draft ? 2 : 1;
+  const effectiveStep: WorkspaceStep = activeStep <= maxUnlockedStep ? activeStep : maxUnlockedStep;
+  const view: 'hub' | 'workspace' | 'restoring' = analysis ? 'workspace' : restoring ? 'restoring' : 'hub';
+
+  useEffect(() => {
+    rootRef.current?.scrollIntoView({ block: 'start' });
+  }, [view, effectiveStep]);
+
+  // Step 1 人物关系图头像只使用明确对应该角色的抽帧；匹配不到时宁可显示首字头像，绝不按数组下标张冠李戴。
+  const characterPortraits = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!analysis) return map;
+    const usedFrames = new Set<string>();
+    for (const c of analysis.characters) {
+      if (typeof c.portraitFrameIndex === 'number' && c.portraitFrameIndex >= 1) {
+        const frameUrl = analysis.beats[c.portraitFrameIndex - 1]?.frameUrl;
+        if (frameUrl) {
+          map.set(c.id, frameUrl);
+          usedFrames.add(frameUrl);
+          continue;
+        }
+      }
+      const name = c.name.trim();
+      if (name.length >= 2) {
+        const matchedBeat = analysis.beats.find(
+          (b) => b.frameUrl && !usedFrames.has(b.frameUrl) && b.summary.includes(name),
+        );
+        if (matchedBeat?.frameUrl) {
+          map.set(c.id, matchedBeat.frameUrl);
+          usedFrames.add(matchedBeat.frameUrl);
+        }
+      }
+    }
+    return map;
+  }, [analysis]);
+
+  const lockedCastCount = useMemo(
+    () => (draft ? draft.characters.filter((c) => Boolean(c.photoUrl || c.libraryItemId)).length : 0),
+    [draft],
+  );
+
+  const selectedSug = useCustomOnly ? undefined : analysis?.suggestions.find(s => s.id === selectedSugId);
+  const automatic = liveAction && shotCount === 'auto';
+  const preferred = automatic ? preferredSceneModel(catalog.videoModel) : undefined;
+  const defaultId = preferred?.id ??
+    productionDefaults(catalog, liveAction ? undefined : selectedSug?.recommendedVideoModel).videoModel;
+  const scriptVideo = catalog.videoModel.find(m => m.id === (scriptModelId ?? defaultId));
+
+  const sceneDurations = draft?.shots.some(s => s.lines !== undefined)
+    ? draft.shots.map(s => s.durationSec) : undefined;
+  const defaults = productionDefaults(catalog, draft?.recommendedVideoModel);
+  // Defaults are applied when creating a new draft. Older sessions didn't opt into video review.
+  const chosen = preferences ?? {
+    ...defaults, videoModel: draft?.recommendedVideoModel || defaults.videoModel,
+    autoFilmReview: workflow?.autoFilmReview === true,
+    autoRetake: workflow?.autoFilmReview === true && workflow.autoRetake === true,
+  };
+  const production: AdaptProductionSettings = {
+    ...chosen,
+    audioSyncMode: sceneDurations ? 'native' : chosen.audioSyncMode,
+    directVideo: !lockedCastCount && (chosen.directVideo ?? preferDirectScene(
+      draft?.shots ?? [], catalog.videoModel.find(v => v.id === chosen.videoModel), !!chosen.imageModel,
+    )),
+  };
+
+  const reuseMatch = !analyzing && lookup && lookup.key === lookupKey ? lookup.match : null;
+
+  const canAnalyze = useMemo(() => {
+    if (analyzing) return false;
+    if (sourceTab === 'link') return Boolean(extractFirstUrl(videoUrl));
+    if (sourceTab === 'story') return storyText.trim().length >= 20;
+    if (sourceTab === 'upload') return Boolean(videoFile);
+    if (sourceTab === 'sample') return Boolean(selectedSampleId);
+    return false;
+  }, [analyzing, sourceTab, videoUrl, storyText, videoFile, selectedSampleId]);
+
+  const handleAnalyze = async ({ force = false }: { force?: boolean } = {}) => {
+    if (!canAnalyze) return;
+    setAnalyzing(true);
+    setAnalyzeError(null);
+    setLiveAction(true);
+    setShotCount('auto');
+    setScriptModelId(undefined);
+    setDraftError(null);
+    setBuildError(null);
+    try {
+      let result: { analysis: AdaptAnalysis; reused: boolean };
+      if (sourceTab === 'link') {
+        const parsed = extractFirstUrl(videoUrl);
+        if (!parsed) throw new Error('请输入有效的抖音 / B站 / YouTube 或视频直链。');
+        setAnalyzeStatus('正在通览原片，核对人物、剧情转折与结尾…');
+        result = await remakeApi.analyzeReference({ videoUrl: parsed, force });
+      } else if (sourceTab === 'story') {
+        setAnalyzeStatus('正在拆解短篇的人物关系、爆点结构与改编方向…');
+        result = await remakeApi.analyzeReference({
+          storyText: storyText.trim(),
+          title: storyTitle.trim() || undefined,
+          aspectRatio,
+          force,
+        });
+      } else if (sourceTab === 'upload' && videoFile) {
+        setAnalyzeStatus('正在通览素材，核对人物、剧情转折与结尾…');
+        result = await remakeApi.analyzeReference({ videoFile, fileHash: videoHash ?? undefined, force });
+      } else if (sourceTab === 'sample' && selectedSampleId) {
+        setAnalyzeStatus('正在抽取样片关键帧并拆解人物与剧情关系…');
+        result = await remakeApi.analyzeReference({ sampleId: selectedSampleId, force });
+      } else {
+        return;
+      }
+      const res = result.analysis;
+      if (result.reused) {
+        pushToast('已直接复用原片拆解，省去重复等待与费用', 'info');
+        // A reused source may already have adaptations; the full record brings them along.
+        if ((await openSession(res.id, { landing: 'source', silent: true })) !== 'failed') return;
+      }
+      sessionRequestRef.current += 1;
+      setAnalysis(res);
+      adoptDraft(null);
+      setWorkflow(null);
+      setRuns([]);
+      setActiveRunId(null);
+      setPreferences(null);
+      setSelectedCharId(null);
+      setSelectedSugId(res.suggestions[0]?.id ?? '');
+      setUseCustomOnly(false);
+      setSeenSuggestionTitles(res.suggestions.map((s) => `${s.genreTag}：${s.title}`));
+      if (res.aspectRatio === '16:9' || res.aspectRatio === '9:16') setAspectRatio(res.aspectRatio);
+      setActiveStep(1);
+      if (!result.reused) {
+        pushToast(`拆解完成：识别出 ${res.characters.length} 位角色与 3 套改编建议`, 'success');
+      }
+    } catch (err) {
+      setAnalyzeError(remakeErrorMessage(err, '拆解失败，请检查输入或稍后重试。'));
+    } finally {
+      setAnalyzing(false);
+      setAnalyzeStatus('');
+    }
+  };
+
+  const handleRegenerateSuggestions = async () => {
+    if (!analysis || regeneratingSuggestions) return;
+    setRegeneratingSuggestions(true);
+    setDraftError(null);
+    try {
+      const { suggestions } = await remakeApi.regenerateAdaptSuggestions(analysis.id, {
+        excludeTitles: seenSuggestionTitles,
+        preferenceHint: preferenceHint.trim() || undefined,
+      });
+      setAnalysis((prev) => (prev ? { ...prev, suggestions } : prev));
+      setSeenSuggestionTitles((prev) => [
+        ...prev,
+        ...suggestions.map((s) => `${s.genreTag}：${s.title}`),
+      ]);
+      setUseCustomOnly(false);
+      setSelectedSugId(suggestions[0]?.id ?? '');
+      pushToast('已为你换上一批全新的 3 套改编方向', 'success');
+    } catch (err) {
+      setDraftError(remakeErrorMessage(err, '换一批建议失败，请稍后重试。'));
+    } finally {
+      setRegeneratingSuggestions(false);
+    }
+  };
+
+  const handleDraftScript = async () => {
+    if (!analysis || drafting || !scriptVideo) return;
+    if (useCustomOnly && !customDirection.trim()) {
+      setDraftError('你选择了「自己写改编方向」，请先写下你的改编故事或题材方向。');
+      return;
+    }
+    setDrafting(true);
+    setDraftError(null);
+    setBuildError(null);
+    try {
+      // Every script is a new adaptation, so the one open now is saved first and left as it is.
+      await flushPendingSave();
+      const result = await remakeApi.draftAdaptScript({
+        analysisId: analysis.id,
+        videoModel: scriptVideo.id,
+        suggestionId: selectedSug?.id,
+        useCustomOnly,
+        customDirection: customDirection.trim() || undefined,
+        targetStyle: liveAction ? LIVE_ACTION_STYLE : selectedSug?.visualStyle,
+        shotCount,
+        aspectRatio,
+      });
+      adoptDraft(result);
+      setActiveRunId(result.runId ?? null);
+      setWorkflow(null);
+      setPreferences(productionDefaults(catalog, scriptVideo.id));
+      setActiveShotIdx(0);
+      setActiveStep(2);
+      refreshLibrary();
+      refreshRuns(analysis.id);
+      pushToast(
+        runs.length > 0
+          ? `已另存为新的改编版「${result.adaptedTitle}」，之前的 ${runs.length} 个改编版原样保留`
+          : `已生成 ${result.characters.length} 个角色槽位与 ${result.shots.length} 镜改编剧本，可先定妆再开拍`,
+        'success',
+      );
+    } catch (err) {
+      setDraftError(remakeErrorMessage(err, '生成改编剧本草案失败，请重试。'));
+    } finally {
+      setDrafting(false);
+    }
+  };
+
+  const updateDraftChar = (charId: string, patch: Partial<AdaptedCharacterSpec>) => {
+    if (patch.photoUrl || patch.libraryItemId) setPortraitErrors(prev => {
+      if (!prev.has(charId)) return prev;
+      const next = new Map(prev);
+      next.delete(charId);
+      return next;
+    });
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            characters: prev.characters.map((c) => (c.id === charId ? { ...c, ...patch } : c)),
+          }
+        : prev,
+    );
+  };
+
+  const handleAddCharacter = () => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const nextNum = prev.characters.length + 1;
+      const newChar: AdaptedCharacterSpec = {
+        id: `c${Date.now().toString(36).slice(-4)}`,
+        name: `新增角色 ${nextNum}`,
+        role: '关键配角',
+        sourceCharacterName: '新增角色',
+        description: '推动关键反转的新人物',
+        visualPrompt: `Cinematic portrait of a charismatic drama supporting character, ${prev.visualStyle}, studio lighting, high detail, no text`,
+        voiceStyle: '自然有辨识度',
+      };
+      return { ...prev, characters: [...prev.characters, newChar] };
+    });
+  };
+
+  const handleRemoveCharacter = (charId: string) => {
+    setDraft((prev) => {
+      if (!prev || prev.characters.length <= 1) return prev;
+      const remaining = prev.characters.filter((c) => c.id !== charId);
+      const fallbackId = remaining[0].id;
+      return {
+        ...prev,
+        characters: remaining,
+        shots: prev.shots.map((s, i) => {
+          const affectsCut = s.characterIds.includes(charId) || prev.shots[i + 1]?.characterIds.includes(charId);
+          const filtered = s.characterIds.filter((id) => id !== charId);
+          return { ...s, characterIds: filtered.length ? filtered : [fallbackId],
+            cutToNext: affectsCut ? undefined : s.cutToNext };
+        }),
+      };
+    });
+  };
+
+  const castModels = catalog.imageModel.filter(m => supportsCastPortrait(m, '3:4'));
+  const castModel = castModels.find(m => m.id === production.imageModel);
+  const castBusy = Boolean(activePortrait || building || duplicating || Object.values(uploadingCharIds).some(Boolean));
+  const generatePortraits = async (single?: AdaptedCharacterSpec) => {
+    if (!draft || castBusy || !castModel) return;
+    const missing = single ? [single] : draft.characters.filter(c => !c.photoUrl && !c.libraryItemId);
+    const failed = await runPortraitQueue(portraitLock, missing, async (char, index) => {
+      setActivePortrait({ id: char.id, progress: single ? undefined : `${index + 1}/${missing.length}` });
+      const { item } = await remakeApi.generateCast({
+        name: char.name, description: char.visualPrompt || char.description,
+        styleHint: draft.visualStyle, imageModel: castModel.id, aspectRatio: '3:4',
+      });
+      if (!item?.id || !item.imageUrl) throw new Error('Missing portrait');
+      return item;
+    }, (char, item) => updateDraftChar(char.id, { libraryItemId: item.id, photoUrl: item.imageUrl ?? undefined }));
+    if (failed === undefined) return;
+    setActivePortrait(undefined);
+    if (!failed || failed.remaining + 1 < missing.length) refreshLibrary();
+    if (failed) {
+      const { item: char, error, remaining } = failed;
+      setPortraitErrors(prev => new Map(prev).set(char.id, {
+        name: char.name, model: castModel.displayName, message: portraitError(error), remaining,
+      }));
+      requestAnimationFrame(() => document.getElementById('adapt-cast-error-' + char.id)?.scrollIntoView({ block: 'center' }));
+    }
+  };
+
+  const handleUploadCharPortrait = async (charId: string, file: File) => {
+    if (!analysis || castBusy || portraitLock.current) return;
+    setUploadingCharIds((prev) => ({ ...prev, [charId]: true }));
+    try {
+      const { photoUrl } = await remakeApi.uploadAdaptCastImage(analysis.id, file);
+      updateDraftChar(charId, { photoUrl, libraryItemId: undefined });
+      pushToast('已上传角色参考图', 'success');
+    } catch (err) {
+      pushToast(remakeErrorMessage(err, '上传角色图片失败'), 'error');
+    } finally {
+      setUploadingCharIds((prev) => ({ ...prev, [charId]: false }));
+    }
+  };
+
+  const bindLibraryActor = (char: AdaptedCharacterSpec, item: RemakeLibraryItem) => {
+    updateDraftChar(char.id, {
+      libraryItemId: item.id,
+      photoUrl: item.imageUrl ?? undefined,
+    });
+    setOpenLibForCharId(null);
+    pushToast(`已为「${char.name}」绑定角色库演员「${item.name}」`, 'success');
+  };
+
+  const updateDraftShot = (shotIndex: number, patch: Partial<AdaptedShotSpec>) => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            shots: prev.shots.map((s) => (s.index === shotIndex ? { ...s, ...patch } : s)),
+          }
+        : prev,
+    );
+  };
+
+  const removeDraftShot = (shotIndex: number) => {
+    setDraft((prev) => {
+      if (!prev || prev.shots.length <= 2) return prev;
+      const nextShots = prev.shots
+        .filter((s) => s.index !== shotIndex)
+        .map((s, i) => ({
+          ...s, index: i + 1,
+          cutToNext: s.index === shotIndex - 1 ? undefined : s.cutToNext,
+        }));
+      return { ...prev, shots: nextShots };
+    });
+  };
+
+  const focusShot = (idx: number) => {
+    setActiveShotIdx(idx);
+    shotRefs.current.get(idx)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const handleReplan = async () => {
+    if (!analysis || !draft?.runId || building) return;
+    setBuilding(true);
+    setBuildError(null);
+    try {
+      await flushPendingSave();
+      const next = await remakeApi.replanAdaptDraft({
+        analysisId: analysis.id, runId: draft.runId, videoModel: production.videoModel, draft,
+      });
+      refreshRuns(analysis.id);
+      if (latestDraftRef.current !== draft) {
+        pushToast('已另存重排版，可在原片下查看。当前编辑已保留。', 'info');
+        return;
+      }
+      adoptDraft(next);
+      setActiveRunId(next.runId ?? null);
+      setWorkflow(null);
+      setActiveShotIdx(0);
+      pushToast('已按新模型重排，原版已保留。请核对分镜后再开拍。', 'success');
+    } catch (err) {
+      setBuildError(remakeErrorMessage(err, '重排失败，已保留原稿。请重试或换用其他模型。'));
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const handleBuildWorkflow = async () => {
+    if (!analysis || !draft || building) return;
+    setBuilding(true);
+    setBuildError(null);
+    try {
+      const result = await remakeApi.buildAdaptWorkflow({
+        analysisId: analysis.id,
+        runId: draft.runId,
+        suggestionId: draft.suggestionId,
+        customDirection: customDirection.trim() || undefined,
+        targetStyle: draft.visualStyle,
+        shotCount: draft.shots.length,
+        aspectRatio: draft.aspectRatio,
+        directVideo: production.directVideo,
+        autoFilmReview: Boolean(production.autoFilmReview),
+        autoRetake: Boolean(production.autoFilmReview && production.autoRetake),
+        audioSyncMode: production.audioSyncMode,
+        burnSubtitles: production.burnSubtitles,
+        imageModel: production.imageModel || undefined,
+        audioModel: production.audioModel || undefined,
+        videoModel: production.videoModel || undefined,
+        draft,
+      });
+      setWorkflow(result);
+      setActiveStep(3);
+      void refreshProjects();
+      refreshRuns(analysis.id);
+      pushToast(
+        production.directVideo ? '剧本已就绪，可直接按段落生成视频' :
+          `已带图搭建 ${result.nodeCount} 节点工作流（${result.lockedCastCount}/${result.characters.length} 角色已定妆锁定）`,
+        'success',
+      );
+    } catch (err) {
+      setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。'));
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const handleDuplicateRun = async () => {
+    if (!analysis || !draft?.runId || duplicating) return;
+    setDuplicating(true);
+    setBuildError(null);
+    try {
+      await flushPendingSave();
+      const copy = await remakeApi.duplicateAdaptRun(analysis.id, draft.runId);
+      adoptDraft(copy);
+      setActiveRunId(copy.runId ?? null);
+      setWorkflow(null);
+      setPreferences(productionDefaults(catalog, copy.recommendedVideoModel));
+      setActiveShotIdx(0);
+      setActiveStep(2);
+      refreshRuns(analysis.id);
+      pushToast('已复制为新的改编版，定妆照和剧本都带过来了，已开拍的那一版不受影响', 'success');
+    } catch (err) {
+      pushToast(remakeErrorMessage(err, '复制改编版失败，请重试。'), 'error');
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
+  const handleCopyBrief = async () => {
+    if (!workflow) return;
+    try {
+      await navigator.clipboard.writeText(workflow.agentBrief);
+      setCopiedBrief(true);
+      pushToast('已复制 Agent 导演指令，进画布发给右侧 Agent 即可接管跑片', 'success');
+      window.setTimeout(() => setCopiedBrief(false), 2000);
+    } catch {
+      pushToast('复制失败，请手动复制', 'warning');
+    }
+  };
+
+  const acceptVideoFile = (file: File | null | undefined) => {
+    if (!file) return;
+    if (file.type.startsWith('video/') || /\.(mp4|mov|webm|mkv)$/i.test(file.name)) {
+      setVideoFile(file);
+      setVideoHash(null);
+      setAnalyzeError(null);
+      const request = ++hashRequestRef.current;
+      void sha256Hex(file)
+        .then((hash) => {
+          if (request === hashRequestRef.current) setVideoHash(hash);
+        })
+        .catch(() => {});
+    } else {
+      setAnalyzeError('仅支持 MP4 / MOV / WebM / MKV 视频文件。');
+    }
+  };
+
+  const handleVideoDrop = (e: ReactDragEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    setDropActive(false);
+    acceptVideoFile(e.dataTransfer.files?.[0]);
+  };
+
+  // ---------- Restoring the last open project ----------
+
+  if (view === 'restoring') {
+    return (
+      <div ref={rootRef} className="adp-root" data-view="restoring">
+        <div className="adp-boot" role="status">
+          <Loader2 size={18} className="adp-spin" aria-hidden="true" />
+          <span>正在打开原片…</span>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------- View 1 · Hub ----------
+
+  if (!analysis) {
+    return (
+      <div ref={rootRef} className="adp-root" data-view="hub" data-testid="adapt-hub">
+        <section className="adp-hub-hero" aria-labelledby="adp-hub-title">
+          <div className="adp-hub-intro">
+            <h1 id="adp-hub-title" className="adp-hub-title">
+              一键改编短剧
+            </h1>
+            <p className="adp-hub-sub">
+              放进一条爆款视频或短篇，AI 拆解人物关系与节奏，再由你选角、改编、出片。
+            </p>
+          </div>
+
+          <div className="adp-composer">
+            <Tabs
+              variant="pill"
+              size="sm"
+              className="adp-tabs"
+              value={sourceTab}
+              onValueChange={(v) => setSourceTab(v as SourceTab)}
+            >
+              <TabsList aria-label="参考素材来源">
+                <TabsIndicator />
+                <TabsTrigger value="link" icon={<Link2 size={13} aria-hidden="true" />}>
+                  视频链接
+                </TabsTrigger>
+                <TabsTrigger value="story" icon={<FileText size={13} aria-hidden="true" />}>
+                  短篇故事
+                </TabsTrigger>
+                <TabsTrigger value="sample" icon={<Film size={13} aria-hidden="true" />}>
+                  内置样片
+                </TabsTrigger>
+                <TabsTrigger value="upload" icon={<Upload size={13} aria-hidden="true" />}>
+                  本地视频
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            <div className="adp-composer-card">
+              {sourceTab === 'link' && (
+                <label className="adp-field">
+                  <Link2 size={15} aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={videoUrl}
+                    onChange={(e) => setVideoUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleAnalyze();
+                    }}
+                    placeholder="粘贴抖音 / B站 / YouTube / 小红书链接，或整段分享文案"
+                    aria-label="视频链接"
+                    data-testid="adapt-link-input"
+                  />
+                </label>
+              )}
+
+              {sourceTab === 'story' && (
+                <>
+                  <div className="adp-story">
+                    <input
+                      className="adp-story-title"
+                      type="text"
+                      value={storyTitle}
+                      onChange={(e) => setStoryTitle(e.target.value)}
+                      placeholder="标题（可选）"
+                      aria-label="短篇标题"
+                    />
+                    <textarea
+                      className="adp-story-text"
+                      value={storyText}
+                      onChange={(e) => setStoryText(e.target.value)}
+                      placeholder="粘贴想改编的短篇小说、拉片文字稿或剧情大纲，至少 20 字"
+                      aria-label="短篇正文"
+                      data-testid="adapt-story-input"
+                    />
+                  </div>
+                  <div className="adp-chip-row">
+                    <span className="adp-note">试试示例</span>
+                    {DEMO_STORIES.map((demo) => (
+                      <Button
+                        key={demo.title}
+                        type="button"
+                        variant="plain"
+                        className="adp-chip"
+                        onClick={() => {
+                          setStoryTitle(demo.title);
+                          setStoryText(demo.text);
+                        }}
+                      >
+                        {demo.label}
+                      </Button>
+                    ))}
+                    {storyText.trim().length > 0 && (
+                      <span className="adp-note adp-chip-row-end">{storyText.trim().length} 字</span>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {sourceTab === 'sample' &&
+                (samples.length === 0 ? (
+                  <p className="adp-note adp-composer-empty">暂时没有可用的内置样片。</p>
+                ) : (
+                  <div className="adp-samples">
+                    {samples.map((s) => {
+                      const selected = selectedSampleId === s.id;
+                      return (
+                        <Button
+                          key={s.id}
+                          type="button"
+                          variant="plain"
+                          className="adp-sample"
+                          data-selected={selected}
+                          aria-pressed={selected}
+                          onClick={() => setSelectedSampleId(s.id)}
+                        >
+                          <img className="adp-sample-thumb" src={s.coverUrl} alt="" />
+                          <span className="adp-sample-info">
+                            <span className="adp-sample-name">{s.title}</span>
+                            <span className="adp-sample-meta">
+                              {s.aspectRatio} · 约 {Math.round(s.durationSec)}s · {s.subtitle}
+                            </span>
+                          </span>
+                          {selected && (
+                            <span className="adp-check">
+                              <Check size={11} aria-hidden="true" />
+                            </span>
+                          )}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                ))}
+
+              {sourceTab === 'upload' && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    hidden
+                    accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv"
+                    onChange={(e) => {
+                      acceptVideoFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="adp-drop"
+                    data-dragging={dropActive}
+                    data-filled={Boolean(videoFile)}
+                    onClick={() => fileInputRef.current?.click()}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDropActive(true);
+                    }}
+                    onDragLeave={() => setDropActive(false)}
+                    onDrop={handleVideoDrop}
+                  >
+                    <span className="adp-drop-icon">
+                      {videoFile ? <Film size={16} aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
+                    </span>
+                    <span className="adp-drop-title">
+                      {videoFile ? videoFile.name : '点击选择，或把视频拖到这里'}
+                    </span>
+                    <span className="adp-note">
+                      {videoFile
+                        ? `${formatFileSize(videoFile.size)} · 点击重新选择`
+                        : 'MP4 / MOV / WebM，不超过 500MB'}
+                    </span>
+                  </Button>
+                </>
+              )}
+
+              {reuseMatch && (
+                <Alert
+                  variant="neutral"
+                  data-testid="adapt-reuse-hint"
+                  description={`「${reuseMatch.sourceTitle}」之前拆解过（已有 ${reuseMatch.runCount} 个改编版）`}
+                  action={
+                    <span className="adp-row">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        loading={loadingHistoryId === reuseMatch.analysisId}
+                        disabled={loadingHistoryId !== null}
+                        onClick={() => void openSession(reuseMatch.analysisId, { landing: 'source' })}
+                        data-testid="adapt-reuse-btn"
+                      >
+                        直接复用原片
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={loadingHistoryId !== null}
+                        onClick={() => void handleAnalyze({ force: true })}
+                        data-testid="adapt-reanalyze-btn"
+                      >
+                        重新拆解
+                      </Button>
+                    </span>
+                  }
+                />
+              )}
+
+              {analyzeError && <Alert variant="error" description={analyzeError} />}
+
+              <div className="adp-composer-foot">
+                <span className="adp-note">
+                  <span role="status">{analyzing ? analyzeStatus : sourceTab === 'story' ? '先分析故事，再选择改编方向' : `先看完整原片，再提炼剧情 · 改编成片最多 ${MAX_EPISODE_SEC} 秒`}</span>
+                  {analyzing && <ElapsedTime />}
+                </span>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="lg"
+                  icon={<Sparkles size={14} aria-hidden="true" />}
+                  disabled={!canAnalyze}
+                  loading={analyzing}
+                  onClick={() => void handleAnalyze()}
+                  data-testid="adapt-analyze-btn"
+                >
+                  {analyzing ? '拆解中…' : '开始拆解'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="adp-gallery" aria-labelledby="adp-gallery-title">
+          <div className="adp-gallery-head">
+            <div className="adp-heading">
+              <h2 id="adp-gallery-title" className="adp-section-title">
+                拆解过的原片
+              </h2>
+              {historySessions.length > 0 && <span className="adp-count">{historySessions.length}</span>}
+              <span className="adp-note">每部原片永久保留，可随时反复改出多个版本</span>
+            </div>
+          </div>
+
+          {!historyLoaded && historySessions.length === 0 ? (
+            <div className="adp-gallery-grid" aria-busy="true">
+              {[0, 1, 2, 3].map((idx) => (
+                <div key={idx} className="adp-proj-skeleton">
+                  <div className="adp-proj-skeleton-thumb" />
+                  <div className="adp-proj-skeleton-line" data-size="lg" />
+                  <div className="adp-proj-skeleton-line" data-size="sm" />
+                </div>
+              ))}
+            </div>
+          ) : historySessions.length === 0 ? (
+            <div className="adp-empty">
+              <span className="adp-empty-title">还没有拆解过的原片</span>
+              <span className="adp-note">在上方放入一条视频链接或短篇，拆解过的原片会一直保留在这里。</span>
+            </div>
+          ) : (
+            <div className="adp-gallery-grid">
+              {historySessions.map((item) => (
+                <SourceCard
+                  key={item.analysisId}
+                  item={item}
+                  loading={loadingHistoryId === item.analysisId}
+                  disabled={loadingHistoryId !== null}
+                  onOpen={() => void openSource(item)}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  // ---------- View 2 · Workspace ----------
+
+  // The breakdown page belongs to the source; the later steps belong to one adaptation of it.
+  const projectTitle =
+    effectiveStep === 1
+      ? analysis.sourceTitle
+      : draft?.adaptedTitle || workflow?.adaptedTitle || analysis.sourceTitle;
+  const draftVideo = catalog.videoModel.find(m => m.id === production.videoModel);
+  const replan = !!draft?.runId && !!sceneDurations && supportsTimedTakes(draftVideo) &&
+    !fitsScene(draftVideo, sceneDurations) && (production.directVideo || !requiresDirect(draftVideo));
+  const timings = draft?.shots.map(shot => planShotTiming(shot, replan ? undefined : draftVideo)) ?? [];
+  const draftRuntime = runtimeSec(timings);
+  const limitWarning = !draftVideo ? '原视频模型当前不可用，请在「模型与声音设置」更换模型。' :
+    !production.directVideo && requiresDirect(draftVideo) ? '定妆后需首帧生视频，请更换支持首帧的视频模型。' :
+    sceneDurations && !fitsScene(draftVideo, sceneDurations)
+      ? (replan ? '' : '请在「模型与声音设置」选择支持原声及本剧本时长的视频模型。')
+      : episodeLimitWarning(draftRuntime);
+  const evidence = analysis.evidence;
+  const portraitModelPicker = (char?: AdaptedCharacterSpec) => (
+    <SelectDropdown size="sm" className="adp-cast-model"
+      searchableModel={{ defaultId: defaults.imageModel, historyKey: 'adapt-imageModel' }}
+      ariaLabel={char ? `为${char.name}更换生图模型` : '定妆模型'}
+      testId={char ? 'adapt-cast-change-' + char.id : 'adapt-cast-model'}
+      value={production.imageModel} disabled={castBusy || !castModels.length}
+      placeholder={castModels.length ? '请选择生图模型' : '暂无可用生图模型'}
+      options={castModels.map(m => char ? { ...modelOption(m), shortLabel: '换模型' } : modelOption(m))}
+      onValueChange={imageModel => {
+        setPreferences({ ...chosen, imageModel });
+        setBuildError(null);
+      }} />
+  );
+
+  return (
+    <div ref={rootRef} className="adp-root" data-view="workspace" data-testid="adapt-workspace">
+      <header className="adp-bar">
+        <div className="adp-bar-left">
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            className="adp-bar-back"
+            icon={<ArrowLeft size={14} aria-hidden="true" />}
+            onClick={handleBackToHub}
+            data-testid="adapt-back-to-hub"
+          >
+            全部原片
+          </Button>
+          <span className="adp-bar-rule" aria-hidden="true" />
+          <span className="adp-bar-title" title={projectTitle}>
+            《{projectTitle}》
+          </span>
+        </div>
+
+        <Tabs
+          variant="pill"
+          size="sm"
+          className="adp-tabs"
+          value={String(effectiveStep)}
+          onValueChange={(v) => setActiveStep(Number(v) as WorkspaceStep)}
+        >
+          <TabsList aria-label="改编步骤">
+            <TabsIndicator />
+            {WORKSPACE_STEPS.map((item) => {
+              const done = item.step < maxUnlockedStep && item.step !== effectiveStep;
+              return (
+                <TabsTrigger
+                  key={item.step}
+                  value={String(item.step)}
+                  disabled={item.step > maxUnlockedStep}
+                  data-testid={`adapt-step-${item.step}`}
+                >
+                  <span className="adp-step-num" data-done={done}>
+                    {done ? <Check size={10} aria-hidden="true" /> : item.step}
+                  </span>
+                  <span>{item.title}</span>
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </Tabs>
+
+        <div className="adp-bar-right">
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            icon={<Plus size={14} aria-hidden="true" />}
+            onClick={handleBackToHub}
+          >
+            拆解新原片
+          </Button>
+        </div>
+      </header>
+
+      {/* Step 1 · Breakdown & adaptation direction */}
+      {effectiveStep === 1 && (
+        <div className="adp-stage">
+          <section className="adp-block">
+            <div className="adp-lead">
+              <span className="adp-kicker">
+                原片拆解 · {SOURCE_KIND_LABEL[analysis.sourceKind] ?? '参考素材'} · {analysis.aspectRatio}
+              </span>
+              <h1 className="adp-lead-title">{analysis.sourceTitle}</h1>
+              <p className="adp-lead-text">{analysis.logline}</p>
+              {evidence && (
+                <div className="adp-note" data-testid="adapt-selection">
+                  原片 {sourceClock(evidence.sourceDurationSec)} ·
+                  {evidence.sourceDurationSec - (analysis.durationSec ?? 0) > 0.1 ? ' 分析区间 ' : ' 全片分析 '}
+                  {evidence.ranges.map(r => sourceClock(r.startSec) + '–' + sourceClock(r.endSec)).join('、')}
+                  {' · '}{evidence.audioSent ? '画面与原声' : '仅画面'}
+                  {evidence.captionCount > 0 && '及字幕'}
+                  {evidence.audioFallback && <div>
+                    {evidence.audioFallback === 'unavailable' ? '当前未检测到可用的音画模型' :
+                      evidence.audioFallback === 'failed' ? '本次原声分析未成功' : '原片没有音轨'}
+                    {evidence.captionCount ? '，已依据画面和可辨字幕拆解。' : '，已依据画面拆解。'}
+                  </div>}
+                  {evidence.adaptationFocus && <div>改编建议 · {evidence.adaptationFocus}</div>}
+                  {evidence.selectionReason && <div>{evidence.selectionReason}</div>}
+                </div>
+              )}
+              {!evidence && analysis.sourceKind !== 'story' && (
+                <p className="adp-note">这是旧版拆解，可能未覆盖完整原片。重新拆解可分析完整原片。</p>
+              )}
+            </div>
+
+            <dl className="adp-formula">
+              {(
+                [
+                  { label: '开场钩子', value: analysis.viralFormula.openingHook },
+                  { label: '核心冲突', value: analysis.viralFormula.coreConflict },
+                  { label: '反转高潮', value: analysis.viralFormula.turningPoint },
+                  { label: '节奏密度', value: analysis.viralFormula.pacingNote },
+                ] as const
+              ).map((item, idx) => (
+                <div key={item.label} className="adp-formula-item">
+                  <dt>
+                    <span className="adp-formula-num">{String(idx + 1).padStart(2, '0')}</span>
+                    {item.label}
+                  </dt>
+                  <dd>{item.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+
+          <section className="adp-block">
+            <div className="adp-block-head">
+              <div className="adp-heading">
+                <h2 className="adp-section-title">人物关系</h2>
+                <span className="adp-note">
+                  {analysis.characters.length} 位人物 · {analysis.relationships.length} 组关系
+                </span>
+              </div>
+            </div>
+            <RelationshipGraph
+              key={analysis.id}
+              characters={analysis.characters}
+              relationships={analysis.relationships}
+              selectedCharId={selectedCharId}
+              onSelectChar={setSelectedCharId}
+              characterPortraits={characterPortraits}
+            />
+          </section>
+
+          {analysis.beats.length > 0 && (
+            <section className="adp-block">
+              <div className="adp-block-head">
+                <div className="adp-heading">
+                  <h2 className="adp-section-title">{evidence ? '剧情节奏' : '原片节奏'}</h2>
+                  <span className="adp-note">{analysis.beats.length} 拍{evidence && ' · 时间从分析区间起点计算'}</span>
+                </div>
+              </div>
+              <div className="adp-beats">
+                {analysis.beats.map((b) => (
+                  <article key={b.index} className="adp-beat" data-frameless={!b.frameUrl}>
+                    {b.frameUrl && (
+                      <img className="adp-beat-frame" src={b.frameUrl} alt={`第 ${b.index} 拍画面`} loading="lazy" />
+                    )}
+                    <div className="adp-beat-head">
+                      <span className="adp-beat-index">{String(b.index).padStart(2, '0')}</span>
+                      <span>{b.timeRange}</span>
+                      <span className="adp-beat-stage">{STAGE_LABEL[b.stage]}</span>
+                    </div>
+                    <p className="adp-beat-summary" title={b.summary}>
+                      {b.summary}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {runs.length > 0 && (
+            <section className="adp-block" data-testid="adapt-runs">
+              <div className="adp-block-head">
+                <div className="adp-heading">
+                  <h2 className="adp-section-title">本片的改编版（{runs.length}）</h2>
+                  <span className="adp-note">点开任意一版继续；再改一版不会覆盖它们</span>
+                </div>
+              </div>
+              <div className="adp-runs">
+                {runs.map((run) => {
+                  const current = run.runId === activeRunId;
+                  const title = (current && draft?.adaptedTitle) || run.adaptedTitle || '未命名改编版';
+                  const opening = loadingRunId === run.runId;
+                  return (
+                    <Button
+                      key={run.runId}
+                      type="button"
+                      variant="plain"
+                      className="adp-run"
+                      data-selected={current}
+                      data-loading={opening}
+                      aria-pressed={current}
+                      disabled={loadingRunId !== null}
+                      onClick={() => void openRun(run)}
+                      data-testid={`adapt-run-${run.runId}`}
+                    >
+                      <span className="adp-run-head">
+                        <span className="adp-run-title" title={title}>
+                          {title}
+                        </span>
+                        <span className="adp-run-stage" data-stage={run.stage}>
+                          {opening && <Loader2 size={10} className="adp-spin" aria-hidden="true" />}
+                          {RUN_STAGE_LABEL[run.stage]}
+                        </span>
+                      </span>
+                      <span className="adp-run-meta">
+                        {[run.genreTag, `${run.shotCount} 镜`, formatRelativeTime(run.updatedAt)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          <section className="adp-block">
+            <div className="adp-block-head">
+              <div className="adp-heading">
+                <h2 className="adp-section-title">选择改编方向</h2>
+                <span className="adp-note">挑一个灵感，或者完全按自己的想法写</span>
+              </div>
+              <div className="adp-refresh">
+                <input
+                  className="adp-refresh-input"
+                  type="text"
+                  value={preferenceHint}
+                  onChange={(e) => setPreferenceHint(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleRegenerateSuggestions();
+                  }}
+                  placeholder="偏好题材（可选）"
+                  aria-label="偏好题材"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  icon={<RefreshCw size={13} aria-hidden="true" />}
+                  loading={regeneratingSuggestions}
+                  disabled={regeneratingSuggestions}
+                  onClick={() => void handleRegenerateSuggestions()}
+                  data-testid="adapt-regenerate-btn"
+                >
+                  {regeneratingSuggestions ? '换批中…' : '换一批建议'}
+                </Button>
+              </div>
+            </div>
+
+            <div className="adp-sugs">
+              {analysis.suggestions.map((sug) => {
+                const isSelected = !useCustomOnly && selectedSugId === sug.id;
+                const choose = () => {
+                  setUseCustomOnly(false);
+                  setSelectedSugId(sug.id);
+                };
+                return (
+                  <div
+                    key={sug.id}
+                    className="adp-sug"
+                    data-selected={isSelected}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    onClick={choose}
+                    onKeyDown={activateOnKey(choose)}
+                  >
+                    <span className="adp-sug-kicker">{liveAction ? liveGenre(sug.genreTag) : sug.genreTag}</span>
+                    <h3 className="adp-sug-title">{sug.title}</h3>
+                    <p className="adp-sug-hook">{sug.hookPitch}</p>
+                    {sug.characterShifts.length > 0 && (
+                      <ul className="adp-sug-shifts">
+                        {sug.characterShifts.map((shift, idx) => (
+                          <li key={idx}>{shift}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <span className="adp-sug-style">画风 · {liveAction ? '真人实拍' : sug.visualStyle}</span>
+                    {isSelected && (
+                      <span className="adp-check adp-sug-check">
+                        <Check size={12} aria-hidden="true" />
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="adp-own" data-selected={useCustomOnly}>
+              <Button
+                type="button"
+                variant="plain"
+                className="adp-own-toggle"
+                aria-pressed={useCustomOnly}
+                onClick={() => setUseCustomOnly((prev) => !prev)}
+                data-testid="adapt-custom-toggle"
+              >
+                <span className="adp-own-radio">
+                  <Check size={12} aria-hidden="true" />
+                </span>
+                <span className="adp-own-text">
+                  <span className="adp-own-title">自己写改编方向</span>
+                  <span className="adp-note">
+                    {useCustomOnly
+                      ? '不采用上面的建议，只保留原片节奏骨架，完全按你写的方向生成'
+                      : '不想用上面的建议？切换到完全自定义；也可以直接在下方为已选建议补充要求'}
+                  </span>
+                </span>
+              </Button>
+              <div className="adp-direction">
+                <textarea
+                  value={customDirection}
+                  onChange={(e) => setCustomDirection(e.target.value)}
+                  aria-label={useCustomOnly ? '你的改编方向' : '补充要求'}
+                  placeholder={
+                    useCustomOnly
+                      ? '写下新故事、新身份、人物关系反转和画风要求…'
+                      : '补充要求（可选）：例如把反派改成前男友、结局留第 2 集悬念…'
+                  }
+                  data-testid="adapt-direction-input"
+                />
+                {useCustomOnly && (
+                  <div className="adp-chip-row">
+                    {DIRECTION_TAGS.map((tag) => (
+                      <Button
+                        key={tag}
+                        type="button"
+                        variant="plain"
+                        className="adp-chip"
+                        onClick={() =>
+                          setCustomDirection((prev) =>
+                            prev.trim()
+                              ? `${prev.trim()}，融入「${tag}」元素`
+                              : `改编成「${tag}」题材，按新故事安排节奏。`,
+                          )
+                        }
+                      >
+                        {tag}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="adp-row adp-script-model">
+              <span className="adp-option-label">视频模型</span>
+              <ScriptVideoModel models={catalog.videoModel} value={scriptModelId ?? defaultId}
+                defaultId={defaultId} busy={drafting} onChange={setScriptModelId} />
+              <span className="adp-note">
+                {!scriptVideo ? (catalog.videoModel.length ? '所选模型不可用，请重新选择' : '请先登录或在设置中启用视频模型') :
+                  automatic && supportsTimedTakes(scriptVideo)
+                    ? '按剧情连续拍摄，同段可有多句对白' : '按模型支持的时长安排分镜'}
+              </span>
+            </div>
+          </section>
+
+          {draftError && <Alert variant="error" description={draftError} />}
+
+          <footer className="adp-dock">
+            <div className="adp-dock-options">
+              <div className="adp-option">
+                <span className="adp-option-label">画风</span>
+                <Tabs variant="pill" size="sm" className="adp-tabs"
+                  value={liveAction ? 'live' : 'suggested'} onValueChange={v => setLiveAction(v === 'live')}>
+                  <TabsList aria-label="改编画风">
+                    <TabsIndicator />
+                    <TabsTrigger value="live">真人实拍</TabsTrigger>
+                    <TabsTrigger value="suggested">{useCustomOnly ? '按描述' : '按方案'}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="adp-option">
+                <span className="adp-option-label" title="自动按剧情、对白和视频模型分配每镜时长">分镜 · 最多 {MAX_EPISODE_SEC} 秒</span>
+                <Tabs
+                  variant="pill"
+                  size="sm"
+                  className="adp-tabs"
+                  value={String(shotCount)}
+                  onValueChange={(v) => setShotCount(v === 'auto' ? v : Number(v))}
+                >
+                  <TabsList aria-label="改编分镜数">
+                    <TabsIndicator />
+                    <TabsTrigger value="auto">自动</TabsTrigger>
+                    {[6, 8, 10].map((n) => (
+                      <TabsTrigger key={n} value={String(n)}>
+                        {n} 镜
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="adp-option">
+                <span className="adp-option-label">画幅</span>
+                <Tabs
+                  variant="pill"
+                  size="sm"
+                  className="adp-tabs"
+                  value={aspectRatio}
+                  onValueChange={(v) => setAspectRatio(v as '9:16' | '16:9')}
+                >
+                  <TabsList aria-label="画幅">
+                    <TabsIndicator />
+                    <TabsTrigger value="9:16">9:16 竖屏</TabsTrigger>
+                    <TabsTrigger value="16:9">16:9 横屏</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+            </div>
+            <div className="adp-dock-actions">
+              {draft && (
+                <Button type="button" variant="ghost" size="lg" onClick={() => setActiveStep(workflow ? 3 : 2)}>
+                  {workflow ? '回到当前改编版' : '继续选角'}
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                icon={<Sparkles size={14} aria-hidden="true" />}
+                loading={drafting}
+                disabled={drafting || !scriptVideo || (useCustomOnly && !customDirection.trim())}
+                onClick={() => void handleDraftScript()}
+                data-testid="adapt-draft-btn"
+              >
+                {drafting
+                  ? <>编剧与导演正在处理分镜<ElapsedTime /></>
+                  : runs.length > 0
+                    ? '基于此原片再改一版'
+                    : useCustomOnly
+                      ? '按我的方向生成剧本与角色'
+                      : '生成剧本与角色'}
+              </Button>
+            </div>
+          </footer>
+        </div>
+      )}
+
+      {/* Step 2 · Casting & script */}
+      {effectiveStep === 2 && draft && (
+        <div className="adp-stage">
+          {!workflow && (draft.initialReview === 'invalid' || draft.initialReview === 'unavailable') && (
+            <Alert variant="neutral" description={`${draft.initialReviewReason ? reviewReason[draft.initialReviewReason] : '自动复核未完成'}，已保留初稿。开拍前请检查分镜衔接和台词时长。`} />
+          )}
+          {workflow && draft.runId && (
+            <Alert
+              variant="neutral"
+              data-testid="adapt-started-hint"
+              description="这一版已经开拍。想大改剧本或换角色，可以复制一版再改：定妆照和剧本都会带过去，已开拍的这一版不受影响。"
+              action={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={<Copy size={12} aria-hidden="true" />}
+                  loading={duplicating}
+                  disabled={castBusy}
+                  onClick={() => void handleDuplicateRun()}
+                  data-testid="adapt-duplicate-run-btn"
+                >
+                  复制一版再改
+                </Button>
+              }
+            />
+          )}
+
+          <section className="adp-block">
+            <div className="adp-lead">
+              <span className="adp-kicker">
+                {draft.genreTag} · {draft.aspectRatio} · {draft.shots.length} 镜 · 约 {draftRuntime}s
+              </span>
+              <input
+                className="adp-inline adp-inline-title"
+                type="text"
+                value={draft.adaptedTitle}
+                onChange={(e) => setDraft((prev) => (prev ? { ...prev, adaptedTitle: e.target.value } : prev))}
+                placeholder="改编片名"
+                aria-label="改编片名"
+                data-testid="adapt-title-input"
+              />
+              <p className="adp-lead-text">{draft.logline}</p>
+            </div>
+          </section>
+
+          <section className="adp-block">
+            <div className="adp-block-head">
+              <div className="adp-heading">
+                <h2 className="adp-section-title">角色定妆</h2>
+                <span className="adp-note">
+                  {production.directVideo ? '文生视频可直接开拍，定妆后需用首帧生视频' :
+                    `已定妆 ${lockedCastCount} / ${draft.characters.length}`}
+                </span>
+              </div>
+              <div className="adp-row">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  icon={<Plus size={14} aria-hidden="true" />}
+                  disabled={castBusy}
+                  onClick={handleAddCharacter}
+                >
+                  新增角色
+                </Button>
+                {portraitModelPicker()}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  icon={<Sparkles size={13} aria-hidden="true" />}
+                  loading={Boolean(activePortrait?.progress)}
+                  disabled={castBusy || !castModel || lockedCastCount === draft.characters.length}
+                  onClick={() => void generatePortraits()}
+                >
+                  {activePortrait?.progress ? '正在定妆 ' + activePortrait.progress : '一键定妆'}
+                </Button>
+              </div>
+            </div>
+
+            {!castModel && (
+              <p className="adp-note">当前生图模型不可用。可更换模型、从角色库选角或上传参考图。</p>
+            )}
+            <input
+              ref={castFileRef}
+              type="file"
+              hidden
+              accept="image/png,image/jpeg,image/webp"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                const targetId = castUploadTargetRef.current;
+                if (file && targetId) void handleUploadCharPortrait(targetId, file);
+                e.target.value = '';
+              }}
+            />
+
+            <div className="adp-cast-grid">
+              {draft.characters.map((char) => {
+                const isLocked = Boolean(char.photoUrl || char.libraryItemId);
+                const isGen = activePortrait?.id === char.id;
+                const failure = isGen ? undefined : portraitErrors.get(char.id);
+                const isUp = Boolean(uploadingCharIds[char.id]);
+                const libOpen = openLibForCharId === char.id;
+                return (
+                  <article key={char.id} className="adp-cast" data-locked={isLocked}>
+                    <div className="adp-cast-frame">
+                      {char.photoUrl ? (
+                        <img className="adp-cast-photo" src={char.photoUrl} alt={`${char.name} 定妆照`} />
+                      ) : (
+                        <div className="adp-cast-empty">
+                          <span className="adp-cast-initial">{char.name.trim().slice(0, 1)}</span>
+                          <span className="adp-note">待定妆</span>
+                        </div>
+                      )}
+                      <span className="adp-cast-role">{char.role}</span>
+                      {isLocked && (
+                        <span className="adp-cast-lock">
+                          <Check size={11} aria-hidden="true" />
+                          已定妆
+                        </span>
+                      )}
+                      {(isGen || isUp) && (
+                        <span className="adp-cast-veil" role="status">
+                          <Loader2 size={18} className="adp-spin" aria-hidden="true" />
+                          {isGen ? '定妆中…' : '上传中…'}
+                        </span>
+                      )}
+                      {draft.characters.length > 1 && (
+                        <IconButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="adp-cast-remove"
+                          icon={<Trash2 size={13} aria-hidden="true" />}
+                          aria-label={`删除角色 ${char.name}`}
+                          title="删除角色"
+                          disabled={castBusy}
+                          onClick={() => handleRemoveCharacter(char.id)}
+                        />
+                      )}
+                    </div>
+
+                    <div className="adp-cast-body">
+                      <input
+                        className="adp-inline adp-cast-name"
+                        type="text"
+                        value={char.name}
+                        readOnly={castBusy}
+                        onChange={(e) => updateDraftChar(char.id, { name: e.target.value })}
+                        aria-label="角色名"
+                      />
+                      <span className="adp-cast-meta" title={`${char.description} · 声线：${char.voiceStyle}`}>
+                        {char.sourceCharacterName ? `改自 ${char.sourceCharacterName} · ` : ''}
+                        {char.description}
+                      </span>
+                      <textarea
+                        className="adp-inline adp-cast-prompt"
+                        value={char.visualPrompt}
+                        readOnly={castBusy}
+                        onChange={(e) => updateDraftChar(char.id, { visualPrompt: e.target.value })}
+                        placeholder="外貌、服装与风格提示词，定妆时直接使用"
+                        aria-label={`${char.name} 的定妆提示词`}
+                        rows={3}
+                      />
+                    </div>
+
+                    {failure && (
+                      <div className="adp-cast-error" role="alert" id={'adapt-cast-error-' + char.id}>
+                        <strong>「{failure.name}」定妆失败 · {failure.model}</strong>
+                        <span>{failure.message}</span>
+                        {isLocked && <span>已保留上次定妆照。</span>}
+                        {failure.remaining > 0 && <span>本批已暂停，后续 {failure.remaining} 位角色未提交。</span>}
+                        {castModel && castModel.displayName !== failure.model && <span>重试将使用 {castModel.displayName}。</span>}
+                      </div>
+                    )}
+                    <div className="adp-cast-actions">
+                      <Button
+                        type="button"
+                        variant={isLocked ? 'secondary' : 'primary'}
+                        size="sm"
+                        icon={
+                          isLocked ? (
+                            <RefreshCw size={12} aria-hidden="true" />
+                          ) : (
+                            <Sparkles size={12} aria-hidden="true" />
+                          )
+                        }
+                        loading={isGen}
+                        disabled={castBusy || !castModel}
+                        onClick={() => void generatePortraits(char)}
+                      >
+                        {failure ? '重试定妆' : isLocked ? '重新定妆' : 'AI 定妆'}
+                      </Button>
+                      {failure && portraitModelPicker(char)}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        icon={<FolderOpen size={12} aria-hidden="true" />}
+                        aria-expanded={libOpen}
+                        disabled={castBusy}
+                        onClick={() => setOpenLibForCharId((prev) => (prev === char.id ? null : char.id))}
+                      >
+                        角色库
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        icon={<Upload size={12} aria-hidden="true" />}
+                        loading={isUp}
+                        disabled={castBusy}
+                        onClick={() => {
+                          castUploadTargetRef.current = char.id;
+                          castFileRef.current?.click();
+                        }}
+                      >
+                        上传
+                      </Button>
+                    </div>
+
+                    {libOpen &&
+                      (libraryChars.length === 0 ? (
+                        <p className="adp-note adp-lib-empty">角色库里还没有角色，可以先用 AI 定妆。</p>
+                      ) : (
+                        <div className="adp-lib">
+                          {libraryChars.map((item) => (
+                            <Button
+                              key={item.id}
+                              type="button"
+                              variant="plain"
+                              className="adp-lib-tile"
+                              data-selected={char.libraryItemId === item.id}
+                              aria-pressed={char.libraryItemId === item.id}
+                              disabled={castBusy}
+                              onClick={() => bindLibraryActor(char, item)}
+                            >
+                              {item.imageUrl && <img className="adp-lib-img" src={item.imageUrl} alt="" />}
+                              <span className="adp-lib-name">{item.name}</span>
+                            </Button>
+                          ))}
+                        </div>
+                      ))}
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="adp-block">
+            <div className="adp-block-head">
+              <div className="adp-heading">
+                <h2 className="adp-section-title">情绪曲线</h2>
+                <span className="adp-note">点击任意波峰，定位到对应镜头</span>
+              </div>
+            </div>
+            <StoryTensionCurve shots={draft.shots} activeShotIdx={activeShotIdx} onSelectShot={focusShot} />
+          </section>
+
+          <section className="adp-block">
+            <div className="adp-block-head">
+              <div className="adp-heading">
+                <h2 className="adp-section-title">分镜剧本</h2>
+                <span className="adp-note">
+                  {draft.shots.length} 镜 · {sceneDurations ? '台词每行写「角色：台词」，无对白时留空' : '标题与台词可直接点击修改'}
+                </span>
+              </div>
+            </div>
+            <div className="adp-shot-grid">
+              {draft.shots.map((shot, idx) => {
+                const sceneName = draft.scenes.find((s) => s.id === shot.sceneId)?.name || '主场景';
+                const timing = timings[idx];
+                const note = timingNote(timing);
+                return (
+                  <article
+                    key={shot.index}
+                    ref={(el) => {
+                      if (el) shotRefs.current.set(idx, el);
+                      else shotRefs.current.delete(idx);
+                    }}
+                    className="adp-shot"
+                    data-active={activeShotIdx === idx}
+                    onClick={() => setActiveShotIdx(idx)}
+                    onFocusCapture={() => setActiveShotIdx(idx)}
+                  >
+                    <header className="adp-shot-head">
+                      <span className="adp-shot-index">S{String(shot.index).padStart(2, '0')}</span>
+                      <span>
+                        {sceneName} · {timing.durationSec}s
+                      </span>
+                      {shot.stage && <span className="adp-shot-stage">{STAGE_LABEL[shot.stage]}</span>}
+                      {draft.shots.length > 2 && (
+                        <IconButton
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="adp-shot-remove"
+                          icon={<Trash2 size={12} aria-hidden="true" />}
+                          aria-label={`删除第 ${shot.index} 镜`}
+                          title="删除这一镜"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeDraftShot(shot.index);
+                          }}
+                        />
+                      )}
+                    </header>
+
+                    <input
+                      className="adp-inline adp-shot-title"
+                      type="text"
+                      value={shot.title}
+                      onChange={(e) => updateDraftShot(shot.index, { title: e.target.value })}
+                      aria-label={`第 ${shot.index} 镜标题`}
+                    />
+                    <textarea
+                      className="adp-inline adp-shot-dialogue"
+                      value={shot.dialogue}
+                      onChange={(e) => updateDraftShot(shot.index, { dialogue: e.target.value })}
+                      placeholder="无对白 · 动作镜头"
+                      aria-label={`第 ${shot.index} 镜台词`}
+                      rows={Math.max(2, shot.dialogue.split('\n').length)}
+                    />
+                    {note && <span className="adp-note" data-testid="adapt-timing-note">{note}</span>}
+
+                    <footer className="adp-shot-foot">
+                      {shot.characterIds.map((cid) => {
+                        const actor = draft.characters.find((c) => c.id === cid);
+                        if (!actor) return null;
+                        return (
+                          <span key={cid} className="adp-shot-actor">
+                            {actor.photoUrl ? (
+                              <img className="adp-mini-avatar" src={actor.photoUrl} alt="" />
+                            ) : (
+                              <span className="adp-mini-avatar">{actor.name.trim().slice(0, 1)}</span>
+                            )}
+                            {actor.name}
+                          </span>
+                        );
+                      })}
+                      <span className="adp-shot-camera" title={shot.camera}>
+                        {shot.camera}
+                      </span>
+                    </footer>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          {replan ? (
+            <Alert variant="neutral" description="所选模型无法按原时长拍摄。可另存一版重排分镜，原稿和已拍视频都会保留。" />
+          ) : (production.directVideo || production.autoFilmReview) && (
+            <p className="adp-note" data-testid="adapt-shooting-notice">
+              {production.directVideo && directVideoNotice}{reviewNotice(production)}
+            </p>
+          )}
+          {limitWarning && <Alert variant="error" description={limitWarning} />}
+          {buildError && <Alert variant="error" description={buildError} />}
+
+          <footer className="adp-dock">
+            <ProductionSettings stage="draft" list={catalog} value={production}
+              sourceLocked={lockedCastCount > 0} sceneDurations={sceneDurations} busy={castBusy}
+              onChange={next => {
+                setBuildError(null);
+                setPreferences({ ...next, directVideo: next.directVideo === production.directVideo ? chosen.directVideo : next.directVideo });
+              }} />
+            <div className="adp-dock-actions">
+              {workflow && (
+                <Button type="button" variant="ghost" size="lg" onClick={() => setActiveStep(3)}>
+                  回到出片台
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                loading={building}
+                disabled={castBusy || Boolean(limitWarning)}
+                onClick={() => void (replan ? handleReplan() : handleBuildWorkflow())}
+                data-testid={replan ? 'adapt-replan-btn' : 'adapt-build-btn'}
+              >
+                {replan ? (building ? '正在重排分镜…' : '按新模型重排剧本') :
+                  building ? '正在同步角色与分镜…' : workflow ? '按当前剧本重新开拍' : '确认并开拍'}
+                {!building && <ArrowRight size={14} aria-hidden="true" />}
+              </Button>
+            </div>
+          </footer>
+        </div>
+      )}
+
+      {/* Step 3 · Production */}
+      {effectiveStep === 3 && workflow && (
+        <div className="adp-stage">
+          <AdaptProductionStage
+            key={workflow.projectId}
+            analysisId={analysis?.id}
+            workflow={workflow}
+            onSettings={setPreferences}
+            onOpenDraft={draft ? () => setActiveStep(2) : undefined}
+            copiedBrief={copiedBrief}
+            onOpenCanvas={() => navigate(workflow.workspacePath)}
+            onOpenStoryboard={() => navigate(
+              buildAdaptStoryboardPath(workflow, analysis?.id, activeRunId ?? draft?.runId),
+            )}
+            onCopyBrief={handleCopyBrief}
+            onAdaptAgain={() => setActiveStep(1)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

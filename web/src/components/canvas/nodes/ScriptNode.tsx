@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { ChevronRight, Clapperboard, Plus, Sparkles, Users } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiGroupLine from 'open-design-ui/icons/group-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, ScriptShot } from '@shared/types';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
@@ -124,7 +128,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <>
           <div className="otv-script-empty-header">
             <span className="otv-empty-icon-badge otv-empty-icon-badge--script" aria-hidden="true">
-              <Clapperboard size={16} strokeWidth={1.7} />
+              <RiClapperboardLine size={16} />
             </span>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
               <span className="otv-empty-title">
@@ -155,11 +159,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 handleGenerateShotsFromScript();
               }}
             >
-              <Sparkles size={13} aria-hidden="true" />
+              <RiSparkling2Line size={13} aria-hidden="true" />
               <span className="otv-empty-try-label">
                 {isZh ? '剧本生成分镜' : 'Generate Shots from Script'}
               </span>
-              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>
 
             <Button
@@ -172,11 +176,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 addShot();
               }}
             >
-              <Plus size={13} aria-hidden="true" />
+              <RiAddLine size={13} aria-hidden="true" />
               <span className="otv-empty-try-label">
                 {isZh ? '手动添加分镜' : 'Add Shot Manually'}
               </span>
-              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>
 
             <Button
@@ -194,7 +198,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               <span className="otv-empty-try-label">
                 {isZh ? '提取角色设定' : 'Extract Character Sheet'}
               </span>
-              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>
           </div>
         </>
@@ -217,7 +221,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       {shots.length > 0 && (
         <div className="otv-node-footer-actions nodrag">
           <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 32 }}>
-            <Plus size={12} aria-hidden="true" />
+            <RiAddLine size={12} aria-hidden="true" />
             <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
           </Button>
           <Button
@@ -228,7 +232,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             style={{ flex: '0 0 auto', height: 32 }}
             onClick={() => void handleExtract()}
           >
-            {!extracting && <Users size={12} aria-hidden="true" />}
+            {!extracting && <RiGroupLine size={12} aria-hidden="true" />}
             <span>{isZh ? '提取角色' : 'Entities'}</span>
           </Button>
         </div>

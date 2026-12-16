@@ -4,9 +4,18 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'server/**'
-      - 'shared/**'
-      - 'web/**'
+      - 'server/agents/**'
+      - 'server/providers/**'
+      - 'server/projects/account-models.ts'
+      - 'server/index.ts'
+      - 'shared/agent-*'
+      - 'shared/model-*'
+      - 'shared/types.ts'
+      - 'web/src/components/agent/**'
+      - 'web/src/components/settings/**'
+      - 'web/src/platform/**'
+      - 'web/src/store/useAppStore.ts'
+      - 'web/src/store/agentSend.ts'
       - 'tests/agent-models/**'
       - 'tests/agents/**'
       - 'tests/agent-stream-ui.test.ts'

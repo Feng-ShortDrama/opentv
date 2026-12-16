@@ -279,11 +279,11 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       exportText: document.querySelector('[data-testid="export-settings-btn"]')?.textContent?.trim(),
       bodyHasOldCopy: document.body.innerText.includes('Publish & Share'),
     }));
-    assert.equal(enBar.shareText, 'Share bundle');
+    assert.equal(enBar.shareText, 'Export & Share');
     assert.equal(enBar.exportText, 'Export video');
     assert.equal(enBar.bodyHasOldCopy, false);
 
-    // Click Share bundle -> must open modal directly on bundle tab, 0 clipboard calls, 0 rootDir text
+    // Click Export & Share -> must open modal directly on bundle tab, 0 clipboard calls, 0 rootDir text
     await page.click('[data-testid="share-bundle-btn"]');
     await page.waitForSelector('[data-testid="export-modal"]', { visible: true, timeout: 10_000 });
     await page.waitForSelector('[data-testid="export-bundle-panel"]', { visible: true, timeout: 10_000 });
@@ -432,7 +432,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       exportText: document.querySelector('[data-testid="export-settings-btn"]')?.textContent?.trim(),
       bodyHasOldCopy: document.body.innerText.includes('发布与分享'),
     }));
-    assert.equal(zhBar.shareText, '分享项目包');
+    assert.equal(zhBar.shareText, '导出与分享');
     assert.equal(zhBar.exportText, '导出成片');
     assert.equal(zhBar.bodyHasOldCopy, false);
 
@@ -485,16 +485,18 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       timeout: 20_000,
     });
     await page.waitForSelector('.react-flow__node', { visible: true, timeout: 10_000 });
+    await page.locator('[data-testid="canvas-switcher-btn"]').click();
+    await page.waitForSelector('.otv-canvas-switcher-item');
     const importedView = await page.evaluate(() => {
       const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('.react-flow__node img'));
       return {
         nodeCount: document.querySelectorAll('.react-flow__node').length,
-        canvasTabs: document.querySelectorAll('.otv-canvas-tab').length,
+        canvasItems: document.querySelectorAll('.otv-canvas-switcher-item').length,
         loadedImages: imgs.filter((img) => img.complete && img.naturalWidth > 0).length,
       };
     });
     assert.equal(importedView.nodeCount, 1);
-    assert.equal(importedView.canvasTabs, 2);
+    assert.equal(importedView.canvasItems, 2);
     assert.ok(importedView.loadedImages >= 1, 'Imported project media asset must render in second environment');
     assert.deepEqual(pageErrors, [], `Unexpected browser page errors: ${pageErrors.join('; ')}`);
   });

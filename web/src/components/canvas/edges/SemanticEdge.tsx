@@ -7,7 +7,7 @@ import {
   useInternalNode,
   type EdgeProps,
 } from '@xyflow/react';
-import { X } from 'lucide-react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { PortChannel } from '@shared/canvas-ports';
@@ -296,7 +296,7 @@ export const SemanticEdge: React.FC<EdgeProps> = ({
             className="otv-edge-delete-btn"
             aria-label={semanticLabel ? `断开「${semanticLabel}」连线` : '断开连线'}
             title={semanticLabel ? `${semanticLabel} · 断开连线` : '断开连线'}
-            icon={<X size={11} aria-hidden="true" />}
+            icon={<RiCloseLine size={11} aria-hidden="true" />}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
