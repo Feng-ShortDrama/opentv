@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { renderTestInstaller } from '../scripts/release/r2.ts';
+import { test } from 'node:test';
+import { parse } from 'yaml';
+
+const read = (path: string) => readFileSync(path, 'utf8');
+const workflows = '.github/workflows/';
+
+test('workflows use ephemeral checkout credentials and skip dependency lifecycle scripts', () => {
+  for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml'))) {
+    const workflow = parse(read(workflows + file));
+    for (const job of Object.values<{ steps?: { uses?: string; run?: string; with?: Record<string, unknown> }[] }>(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.uses?.startsWith('actions/checkout@')) {
+          assert.equal(step.with?.['persist-credentials'], false, file);
+          assert.equal(step.with?.token, undefined, file);
+        }
+        for (const line of step.run?.split('\n') ?? []) {
+          if (/^\s*npm (?:--prefix \S+ )?(?:ci|install)\b/.test(line)) assert.match(line, /--ignore-scripts\b/, file);
+        }
+      }
+    }
+  }
+});
+
+test('weekly Dependabot checks cover all npm projects with grouped updates and a cooldown', () => {
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const npm = updates.find((update: Record<string, string>) => update['package-ecosystem'] === 'npm');
+  assert.deepEqual(npm.directories.sort(), ['/', '/desktop', '/integrations/dsh', '/packages/opentv']);
+  assert.equal(npm.schedule.interval, 'weekly');
+  assert.ok(npm['open-pull-requests-limit'] > 0);
+  assert.ok(npm.cooldown['default-days'] >= 5);
+  assert.ok(npm.groups['electron-stack']);
+});
+
+test('macOS installer pins both identities before removing quarantine', () => {
+  const script = read('scripts/release/install-test-mac.sh');
+  assert.match(script, /identifier "io\.opentv\.desktop"/);
+  assert.match(script, /certificate leaf\[subject\.OU\] = "[^"]+"/);
+  const check = script.indexOf('codesign --verify --deep --strict -R="$DEV_ID_REQUIREMENT"');
+  assert.ok(check > 0 && check < script.indexOf('xattr -dr'));
+});
+
+test('only trusted release packaging has OIDC and attests the verified files before upload', () => {
+  const { jobs } = parse(read(workflows + 'desktop-candidate.yml'));
+  const trusted = jobs.release_package;
+  assert.equal(trusted.permissions['id-token'], 'write');
+  assert.equal(trusted.permissions.attestations, 'write');
+  assert.equal(jobs.package.permissions?.['id-token'], undefined);
+  assert.match(trusted.if, /needs.validate.outputs.attest == 'true'/);
+  const steps = trusted.steps;
+  const indexes = steps.flatMap((step: { uses?: string }, i: number) => step.uses?.startsWith('actions/attest@') ? [i] : []);
+  assert.equal(indexes.length, 2);
+  const index = (name: string) => steps.findIndex((step: { name?: string }) => step.name === name);
+  assert.ok(index('Verify candidate files and update metadata') < indexes[0]);
+  assert.ok(indexes[1] < index('Upload candidates and update metadata'));
+  for (const i of indexes) {
+    assert.match(steps[i].uses, /^actions\/attest@[0-9a-f]{40}$/);
+    assert.match(steps[i].if, /needs.validate.outputs.attest == 'true'/);
+    for (const ext of ['.dmg', '.zip', '-setup.exe', '.AppImage']) assert.ok(steps[i].with['subject-path'].includes(ext));
+  }
+  assert.match(steps[indexes[0]].with['subject-path'], /\.cdx\.json/);
+  assert.ok(steps[indexes[1]].with['sbom-path']);
+});
+
+test('CycloneDX inventory includes both npm locks and all verified media source digests', async () => {
+  const { desktopSbom } = await import('../scripts/release/sbom.ts');
+  const lines = Array.from(read('desktop/scripts/media.sh').matchAll(/^fetch (\S+) ([\da-f]{64}) /gm),
+    ([, file, digest]) => `${digest}  ${file}  https://example.invalid/${file}`);
+  const bom = desktopSbom('.', lines.join('\n'), 'linux-x64');
+  assert.equal(bom.bomFormat, 'CycloneDX');
+  // actions/attest needs all three fields to recognize a CycloneDX predicate.
+  assert.ok(bom.specVersion);
+  assert.match(bom.serialNumber, /^urn:uuid:[0-9a-f-]{36}$/);
+  assert.equal(bom.metadata.component.version, JSON.parse(read('desktop/package.json')).version);
+  const refs = new Set(bom.components.map(c => c['bom-ref']));
+  assert.equal(refs.size, bom.components.length);
+  for (const name of ['electron', 'hono', 'ffmpeg', 'openh264', 'zlib']) {
+    const pkg = bom.components.find(c => c.name === name);
+    assert.ok(pkg?.version && pkg.hashes[0]?.content);
+  }
+  assert.doesNotMatch(JSON.stringify(bom), /https?:\/\//);
+  assert.throws(() => desktopSbom('.', lines.slice(1).join('\n'), 'linux-x64'), /Missing media/);
+  assert.throws(() => desktopSbom('.', lines.concat(lines).join('\n'), 'linux-x64'), /Unexpected media/);
+});
+
+test('a mismatched signature aborts installation without touching quarantine, even with URL overrides', {
+  skip: process.platform === 'win32',
+}, t => {
+  for (const id of [undefined, '', 'ABCDE', 'ABCDE"1234']) assert.throws(() => renderTestInstaller(id), /APPLE_TEAM_ID/);
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-installer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = renderTestInstaller('ABCD123456');
+  const mocks = `
+    uname() { echo Darwin; }
+    curl() { :; }
+    osascript() { printf '0.1.3\\tOpenDesign-TV-0.1.3-mac-arm64.zip\\thttps://qa.example.invalid/test.zip\\t%064d\\n' 0; }
+    shasum() { printf '%064d  archive\\n' 0; }
+    ditto() { mkdir -p "$3/OpenDesign TV.app"; }
+    codesign() { echo "$*"; return 42; }
+    xattr() { echo 'unexpected quarantine removal'; }
+  `;
+  const result = spawnSync('bash', ['-s', '--', '--latest-url', 'https://qa.example.invalid/latest.json',
+    '--arch', 'arm64', '--install-dir', dir, '--no-launch'], {
+    input: mocks + script, encoding: 'utf8',
+    env: { PATH: process.env.PATH, TMPDIR: dir, APPLE_TEAM_ID: 'ZZZZ999999' },
+  });
+  assert.equal(result.status, 42, result.stderr);
+  assert.match(result.stdout, /identifier "io\.opentv\.desktop".*certificate leaf\[subject\.OU\] = "ABCD123456"/);
+  assert.doesNotMatch(result.stdout, /ZZZZ999999|unexpected quarantine removal/);
+  assert.deepEqual(readdirSync(dir), []);
+});

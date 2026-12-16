@@ -24,6 +24,10 @@ on:
         type: boolean
         default: false
     secrets:
+      APPLE_TEAM_ID:
+        required: false
+      OPENTV_MIRROR_URL:
+        required: false
       CLOUDFLARE_R2_RELEASES_AK:
         required: false
       CLOUDFLARE_R2_RELEASES_SK:
@@ -124,6 +128,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
@@ -138,7 +143,7 @@ jobs:
           echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
           exit 1
 
-      - name: Keep only installers on GitHub
+      - name: Keep installers and SBOMs on GitHub
         if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -164,6 +169,8 @@ jobs:
       - name: Notify Feishu if configured
         if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
+          OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
+          SYNCED: ${{ steps.upload.outputs.synced }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
           SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}

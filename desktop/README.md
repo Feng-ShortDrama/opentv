@@ -40,15 +40,27 @@ disabled for these candidates to prevent replacement by a production build.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
-Set the variable in the shell before starting either command.
+Export `OPENTV_TEST_ENDPOINTS` in the same shell before either command.
+Use a JSON object with the five Test keys below, each a non-production
+HTTPS origin without a trailing slash. For example,
+
+```sh
+export OPENTV_TEST_ENDPOINTS='{"api":"https://api.example.invalid","link":"https://link.example.invalid","web":"https://web.example.invalid","go":"https://go.example.invalid","prism":"https://prism.example.invalid"}'
+```
+
+Replace these placeholders with your QA services. For the optional source
+`feature-test` profile, also supply `featureApi`, `featureLink` and `featureWeb`.
+The candidate workflow reads the repository secret of the same name only for
+test builds. The URLs become visible to recipients of the build. Never include
+credentials. Production desktop builds ignore these overrides.
 
 | Destination | Prod | Test |
 | --- | --- | --- |
-| Vela API, media, billing | amr-api.open-design.ai | vela-api.powerformer.net |
-| Link models and generation | amr-link.open-design.ai | vela-link.powerformer.net |
-| Activation, pricing, dashboard and top-up | open-design.ai | open-design.powerformer.net |
-| Go | go.open-design.ai | corouter.powerformer.net |
-| Prism templates | r.open-design.ai | r.powerformer.net |
+| Vela API, media, billing | amr-api.open-design.ai | `api` |
+| Link models and generation | amr-link.open-design.ai | `link` |
+| Activation, pricing, dashboard and top-up | open-design.ai | `web` |
+| Go | go.open-design.ai | `go` |
+| Prism templates | r.open-design.ai | `prism` |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
 | OpenDesign TV Tracert | tracert-analytics.com | Disabled |

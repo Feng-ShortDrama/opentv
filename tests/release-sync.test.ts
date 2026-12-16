@@ -13,6 +13,7 @@ import { inspectRelease, plan, prunePlan, sums, verify } from '../scripts/releas
 import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
+const mirror = 'https://mirror.example.invalid/downloads';
 const installers = [
   'OpenDesign-TV-0.1.0-mac-arm64.dmg', 'OpenDesign-TV-0.1.0-mac-x64.dmg',
   'OpenDesign-TV-0.1.0-win-x64-setup.exe', 'OpenDesign-TV-0.1.0-linux-x86_64.AppImage',
@@ -47,7 +48,7 @@ test('desktop candidates default to signed and notarized Mac builds with Intel a
   const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
   assert.equal(inputs.sign.default, true);
   assert.equal(inputs.notarize.default, true);
-  assert.equal(inputs.mac_arm64_runner.default, 'opentv-macos-arm64');
+  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
   assert.deepEqual(inputs.mac_arm64_runner.options, ['opentv-macos-arm64', 'blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']);
   assert.equal(inputs.include_mac_x64.default, false);
   assert.equal(inputs.include_linux.default, false);
@@ -80,11 +81,11 @@ test('verifies a release without Linux and only shows available downloads', asyn
   await verify(manifest, dir);
 
   for (const synced of [true, false]) {
-    const { card } = buildCard(manifest, synced);
+    const { card } = buildCard(manifest, synced, null, mirror);
     const buttons = card.body.elements.filter(e => 'behaviors' in e);
     assert.deepEqual(buttons.map(b => b.behaviors[0].default_url.split('/').at(-1)), names);
     const text = JSON.stringify(card);
-    for (const name of names) assert.ok(text.includes(`/f/opentv/prerelease/${manifest.version}/${name}`));
+    for (const name of names) assert.ok(text.includes(`${mirror}/prerelease/${manifest.version}/${name}`));
     assert.doesNotMatch(text, /install\.sh|curl/);
     assert.doesNotMatch(text, /linux|AppImage|chmod/i);
   }
@@ -99,9 +100,9 @@ test('allows test channel to omit mac-x64 while keeping it required for stable',
   writeFileSync(join(dir, sums), checksums);
   await verify(testManifest, dir);
   for (const synced of [true, false]) {
-    const { card } = buildCard(testManifest, synced);
+    const { card } = buildCard(testManifest, synced, null, mirror);
     const text = JSON.stringify(card);
-    for (const name of armAndWin) assert.ok(text.includes(`/f/opentv/prerelease/${testManifest.version}/${name}`));
+    for (const name of armAndWin) assert.ok(text.includes(`${mirror}/prerelease/${testManifest.version}/${name}`));
     assert.doesNotMatch(text, /Intel|mac-x64/i);
   }
   assert.throws(() => plan({ ...release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
@@ -174,7 +175,7 @@ test('unsigned card preview reads the published v0.1.1 body and uses its first s
   assert.doesNotMatch(preview, /UTC|curl|安装提示|SHA-256|Linux|项目分享|Faster downloads/);
   for (const file of stableManifest.files) {
     assert.ok(preview.includes(file.url));
-    assert.ok(preview.includes(`https://mirror.inner.nexu.space/f/opentv/stable/0.1.1/${file.name}`));
+    assert.doesNotMatch(preview, /内网镜像|mirror/);
   }
   const english = releaseBody.split('## 中文说明')[0];
   assert.match(highlights(english), /^\*\*本次更新\*\*\n- Faster downloads\.\n- Check for updates anytime\./);
@@ -232,11 +233,11 @@ for (const item of [
 }
 
 for (const reference of [
-  '[OPEND-1234](https://plane.powerformer.net/powerformer/browse/OPEND-1234/)',
-  'https://plane.powerformer.net/powerformer/projects/1a2b3c4d-5e6f-7890-abcd-ef1234567890/issues/9a8b7c6d',
-  'https://code.powerformer.net/org/project',
-  'https://sentry.powerformer.net/issues/4',
-  'https://other.powerformer.net/path',
+  '[OPEND-1234](https://plane.example.invalid/tracker/browse/OPEND-1234/)',
+  'https://plane.example.invalid/tracker/projects/1a2b3c4d-5e6f-7890-abcd-ef1234567890/issues/9a8b7c6d',
+  'https://code.example.invalid/org/project',
+  'https://sentry.example.invalid/issues/4',
+  'https://other.example.invalid/path',
   'linear.app/team/issue/TV-5',
   ...['pull/432', 'issues/380', 'compare/v0.1.0...v0.1.1', 'runs/123456789', 'actions/runs/123/job/4',
     'actions/workflows/desktop-release.yml', 'commit/abcdef0', 'commits/main']
@@ -315,7 +316,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
     const manifest = plan({ ...release, tag_name: tag, prerelease }, 'https://cdn.example.org/');
     const channel = prerelease ? 'test' : 'stable';
     for (const synced of [true, false]) {
-      const { card } = buildCard(manifest, synced, releaseBody);
+      const { card } = buildCard(manifest, synced, releaseBody, mirror);
       assert.equal(card.schema, '2.0');
       assert.equal(card.header.title.content, `OpenDesign TV ${tag}${prerelease ? ' 测试版' : ''} 已发布`);
       assert.equal(card.header.template, prerelease ? 'blue' : 'green');
@@ -335,7 +336,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       buttons.forEach((button, i) => {
         assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
         assert.equal(button.type, i ? 'default' : 'primary_filled');
-        assert.ok(footer.content.includes(`/f/opentv/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${installers[i]}`));
+        assert.ok(footer.content.includes(`${mirror}/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${installers[i]}`));
       });
     }
   }
@@ -375,6 +376,12 @@ test('R2 protects other versions from conflicts and checks public sizes before c
   const manifest = plan(fixture().release);
   const latest = latestKey(manifest);
   const installScript = installScriptKey(manifest);
+  const previousTeam = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previousTeam === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previousTeam;
+  });
+  delete process.env.APPLE_TEAM_ID;
   const writes: string[] = [];
   const store: Store = {
     get(key, path) {
@@ -385,6 +392,9 @@ test('R2 protects other versions from conflicts and checks public sizes before c
     copy(_source, key) { writes.push(key); },
     async check() {},
   };
+  await assert.rejects(publish(manifest, dir, store), /APPLE_TEAM_ID/);
+  assert.equal(writes.length, 0);
+  process.env.APPLE_TEAM_ID = 'ABCD123456';
   await assert.rejects(publish(manifest, dir, store), /Refusing to overwrite/);
   await assert.rejects(publish(manifest, dir, store, false), /Refusing to overwrite/);
   assert.equal(writes.length, 0);
@@ -403,6 +413,9 @@ test('R2 protects other versions from conflicts and checks public sizes before c
   };
   writes.length = 0;
   await publish(manifest, dir, store);
+  const rendered = readFileSync(join(dir, 'install.sh'), 'utf8');
+  assert.match(rendered, /PINNED_TEAM_ID="ABCD123456"/);
+  assert.doesNotMatch(rendered, /__APPLE_TEAM_ID__|mirror\.example/);
   assert.deepEqual(writes, [latest, installScript, ...installers.map(name =>
     'opentv/desktop/test/latest/' + name.replace('-0.1.0', ''))]);
   writes.length = 0;

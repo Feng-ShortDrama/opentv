@@ -1,6 +1,8 @@
+import { resourceDeliveryOrigin } from '@powerformer/prism-client/contract';
+import { testEndpointDefine } from '../../shared/test-endpoints.ts';
 import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
-import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
 import { fileURLToPath } from 'node:url';
@@ -17,12 +19,13 @@ const candidate = apiEnv === 'test';
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
+const endpoints = testEndpointDefine(process.env);
 const common = { platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
     ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    define: { ...environment.define, ...endpoints, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,
@@ -35,6 +38,20 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
 const { metafile } = await build({
   ...common,
   metafile: true,
+  // The SDK embeds its own dev and internal CDN origins. Replace only those
+  // literals in the dependency, keeping the production public CDN untouched.
+  plugins: [{
+    name: 'prism-origins',
+    setup(builder) {
+      const { prism } = JSON.parse(endpoints.__OPENTV_TEST_ENDPOINTS__);
+      builder.onLoad({ filter: /[\\/]@powerformer[\\/]prism-client[\\/].*\.js$/ }, async ({ path }) => ({
+        contents: (await readFile(path, 'utf8'))
+          .replaceAll(resourceDeliveryOrigin('dev'), prism)
+          .replaceAll(resourceDeliveryOrigin('prod', 'internal'), 'https://internal.example.invalid'),
+        loader: 'js',
+      }));
+    },
+  }],
   entryPoints: ['../server/index.ts', '../mcp/index.ts', '../server/agents/pi-smoke.ts'],
   outbase: '..',
   outdir: '.stage',
@@ -46,7 +63,7 @@ const { metafile } = await build({
   // Use pi's embedded module loader and jiti/static, which bundles Babel
   // instead of requiring ../dist/babel.cjs relative to a generated chunk.
   ...environment,
-  define: { ...environment.define, PI_BUNDLED_NODE: 'true' },
+  define: { ...environment.define, ...endpoints, PI_BUNDLED_NODE: 'true' },
   // Photon reads its WASM relative to its CommonJS __dirname.
   external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',

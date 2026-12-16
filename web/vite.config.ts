@@ -1,3 +1,4 @@
+import { testEndpointDefine } from '../shared/test-endpoints.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ const apiOrigin = `http://127.0.0.1:${apiPort}`;
 
 export default defineConfig({
   root: rootDir,
+  define: testEndpointDefine(process.env),
   base: '/',
   plugins: [
     react(),

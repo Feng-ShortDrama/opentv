@@ -5,8 +5,10 @@ set -euo pipefail
 # Installs a Developer ID signed test build without Apple notarization quarantine prompts.
 
 DEFAULT_LATEST_URL="https://releases.open-design.ai/opentv/desktop/test/latest.json"
-MIRROR_ORIGIN="https://mirror.inner.nexu.space/f/opentv/prerelease"
-DEV_ID_REQUIREMENT='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+# Rendered by release sync. Never accept the signing identity from the caller.
+PINNED_TEAM_ID="__APPLE_TEAM_ID__"
+MIRROR_ORIGIN="${OPENTV_TEST_MIRROR_URL:-}"
+DEV_ID_REQUIREMENT='identifier "io.opentv.desktop" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "'$PINNED_TEAM_ID'"'
 
 LATEST_URL="${OPENTV_LATEST_URL:-$DEFAULT_LATEST_URL}"
 INSTALL_DIR="${OPENTV_INSTALL_DIR:-/Applications}"
@@ -20,7 +22,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  --mirror             Download archive from internal mirror (fallback to R2)
+  --mirror             Use OPENTV_TEST_MIRROR_URL if set (fallback to R2)
   --arch <arm64|x64>   Override detected macOS architecture
   --install-dir <dir>  Target Applications directory (default: /Applications)
   --latest-url <url>   Override latest.json URL
@@ -68,6 +70,15 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if [[ "$LATEST_URL" != https://* ]]; then
+  echo "Expected an HTTPS manifest URL." >&2
+  exit 1
+fi
+if [[ ! "$PINNED_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+  echo "Missing pinned Apple signing identity." >&2
+  exit 1
+fi
+
 detect_arch() {
   if [[ -n "$ARCH_OVERRIDE" ]]; then
     case "$ARCH_OVERRIDE" in
@@ -110,7 +121,7 @@ trap cleanup EXIT
 
 MANIFEST_PATH="$WORK_DIR/latest.json"
 echo "==> Fetching test release manifest ($LATEST_URL)..."
-curl -fsSL "$LATEST_URL" -o "$MANIFEST_PATH"
+curl --proto =https -fsSL "$LATEST_URL" -o "$MANIFEST_PATH"
 
 # Parse latest.json using macOS built-in JXA (no jq/python3 dependency).
 RESOLVED="$(osascript -l JavaScript - "$MANIFEST_PATH" "$ARCH" <<'JXA'
@@ -137,7 +148,8 @@ JXA
 
 IFS=$'\t' read -r VERSION FILE_NAME PRIMARY_URL EXPECTED_SHA256 <<< "$RESOLVED"
 
-if [[ -z "$VERSION" || -z "$FILE_NAME" || -z "$PRIMARY_URL" || ! "$EXPECTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
+if [[ ! "$VERSION" =~ ^[0-9][a-zA-Z0-9._-]*$ || ! "$FILE_NAME" =~ ^OpenDesign-TV-[a-zA-Z0-9._-]+-mac-$ARCH\.(zip|dmg)$ ||
+      "$PRIMARY_URL" != https://* || ! "$EXPECTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
   echo "Invalid release metadata parsed from latest.json" >&2
   exit 1
 fi
@@ -145,16 +157,16 @@ fi
 ARCHIVE_PATH="$WORK_DIR/$FILE_NAME"
 DOWNLOAD_URL="$PRIMARY_URL"
 
-if [[ "$USE_MIRROR" == "1" ]]; then
+if [[ "$USE_MIRROR" == "1" && "$MIRROR_ORIGIN" == https://* ]]; then
   MIRROR_URL="$MIRROR_ORIGIN/$VERSION/$FILE_NAME"
   echo "==> Downloading OpenDesign TV v$VERSION ($ARCH) from internal mirror..."
-  if ! curl -fL --progress-bar "$MIRROR_URL" -o "$ARCHIVE_PATH"; then
+  if ! curl --proto =https -fL --progress-bar "$MIRROR_URL" -o "$ARCHIVE_PATH"; then
     echo "Mirror download failed, falling back to $PRIMARY_URL..." >&2
-    curl -fL --progress-bar "$PRIMARY_URL" -o "$ARCHIVE_PATH"
+    curl --proto =https -fL --progress-bar "$PRIMARY_URL" -o "$ARCHIVE_PATH"
   fi
 else
   echo "==> Downloading OpenDesign TV v$VERSION ($ARCH) from $DOWNLOAD_URL..."
-  curl -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE_PATH"
+  curl --proto =https -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE_PATH"
 fi
 
 echo "==> Verifying SHA-256 checksum..."
@@ -190,7 +202,7 @@ else
 fi
 
 EXTRACTED_APP="$EXTRACT_DIR/$APP_NAME"
-if [[ ! -d "$EXTRACTED_APP" ]]; then
+if [[ ! -d "$EXTRACTED_APP" || -L "$EXTRACTED_APP" ]]; then
   echo "Expected $APP_NAME inside $FILE_NAME" >&2
   exit 1
 fi
@@ -220,7 +232,6 @@ if [[ -d "$TARGET_APP" ]]; then
 fi
 
 mv "$EXTRACTED_APP" "$TARGET_APP"
-xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
 
 if [[ -n "$BACKUP_APP" && -d "$BACKUP_APP" ]]; then
   rm -rf "$BACKUP_APP"

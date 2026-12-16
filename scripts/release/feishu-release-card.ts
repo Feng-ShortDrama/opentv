@@ -3,7 +3,7 @@ import { platforms, type Manifest } from './manifest.ts';
 
 // Reject the whole item before editing identifiers or shortening the text. A
 // match inside a Markdown destination must never leave a partial internal URL.
-const internalDomain = /(?<![\w.-])(?:[\w-]+\.)*(?:powerformer\.net|linear\.app)(?![\w.-])/i;
+const privateLink = /https?:\/\/(?!(?:[\w-]+\.)*open-design\.ai(?:[/?#]|$)|github\.com(?:[/?#]|$))|(?<![\w.-])linear\.app\b/i;
 const githubEngineering = /\bgithub\.com\/[\w.-]+\/[\w.-]+\/(?:pulls?|issues|commits?|compare|runs|actions)\b/i;
 
 const publicUrl = /(https?:\/\/[^\s<>，。！？、]+)/gi;
@@ -27,7 +27,7 @@ function removeReferences(text: string) {
 }
 
 function cleanItem(text: string) {
-  if (internalDomain.test(text) || githubEngineering.test(text)) return '';
+  if (privateLink.test(text) || githubEngineering.test(text)) return '';
   const label = text
     .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?\/?>/gi, '')
     .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1');
@@ -105,20 +105,21 @@ function highlights(body: string, releaseUrl: string) {
   return ['**本次更新**', ...lines].join('\n');
 }
 
-export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null) {
+export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null, mirrorBase?: string) {
   const { version, tag, channel, files } = manifest;
   const test = channel === 'test';
   const title = `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
   const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
   const releaseUrl = `${releases}/tag/${tag}`;
-  const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
+  const mirror = mirrorBase && /^https:\/\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(mirrorBase)
+    ? `${mirrorBase.replace(/\/$/, '')}/${test ? 'prerelease' : 'stable'}/${version}` : undefined;
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
   const buttons = platforms.flatMap(({ id, label }) => {
     const file = files.find(f => f.platform === id);
     if (!file) return [];
     const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
-    mirrors.push(`[${label}](${mirror}/${file.name})`);
+    if (mirror) mirrors.push(`[${label}](${mirror}/${file.name})`);
     return {
       tag: 'button', text: { tag: 'plain_text', content: label },
       type: id === 'mac-arm64' ? 'primary_filled' : 'default', width: 'fill',
@@ -140,7 +141,7 @@ export function buildCard(manifest: Manifest, synced: boolean, body: string | nu
           ...buttons,
           ...(test ? [markdown('测试版不自动更新，请手动下载新版本。')] : []),
           {
-            ...markdown(`内网镜像下载 ${mirrors.join(' · ')}`),
+            ...markdown((mirror ? '内网镜像下载 ' : '') + mirrors.join(' · ')),
             text_size: 'notation',
           },
         ],

@@ -131,7 +131,10 @@ switch (process.argv[2]) {
       summary('Feishu delivery skipped — dry run, notifications disabled or webhook missing.');
       break;
     }
-    await send(JSON.parse(readFileSync(card, 'utf8')), env.WEBHOOK, env.SIGNING_SECRET);
+    // Keep private links out of the public preview artifact and job summary.
+    const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
+    const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
+    await send(buildCard(manifest, env.SYNCED === 'true', release.body, env.OPENTV_MIRROR_URL), env.WEBHOOK, env.SIGNING_SECRET);
     summary('Feishu card sent.');
     break;
   }

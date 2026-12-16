@@ -238,7 +238,7 @@ jobs:
         if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_readme == 'true' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
         # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
         continue-on-error: ${{ steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_readme == 'false' && steps.scope.outputs.run_templates == 'false' }}
-        run: npm ci --include=optional --no-audit --no-fund
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
 
       - name: Validate OpenTV templates index
         id: templates
@@ -333,7 +333,7 @@ jobs:
       - name: Desktop checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_desktop != 'false' }}
         run: |
-          npm --prefix desktop ci --no-audit --no-fund
+          npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
@@ -341,7 +341,7 @@ jobs:
       - name: Build and check the OpenDesign product
         if: steps.scope.outputs.run_product != 'false'
         run: |
-          npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
+          npm --prefix packages/opentv ci --include=optional --ignore-scripts --no-audit --no-fund
           npm --prefix packages/opentv run build
           npm --prefix packages/opentv test
           npm --prefix packages/opentv run check

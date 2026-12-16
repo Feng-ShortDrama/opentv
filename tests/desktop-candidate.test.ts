@@ -26,10 +26,10 @@ test('release keeps both default platforms, optional architectures and signing c
   assert.equal(inputs.profile.default, 'release');
   assert.equal(inputs.api_env.default, 'prod');
   assert.equal(inputs.enable_pricing, undefined);
-  assert.equal(inputs.mac_arm64_runner.default, 'opentv-macos-arm64');
+  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
   assert.deepEqual(matrix(), [
     { runner: 'windows-2025', arch: 'x64', certum: true },
-    { runner: 'macos-15', host: 'opentv-macos-arm64', arch: 'arm64' },
+    { runner: 'macos-15', host: 'macos-15', arch: 'arm64' },
   ]);
   const full = matrix({ INCLUDE_MAC_X64: 'true', INCLUDE_LINUX: 'true', MAC_ARM64_RUNNER: 'macos-26' });
   assert.deepEqual(full.map((job: { runner: string }) => job.runner),
@@ -49,7 +49,7 @@ test('test builds exactly the selected platform without Certum, Intel or notariz
     SIGN: sign, NOTARIZE: 'false',
   });
   assert.deepEqual(single('windows'), [{ runner: 'windows-2025', arch: 'x64', certum: false }]);
-  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'opentv-macos-arm64', arch: 'arm64' }]);
+  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'macos-15', arch: 'arm64' }]);
   assert.deepEqual(single('linux'), [{ runner: 'ubuntu-24.04', arch: 'x64' }]);
   assert.throws(() => single('mac-arm64', 'false'));
   assert.throws(() => single('mac-x64'));
@@ -78,7 +78,7 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
   const collect = (profile: string, platform: string, result = 'success', cancelled = false) =>
     runInNewContext(condition, {
       inputs: { profile, test_platform: platform },
-      needs: { package: { result } },
+      needs: { package: { result }, release_package: { result: 'skipped' } },
       cancelled: () => cancelled,
     });
   assert.equal(collect('test', 'linux'), false);
@@ -93,4 +93,29 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
     step.with?.name?.startsWith('ui-smoke-screenshots-stage-'));
   assert.equal(stage.with['if-no-files-found'], 'error');
   assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
+});
+
+test('only the hosted, signed main production matrix can mint attestations', () => {
+  const gate = validate.outputs.attest.slice(3, -2);
+  const allow = (override = {}, ref = 'refs/heads/main', signer = 'ssign', repo = 'nexu-io/opendesign-tv') =>
+    runInNewContext(gate, {
+      github: { repository: repo, ref },
+      inputs: {
+        profile: 'release', api_env: 'prod', sign: true, notarize: true, include_mac_x64: true,
+        mac_arm64_runner: 'macos-15', ...override,
+      },
+      vars: { WINDOWS_SIGNER: signer },
+    });
+  assert.equal(allow(), 'true');
+  assert.equal(allow({ mac_arm64_runner: 'macos-26' }), 'true');
+  assert.equal(allow({}, 'refs/heads/topic'), 'false');
+  assert.equal(allow({}, undefined, 'none'), 'false');
+  assert.equal(allow({}, undefined, undefined, 'fork/opendesign-tv'), 'false');
+  for (const override of [
+    { profile: 'test' }, { api_env: 'test' }, { sign: false }, { notarize: false }, { include_mac_x64: false },
+    { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'blacksmith-6vcpu-macos-15' },
+  ]) assert.equal(allow(override), 'false');
+  const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
+  assert.match(verify.run, /certificate leaf\[subject\.OU\].*APPLE_TEAM_ID/);
+  assert.match(verify.run, /identifier "io\.opentv\.desktop" and .*developer_id/);
 });
