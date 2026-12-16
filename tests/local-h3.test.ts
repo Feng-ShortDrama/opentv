@@ -88,6 +88,10 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.ok(
       ['freevideo', 'comfyui', 'sglang', 'h3c', 'cloud-fallback'].includes(report.recommendedEngine),
     );
+    assert.ok(
+      typeof report.recommendationCode === 'string' && report.recommendationCode.length > 0,
+      'Expected doctor-h3.mjs to emit structured recommendationCode',
+    );
     assert.equal(typeof report.canRunLocally, 'boolean');
     assert.ok(report.summary.length > 10);
     assert.ok(report.setupCommand.includes('setup-h3'));

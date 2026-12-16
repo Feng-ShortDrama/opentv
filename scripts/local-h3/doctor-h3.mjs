@@ -439,50 +439,74 @@ function evaluateRecommendation(hardware, services) {
   const hasStrongApple = hardware.appleSilicon && hardware.totalRamGb >= 24;
 
   let recommendedEngine = 'cloud-fallback';
+  let recommendationCode = 'hardware_below_threshold';
   let canRunLocally = false;
   let summary = '';
+
+  const nvidiaLabel = hardware.gpuName
+    ? /^nvidia\b/i.test(hardware.gpuName)
+      ? hardware.gpuName
+      : `NVIDIA ${hardware.gpuName}`
+    : 'NVIDIA GPU';
 
   if (hasStrongNvidia) {
     canRunLocally = true;
     if (byEngine.get('comfyui')?.running) {
       recommendedEngine = 'comfyui';
-      summary = `NVIDIA ${hardware.gpuName} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with ComfyUI already running — ready to connect.`;
+      recommendationCode = 'nvidia_comfyui_running';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with ComfyUI already running — ready to connect.`;
     } else if (byEngine.get('sglang')?.running) {
       recommendedEngine = 'sglang';
-      summary = `NVIDIA ${hardware.gpuName} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with SGLang server already running — ready to connect.`;
+      recommendationCode = 'nvidia_sglang_running';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with SGLang server already running — ready to connect.`;
+    } else if (byEngine.get('freevideo')?.running) {
+      recommendedEngine = 'freevideo';
+      recommendationCode = 'nvidia_freevideo_running';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) detected with FreeVideo already running — ready to connect.`;
     } else {
       recommendedEngine = 'freevideo';
-      summary = `NVIDIA ${hardware.gpuName} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) meets local MiniMax H3 requirements. FreeVideo is recommended.`;
+      recommendationCode = 'nvidia_freevideo_recommended';
+      summary = `${nvidiaLabel} (${hardware.vramGb} GB VRAM, SM ${hardware.computeCapability}) meets local MiniMax H3 requirements. FreeVideo is recommended.`;
     }
   } else if (hasStrongApple) {
     canRunLocally = true;
     if (byEngine.get('comfyui')?.running) {
       recommendedEngine = 'comfyui';
+      recommendationCode = 'apple_comfyui_running';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with ComfyUI running — ready to connect.`;
     } else if (byEngine.get('sglang')?.running) {
       recommendedEngine = 'sglang';
+      recommendationCode = 'apple_sglang_running';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with SGLang running — ready to connect.`;
+    } else if (byEngine.get('freevideo')?.running) {
+      recommendedEngine = 'freevideo';
+      recommendationCode = 'apple_freevideo_running';
+      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with FreeVideo running — ready to connect.`;
     } else if (byEngine.get('h3c')?.running) {
       recommendedEngine = 'h3c';
+      recommendationCode = 'apple_h3c_ready';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) with native Metal h3.c + weights ready — click Connect to generate locally.`;
     } else {
       recommendedEngine = 'h3c';
-      const diskNote =
-        hardware.freeDiskGb < 140
-          ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`
-          : ' Native Metal h3.c (headless C binary, no external client app) is recommended.';
+      const isLowDisk = hardware.freeDiskGb < 140;
+      recommendationCode = isLowDisk ? 'apple_h3c_low_disk' : 'apple_h3c_recommended';
+      const diskNote = isLowDisk
+        ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`
+        : ' Native Metal h3.c (headless C binary, no external client app) is recommended.';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) supports native Metal h3.c.${diskNote}`;
     }
   } else if (activeService) {
     canRunLocally = true;
     recommendedEngine = activeService.engine;
+    recommendationCode = 'running_service_detected';
     summary = `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenTV.`;
   } else {
     canRunLocally = false;
     recommendedEngine = 'cloud-fallback';
+    recommendationCode = 'hardware_below_threshold';
     const hwDesc =
       hardware.gpuVendor === 'nvidia'
-        ? `NVIDIA ${hardware.gpuName} (${hardware.vramGb ?? '?'} GB VRAM, SM ${hardware.computeCapability ?? '?'})`
+        ? `${nvidiaLabel} (${hardware.vramGb ?? '?'} GB VRAM, SM ${hardware.computeCapability ?? '?'})`
         : hardware.appleSilicon
           ? `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB RAM)`
           : `${hardware.cpuModel || hardware.arch} (${hardware.totalRamGb} GB RAM, no CUDA GPU)`;
@@ -491,6 +515,7 @@ function evaluateRecommendation(hardware, services) {
 
   return {
     recommendedEngine,
+    recommendationCode,
     canRunLocally,
     summary,
     ...(activeService?.endpoint ? { activeEndpoint: activeService.endpoint } : {}),
@@ -567,6 +592,7 @@ async function main() {
     hardware,
     services,
     recommendedEngine: evalResult.recommendedEngine,
+    recommendationCode: evalResult.recommendationCode,
     canRunLocally: evalResult.canRunLocally,
     summary: evalResult.summary,
     setupCommand: commands.setupCommand,
