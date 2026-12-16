@@ -12,6 +12,8 @@ export default defineConfig({
   define: { __OPENTV_MOUNTED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
   resolve: {
     alias: {
+      // Library mode bundles static CSS into the entry. Keep settings in its lazy chunk.
+      '@/components/settings/settingsStyles': resolve(import.meta.dirname, '../../web/src/components/settings/settings-center.css') + '?inline',
       '@shared': resolve(import.meta.dirname, '../../shared'),
       '@': resolve(import.meta.dirname, '../../web/src'),
     },

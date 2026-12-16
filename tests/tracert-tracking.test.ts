@@ -1746,13 +1746,29 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         const asset = new URL(request.url()).pathname;
         requests.push(asset);
         if (asset.includes('vendor-tracking')) await sdkGate;
+        // Model preflight disables Run when credentials are already known to be missing.
+        // Simulate a key revoked after loading the catalog. Neither run may reach a provider.
+        if (request.method() === 'POST' && asset.startsWith('/api/projects/') && asset.endsWith('/run')) {
+          await request.respond({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'missing_provider_credentials', providerId: 'atlascloud', error: 'Missing key' }),
+          });
+          return;
+        }
         await request.continue();
       });
-      // Always exercise the setup gate independently of the host's local credentials.
       t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
       t.mock.method(handle.providers, 'listProviders', async () => [
-        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
       ]);
+      t.mock.method(handle.providers, 'listModelsWithWarnings', async () => ({
+        warnings: [],
+        models: [{
+          id: 'google/nano-banana-2/text-to-image', modality: 'image', name: 'Test image', displayName: 'Test image',
+          providerId: 'atlascloud', providerKind: 'atlascloud', available: true, categories: [],
+        }],
+      }));
 
       // 1. First arrival with inbound UTM params persists first_touch & session_utm and stamps page_view
       await page.goto(

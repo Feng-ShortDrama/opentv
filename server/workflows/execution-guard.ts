@@ -7,6 +7,8 @@ import { CanvasRevisionConflictError } from '../projects/store.ts';
 export interface ExecutionOptions {
   onRejected?: (revision: string) => void;
   checkLogin?: () => Promise<void>;
+  /** Revalidate the account selected at submission before later paid stages. */
+  checkAccount?: () => Promise<void>;
   expectedRevision?: string;
   authorizedNodeIds?: string[];
   requiredProviderId?: string;

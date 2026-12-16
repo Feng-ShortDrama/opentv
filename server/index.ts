@@ -128,6 +128,9 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
+import { registerRemakeRoutes } from './remake/routes.ts';
+import { RemakeService } from './remake/service.ts';
+import { AdaptService } from './remake/adapt.ts';
 import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
@@ -1346,6 +1349,15 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
+  function accountCheck(expected?: string) {
+    if (!expected) return;
+    return async () => {
+      if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+        throw new Error('账号或工作区已切换，已停止后续提交。请确认账号后继续。');
+      }
+    };
+  }
+
   api.on('POST', [
     '/projects/:id/agent/sessions', '/projects/:id/agent/sessions/:sid/turn', '/projects/:id/agent/sessions/:sid/messages',
   ], async (c, next) => {
@@ -1440,6 +1452,7 @@ export async function createServer(
 
       try {
         const result = await executor.runNode(projectId, canvasId, nodeId, {
+          checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
           jobId,
           idempotencyKey,
           expectedRevision,
@@ -1536,6 +1549,7 @@ export async function createServer(
       const startedAt = Date.now();
       try {
         const result = await executor.runWorkflow(projectId, canvasId, {
+          checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
           jobId,
           idempotencyKey,
           ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides } : scope),
@@ -1895,6 +1909,7 @@ export async function createServer(
           fps: effectiveFps,
           keepClipAudio: effectiveKeepClipAudio,
           subtitlesSrt: resolvedSrt,
+          burnSubtitles: body.burnSubtitles,
           subtitles: subtitleCues,
         });
         if (signal.aborted) {
@@ -3065,6 +3080,15 @@ export async function createServer(
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 
+  const remakeService = new RemakeService(store, providers);
+  const adaptService = new AdaptService(store, providers, remakeService);
+  const watchCreatedProject = async (projectId: string) => {
+    if (options.enableWatcher !== false) {
+      const project = await store.getProject(projectId).catch(() => null);
+      if (project) watcher.watchProject(project);
+    }
+  };
+
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
       eventsShutdown: eventsShutdown.signal,
@@ -3072,9 +3096,19 @@ export async function createServer(
       executor,
       providers,
       templateStore,
+      adaptService,
+      onProjectCreated: watchCreatedProject,
       agentRuntime,
       tracker,
     });
+  });
+
+  registerRemakeRoutes(app, {
+    store,
+    providers,
+    remakeService,
+    adaptService,
+    onProjectCreated: watchCreatedProject,
   });
 
   registerExamplePreviews(app);

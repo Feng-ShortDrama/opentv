@@ -281,6 +281,10 @@ export function FeaturedTemplateWall({
   const remainingCount = items.length - displayedItems.length;
 
   const onOpenCanvas = async (item: FeaturedCanvasCase) => {
+    if (item.route) {
+      void navigate(item.route);
+      return;
+    }
     if (busy) return;
     onOpeningChange(item.id);
     try {
