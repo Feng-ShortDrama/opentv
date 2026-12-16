@@ -58,11 +58,19 @@ jobs:
           if [[ -n "$CANDIDATE_RUN" ]]; then
             [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" > run.json
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN/jobs?per_page=100" > jobs.json
             node --input-type=module <<'JS'
           import { candidateCommit } from './scripts/release/prepare-draft.ts';
           import run from './run.json' with { type: 'json' };
+          import result from './jobs.json' with { type: 'json' };
           candidateCommit(run, process.env.GITHUB_REPOSITORY, process.env.CANDIDATE_RUN);
           if (run.head_branch !== 'main') throw new Error('Expected main candidate');
+          // Check both payloads before either runner installs. Intel Mac is optional here.
+          const verified = (arch, name) => result.jobs.some(job =>
+            job.name.endsWith(', ' + arch + ')') && job.conclusion === 'success' &&
+            job.steps.some(step => step.name === name && step.conclusion === 'success'));
+          if (!verified('x64', 'Verify NSIS installer and every installed Windows executable and DLL') ||
+              !verified('arm64', 'Verify signed macOS app')) throw new Error('Expected signed Windows and arm64 Mac candidates');
           JS
             gh run download "$CANDIDATE_RUN" --pattern "$PATTERN" --dir candidate
           fi

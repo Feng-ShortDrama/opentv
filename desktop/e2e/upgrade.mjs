@@ -7,13 +7,15 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { _electron } from 'playwright';
 import { serveUpdate, versionParts } from './feed.mjs';
 import { alive } from './fixture.mjs';
-import { desktop, installation, json, reports, seedProject, until, verifyProject, win } from './install.mjs';
+import { checkMacUser, json, readRuntime, until } from './lifecycle.mjs';
+import { desktop, installation, reports, seedProject, verifyProject, win } from './install.mjs';
 
 const [baseline, candidateDir, mode = 'restart'] = process.argv.slice(2);
 assert.ok(['restart', 'quit'].includes(mode));
 const previous = /^OpenDesign-TV-(\d+\.\d+\.\d+)-/.exec(basename(baseline))?.[1];
 versionParts(previous);
 assert.equal((await readFile(join(candidateDir, 'candidate-api-env.txt'), 'utf8')).trim(), 'prod');
+if (process.platform === 'darwin') checkMacUser(homedir());
 const target = await installation(resolve(baseline), process.argv.includes('--legacy'));
 const { root, executable, work, windows } = target;
 const state = join(homedir(), '.opentv');
@@ -52,8 +54,7 @@ try {
   app = await launch();
   const page = await app.firstWindow({ timeout: 60_000 });
   await page.getByTestId('home-view').waitFor();
-  const before = await json(runtime);
-  assert.equal(before.origin, new URL(page.url()).origin);
+  const before = await readRuntime(runtime, new URL(page.url()).origin);
   assert.equal(before.projectsDir, projects);
   assert.equal(await page.evaluate(async () => (await window.__OPENTV_DESKTOP__.getAppInfo()).appVersion), previous);
   seed = await seedProject(before.origin);
@@ -88,6 +89,14 @@ try {
   assert.ok(feed.stats.manifests && (feed.stats.ranges || feed.stats.full), 'Expected a real payload transfer');
   assert.equal(installedVersion(), previous);
   await verifyProject(seed, config, before.origin);
+  let stagedInstaller;
+  if (win && mode === 'quit') {
+    stagedInstaller = await app.evaluate(({ app }) => {
+      const require = process.getBuiltinModule('module').createRequire(app.getAppPath() + '/package.json');
+      return require('electron-updater').autoUpdater.installerPath;
+    });
+    assert.ok(stagedInstaller && existsSync(stagedInstaller), 'Missing staged NSIS update');
+  }
   if (mode === 'restart') {
     await Promise.all([
       app.waitForEvent('close', { timeout: 90_000 }),
@@ -98,7 +107,8 @@ try {
   }
   app = undefined;
   await until(() => assert.equal(installedVersion(), feed.version), 180_000);
-  assert.ok(!alive(before.pid));
+  if (stagedInstaller) await until(() => windows('VerifyUpdate', undefined, stagedInstaller), 180_000);
+  await until(() => assert.ok(!alive(before.pid)));
   if (mode === 'quit') {
     assert.ok(!existsSync(runtime), 'Unexpected relaunch after quit');
     app = await launch();

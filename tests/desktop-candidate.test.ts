@@ -94,3 +94,28 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
   assert.equal(stage.with['if-no-files-found'], 'error');
   assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
 });
+
+test('signed Windows smoke uses the same synchronous uninstall as the lifecycle suite', () => {
+  const smoke = pkg.steps.find((step: { id?: string }) => step.id === 'windows_ui');
+  assert.equal(smoke.env.OPENTV_REQUIRE_NSIS_LOG, '1');
+  assert.match(smoke.run, /desktop\/e2e\/windows\.ps1 Uninstall.*-Root.*-Report[\s\S]+node desktop\/e2e\/install\.mjs/);
+  assert.doesNotMatch(smoke.run, /Start-Process/);
+});
+
+test('upgrade requires successful signing checks for the selected architectures before download', () => {
+  const check = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  const select = check.jobs.verify.steps.find((step: { run?: string }) => step.run?.includes('candidateCommit')).run;
+  assert.match(select, /jobs\?per_page=100.*jobs\.json[\s\S]*const verified[\s\S]*gh run download/);
+  const guard = select.slice(select.indexOf('const verified'), select.indexOf('\nJS\n'));
+  const job = (arch: string, name: string, conclusion = 'success') => {
+    assert.ok(pkg.steps.some((step: { name?: string }) => step.name === name));
+    return { name: 'package (runner, ' + arch + ')', conclusion: 'success', steps: [{ name, conclusion }] };
+  };
+  const windows = 'Verify NSIS installer and every installed Windows executable and DLL';
+  const mac = 'Verify signed macOS app';
+  const verify = (...jobs: unknown[]) => runInNewContext(guard, { result: { jobs } });
+  verify(job('x64', windows), job('arm64', mac));
+  assert.throws(() => verify(job('x64', windows, 'skipped'), job('arm64', mac)), /Expected signed/);
+  assert.throws(() => verify(job('x64', windows), job('x64', mac)), /Expected signed/);
+  assert.throws(() => verify(job('x64', windows), job('arm64', mac, 'failure')), /Expected signed/);
+});

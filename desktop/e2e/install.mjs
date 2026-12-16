@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { detach, json, readRuntime, tempDirectory, until } from './lifecycle.mjs';
 import { fileURLToPath } from 'node:url';
 import { _electron } from 'playwright';
 import { alive, candidate, launchOptions, version } from './fixture.mjs';
@@ -12,29 +11,17 @@ import { alive, candidate, launchOptions, version } from './fixture.mjs';
 export const desktop = fileURLToPath(new URL('../', import.meta.url));
 export const win = process.platform === 'win32';
 export const reports = resolve(process.env.OPENTV_E2E_REPORTS || join(desktop, '../.e2e-artifacts/desktop'));
-export const json = async file => JSON.parse(await readFile(file, 'utf8'));
-export async function until(check, timeout = 90_000) {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    try { return await check(); }
-    catch (error) {
-      if (Date.now() >= deadline) throw error;
-      await sleep(500);
-    }
-  }
-}
-
 export async function installation(installer, legacy = false) {
   assert.ok(win || process.platform === 'darwin');
   assert.equal(process.env.OPENTV_DISPOSABLE_USER, '1', 'Use an empty, disposable OS account');
   await mkdir(reports, { recursive: true });
-  const work = await mkdtemp(join(tmpdir(), 'otv-'));
+  const work = await tempDirectory('otv-');
   const root = join(work, '安装 测试', legacy ? 'OpenTV.app' : win ? 'OpenTV' : 'OpenDesign TV.app');
   const executable = win ? join(root, 'OpenTV.exe') : join(root, 'Contents/MacOS/OpenTV');
-  function windows(action, pid) {
+  function windows(action, pid, packagePath = installer) {
     execFileSync('pwsh', ['-NoProfile', '-File', join(desktop, 'e2e/windows.ps1'), action,
-      '-Root', root, '-Report', reports, '-Installer', installer, ...(pid ? ['-Sidecar', String(pid)] : [])],
-    { stdio: 'inherit', timeout: 180_000 });
+      '-Root', root, '-Report', reports, '-Installer', packagePath, ...(pid ? ['-Sidecar', String(pid)] : [])],
+    { stdio: action === 'VerifyUpdate' ? 'pipe' : 'inherit', timeout: 180_000 });
   }
   async function install(overwrite = false) {
     await mkdir(dirname(root), { recursive: true });
@@ -48,7 +35,7 @@ export async function installation(installer, legacy = false) {
         if (overwrite) await rm(root, { recursive: true });
         execFileSync('ditto', [join(mount, 'OpenDesign TV.app'), root]);
       } finally {
-        execFileSync('hdiutil', ['detach', mount]);
+        await detach(mount);
       }
     }
     assert.ok(existsSync(executable));
@@ -109,7 +96,7 @@ async function smoke(installer) {
       seed ??= await seedProject(origin);
       await verifyProject(seed, config, origin);
       if (overwriteRunning) {
-        const { pid } = await json(env.OPENTV_RUNTIME_PATH);
+        const { pid } = await readRuntime(env.OPENTV_RUNTIME_PATH, origin);
         await install(true);
         await until(() => assert.ok(!alive(pid) && child.exitCode !== null));
       }

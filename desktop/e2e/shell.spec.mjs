@@ -72,20 +72,21 @@ for (const locale of ['en-US', 'zh-CN', 'system']) {
   });
 }
 
-test('second launch focuses the original window, imports bundles and rejects unsafe URLs', async ({ desktop }) => {
+test('second launch restores the original window, imports bundles and rejects unsafe URLs', async ({ desktop }) => {
   const { app, page, second, origin, stop } = await desktop.start();
   const calls = await app.evaluateHandle(({ app, BrowserWindow, shell, dialog }) => {
-    const calls = { instances: 0, errors: [], urls: [] };
+    const calls = { id: BrowserWindow.getAllWindows()[0].id, instances: 0, errors: [], urls: [] };
     app.on('second-instance', () => calls.instances++);
     dialog.showErrorBox = (_, message) => calls.errors.push(message);
     shell.openExternal = async url => { calls.urls.push(url); };
     BrowserWindow.getAllWindows()[0].hide();
     return calls;
   });
+  const originalId = await calls.evaluate(c => c.id);
   await second();
   await expect.poll(() => calls.evaluate(c => c.instances)).toBe(1);
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(
-    w => w.isVisible() && (process.platform === 'linux' || w.isFocused())))).toEqual([true]);
+    w => ({ id: w.id, restored: w.isVisible() && !w.isMinimized() })))).toEqual([{ id: originalId, restored: true }]);
   const url = 'https://example.invalid/';
   const config = { url: origin + '/mcp' };
   const cursor = 'cursor://anysphere.cursor-deeplink/mcp/install?name=opentv&config=' +

@@ -382,9 +382,10 @@ jobs:
         run: |
           # Remove the verification install through its signed uninstaller.
           if ($env:SIGNED -eq 'true') {
-            $uninstaller = Join-Path $env:RUNNER_TEMP 'OpenTV-install/Uninstall OpenTV.exe'
-            $proc = Start-Process $uninstaller -ArgumentList '/S /currentuser' -Wait -PassThru
-            if ($proc.ExitCode -ne 0) { throw 'Could not uninstall the verified build' }
+            $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
+            New-Item -ItemType Directory -Force -Path $env:OPENTV_E2E_REPORTS | Out-Null
+            pwsh -NoProfile -File desktop/e2e/windows.ps1 Uninstall -Root $root -Report $env:OPENTV_E2E_REPORTS
+            if ($LASTEXITCODE -ne 0) { throw 'Could not uninstall the verified build' }
           }
           $installer = @(Get-ChildItem -File desktop/release/*-setup.exe)
           if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }

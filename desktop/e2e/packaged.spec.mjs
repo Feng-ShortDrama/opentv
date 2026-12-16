@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { mediaEnv } from './lifecycle.mjs';
 import { seedProject, verifyProject } from './install.mjs';
 import { test, expect, candidate, missing } from './fixture.mjs';
 
 async function checkExport(origin, project, health, home) {
   const clip = path.join(home, 'sample.mp4');
   const audio = path.join(home, 'sample.wav');
-  const options = { env: { PATH: '', HOME: home }, encoding: 'utf8', timeout: 30000 };
+  const options = { env: mediaEnv(home), encoding: 'utf8', timeout: 30000 };
   const generate = (...args) => execFileSync(health.ffmpegPath,
     ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', ...args], options);
   generate('color=s=320x180:d=0.5:r=24', '-c:v', 'mpeg4', clip);

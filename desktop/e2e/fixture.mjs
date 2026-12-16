@@ -1,8 +1,8 @@
 import { test as base, expect, _electron } from '@playwright/test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { readRuntime, tempDirectory } from './lifecycle.mjs';
+import { dirname, join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -52,8 +52,8 @@ export function launchOptions(executablePath, home) {
 
 export const test = base.extend({
   desktop: async ({}, use, testInfo) => {
-    const home = await mkdtemp(join(tmpdir(), 'opentv-ui-'));
-    const executable = resolve(process.env.OPENTV_E2E_EXE);
+    const executable = await realpath(process.env.OPENTV_E2E_EXE);
+    const home = await tempDirectory('opentv-ui-');
     const options = launchOptions(executable, home);
     const { env } = options;
     const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate', 'test', 'config.json') : env.OPENTV_CONFIG_PATH;
@@ -83,9 +83,7 @@ export const test = base.extend({
       expect(new URL(origin).hostname).toBe('127.0.0.1');
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
       expect(info).toMatchObject({ appVersion: version, isPackaged: true, projectsDir: env.OPENTV_PROJECTS_DIR });
-      await expect.poll(() => existsSync(env.OPENTV_RUNTIME_PATH)).toBe(true);
-      const runtime = JSON.parse(await readFile(env.OPENTV_RUNTIME_PATH, 'utf8'));
-      expect(runtime).toMatchObject({ origin, managedBy: 'desktop-sidecar' });
+      const runtime = await readRuntime(env.OPENTV_RUNTIME_PATH, origin);
       expect(alive(runtime.pid)).toBe(true);
       const health = await (await page.request.get(origin + '/api/health')).json();
       expect(health).toMatchObject({ ok: true, version, projectsDir: info.projectsDir, ffmpegAvailable: !missing });
@@ -104,14 +102,15 @@ export const test = base.extend({
           await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
           const opened = app.waitForEvent('window');
           await app.evaluate(({ app }) => { app.emit('activate'); });
-          await (await opened).getByTestId('home-view').waitFor();
-          lastRuntime = JSON.parse(await readFile(env.OPENTV_RUNTIME_PATH, 'utf8'));
+          const restored = await opened;
+          await restored.getByTestId('home-view').waitFor();
+          lastRuntime = await readRuntime(env.OPENTV_RUNTIME_PATH, new URL(restored.url()).origin);
           if (lastRuntime.pid !== runtime.pid) expect(alive(runtime.pid)).toBe(false);
           await app.close();
         }
         await closed;
         current = undefined;
-        expect(child.exitCode).toBe(0);
+        await expect.poll(() => child.exitCode).toBe(0);
         await checkStopped(lastRuntime, env.OPENTV_RUNTIME_PATH);
         expect(errors).toEqual([]);
       }

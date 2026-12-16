@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('Preflight','Install','Overwrite','Verify','Uninstall','Window','Close')]
+  [ValidateSet('Preflight','Install','Overwrite','Verify','VerifyUpdate','Uninstall','Window','Close')]
   [string]$Action, [string]$Root, [string]$Installer, [string]$Report, [int]$Sidecar
 )
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,9 @@ $key = 'Software\3d1622a2-7a0f-5bac-b20c-f582dcad5040'
 $names = '^(OpenTV|OpenDesign TV)( \(\d+\))?$'
 function Get-Installs {
   foreach ($hive in 'HKCU:', 'HKLM:') {
-    Get-ItemProperty "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" |
+    $parent = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    if (!(Test-Path -LiteralPath $parent)) { continue }
+    Get-ItemProperty "$parent\*" |
       Where-Object { $_.DisplayName -match $names -or $_.UninstallString -like '*\Uninstall OpenTV.exe*' }
   }
 }
@@ -45,7 +47,17 @@ function Assert-Installed {
   }
 }
 if ($Action -eq 'Preflight') { Assert-Clean; return }
-if ($Action -eq 'Verify') { Assert-Installed; return }
+if ($Action -eq 'VerifyUpdate') {
+  # ProductVersion can change before NSIS finishes extracting and registering.
+  if (!$Installer) { throw 'Missing staged update path' }
+  if (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $Installer }) {
+    throw 'Staged installer is still running'
+  }
+  foreach ($file in 'app.asar', 'app-server/server/index.mjs', 'app-server/media/ffmpeg.exe') {
+    if (!(Test-Path -LiteralPath (Join-Path $Root "resources/$file"))) { throw 'Update has incomplete resources' }
+  }
+}
+if ($Action -in 'Verify','VerifyUpdate') { Assert-Installed; return }
 if ($Action -in 'Window','Close') {
   $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$Sidecar").ParentProcessId
   $app = Get-Process -Id $parentId
@@ -56,16 +68,23 @@ if ($Action -in 'Window','Close') {
 
 $dir = Join-Path (Split-Path $Root) ('临时 files ' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $log = Join-Path $Report 'nsis.jsonl'
-$record = [ordered]@{ action = $Action; writable = $false; freeBytes = (Get-PSDrive -Name (Get-Item $Report).PSDrive.Name).Free }
+$drive = (Get-Item -LiteralPath (Split-Path $Root)).PSDrive.Name
+$record = [ordered]@{ action = $Action; writable = $false; freeBytes = (Get-PSDrive -Name $drive).Free }
+$created = $null
 try {
-  New-Item -ItemType Directory -Path $dir | Out-Null
+  $created = New-Item -ItemType Directory -Path $dir
   $env:TEMP = $env:TMP = $dir
   $env:OPENTV_NSIS_DIAGNOSTICS = '1'
   Set-Content -LiteralPath (Join-Path $dir 'probe') -Value 'ok'
   $record.writable = $true
   $argsLine = '/S /currentuser'
   if ($Action -eq 'Install') { $argsLine += " /D=$Root" } # /D must be last and unquoted.
-  if ($Action -eq 'Uninstall') { $Installer = $uninstaller }
+  if ($Action -eq 'Uninstall') {
+    # Run the copy directly so we wait for the real exit status, not the self-copy stub.
+    $Installer = Join-Path $dir 'Uninstall OpenTV.exe'
+    Copy-Item -LiteralPath $uninstaller -Destination $Installer
+    $argsLine += " _?=$Root" # NSIS consumes the entire unquoted remainder.
+  }
   $process = Start-Process -FilePath $Installer -ArgumentList $argsLine -Wait -PassThru
   $record.exit = $process.ExitCode
   if ($record.exit -ne 0) { throw "NSIS $Action failed with exit $($record.exit)" }
@@ -82,6 +101,7 @@ try {
     Sort-Object LastWriteTime | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName } |
     Where-Object { $_ -match '^(install-init|installed|uninstall-init|uninstalled)$' })
   $record | ConvertTo-Json -Compress | Add-Content -LiteralPath $log
+  if ($created) { Remove-Item -LiteralPath $dir -Recurse -Force }
 }
 if ($env:OPENTV_REQUIRE_NSIS_LOG -eq '1') {
   $expected = if ($Action -eq 'Uninstall') { 'uninstalled' } else { 'installed' }
