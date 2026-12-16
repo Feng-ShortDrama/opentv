@@ -1,6 +1,7 @@
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
+import { canUseBuiltInVoice, speechSelection, type SpeechData } from './speech-selection.ts';
 import type {
   AspectRatio,
   CanvasNodeData,
@@ -10,6 +11,8 @@ import type {
   NodeType,
   ProviderConfig,
 } from './types.ts';
+
+export { getSpeechVoices, resolveSpeechVoice, speechVoiceState, speechVoiceLabel } from './speech-voices.ts';
 
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10];
 const DEFAULT_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'];
@@ -154,55 +157,8 @@ export function getAllowedDurations(model?: ModelDescriptor): number[] {
   return [...DEFAULT_VIDEO_DURATIONS];
 }
 
-export function getSpeechVoices(model?: ModelDescriptor): string[] {
-  if (model?.capabilities?.voices?.length) return model.capabilities.voices;
-  if (model?.capabilities?.defaultVoice) return [model.capabilities.defaultVoice];
-  if (model?.providerKind === 'atlascloud' && model.id.startsWith('google/gemini-') && model.id.endsWith('-tts')) {
-    return ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'];
-  }
-  return [];
-}
-
-export function resolveSpeechVoice(model?: ModelDescriptor, ...candidates: unknown[]): string | undefined {
-  const requested = candidates.find((value): value is string => typeof value === 'string' && !!value.trim());
-  const voice = requested?.trim() || model?.capabilities?.defaultVoice?.trim();
-  return voice && getSpeechVoices(model).includes(voice) ? voice : undefined;
-}
-
-type SpeechData = Pick<CanvasNodeData, 'model' | 'providerId' | 'mode' | 'audioTrackKind' | 'voiceId' |
-  'speakerVoice' | 'voiceSource' | 'previousVoice' | 'takeHistory' | 'outputAssets'>;
-
-export function speechVoiceState(model: ModelDescriptor | undefined, data: SpeechData) {
-  const requested = data.speakerVoice?.trim() || data.voiceId?.trim();
-  const voices = getSpeechVoices(model);
-  const hasNamedVoice = data.voiceSource === 'selected' || data.voiceSource === 'default' ||
-    Boolean(data.previousVoice || data.takeHistory?.some(take => take.voiceId));
-  const hasHistory = hasNamedVoice || data.voiceSource === 'unconfirmed' ||
-    data.takeHistory?.some(take => !take.outputAssets?.length || take.outputAssets.some(asset => !asset.role || asset.role === 'voiceover')) ||
-    data.outputAssets?.some(asset => !asset.role || asset.role === 'voiceover');
-  const conflict = data.speakerVoice?.trim() && data.voiceId?.trim() && data.speakerVoice.trim() !== data.voiceId.trim();
-  const account = model?.providerKind === 'opendesign-account';
-  const required = model?.capabilities?.voiceRequired;
-  // A model with no voice parameter can record a voiceover without a voice ID on every take.
-  const canUseBuiltIn = model?.providerKind === 'openai-compatible' && !voices.length && !required;
-  const builtIn = model && !voices.length && !required && !account &&
-    (!hasNamedVoice || (canUseBuiltIn && data.voiceSource === 'built-in'));
-  const acceptsVoiceId = model?.providerKind === 'atlascloud' && !!model.capabilities?.acceptsVoiceId;
-  const needsConfirmation = Boolean(conflict || (!requested && hasHistory && !builtIn));
-  const verified = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
-  // An omitted enum (even with a default) cannot invalidate an explicit ID. Never carry
-  // a different model's selection into an unlisted custom endpoint without confirmation.
-  const prior = data.previousVoice;
-  const inherited = prior && prior.voiceId === requested && (prior.model !== model?.id || prior.providerId !== model?.providerId);
-  const unlisted = !verified && !needsConfirmation && !inherited && requested &&
-    !model?.capabilities?.voices?.length && (account || acceptsVoiceId || (!required && model?.providerKind === 'openai-compatible'));
-  const voice = verified || (unlisted ? requested : undefined);
-  const source = requested ? data.voiceSource === 'default' ? 'default' : 'selected' : voice ? 'default' : undefined;
-  // A new account shot may have only a model ID while its individual schema is unavailable.
-  // Defer to dispatch without choosing a voice, never bypass an existing shot's confirmation.
-  const blocked = !voice && Boolean(requested || needsConfirmation || voices.length || required);
-  const pendingVerification = account && !blocked && (Boolean(unlisted) || !voice);
-  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification, canUseBuiltIn, acceptsVoiceId } as const;
+function voiceFields(voiceId?: string, voiceSource?: SpeechData['voiceSource']) {
+  return { voiceId, speakerVoice: voiceId, voiceSource };
 }
 
 // A shot keeps its own previous model and voice. Changing a model never consents to replacing a voice.
@@ -211,41 +167,26 @@ export function speechVoicePatch(current: SpeechData, patch: SpeechData, model?:
   const mode = canonicalizeAudioRequest(next.mode, next.audioTrackKind);
   const changed = current.model !== next.model || current.providerId !== next.providerId;
   const old = current.speakerVoice?.trim() || current.voiceId?.trim();
-  const explicit = patch.speakerVoice ?? patch.voiceId;
+  const explicit = (patch.speakerVoice ?? patch.voiceId)?.trim();
   const prior = current.previousVoice;
   const nonSpeech = mode === 'text-to-sfx' || mode === 'text-to-music';
   const backup: SpeechData['previousVoice'] = (changed || nonSpeech) && old && current.model && old !== prior?.voiceId ? {
     model: current.model, providerId: current.providerId, voiceId: old,
     source: current.voiceSource === 'default' ? 'default' : 'selected',
   } : prior;
+  if (nonSpeech) return { previousVoice: backup, ...voiceFields() };
   const restore = changed && prior && prior.model === next.model && prior.providerId === next.providerId ? prior : undefined;
-  if (!changed && !nonSpeech && !explicit && next.voiceSource === 'built-in' &&
-      speechVoiceState(model, next).canUseBuiltIn) {
-    return { previousVoice: prior, voiceId: undefined, speakerVoice: undefined, voiceSource: 'built-in' };
+  if (!changed && !explicit && next.voiceSource === 'built-in' && canUseBuiltInVoice(model)) {
+    return { previousVoice: prior, ...voiceFields(undefined, 'built-in') };
   }
-  const voice = nonSpeech ? undefined : explicit?.trim() ?? restore?.voiceId ?? old ?? prior?.voiceId;
+  const voice = explicit ?? restore?.voiceId ?? old ?? prior?.voiceId;
   const source = explicit !== undefined ? (voice ? 'selected' : 'unconfirmed')
     : restore?.source ?? (old ? current.voiceSource : prior?.source);
   // Confirming a carried ID binds it to the new endpoint. A different prior voice
   // stays available for restoration, and switching again requires fresh consent.
-  const previousVoice = explicit?.trim() && voice === backup?.voiceId ? undefined : backup;
-  const state = speechVoiceState(model, { ...next, previousVoice, voiceId: voice, speakerVoice: voice, voiceSource: source });
-  const value = nonSpeech ? undefined : voice || state.voice;
-  return {
-    previousVoice,
-    voiceId: value,
-    speakerVoice: value,
-    voiceSource: nonSpeech ? undefined : state.source ?? source,
-  };
-}
-
-export function speechVoiceLabel(id: string, isZh: boolean): string {
-  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(id);
-  if (!parts) return id.length > 16 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
-  const [, language, gender, name] = parts;
-  return isZh
-    ? `${language === 'zh' ? '中文' : '英语'}${gender === 'female' ? '女声' : '男声'} · ${name}`
-    : `${language.toUpperCase()} ${gender} · ${name}`;
+  const previousVoice = explicit && explicit === backup?.voiceId ? undefined : backup;
+  const selected = speechSelection(model, { ...next, previousVoice, ...voiceFields(voice, source) });
+  return { previousVoice, ...voiceFields(selected.voice, selected.source ?? source) };
 }
 
 export function findResolutionMatch(allowed: string[], candidate?: string): string | undefined {
@@ -285,11 +226,10 @@ export function reconcileNodeParamsForModel(
 ): NodeModelParams {
   const patch: NodeModelParams = {};
   if (nodeType === 'audio' && model) {
-    const { voice, source, requested, needsConfirmation } = speechVoiceState(model, current);
-    if (needsConfirmation) return patch;
-    const value = requested || voice;
+    const { voice: value, source, conflict } = speechSelection(model, current);
+    if (conflict) return patch;
     if (value && (value !== current.voiceId || value !== current.speakerVoice || source !== current.voiceSource)) {
-      return { voiceId: value, speakerVoice: value, voiceSource: source };
+      return voiceFields(value, source);
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
