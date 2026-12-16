@@ -67,6 +67,78 @@ if (!singleLock) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
+
+interface DesktopOpenTarget {
+  projectId?: string;
+  canvasId?: string;
+  view?: string;
+}
+
+function parseOpenTargetArgs(argv: readonly string[]): DesktopOpenTarget | null {
+  let projectId: string | undefined;
+  let canvasId: string | undefined;
+  let view: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--open-project' && argv[i + 1]) {
+      projectId = argv[++i];
+    } else if (token?.startsWith('--open-project=')) {
+      projectId = token.slice('--open-project='.length);
+    } else if (token === '--open-canvas' && argv[i + 1]) {
+      canvasId = argv[++i];
+    } else if (token?.startsWith('--open-canvas=')) {
+      canvasId = token.slice('--open-canvas='.length);
+    } else if (token === '--open-view' && argv[i + 1]) {
+      view = argv[++i];
+    } else if (token?.startsWith('--open-view=')) {
+      view = token.slice('--open-view='.length);
+    }
+  }
+  if (!projectId && !view) return null;
+  return {
+    ...(projectId ? { projectId } : {}),
+    ...(canvasId ? { canvasId } : {}),
+    ...(view ? { view } : {}),
+  };
+}
+
+function buildDesktopTargetUrl(baseUrl: string, target: DesktopOpenTarget): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  if (target.projectId) {
+    const base = `${origin}/projects/${encodeURIComponent(target.projectId)}/canvas`;
+    return target.canvasId ? `${base}/${encodeURIComponent(target.canvasId)}` : base;
+  }
+  const viewPaths: Record<string, string> = {
+    home: '/',
+    projects: '/projects',
+    assets: '/assets',
+    plugins: '/plugins',
+    featured: '/featured',
+    settings: '/settings/providers',
+    canvas: '/',
+  };
+  return `${origin}${viewPaths[target.view ?? 'home'] ?? '/'}`;
+}
+
+let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(process.argv.slice(1));
+
+function navigateToOpenTarget(target: DesktopOpenTarget): void {
+  if (!sidecarAppUrl || !mainWindow || mainWindow.isDestroyed()) {
+    pendingOpenTarget = target;
+    return;
+  }
+  const win = mainWindow;
+  const targetUrl = buildDesktopTargetUrl(sidecarAppUrl, target);
+  focusMainWindow(win);
+  if (afterCanvasSave) {
+    void afterCanvasSave('reload', () => {
+      if (!win.isDestroyed()) void win.loadURL(targetUrl);
+    });
+  } else {
+    void win.loadURL(targetUrl);
+  }
+}
+
 const sidecar = new DesktopSidecarManager({
   resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
@@ -74,6 +146,29 @@ const sidecar = new DesktopSidecarManager({
   projectsDir,
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
+  onFocusStudio: (payload) => {
+    if (shutdown.active) return;
+    const target: DesktopOpenTarget | null =
+      payload.projectId || payload.view
+        ? {
+            ...(payload.projectId ? { projectId: payload.projectId } : {}),
+            ...(payload.canvasId ? { canvasId: payload.canvasId } : {}),
+            ...(payload.view ? { view: payload.view } : {}),
+          }
+        : null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      focusMainWindow(mainWindow);
+      // If SSE was paused/disconnected (e.g. hidden tab), navigate directly.
+      if (target && payload.activeClients === 0) {
+        navigateToOpenTarget(target);
+      }
+    } else if (app.isReady()) {
+      if (target) {
+        pendingOpenTarget = target;
+      }
+      void openMainWindow();
+    }
+  },
 });
 
 function readDesktopPreferences() {
@@ -576,8 +671,12 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     return { action: 'deny' };
   });
 
+  const initialUrl = pendingOpenTarget
+    ? buildDesktopTargetUrl(started.appUrl, pendingOpenTarget)
+    : started.appUrl;
+  pendingOpenTarget = null;
   try {
-    await win.loadURL(started.appUrl);
+    await win.loadURL(initialUrl);
   } catch (error) {
     if (closing || win.isDestroyed()) return;
     throw error;
@@ -624,8 +723,19 @@ function focusMainWindow(win: BrowserWindow): void {
 }
 
 app.on('second-instance', (_event, argv) => {
+  const openTarget = parseOpenTargetArgs(argv);
   if (mainWindow && !mainWindow.isDestroyed()) {
     focusMainWindow(mainWindow);
+    if (openTarget) {
+      navigateToOpenTarget(openTarget);
+    }
+  } else {
+    if (openTarget) {
+      pendingOpenTarget = openTarget;
+    }
+    if (app.isReady() && !shutdown.active) {
+      void openMainWindow();
+    }
   }
   const bundleArg = findBundleArg(argv);
   if (bundleArg) {

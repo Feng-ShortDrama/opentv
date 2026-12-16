@@ -69,6 +69,7 @@ import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
+import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
@@ -3856,6 +3857,7 @@ export async function createServer(
     });
     runtime?.start();
     if (shouldWriteRuntimeState) {
+      const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
         {
           pid: process.pid,
@@ -3867,6 +3869,7 @@ export async function createServer(
           version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
+          ...(desktopAppPath ? { desktopAppPath } : {}),
         },
         runtimeStatePath,
       ).catch(() => undefined);
@@ -3898,6 +3901,18 @@ export async function createServer(
             error instanceof Error ? error.message : String(error),
           );
         });
+        if (shouldSyncCliShimOnStartup({ repoRoot: REPO_ROOT })) {
+          await installManagedCliShim({
+            repoRoot: REPO_ROOT,
+            projectsDir: store.projectsRoot,
+            desktopAppPath,
+          }).catch((error) => {
+            console.warn(
+              '[opentv-cli] Startup CLI shim sync skipped:',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
       })();
     }
     return { port: actualPort, url: currentBaseUrl };

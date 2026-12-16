@@ -1112,6 +1112,20 @@ test('a broken shutdown channel falls back to SIGTERM without waiting for SIGKIL
   }
 });
 
+test('start reuses an already-running sidecar instead of spawning a duplicate', async () => {
+  const manager = new DesktopSidecarManager({ appRoot: '/nonexistent-app-root', projectsDir: '/' });
+  const child = Object.assign(new EventEmitter(), { exitCode: null });
+  manager.child = child;
+  manager._origin = 'http://127.0.0.1:4321';
+  manager._appUrl = 'http://127.0.0.1:4321';
+  assert.equal(manager.isRunning(), true);
+  const expected = { appUrl: 'http://127.0.0.1:4321', apiOrigin: 'http://127.0.0.1:4321', managed: true };
+  assert.deepEqual(await manager.start(), expected);
+  assert.equal(manager.child, child);
+  assert.deepEqual(await manager.ensureStarted(), expected);
+  assert.equal(manager.child, child);
+});
+
 function leaveFixture(flush, confirmDiscard) {
   const win = new EventEmitter();
   const web = new EventEmitter();

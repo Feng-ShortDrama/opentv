@@ -664,6 +664,48 @@ function queueSetup<T>(work: () => Promise<T>) {
   return run;
 }
 
+export async function installBundledSkillsToDirectory(options: {
+  host: string;
+  skillsDirectory?: string;
+  repoRoot?: string;
+  home?: string;
+  force?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ host: string; skillsDirectory: string; installedSkills: string[] }> {
+  const env = options.env ?? process.env;
+  const host = normalizeMcpHost(options.host);
+  if (!isSupportedMcpHost(host) && !isGenericHostName(host)) {
+    throw new McpSetupError(
+      'MCP_HOST_INVALID',
+      `Unsupported host "${options.host}". Use ${SUPPORTED_MCP_HOSTS.join('|')} or a lowercase Agent name.`,
+      400,
+    );
+  }
+  const repoRoot = path.resolve(options.repoRoot ?? OPENTV_REPO_ROOT);
+  const home = path.resolve(options.home ?? resolveOpenTvHome(env));
+  const skillsDirectory = path.resolve(options.skillsDirectory ?? defaultHostSkillsDir(host, env));
+  return queueSetup(() => withInstallLock({ home, env }, async () => {
+    const plan = await planManagedSkillCopies({
+      repoRoot,
+      skillsDirectory,
+      home,
+      force: Boolean(options.force),
+    });
+    const changes = await stageManagedSkills(plan, {
+      home,
+      repoRoot,
+      host,
+      appVersion: OPENTV_INSTALLER_APP_VERSION,
+    });
+    await new InstallTransaction(home).apply(changes);
+    return {
+      host,
+      skillsDirectory,
+      installedSkills: plan.map((p) => p.skillName),
+    };
+  }));
+}
+
 export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupMcpHostResult> {
   if (options.dryRun) return setupMcpHostUnlocked(options);
   return queueSetup(() => withInstallLock(options, () => setupMcpHostUnlocked(options)));
