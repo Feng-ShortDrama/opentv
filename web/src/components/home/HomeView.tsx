@@ -29,6 +29,7 @@ import {
   deriveImportProjectName,
   partitionHomeImportFiles,
 } from '@shared/asset-drop';
+import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/tracking-config';
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { buildWorkspacePath } from '../../router/paths';
@@ -38,6 +39,8 @@ import { useSkillsStore } from '../../store/useSkillsStore';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import slashSkillsCss from './slash-skills.css?inline';
 import { useI18n } from '../../store/useI18n';
+import { createTrackingEntryId, trackDraftEdited, trackUiClick } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { focusComposerExample } from '../common/composerMotion';
@@ -111,6 +114,9 @@ export function HomeView() {
     catch { return null; }
   }, [drafts, storageKey]);
   const prompt = texts[scope] ?? savedPrompt ?? '';
+  const draftIdRef = useRef<string>(createTrackingEntryId());
+  const draftTrackedRef = useRef<boolean>(false);
+  const composingRef = useRef<boolean>(false);
   const setPrompt = useCallback((next: React.SetStateAction<string>) => {
     const value = typeof next === 'function' ? next(prompt) : next;
     // Acceptance may arrive after navigation unmounted the composer.
@@ -118,6 +124,23 @@ export function HomeView() {
     catch { /* Keep editing in memory if storage is full or disabled. */ }
     updateTexts(prev => ({ ...prev, [scope]: value }));
   }, [scope, storageKey, drafts, prompt]);
+  const resetDraftTracking = () => {
+    draftIdRef.current = createTrackingEntryId();
+    draftTrackedRef.current = false;
+  };
+  const markDraftEditedIfNeeded = (value: string) => {
+    if (composingRef.current) return;
+    if (!value.trim()) {
+      if (draftTrackedRef.current) resetDraftTracking();
+      return;
+    }
+    if (draftTrackedRef.current) return;
+    draftTrackedRef.current = true;
+    trackDraftEdited('home_composer', 'text', {
+      page: 'home',
+      draft_id: draftIdRef.current,
+    });
+  };
   const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
   const stagedFiles = files[scope] ?? [];
   const setStagedFiles = useCallback((next: React.SetStateAction<StagedLocalFile[]>) => {
@@ -141,6 +164,12 @@ export function HomeView() {
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  useElementViewed(
+    settingsOpen,
+    settingsOpen ? 'home_composer:settings_popover' : null,
+    'home_composer',
+    'settings_popover',
+  );
 
   const persistedAgent = lastAgentSelection ?? defaultAgentSetting;
   const requestedAgentId = canonicalAgentId(persistedAgent?.agentId);
@@ -206,13 +235,27 @@ export function HomeView() {
   const handlePickerSelect = useCallback(
     (next: { agentId: string; modelId: string; reasoning?: string }) => {
       const targetId = canonicalAgentId(next.agentId);
+      const safeAgent = normalizeTrackingAgentId(targetId);
+      const safeModel = normalizeTrackingModelId(next.modelId);
+      if (targetId !== selectedAgentId) {
+        trackUiClick('home_composer', 'select_agent', {
+          option_value: safeAgent,
+          ...(safeModel ? { model_id: safeModel } : {}),
+        });
+      }
+      if (next.modelId !== selectedModelId || targetId === selectedAgentId) {
+        trackUiClick('home_composer', 'select_model', {
+          option_value: safeAgent,
+          ...(safeModel ? { model_id: safeModel } : {}),
+        });
+      }
       void rememberAgentSelection({
         agentId: targetId,
         modelId: next.modelId,
         reasoning: next.reasoning,
       });
     },
-    [rememberAgentSelection],
+    [rememberAgentSelection, selectedAgentId, selectedModelId],
   );
 
   const modelsLoaded = useAppStore((s) => s.modelsLoaded);
@@ -294,6 +337,11 @@ export function HomeView() {
   );
 
   const addMention = (item: MentionItem) => {
+    const safeModel = item.kind === 'model' ? normalizeTrackingModelId(item.id) : undefined;
+    trackUiClick('home_composer', 'select_mention', {
+      option_value: item.kind,
+      ...(safeModel ? { model_id: safeModel } : {}),
+    });
     if (!mentions.some((m) => m.kind === item.kind && m.id === item.id)) {
       setMentions((prev) => [...prev, item]);
     }
@@ -373,6 +421,9 @@ export function HomeView() {
   };
 
   const applySlashCommand = (cmd: (typeof slashCommands)[number]) => {
+    trackUiClick('home_composer', 'select_slash', {
+      option_value: cmd.cmd.replace(/^\//, ''),
+    });
     setSlashOpen(false);
     setSlashQuery('');
     if ('action' in cmd && cmd.action === 'mode:plan') {
@@ -478,6 +529,14 @@ export function HomeView() {
     const trimmedPrompt = prompt.trim();
     const filesToUpload = stagedFiles.map((s) => s.file);
     if (busy || (!trimmedPrompt && filesToUpload.length === 0)) return;
+    const safeModel = normalizeTrackingModelId(selectedModelId);
+    trackUiClick('home_composer', 'launch_prompt', {
+      page: 'home',
+      option_value: normalizeTrackingAgentId(selectedAgentId),
+      draft_id: draftIdRef.current,
+      ...(filesToUpload.length > 0 ? { attachment_count: filesToUpload.length } : {}),
+      ...(safeModel ? { model_id: safeModel } : {}),
+    });
     const effectivePrompt =
       trimmedPrompt ||
       (isZh
@@ -522,7 +581,10 @@ export function HomeView() {
             permissionMode: effectivePermissionMode,
             aspectRatio,
             mentions: activeMentions,
-            onAccepted: () => setPrompt(''),
+            onAccepted: () => {
+              setPrompt('');
+              resetDraftTracking();
+            },
           },
         },
       });
@@ -559,6 +621,7 @@ export function HomeView() {
         mentions: activeMentions,
       });
       setPrompt('');
+      resetDraftTracking();
       setMentions([]);
       clearStagedFiles();
       const cid =
@@ -691,7 +754,10 @@ export function HomeView() {
           variant="plain"
           className="otv-hero-card otv-hero-card--canvas"
           disabled={busy}
-          onClick={() => void handleQuickNew()}
+          onClick={() => {
+            trackUiClick('project_create', 'create_blank', { trigger: 'home_quick_new' });
+            void handleQuickNew();
+          }}
           data-testid="new-canvas-card"
         >
           <span className="otv-hero-plus-tile" aria-hidden="true">
@@ -731,7 +797,10 @@ export function HomeView() {
             variant="plain"
             className="otv-hero-card otv-hero-card--import"
             disabled={busy}
-            onClick={() => filesInputRef.current?.click()}
+            onClick={() => {
+              trackUiClick('home_composer', 'import_files_to_canvas', { trigger: 'hero_card' });
+              filesInputRef.current?.click();
+            }}
             title={t.home.importFilesHint}
             data-testid="import-files-card"
           >
@@ -881,9 +950,17 @@ export function HomeView() {
               aria-label={t.home.composerPlaceholder}
               placeholder={t.home.composerPlaceholder}
               value={setupPrompt ?? prompt}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                composingRef.current = false;
+                markDraftEditedIfNeeded(e.currentTarget.value);
+              }}
               onChange={(e) => {
                 const val = e.target.value;
                 setPrompt(val);
+                markDraftEditedIfNeeded(val);
                 if (val.endsWith('@')) {
                   setMentionOpen(true);
                   setSlashOpen(false);
@@ -923,7 +1000,11 @@ export function HomeView() {
                 role="group"
                 aria-label={t.home.creationSettings}
               >
-                <Dropdown>
+                <Dropdown
+                  onOpenChange={(open) => {
+                    if (open) trackUiClick('home_composer', 'open_import_menu');
+                  }}
+                >
                   <DropdownTrigger
                     render={
                       <IconButton
@@ -942,35 +1023,52 @@ export function HomeView() {
                   <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
                     <DropdownItem
                       data-testid="home-attach-files"
-                      onClick={() => attachFilesInputRef.current?.click()}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'attach_files', { trigger: 'composer_menu' });
+                        attachFilesInputRef.current?.click();
+                      }}
                     >
                       <RiFileUploadLine size={15} aria-hidden="true" />
                       {t.home.attachFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-attach-folder"
-                      onClick={() => attachFolderInputRef.current?.click()}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'attach_folder', { trigger: 'composer_menu' });
+                        attachFolderInputRef.current?.click();
+                      }}
                     >
                       <RiFolderUploadLine size={15} aria-hidden="true" />
                       {t.home.attachFolderMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-import-files"
-                      onClick={() => filesInputRef.current?.click()}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'import_files_to_canvas', {
+                          trigger: 'composer_menu',
+                        });
+                        filesInputRef.current?.click();
+                      }}
                     >
                       <RiStackLine size={15} aria-hidden="true" />
                       {t.home.importFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="link-folder-btn"
-                      onClick={() => openModal('link-folder')}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'link_folder');
+                        openModal('link-folder');
+                      }}
                     >
                       <RiFolderOpenLine size={15} aria-hidden="true" />
                       {t.home.linkFolder}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-import-zip"
-                      onClick={() => zipInputRef.current?.click()}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'import_zip');
+                        zipInputRef.current?.click();
+                      }}
                     >
                       <RiFileZipLine size={15} aria-hidden="true" />
                       {t.home.importZip}
@@ -1014,6 +1112,7 @@ export function HomeView() {
                   className="otv-icon-action"
                   disabled={busy}
                   onClick={() => {
+                    if (!mentionOpen) trackUiClick('home_composer', 'open_mention');
                     setMentionOpen((v) => !v);
                     setSlashOpen(false);
                     setSettingsOpen(false);
@@ -1028,6 +1127,7 @@ export function HomeView() {
                   className="otv-icon-action"
                   disabled={busy}
                   onClick={() => {
+                    if (!slashOpen) trackUiClick('home_composer', 'open_slash');
                     setSlashQuery('');
                     setSlashOpen((v) => !v);
                     setMentionOpen(false);
@@ -1047,6 +1147,7 @@ export function HomeView() {
                   disabled={busy}
                   isZh={isZh}
                   testId="home-agent-picker"
+                  trackingArea="home_composer"
                   onOpen={() => void useAppStore.getState().refreshAgents()}
                   onSelect={handlePickerSelect}
                 />
@@ -1061,6 +1162,7 @@ export function HomeView() {
                   data-testid="home-composer-settings-btn"
                   disabled={busy}
                   onClick={() => {
+                    if (!settingsOpen) trackUiClick('home_composer', 'open_settings');
                     setSettingsOpen((v) => !v);
                     setMentionOpen(false);
                     setSlashOpen(false);
@@ -1118,6 +1220,7 @@ export function HomeView() {
                         className="otv-picker-row"
                         onClick={() => {
                           setMentionOpen(false);
+                          trackUiClick('home_composer', 'attach_files', { trigger: 'mention_popover' });
                           attachFilesInputRef.current?.click();
                         }}
                       >
@@ -1132,6 +1235,7 @@ export function HomeView() {
                         className="otv-picker-row"
                         onClick={() => {
                           setMentionOpen(false);
+                          trackUiClick('home_composer', 'attach_folder', { trigger: 'mention_popover' });
                           attachFolderInputRef.current?.click();
                         }}
                       >
@@ -1213,7 +1317,10 @@ export function HomeView() {
                       type="button"
                       className="otv-composer-seg-btn"
                       data-active={permissionMode === 'on-request' || undefined}
-                      onClick={() => setPermissionMode('on-request')}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'toggle_permission', { option_value: 'on-request' });
+                        setPermissionMode('on-request');
+                      }}
                     >
                       {isZh ? '逐步确认' : 'Step-by-step'}
                     </Button>
@@ -1222,7 +1329,10 @@ export function HomeView() {
                       type="button"
                       className="otv-composer-seg-btn"
                       data-active={permissionMode === 'auto' || undefined}
-                      onClick={() => setPermissionMode('auto')}
+                      onClick={() => {
+                        trackUiClick('home_composer', 'toggle_permission', { option_value: 'auto' });
+                        setPermissionMode('auto');
+                      }}
                     >
                       {isZh ? '自动放行' : 'Auto-approve'}
                     </Button>
@@ -1256,7 +1366,10 @@ export function HomeView() {
                         type="button"
                         className="otv-composer-seg-btn"
                         data-active={executionMode === item.id || undefined}
-                        onClick={() => setExecutionMode(item.id)}
+                        onClick={() => {
+                          trackUiClick('home_composer', 'switch_agent_mode', { option_value: item.id });
+                          setExecutionMode(item.id);
+                        }}
                       >
                         {item.label}
                       </Button>
@@ -1276,7 +1389,10 @@ export function HomeView() {
                         type="button"
                         className="otv-composer-seg-btn"
                         data-active={aspectRatio === ratio || undefined}
-                        onClick={() => setAspectRatio(ratio)}
+                        onClick={() => {
+                          trackUiClick('home_composer', 'select_aspect_ratio', { option_value: ratio });
+                          setAspectRatio(ratio);
+                        }}
                       >
                         {ratio}
                       </Button>
@@ -1299,7 +1415,7 @@ export function HomeView() {
               <RiFilmLine size={13} aria-hidden="true" className="otv-composer-query-pill-icon" />
               <span>{t.home.quickPills.remake}</span>
             </Button>
-            {quickStarters.map((item) => {
+            {quickStarters.map((item, idx) => {
               const isSelected = prompt.trim() === item.prompt.trim();
               return (
                 <Button
@@ -1309,6 +1425,10 @@ export function HomeView() {
                   className={`otv-composer-query-pill${isSelected ? ' active' : ''}`}
                   aria-pressed={isSelected}
                   onClick={() => {
+                    trackUiClick('home_composer', 'starter_pill', {
+                      option_value: item.id,
+                      position: idx + 1,
+                    });
                     setPrompt(item.prompt);
                     focusComposerExample(composerInputRef.current, !isSelected);
                   }}

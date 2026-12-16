@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV 오픈소스 대안 —— AI 영상 제작 비용을 1/10로 절감해 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
+<p align="center"><strong>🎬 Higgsfield &amp; LibTV 오픈소스 대안 —— 💸 AI 영상 제작 비용을 1/10로 절감, 🚀 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ko.webp" width="100%" alt="OpenDesign TV —— Higgsfield & LibTV 오픈소스 대안. 22개 로컬 AI 에이전트와 1/10 비용 멀티모달 모델로 9:16 숏드라마·모션 코믹·AI 영화를 제작하세요.">
@@ -28,24 +28,30 @@
 
 </div>
 
-# OpenDesign TV 소개
+# 📺 OpenDesign TV 소개
 
-OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
+✨ OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **💸 1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 
-- 🚀 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **41개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
-- 🎬 **원클릭 리믹스 워크플로우.** 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
-- 💰 **드라마 한 편으로 글로벌 수익화: 제작 → 다국어 현지화 → 글로벌 배포.** **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
+- 🤖 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **41개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
+- 🎬 **210+ 원클릭 리믹스 숏드라마 워크플로우.** 210+개 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
+- 🌍 **숏드라마 한 편으로 글로벌 수익화:** 🎨 제작 → 🗣️ 다국어 현지화 → 💰 글로벌 배포. **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
 
 <a id="quick-start"></a>
 
 ## ⚡ 빠른 시작
 
-필수 환경: **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`).
-
 ### 1. 네이티브 데스크톱 앱 실행 (macOS / Windows / Linux)
 
-로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다 (설치 파일은 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)에 배포 예정):
+로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다.
+
+**최신 안정 버전 다운로드**
+
+[macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opendesign-tv/releases)
+
+소스에서 실행하려면 **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`)가 필요합니다.
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git
@@ -94,106 +100,62 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 <a id="showcase"></a>
 
-## 🎬 실제 렌더링 사례, 내장 템플릿 & Studio 미리보기
+## 🎬 210+ 리믹스 영상 템플릿 & 실제 렌더링 사례
 
-실제 환경에서 완주한 완성본([`examples/`](examples/)), 원클릭 복제 가능한 8종 템플릿([`featuredCases.ts`](web/src/data/featuredCases.ts)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
+OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 코믹·AI 단편 영화·뮤직비디오·상업 TVC·펫 IP), 실제 완성본([`examples/`](examples/)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
 
-### 실제 완성 사례 & 3D 세트
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — 9:16 사이버펑크 숏드라마"></picture><br>
-<strong>Neon Rain (네온 레인)</strong> · <code>9:16 숏드라마 · $0.338 · 76% 절감</code><br>
-<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg.<br>
-<a href="examples/short-drama-neon-rain/final.mp4">final.mp4 보기</a> · <a href="examples/short-drama-neon-rain/cost-report.json">비용 리포트 →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — 16:9 모션 코믹"></picture><br>
-<strong>Cyber Chang’an (사이버 장안)</strong> · <code>16:9 모션 코믹 · $0.614 · Codex CLI</code><br>
-로컬 <strong>Codex CLI</strong> 자동 연출: <code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg.<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 보기</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">비용 리포트 →</a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D 보조 서스펜스 단편"><br>
-<strong>Last Ferry (마지막 페리)</strong> · <code>16:9 서스펜스 · 3D 소품 + .opentv.zip</code><br>
-스토리보드 3컷과 Sculta 3D 카세트 소품(<code>cassette.glb</code>) 듀얼 카메라를 결합한 즉시 임포트 프로젝트.<br>
-<a href="examples/last-ferry/README.md">가이드 보기</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">.opentv.zip 다운로드 →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D 세트"><br>
-<strong>GPU 불필요 Sculta 3D 세트 5종</strong> · <code>.glb + 다각도 블로킹</code><br>
-당나라 누각, 사이버 가로등, 실내 무대, SF 에어록, 히어로 소품 받침대를 <code>stage3d</code>에 바로 배치.<br>
-<a href="examples/sets/README.md">3D 세트 5종 둘러보기 →</a>
-</td>
-</tr>
-</table>
-
-### 원클릭 복제 8종 스튜디오 템플릿
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain"><br><strong>네온 레인</strong><br><code>9:16 · ~$0.21</code> · 도시 미스터리</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an"><br><strong>사이버 장안</strong><br><code>16:9 · ~$0.34</code> · 동양 사이버 코믹</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker"><br><strong>청봉파운</strong><br><code>9:16 · ~$0.26</code> · 선협 모션 코믹</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal"><br><strong>블랙카드 반전</strong><br><code>9:16 · ~$0.24</code> · 도시 반전 사이다</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Lip-Sync"><br><strong>디지털 립싱크</strong><br><code>9:16 · ~$0.18</code> · 진행자·UGC 광고</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 동일 샷 A/B 비교</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome"><br><strong>아이언 돔</strong><br><code>16:9 · ~$0.20</code> · 폐허 메카 코믹</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call"><br><strong>심야의 전화</strong><br><code>9:16 · ~$0.14</code> · 심리 스릴러</td>
-</tr>
-</table>
-
-### Studio 핵심 화면
+### 210+ 영상 템플릿 엄선 미리보기
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 무한 캔버스 DAG"><br>
-<strong>무한 캔버스 DAG</strong> · 8종 노드(<code>stage3d</code> 포함), A/B 비교, v1/v2 테이크 관리 및 실시간 노드별 비용 추적.
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="The Peephole — 서스펜스 반전 숏드라마"></a><br>
+<strong>The Peephole (고양이 눈)</strong> · <code>반전 서스펜스 숏드라마</code> · by Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">영상 미리보기 보기 →</a>
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV 스토리보드"><br>
-<strong>스토리보드 &amp; 일관성 잠금</strong> · 샷 간 캐릭터·화풍을 고정하고 로컬 FFmpeg로 1080p + SRT 출력.
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="GRID — SF AI 단편 영화"></a><br>
+<strong>GRID (격자)</strong> · <code>AI 단편 영화 · 01:58</code> · by 星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">영상 미리보기 보기 →</a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D"><br>
-<strong>Stage3D · Rust Sculta 3D 블로킹</strong> · GPU 없이 <code>A → B</code> 카메라 무빙을 잡고 키프레임·영상 생성에 직결.
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="환골 — 동양 기담 애니메이션"></a><br>
+<strong>환골 (Bone Swap)</strong> · <code>동양 기담 애니메이션 · 03:31</code> · by 都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">영상 미리보기 보기 →</a>
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV 원클릭 각색 스튜디오"><br>
-<strong>원클릭 숏드라마 각색 스튜디오</strong> · 바이럴 영상이나 단편 스토리를 넣으면 인물·템포 분석 후 캐스팅·각색·렌더링까지 원스톱 완성.
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI 뮤직비디오"></a><br>
+<strong>UnTouchable</strong> · <code>AI 뮤직비디오 · 02:38</code> · by Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">영상 미리보기 보기 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA Ep.4 — 에픽 판타지 모션 코믹"></a><br>
+<strong>GAEA 4화 · 승룡</strong> · <code>에픽 판타지 코믹 · 04:01</code> · by Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">영상 미리보기 보기 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="박정 군주 — 사극 로맨스"></a><br>
+<strong>박정 군주 · 섭정왕의 계략</strong> · <code>사극 로맨스 · 00:59</code> · by 短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">영상 미리보기 보기 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="액션 카메라 TVC 광고"></a><br>
+<strong>액션 카메라 TVC</strong> · <code>상업 제품 광고 · 00:41</code> · by 小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">영상 미리보기 보기 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="치즈냥 두두네 가족 — 힐링 펫 IP 애니메이션"></a><br>
+<strong>치즈냥 두두네 가족</strong> · <code>힐링 펫 IP 시리즈</code> · by 大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">영상 미리보기 보기 →</a>
 </td>
 </tr>
 </table>
-
-<details>
-<summary><strong>추가 화면 6장 및 템플릿 / Skill 카탈로그 펼치기</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="홈 대시보드"><br><strong>홈 &amp; 추천 템플릿</strong> · 로컬 폴더 마운트, <code>.opentv.zip</code> 이식, 8종 템플릿 즉시 실행.</td>
-<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA 에이전트 패널"><br><strong>BYOA 에이전트 코파일럿</strong> · <code>@model / @node / @asset</code> 멘션 지원, 사이드바/플로팅 전환.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV 파라미터 독"><br><strong>플로팅 파라미터 독</strong> · 모델, 화면비, 길이, 립싱크, Ref2V, 예상 비용을 즉시 미세 조정.</td>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="비용 분석"><br><strong>10배 절감 비용 분석</strong> · 플래그십 기준 대비 실제 절감액을 실시간 확인.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="모델 설정"><br><strong>기본 모델 &amp; 프로바이더</strong> · OpenDesign Go 로그인 + AtlasCloud / Fal / WaveSpeed BYOK.</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="라이트 테마"><br><strong>다크 / 라이트 테마</strong> · 캔버스, 스토리보드, 각색 스튜디오, 설정 센터 전 화면 완벽 지원.</td>
-</tr>
-</table>
-
-> 전체 16종 내장 디렉터 Skills는 [`skills/catalog.json`](skills/catalog.json), 워크플로우 템플릿 정의는 [`server/projects/templates.ts`](server/projects/templates.ts)에서 확인할 수 있습니다.
-
-</details>
 
 <a id="features"></a>
 

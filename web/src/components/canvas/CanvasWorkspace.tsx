@@ -4,10 +4,13 @@ import {
   Background,
   BackgroundVariant,
   MiniMap,
+  Position,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
   applyEdgeChanges,
   applyNodeChanges,
+  getBezierPath,
   useNodesInitialized,
   useReactFlow,
   useStore,
@@ -40,6 +43,7 @@ import {
   computeDropPositions,
   inferAspectRatioFromDimensions,
   isNodeAssetUploading,
+  isZipArchiveFile,
 } from '@shared/asset-drop';
 import { isExternalAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
@@ -50,16 +54,19 @@ import {
   computeQuickSpawnPosition,
   findDownstreamNodeIds,
   getDefaultNodeDimensions,
+  getDirectorBranches,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canNodesConnect,
   canvasPortMode,
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
-  getQuickSpawnOptions,
-  type QuickSpawnOption,
+  getUniversalQuickSpawnCatalog,
+  type PortChannel,
+  type UniversalQuickSpawnItem,
 } from '@shared/canvas-ports';
 import type {
   AssetItem,
@@ -70,7 +77,11 @@ import type {
   NodeType,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
+import { navigateApp } from '@/router/navigation';
+import { buildWorkspacePath } from '@/router/paths';
+import { confirmCanvasLeave, previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { spawnLocalFilesToCanvas } from '@/utils/importFilesToCanvas';
@@ -90,6 +101,7 @@ import { CanvasContextMenu, type CanvasContextMenuTarget } from './CanvasContext
 import {
   CanvasInteractionContext,
   type ActiveConnectState,
+  type PendingConnectState,
   type PortQuickAddPayload,
 } from './CanvasInteractionContext';
 import { CanvasScrollbars } from './CanvasScrollbars';
@@ -103,6 +115,7 @@ import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
 import { SemanticEdge, type SemanticEdgeData } from './edges/SemanticEdge';
+import { FlowingConnectionLine } from './edges/FlowingConnectionLine';
 import { AudioNode } from './nodes/AudioNode';
 import { DirectorNode } from './nodes/DirectorNode';
 import { EditorNode } from './nodes/EditorNode';
@@ -111,9 +124,9 @@ import { ScriptNode } from './nodes/ScriptNode';
 import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
-import './workspace-panels.css';
 import { LazyStyle } from '../common/LazyStyle';
 import canvasEnhancementsCss from './canvas-enhancements.css?inline';
+import dockSemanticsCss from './dock-semantics.css?inline';
 
 const NODE_TYPES: NodeTypes = {
   text: TextNode,
@@ -147,6 +160,15 @@ const EDGE_TYPES: EdgeTypes = {
   semantic: SemanticEdge,
 };
 
+interface QuickConnectDraftLine {
+  fromX: number;
+  fromY: number;
+  fromPosition: Position;
+  toX: number;
+  toY: number;
+  toPosition: Position;
+}
+
 interface QuickConnectState {
   anchorNodeId: string;
   anchorType: NodeType;
@@ -154,14 +176,31 @@ interface QuickConnectState {
   anchorMode?: string;
   direction: 'downstream' | 'upstream';
   handleId: string | null;
+  channel: PortChannel;
   origin: 'port-click' | 'drag-blank';
   anchorScreenX: number;
   anchorScreenY: number;
   dropFlowX?: number;
   dropFlowY?: number;
+  draftLine?: QuickConnectDraftLine;
 }
 
-function defaultDataForQuickOption(opt: QuickSpawnOption): Partial<CanvasNodeData> {
+function oppositeHandlePosition(pos: Position): Position {
+  switch (pos) {
+    case Position.Right:
+      return Position.Left;
+    case Position.Left:
+      return Position.Right;
+    case Position.Bottom:
+      return Position.Top;
+    case Position.Top:
+      return Position.Bottom;
+    default:
+      return Position.Left;
+  }
+}
+
+function defaultDataForQuickOption(opt: UniversalQuickSpawnItem): Partial<CanvasNodeData> {
   const patch: Partial<CanvasNodeData> = {};
   if (opt.mode) {
     patch.mode = opt.mode;
@@ -272,6 +311,9 @@ const CanvasInner: React.FC = () => {
   const [stageSize, setStageSize] = useState({ w: 0, h: 0, barTop: 0 });
   const [activeConnect, setActiveConnect] = useState<ActiveConnectState | null>(null);
   const [quickConnect, setQuickConnect] = useState<QuickConnectState | null>(null);
+  const [recentEdgeIds, setRecentEdgeIds] = useState<Set<string>>(() => new Set());
+  const prevEdgeIdsRef = useRef<Set<string> | null>(null);
+  const recentEdgeTimersRef = useRef<Map<string, number>>(new Map());
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuTarget | null>(null);
   const [spawnPicker, setSpawnPicker] = useState<{
     anchorScreenX: number;
@@ -373,6 +415,14 @@ const CanvasInner: React.FC = () => {
   const canvasNodes = canvas?.nodes ?? [];
   const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
   const canvasEdges = canvas?.edges ?? [];
+
+  useElementViewed(
+    Boolean(canvas && canvasNodes.length === 0),
+    canvas && canvasNodes.length === 0 ? `empty_canvas:${canvas.projectId}:${canvas.id}` : null,
+    'canvas_empty_state',
+    'guide_cards',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
 
   // Auto-fallback unsupported template/external models on image/video nodes:
   // Image -> GPT Image 2.6, Video -> HappyWan (never touches explicit opendesign:* / BYOK / specialized pins).
@@ -505,7 +555,26 @@ const CanvasInner: React.FC = () => {
   const issue = workflowErrors?.issues[workflowErrors.index];
   const invalidNode = issue && nodesById.get(issue.nodeId);
 
-  const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
+  React.useLayoutEffect(() => {
+    const notice = noticeRef.current;
+    const stage = stageRef.current;
+    const app = notice?.closest<HTMLElement>('.otv-app');
+    if (!notice || !stage || !app) return;
+    const update = () => {
+      const bottom = notice.getBoundingClientRect().bottom - app.getBoundingClientRect().top;
+      app.style.setProperty('--otv-workflow-bottom', `${bottom}px`);
+    };
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(notice);
+    observer?.observe(stage);
+    return () => {
+      observer?.disconnect();
+      app.style.removeProperty('--otv-workflow-bottom');
+    };
+  }, [invalidNode?.id]);
+
+  const staleIds = useMemo(() => getStaleNodeIds(canvasNodes), [canvasNodes]);
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
@@ -531,10 +600,6 @@ const CanvasInner: React.FC = () => {
       return undefined;
     },
     [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities],
-  );
-  const staleRunDisabledReason = useMemo(
-    () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
-    [canvasNodes, workflowDisabledReasonFor],
   );
   const selectedRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(selectedNodeIds),
@@ -581,69 +646,92 @@ const CanvasInner: React.FC = () => {
     return parts.join('|');
   });
 
+  useEffect(() => {
+    const timers = recentEdgeTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const currentIds = new Set(canvasEdges.map((e) => e.id));
+    if (prevEdgeIdsRef.current === null) {
+      prevEdgeIdsRef.current = currentIds;
+      return;
+    }
+    const addedIds: string[] = [];
+    for (const id of currentIds) {
+      if (!prevEdgeIdsRef.current.has(id)) {
+        addedIds.push(id);
+      }
+    }
+    prevEdgeIdsRef.current = currentIds;
+    if (addedIds.length === 0) return;
+
+    setRecentEdgeIds((prev) => {
+      const next = new Set(prev);
+      for (const id of addedIds) next.add(id);
+      return next;
+    });
+    for (const id of addedIds) {
+      const existingTimer = recentEdgeTimersRef.current.get(id);
+      if (existingTimer) window.clearTimeout(existingTimer);
+      const timerId = window.setTimeout(() => {
+        recentEdgeTimersRef.current.delete(id);
+        setRecentEdgeIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }, 2400);
+      recentEdgeTimersRef.current.set(id, timerId);
+    }
+  }, [canvasEdges]);
+
   const rfEdges: Edge<SemanticEdgeData>[] = useMemo(() => {
     void registeredHandleSignature;
     const result: Edge<SemanticEdgeData>[] = [];
     for (const e of canvasEdges) {
       const srcNode = nodesById.get(e.source);
       const tgtNode = nodesById.get(e.target);
-      const resolved =
-        srcNode && tgtNode
-          ? canConnectPorts(
-              srcNode.type,
-              e.sourceHandle,
-              tgtNode.type,
-              e.targetHandle,
-              canvasPortMode(tgtNode),
-            )
-          : null;
-      const srcPorts = srcNode ? getNodeOutputPorts(srcNode.type) : [];
-      const tgtPorts = tgtNode ? getNodeInputPorts(tgtNode.type, canvasPortMode(tgtNode)) : [];
-      const safeSourceHandle =
-        resolved?.resolvedSourceHandle ??
-        (e.sourceHandle && srcPorts.some((p) => p.id === e.sourceHandle)
-          ? e.sourceHandle
-          : srcPorts[0]?.id);
-      const safeTargetHandle =
-        resolved?.resolvedTargetHandle ??
-        (e.targetHandle && tgtPorts.some((p) => p.id === e.targetHandle)
-          ? e.targetHandle
-          : tgtPorts[0]?.id);
 
-      // Avoid React Flow #008 on the pre-layout frame when a node's dynamic handles just changed
+      // Avoid React Flow #008 on the pre-layout frame before handles mount
       const srcBounds = reactFlow.getInternalNode(e.source)?.internals.handleBounds?.source;
-      if (
-        srcBounds &&
-        srcBounds.length > 0 &&
-        safeSourceHandle &&
-        !srcBounds.some((h) => h.id === safeSourceHandle)
-      ) {
+      if (srcBounds && srcBounds.length > 0 && !srcBounds.some((h) => h.id === 'out')) {
         continue;
       }
       const tgtBounds = reactFlow.getInternalNode(e.target)?.internals.handleBounds?.target;
-      if (
-        tgtBounds &&
-        tgtBounds.length > 0 &&
-        safeTargetHandle &&
-        !tgtBounds.some((h) => h.id === safeTargetHandle)
-      ) {
+      if (tgtBounds && tgtBounds.length > 0 && !tgtBounds.some((h) => h.id === 'in')) {
         continue;
       }
 
       const badge = getEdgeSemanticBadge(e, nodesById, isZh);
+      const isSelected = selectedEdgeIds.includes(e.id);
+      const isAnimated = Boolean(e.animated) || runningIds.has(e.source) || runningIds.has(e.target);
+      const isFlowing =
+        isAnimated ||
+        isSelected ||
+        selectedNodeIds.includes(e.source) ||
+        selectedNodeIds.includes(e.target) ||
+        recentEdgeIds.has(e.id);
       result.push({
         id: e.id,
         type: 'semantic',
         source: e.source,
         target: e.target,
-        sourceHandle: safeSourceHandle,
-        targetHandle: safeTargetHandle,
-        selected: selectedEdgeIds.includes(e.id),
-        animated: Boolean(e.animated) || runningIds.has(e.source) || runningIds.has(e.target),
+        sourceHandle: srcNode ? 'out' : e.sourceHandle ?? undefined,
+        targetHandle: tgtNode ? 'in' : e.targetHandle ?? undefined,
+        selected: isSelected,
+        animated: isAnimated,
         label: e.label,
         data: {
           channel: badge.channel,
           semanticLabel: e.label ?? badge.label,
+          flowing: isFlowing,
           onDelete: handleDeleteSingleEdge,
         },
       });
@@ -654,6 +742,8 @@ const CanvasInner: React.FC = () => {
     nodesById,
     isZh,
     selectedEdgeIds,
+    selectedNodeIds,
+    recentEdgeIds,
     runningIds,
     handleDeleteSingleEdge,
     registeredHandleSignature,
@@ -739,16 +829,20 @@ const CanvasInner: React.FC = () => {
 
       const otherChanges = changes.filter((c) => c.type !== 'select' && c.type !== 'remove');
       if (otherChanges.length === 0) return;
+      const existingById = new Map(canvasEdges.map((e) => [e.id, e]));
       const nextRf = applyEdgeChanges(otherChanges, rfEdges);
-      const mapped: CanvasEdge[] = nextRf.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        sourceHandle: e.sourceHandle ?? null,
-        targetHandle: e.targetHandle ?? null,
-        animated: e.animated,
-        label: 'label' in e && typeof e.label === 'string' ? e.label : undefined,
-      }));
+      const mapped: CanvasEdge[] = nextRf.map((e) => {
+        const prevEdge = existingById.get(e.id);
+        return {
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          sourceHandle: prevEdge ? prevEdge.sourceHandle : e.sourceHandle ?? null,
+          targetHandle: prevEdge ? prevEdge.targetHandle : e.targetHandle ?? null,
+          animated: e.animated,
+          label: 'label' in e && typeof e.label === 'string' ? e.label : undefined,
+        };
+      });
       setEdges(mapped, true, true);
     },
     [canvasEdges, rfEdges, setEdges, setSelectedEdgeIds],
@@ -772,13 +866,7 @@ const CanvasInner: React.FC = () => {
       const src = nodesById.get(connection.source);
       const tgt = nodesById.get(connection.target);
       if (!src || !tgt) return false;
-      return canConnectPorts(
-        src.type,
-        connection.sourceHandle,
-        tgt.type,
-        connection.targetHandle,
-        canvasPortMode(tgt),
-      ).valid;
+      return canNodesConnect(src.type, tgt.type, canvasPortMode(tgt));
     },
     [nodesById],
   );
@@ -786,12 +874,15 @@ const CanvasInner: React.FC = () => {
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (connection.source && connection.target) {
-        connectNodes(
-          connection.source,
-          connection.target,
-          connection.sourceHandle,
-          connection.targetHandle,
-        );
+        const srcHandle =
+          connection.sourceHandle && connection.sourceHandle !== 'out'
+            ? connection.sourceHandle
+            : undefined;
+        const tgtHandle =
+          connection.targetHandle && connection.targetHandle !== 'in'
+            ? connection.targetHandle
+            : undefined;
+        connectNodes(connection.source, connection.target, srcHandle, tgtHandle);
       }
     },
     [connectNodes],
@@ -809,13 +900,17 @@ const CanvasInner: React.FC = () => {
         params.handleType === 'source'
           ? getNodeOutputPorts(anchor.type)
           : getNodeInputPorts(anchor.type, canvasPortMode(anchor));
-      const matched = ports.find((p) => p.id === params.handleId) ?? ports[0];
+      const semanticHandle =
+        params.handleId && params.handleId !== 'out' && params.handleId !== 'in'
+          ? params.handleId
+          : null;
+      const matched = (semanticHandle ? ports.find((p) => p.id === semanticHandle) : undefined) ?? ports[0];
       if (!matched) return;
       setActiveConnect({
         nodeId: anchor.id,
         nodeType: anchor.type,
         nodeMode: canvasPortMode(anchor),
-        handleId: matched.id,
+        handleId: semanticHandle,
         handleType: params.handleType,
         channel: matched.channel,
       });
@@ -833,24 +928,19 @@ const CanvasInner: React.FC = () => {
       if (!targetEl || !stageRef.current.contains(targetEl)) {
         return;
       }
+      const rawFromHandleId = connectionState.fromHandle?.id ?? null;
+      const semanticFromHandleId =
+        rawFromHandleId && rawFromHandleId !== 'out' && rawFromHandleId !== 'in'
+          ? rawFromHandleId
+          : undefined;
       const dropNodeEl = targetEl.closest('.react-flow__node') as HTMLElement | null;
       if (dropNodeEl && !targetEl.closest('.react-flow__handle')) {
         const dropNodeId = dropNodeEl.getAttribute('data-id');
         if (dropNodeId && dropNodeId !== connectionState.fromNode.id) {
           if (connectionState.fromHandle?.type === 'target') {
-            connectNodes(
-              dropNodeId,
-              connectionState.fromNode.id,
-              undefined,
-              connectionState.fromHandle?.id ?? undefined,
-            );
+            connectNodes(dropNodeId, connectionState.fromNode.id, undefined, semanticFromHandleId);
           } else {
-            connectNodes(
-              connectionState.fromNode.id,
-              dropNodeId,
-              connectionState.fromHandle?.id ?? undefined,
-              undefined,
-            );
+            connectNodes(connectionState.fromNode.id, dropNodeId, semanticFromHandleId, undefined);
           }
           return;
         }
@@ -876,6 +966,44 @@ const CanvasInner: React.FC = () => {
       });
       const direction: 'downstream' | 'upstream' =
         connectionState.fromHandle?.type === 'target' ? 'upstream' : 'downstream';
+      const anchorMode = canvasPortMode(anchor);
+      const handleId = semanticFromHandleId ?? null;
+      const ports =
+        direction === 'downstream'
+          ? getNodeOutputPorts(anchor.type)
+          : getNodeInputPorts(anchor.type, anchorMode);
+      const matchedPort = (handleId ? ports.find((p) => p.id === handleId) : undefined) ?? ports[0];
+      const channel: PortChannel = matchedPort?.channel ?? 'text';
+      const fromPosition =
+        connectionState.fromPosition ?? (direction === 'downstream' ? Position.Right : Position.Left);
+      const fromPosAbsX = connectionState.fromNode.internals?.positionAbsolute?.x;
+      const fromNodeW =
+        connectionState.fromNode.measured?.width ?? connectionState.fromNode.width;
+      const draftFromX =
+        connectionState.from && Number.isFinite(connectionState.from.x)
+          ? fromPosition === Position.Right
+            ? typeof fromPosAbsX === 'number' && typeof fromNodeW === 'number' && fromNodeW > 0
+              ? fromPosAbsX + fromNodeW
+              : connectionState.from.x - 13
+            : fromPosition === Position.Left
+              ? typeof fromPosAbsX === 'number'
+                ? fromPosAbsX
+                : connectionState.from.x + 13
+              : connectionState.from.x
+          : 0;
+      const draftLine: QuickConnectDraftLine | undefined =
+        connectionState.from &&
+        Number.isFinite(connectionState.from.x) &&
+        Number.isFinite(connectionState.from.y)
+          ? {
+              fromX: draftFromX,
+              fromY: connectionState.from.y,
+              fromPosition,
+              toX: flowPos.x,
+              toY: flowPos.y,
+              toPosition: oppositeHandlePosition(fromPosition),
+            }
+          : undefined;
 
       setQuickConnect({
         anchorNodeId: anchor.id,
@@ -883,12 +1011,14 @@ const CanvasInner: React.FC = () => {
         anchorLabel: displayNodeLabel(anchor.data),
         anchorMode: canvasPortMode(anchor),
         direction,
-        handleId: connectionState.fromHandle?.id ?? null,
+        handleId,
+        channel,
         origin: 'drag-blank',
         anchorScreenX: coords.clientX - rect.left,
         anchorScreenY: coords.clientY - rect.top,
         dropFlowX: flowPos.x,
         dropFlowY: flowPos.y,
+        draftLine,
       });
     },
     [nodesById, reactFlow, connectNodes],
@@ -910,6 +1040,18 @@ const CanvasInner: React.FC = () => {
       }
       const rect = stageRef.current.getBoundingClientRect();
 
+      const semanticHandleId =
+        payload.handleId && payload.handleId !== 'out' && payload.handleId !== 'in'
+          ? payload.handleId
+          : null;
+      const ports =
+        payload.direction === 'downstream'
+          ? getNodeOutputPorts(payload.nodeType)
+          : getNodeInputPorts(payload.nodeType, payload.nodeMode);
+      const matchedPort =
+        (semanticHandleId ? ports.find((p) => p.id === semanticHandleId) : undefined) ?? ports[0];
+      const channel: PortChannel = matchedPort?.channel ?? 'text';
+
       setSpawnPicker(null);
       setContextMenu(null);
       setQuickConnect((prev) => {
@@ -918,7 +1060,7 @@ const CanvasInner: React.FC = () => {
           prev.origin === 'port-click' &&
           prev.anchorNodeId === anchor.id &&
           prev.direction === payload.direction &&
-          prev.handleId === payload.handleId
+          prev.handleId === semanticHandleId
         ) {
           return null;
         }
@@ -928,19 +1070,20 @@ const CanvasInner: React.FC = () => {
           anchorLabel: payload.nodeLabel,
           anchorMode: payload.nodeMode,
           direction: payload.direction,
-          handleId: payload.handleId,
+          handleId: semanticHandleId,
+          channel,
           origin: 'port-click',
           anchorScreenX: payload.clientX - rect.left,
           anchorScreenY: payload.clientY - rect.top,
         };
       });
     },
-    [nodesById, canvasEdges, isZh, pushToast],
+    [nodesById, isZh, pushToast],
   );
 
   const handleQuickConnectSelect = useCallback(
-    (opt: QuickSpawnOption) => {
-      if (!quickConnect) return;
+    (opt: UniversalQuickSpawnItem) => {
+      if (!quickConnect || opt.disabled) return;
       const dataPatch = defaultDataForQuickOption(opt);
       const targetAspectRatio =
         dataPatch.aspectRatio ?? previewDefaultNodeAspectRatio(opt.nodeType, opt.mode);
@@ -965,12 +1108,17 @@ const CanvasInner: React.FC = () => {
               y: Math.round((quickConnect.dropFlowY ?? 0) - 70),
             };
 
+      const safeAnchorHandle =
+        quickConnect.handleId && quickConnect.handleId !== 'out' && quickConnect.handleId !== 'in'
+          ? quickConnect.handleId
+          : undefined;
+
       if (quickConnect.direction === 'downstream') {
         addNode(opt.nodeType, {
           position,
           data: dataPatch,
           connectFromId: quickConnect.anchorNodeId,
-          sourceHandle: opt.sourceHandle ?? quickConnect.handleId,
+          sourceHandle: opt.sourceHandle ?? safeAnchorHandle,
           targetHandle: opt.targetHandle,
         });
       } else {
@@ -979,9 +1127,15 @@ const CanvasInner: React.FC = () => {
           data: dataPatch,
           connectToId: quickConnect.anchorNodeId,
           sourceHandle: opt.sourceHandle,
-          targetHandle: opt.targetHandle ?? quickConnect.handleId,
+          targetHandle: opt.targetHandle ?? safeAnchorHandle,
         });
       }
+      const pid = useAppStore.getState().activeProjectId;
+      trackUiClick('canvas_create', 'add_node', {
+        option_value: opt.nodeType,
+        trigger: 'quick_connect',
+        ...(pid ? { work_id: pid } : {}),
+      });
       setQuickConnect(null);
     },
     [quickConnect, nodesById, canvasNodes, addNode],
@@ -1240,6 +1394,29 @@ const CanvasInner: React.FC = () => {
       }
 
       const files = Array.from(e.dataTransfer.files ?? []);
+      if (files.length === 1 && isZipArchiveFile(files[0].name)) {
+        void (async () => {
+          try {
+            if (!await confirmCanvasLeave()) return;
+            const imported = await useAppStore.getState().importProjectZip(files[0]);
+            const cid =
+              useAppStore.getState().activeCanvasId ??
+              imported.activeCanvasId ??
+              imported.canvases?.[0]?.id;
+            navigateApp(buildWorkspacePath(imported.id, 'canvas', cid));
+          } catch (err) {
+            pushToast(
+              err instanceof Error
+                ? err.message
+                : isZh
+                  ? '项目包导入失败'
+                  : 'Bundle import failed',
+              'error',
+            );
+          }
+        })();
+        return;
+      }
       if (files.length > 0) {
         void spawnDroppedFiles(files, flowPos, targetNodeId);
         return;
@@ -1266,6 +1443,7 @@ const CanvasInner: React.FC = () => {
       spawnDroppedInternalAsset,
       addNode,
       isZh,
+      pushToast,
       spawnDroppedFiles,
     ],
   );
@@ -1624,7 +1802,7 @@ const CanvasInner: React.FC = () => {
     const nodeTopY = singleSelectedNode.position.y * viewport.zoom + viewport.y;
     const nodeBottomY = nodeTopY + nodeHeight * viewport.zoom;
 
-    const dockHalfW = Math.min(320, (stageW - 32) / 2);
+    const dockHalfW = Math.min(370, (stageW - 32) / 2);
     const clampedLeft = Math.min(
       Math.max(nodeCenterX, dockHalfW + 16),
       stageW - dockHalfW - 16,
@@ -1678,7 +1856,7 @@ const CanvasInner: React.FC = () => {
       const halfCard = nodeWidth * viewport.zoom / 2;
       const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
       const width = Math.min(540, stageW - 24, Math.floor(sideSpace - 36));
-      if (width >= (isStage3D ? 156 : 264)) {
+      if (width >= (isStage3D ? 156 : 220)) {
         return {
           placement: 'bottom',
           panUp: roomBelow + panUp >= estimatedDockH ? panUp : Math.min(panUp, Math.max(0, -roomBelow)),
@@ -1720,6 +1898,34 @@ const CanvasInner: React.FC = () => {
     };
   }, [singleSelectedNode, viewport, dimsTick, stageSize]);
 
+  React.useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!minimapVisible || !stage || !singleSelectedNode) return;
+    const map = stage.querySelector<HTMLElement>('.otv-minimap');
+    const dock = stage.querySelector('.otv-param-dock-wrap');
+    const bar = stage.querySelector('.otv-canvas-bottom-bar');
+    if (!map || !dock || !bar) return;
+    const place = () => {
+      const frame = stage.getBoundingClientRect();
+      const panel = dock.getBoundingClientRect();
+      const bottom = bar.getBoundingClientRect().top - 16;
+      const blocked = panel.right + 8 > frame.right - 16 - map.offsetWidth && panel.bottom + 8 > bottom - map.offsetHeight;
+      const quick = stage.parentElement?.querySelector('.otv-quick-edit');
+      const top = Math.max(frame.top + 12, noticeRef.current?.getBoundingClientRect().bottom ?? 0,
+        (quick?.getBoundingClientRect().bottom ?? 0) + 8);
+      const leftFree = panel.left - frame.left >= map.offsetWidth + 24;
+      map.style.inset = !blocked ? '' : leftFree
+        ? `auto auto ${frame.bottom - bottom}px 16px` : `${top - frame.top}px 16px auto auto`;
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(dock);
+    return () => {
+      observer?.disconnect();
+      map.style.removeProperty('inset');
+    };
+  }, [minimapVisible, dockAnchor, invalidNode?.id]);
+
   const makeDockRoom = React.useEffectEvent(() => {
     if (focusNodeId) return;
     if (dockAnchor.fitBottom && singleSelectedNode) {
@@ -1743,17 +1949,50 @@ const CanvasInner: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [dockAnchor.needsRoom, selectedHeight, viewport]);
 
+  const directorBranches = useMemo(
+    () => getDirectorBranches(canvasNodes, canvasEdges),
+    [canvasNodes, canvasEdges],
+  );
+
+  const pendingConnect = useMemo<PendingConnectState | null>(
+    () =>
+      quickConnect && quickConnect.origin === 'port-click'
+        ? {
+            nodeId: quickConnect.anchorNodeId,
+            handleId: quickConnect.handleId,
+            direction: quickConnect.direction,
+          }
+        : null,
+    [quickConnect],
+  );
+
   const interactionCtx = useMemo(
     () => ({
       activeConnect,
+      pendingConnect,
+      directorBranches,
       onPortQuickAdd: handlePortQuickAdd,
     }),
-    [activeConnect, handlePortQuickAdd],
+    [activeConnect, pendingConnect, directorBranches, handlePortQuickAdd],
   );
+
+  const quickConnectDraftPath = useMemo(() => {
+    if (quickConnect?.origin !== 'drag-blank' || !quickConnect.draftLine) return null;
+    const { fromX, fromY, fromPosition, toX, toY, toPosition } = quickConnect.draftLine;
+    const [path] = getBezierPath({
+      sourceX: fromX,
+      sourceY: fromY,
+      sourcePosition: fromPosition,
+      targetX: toX,
+      targetY: toY,
+      targetPosition: toPosition,
+    });
+    return path;
+  }, [quickConnect]);
 
   const quickConnectOptions = useMemo(() => {
     if (!quickConnect) return [];
-    return getQuickSpawnOptions(
+    return getUniversalQuickSpawnCatalog(
       quickConnect.anchorType,
       quickConnect.direction,
       quickConnect.handleId,
@@ -1775,14 +2014,20 @@ const CanvasInner: React.FC = () => {
       })
     : null;
 
+  const isPanMode = activeTool === 'pan' || spacePanning;
+
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
       <RunReviewDialog />
       <LazyStyle id="react-flow" css={reactFlowCss} />
+      <LazyStyle id="dock-semantics" css={dockSemanticsCss} />
       <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
-        className={`otv-flow-wrap ${spacePanning ? 'otv-space-panning' : ''}`}
+        className={`otv-flow-wrap ${isPanMode ? 'otv-space-panning' : ''}`}
+        data-connect-channel={activeConnect?.channel ?? undefined}
+        data-connecting={activeConnect ? 'true' : undefined}
+        data-draft-connecting={quickConnect?.origin === 'drag-blank' ? 'true' : undefined}
         onDragEnter={handleCanvasDragEnter}
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
@@ -1838,6 +2083,7 @@ const CanvasInner: React.FC = () => {
           edges={rfEdges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
+          connectionLineComponent={FlowingConnectionLine}
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}
           onDelete={handleElementsDelete}
@@ -1879,7 +2125,7 @@ const CanvasInner: React.FC = () => {
               screenY: e.clientY - rect.top,
               flowX: Math.round(flowPos.x),
               flowY: Math.round(flowPos.y),
-              runStaleDisabledReason: staleRunDisabledReason,
+              runStaleDisabledReason: staleIds.length > 1 ? workflowDisabledReasonFor(staleIds) : undefined,
             });
           }}
           onNodeContextMenu={(e, node) => {
@@ -1925,8 +2171,11 @@ const CanvasInner: React.FC = () => {
               edgeId: edge.id,
             });
           }}
-          panOnDrag={activeTool === 'pan' ? true : [1]}
+          panOnDrag={isPanMode ? true : [1]}
           selectionOnDrag={activeTool === 'select'}
+          nodesDraggable={!isPanMode}
+          nodesConnectable={!isPanMode}
+          elementsSelectable={!isPanMode}
           zoomOnScroll={false}
           panOnScroll={false}
           zoomOnPinch={false}
@@ -1937,8 +2186,40 @@ const CanvasInner: React.FC = () => {
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--otv-dot-color)" />
           {minimapVisible && (
-            <MiniMap className="otv-minimap" pannable zoomable />
+            <MiniMap
+              className="otv-minimap"
+              pannable
+              zoomable
+              ariaLabel={isZh ? '小地图导航：点击定位，拖动平移画布' : 'MiniMap: click to center, drag to pan'}
+              maskStrokeColor="var(--otv-focus)"
+              maskStrokeWidth={2}
+              onClick={(_event, point) => void reactFlow.setCenter(point.x, point.y, { zoom: reactFlow.getZoom() })}
+              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined}
+            />
           )}
+          {quickConnect?.origin === 'drag-blank' &&
+            quickConnect.draftLine &&
+            quickConnectDraftPath && (
+              <ViewportPortal>
+                <svg
+                  className="otv-pending-connection-layer"
+                  data-testid="quick-connect-draft-line"
+                  data-channel={quickConnect.channel}
+                  aria-hidden="true"
+                >
+                  <path
+                    className={`otv-pending-connection-path otv-edge-ch-${quickConnect.channel}`}
+                    d={quickConnectDraftPath}
+                  />
+                  <circle
+                    className={`otv-pending-connection-dot otv-edge-ch-${quickConnect.channel}`}
+                    cx={quickConnect.draftLine.toX}
+                    cy={quickConnect.draftLine.toY}
+                    r={3.5}
+                  />
+                </svg>
+              </ViewportPortal>
+            )}
         </ReactFlow>
 
         {/* Empty Canvas Onboarding */}
@@ -1957,7 +2238,12 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '打开侧边栏资产库并上传本地文件' : 'Open Asset Library to upload local files'}
-                  onClick={() => requestAssetDrawerTab('local')}
+                  onClick={() => {
+                    trackUiClick('project_import', 'link_folder', {
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    requestAssetDrawerTab('local');
+                  }}
                 >
                   <span className="otv-empty-card-icon">
                     <RiFolderAddLine size={20} aria-hidden="true" />
@@ -1972,7 +2258,14 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '文生图、图生图与角色参考图' : 'Text-to-image, edits & reference frames'}
-                  onClick={() => spawnNodeAtCenter('image')}
+                  onClick={() => {
+                    trackUiClick('canvas_create', 'add_node', {
+                      option_value: 'image',
+                      trigger: 'empty_guide',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    spawnNodeAtCenter('image');
+                  }}
                 >
                   <span className="otv-empty-card-icon">
                     <RiImageAddLine size={20} aria-hidden="true" />
@@ -1987,7 +2280,14 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '首帧、首尾帧与参考图生成视频' : 'Animate keyframes and references into video'}
-                  onClick={() => spawnNodeAtCenter('video')}
+                  onClick={() => {
+                    trackUiClick('canvas_create', 'add_node', {
+                      option_value: 'video',
+                      trigger: 'empty_guide',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    spawnNodeAtCenter('video');
+                  }}
                 >
                   <span className="otv-empty-card-icon">
                     <RiVideoLine size={20} aria-hidden="true" />
@@ -2002,7 +2302,14 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '角色配音、环境音效与背景配乐' : 'Voiceover, sound effects & background music'}
-                  onClick={() => spawnNodeAtCenter('audio')}
+                  onClick={() => {
+                    trackUiClick('canvas_create', 'add_node', {
+                      option_value: 'audio',
+                      trigger: 'empty_guide',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    spawnNodeAtCenter('audio');
+                  }}
                 >
                   <span className="otv-empty-card-icon">
                     <RiRhythmLine size={20} aria-hidden="true" />
@@ -2023,7 +2330,12 @@ const CanvasInner: React.FC = () => {
             isZh={isZh}
             runDisabledReason={selectedRunDisabledReason}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
-            onRunSelected={() => void runWorkflow({ nodeIds: selectedNodeIds })}
+            onRunSelected={() => {
+              trackUiClick('canvas_run', 'run_selected', {
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              void runWorkflow({ nodeIds: selectedNodeIds });
+            }}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}
             onDeleteSelected={() => deleteNodes(selectedNodeIds)}
             onClearSelection={() => selectNode(null)}
@@ -2083,6 +2395,11 @@ const CanvasInner: React.FC = () => {
                     variant="plain"
                     className="otv-mention-item"
                     onClick={() => {
+                      trackUiClick('canvas_create', 'add_node', {
+                        option_value: item.type,
+                        trigger: 'spawn_picker',
+                        ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      });
                       addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
                       setSpawnPicker(null);
                     }}
@@ -2188,13 +2505,33 @@ const CanvasInner: React.FC = () => {
             stageHeight={stageHeight}
             isZh={isZh}
             hasClipboard={Boolean(clipboard && clipboard.nodes.length > 0)}
-            staleCount={staleCount}
-            onAddNode={(type, flowX, flowY) => addNode(type, { position: { x: flowX, y: flowY } })}
+            staleCount={staleIds.length}
+            onAddNode={(type, flowX, flowY) => {
+              trackUiClick('canvas_create', 'add_node', {
+                option_value: type,
+                trigger: 'context_menu',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              addNode(type, { position: { x: flowX, y: flowY } });
+            }}
             onPaste={(flowX, flowY) => pasteClipboardNodes({ x: flowX, y: flowY })}
             onAutoLayout={handleAutoLayout}
             onFitView={() => void reactFlow.fitView({ padding: 0.2, duration: 250 })}
-            onRunStale={() => void runStaleNodes()}
-            onRunNode={(nodeId) => void runNode(nodeId)}
+            onRunStale={() => {
+              trackUiClick('canvas_run', 'run_stale', {
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              void runStaleNodes();
+            }}
+            onRunNode={(nodeId) => {
+              const target = nodesById.get(nodeId);
+              trackUiClick('canvas_run', 'run_node', {
+                ...(target?.type ? { option_value: target.type } : {}),
+                trigger: 'context_menu',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              void runNode(nodeId);
+            }}
             onRunFromNode={(nodeId) => void runFromNode(nodeId)}
             onBranchNode={(nodeId) => branchNode(nodeId)}
             onDuplicateNode={(nodeId) => duplicateNode(nodeId)}
@@ -2224,8 +2561,7 @@ const CanvasInner: React.FC = () => {
         {/* Mac-style Bidirectional Canvas Overlay Scrollbars */}
         <CanvasScrollbars
           stageRef={stageRef}
-          nodes={canvasNodes}
-          measuredRef={measuredRef}
+          nodes={rfNodes}
           viewport={viewport}
           mode={canvasScrollbarMode}
           onSetViewport={(next) => void reactFlow.setViewport(next)}
@@ -2233,6 +2569,7 @@ const CanvasInner: React.FC = () => {
 
         {/* Bottom-Left Floating Toolbar */}
         <CanvasBottomBar
+          workflowDisabledReasonFor={workflowDisabledReasonFor}
           activeTool={activeTool}
           zoomPercent={Math.round(viewport.zoom * 100)}
           onSetZoom={(z, immediate) => void reactFlow.zoomTo(z, { duration: immediate ? 0 : 200 })}

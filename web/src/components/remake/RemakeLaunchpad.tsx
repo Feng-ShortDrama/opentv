@@ -24,6 +24,7 @@ import {
 } from '../../api/remake';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   CastStudioCard,
@@ -433,6 +434,7 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
 
     setSubmitError(null);
     setSubmit({ phase, percent: 0 });
+    trackUiClick('remake', 'create_session', { option_value: sourceTab });
     try {
       const result = await remakeApi.createSession(input, {
         onUploadProgress: (fraction) => {

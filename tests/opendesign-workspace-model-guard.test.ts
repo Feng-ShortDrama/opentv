@@ -1158,10 +1158,64 @@ for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] a
   });
 }
 
+test('OPEND-7358: billing follows the selected role, including shared personal workspaces', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, studio, url, workspaces } = await createTv104Fixture(t);
+  const shared = workspaces.find(w => w.workspaceId === 'ws_go')!;
+  shared.role = 'member';
+  shared.workspaceName = 'Shared Studio';
+  await studio.providers.setActiveOpenDesignWorkspace(shared.workspaceId);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.evaluateOnNewDocument(() => localStorage.setItem('od.opentv.v1.locale', 'zh-CN'));
+  await page.goto(url + '/settings/usage');
+  const select = '[data-testid="usage-workspace-select"]';
+  const notice = '[data-testid="billing-owner-notice"]';
+  const balance = '[data-testid="usage-cloud-balance"]';
+  const text = (selector: string) => page.$eval(selector, el => el.textContent?.trim());
+  await page.waitForSelector(balance);
+  assert.equal(await text(balance), '$25.0000');
+  assert.match(await text('[data-testid="settings-usage-plan-label"]') ?? '', /Go/);
+  assert.equal(await page.$('a[data-testid^="settings-subscription-"]'), null);
+  assert.equal(await text(select), '个人 · 成员 · Shared Studio');
+  await page.click(notice);
+  await page.waitForFunction(() => document.body.innerText.includes('如需充值或管理订阅，请联系工作区所有者'));
+  await page.click('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button');
+  await page.waitForSelector('[data-testid="pricing-modal"]');
+  assert.match(await text('.otv-member-status-pill') ?? '', /Go/);
+  assert.equal(await page.$('a[data-testid^="pricing-modal-"]'), null);
+  assert.match(await text('[data-testid="pricing-modal"] ' + notice) ?? '', /请联系工作区所有者/);
+  await page.click('.otv-modal-header button');
+
+  await page.click(select);
+  const owner = '[data-testid="usage-workspace-select-option-ws_plus"]';
+  await page.waitForSelector(owner, { visible: true });
+  assert.match(await text(owner) ?? '', /所有者/);
+  assert.match(await text('[data-testid="usage-workspace-select-option-ws_free"]') ?? '', /团队.*成员/);
+  await page.click(owner);
+  for (const action of ['plans', 'recharge']) {
+    await page.waitForSelector(`a[data-testid="settings-subscription-${action}-link"][href*="workspaceId=ws_plus"]`);
+  }
+  assert.equal(await page.$(notice), null);
+  await page.locator(select).click();
+  await page.locator('[data-testid="usage-workspace-select-option-ws_go"]').click();
+  await page.waitForSelector(notice);
+  assert.equal(await page.$('a[data-testid^="settings-subscription-"]'), null);
+  await page.click('[data-testid="settings-nav-account"]');
+  await page.waitForSelector('[data-testid="account-workspace-select"]');
+  assert.equal(await page.$('a[data-testid="settings-opendesign-go-link"]'), null);
+  assert.match(await text(notice) ?? '', /请联系工作区所有者/);
+});
+
 test('OPEND-7210: pricing links follow the verified workspace from canvas and settings', async t => {
   const executablePath = resolveChromePath();
   if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
   const { runtime, studio, url, workspaces } = await createTv104Fixture(t);
+  // Exercise the destinations for users who can manage all three plans.
+  workspaces.find(w => w.workspaceId === 'ws_free')!.role = 'owner';
   const { project, canvas } = await studio.store.createProject({ name: 'Billing' });
   const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
@@ -2742,4 +2796,70 @@ test('OPEND-7140: a recovered video keeps the original submission settings', asy
   assert.deepEqual([data.durationSec, data.resolution], [4, '480p']);
   assert.deepEqual(data.takeHistory?.map(take => [take.durationSec, take.resolution]), [[4, '480p']]);
   assert.equal(state.videoSubmissions.length, 1);
+});
+
+test('OPEND-7199: canvas defaults to the current director branch and only runs all after an explicit choice', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { studio, url, runtime } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'Director versions' });
+  const providerId = 'opendesign-account';
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'director', type: 'director', data: {
+      label: 'Director', model: 'opendesign:deepseek-v4.1-flash', providerId, prompt: 'Story',
+      scriptShots: [{ id: 'shot', index: 1, title: 'Shot', scene: 'Rain', durationSec: 5,
+        visualPrompt: 'Rain', imageNodeId: 'new-image', videoNodeId: 'new-video' }],
+    },
+  });
+  for (const version of ['old', 'new']) {
+    const y = version === 'old' ? 80 : 900;
+    await studio.store.addNode(project.id, canvas.id, {
+      id: version + '-image', type: 'image', position: { x: 640, y },
+      data: { label: 'Image', mode: 'text-to-image', model: 'opendesign:nano-banana-3', providerId, prompt: version },
+    });
+    await studio.store.addNode(project.id, canvas.id, {
+      id: version + '-video', type: 'video', position: { x: 1200, y },
+      data: { label: 'Video', mode: 'image-to-video', model: 'opendesign:happywan', providerId,
+        prompt: version, durationSec: 5, resolution: '720p' },
+    });
+    await studio.store.connectNodes(project.id, canvas.id, { source: 'director', target: version + '-image' });
+    await studio.store.connectNodes(project.id, canvas.id, { source: version + '-image', target: version + '-video' });
+  }
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.setViewport({ width: 1440, height: 900 });
+  const submitted: { all?: boolean; nodeIds?: string[]; expectedVideoSpecs: Record<string, unknown> }[] = [];
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/canvases/' + canvas.id + '/run')) {
+      submitted.push(JSON.parse(request.postData()!));
+      return request.respond({ status: 400, contentType: 'application/json', body: '{"error":"Intercepted in test"}' });
+    }
+    return request.continue();
+  });
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+  await page.locator('.otv-bar-run-btn').click();
+  await t.waitFor(() => assert.equal(submitted.length, 1));
+  assert.deepEqual(submitted[0].nodeIds, ['new-image', 'new-video']);
+  assert.equal(submitted[0].all, undefined);
+  assert.deepEqual(Object.keys(submitted[0].expectedVideoSpecs), ['new-video']);
+  await page.locator('[data-testid="director-run-options"]').click();
+  await page.locator('[data-testid="director-run-all"]').click();
+  await t.waitFor(() => assert.equal(submitted.length, 2));
+  assert.equal(submitted[1].all, true);
+  assert.equal(submitted[1].nodeIds, undefined);
+  assert.deepEqual(Object.keys(submitted[1].expectedVideoSpecs).sort(), ['new-video', 'old-video']);
+
+  // Deleting old shots must not switch the default back to rerunning the director.
+  await studio.store.deleteNode(project.id, canvas.id, 'old-video');
+  await studio.store.deleteNode(project.id, canvas.id, 'old-image');
+  await page.reload();
+  await page.locator('.otv-bar-run-btn').click();
+  await t.waitFor(() => assert.equal(submitted.length, 3));
+  assert.deepEqual(submitted[2].nodeIds, ['new-image', 'new-video']);
+  assert.equal(submitted[2].all, undefined);
+  assert.equal(await page.$('[data-testid="director-run-options"]'), null);
+  const title = await page.$eval('[data-id="new-image"] .otv-node-eyebrow-title', el => el.textContent);
+  assert.doesNotMatch(title ?? '', /当前|Current/);
 });

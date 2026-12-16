@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -11,6 +11,7 @@ import { useNavigate } from 'react-router';
 import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
 import { HOME_TAB_PATHS, buildWorkspacePath } from '../../router/paths';
+import { getTranslations } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
@@ -232,14 +233,82 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
 
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
+  const refreshAttemptRef = useRef(0);
+  const mountedRef = useRef(true);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const lastRefreshToastRef = useRef<{ kind: 'success' | 'error'; message: string } | null>(null);
 
   const busy = openingId !== null || !projectsLoaded;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshAttemptRef.current += 1;
+      refreshingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (mode === 'featured') {
       void refreshTemplates();
+      return;
     }
+    refreshAttemptRef.current += 1;
+    refreshingRef.current = false;
+    setRefreshing(false);
   }, [mode, refreshTemplates]);
+
+  const dismissLastRefreshToast = () => {
+    const previous = lastRefreshToastRef.current;
+    if (!previous) return;
+    const { toasts, dismissToast } = useAppStore.getState();
+    for (const item of toasts) {
+      if (item.kind === previous.kind && item.message === previous.message) {
+        dismissToast(item.id);
+      }
+    }
+    lastRefreshToastRef.current = null;
+  };
+
+  const handleRefreshTemplates = async () => {
+    if (refreshingRef.current) return;
+    const attempt = ++refreshAttemptRef.current;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    dismissLastRefreshToast();
+    try {
+      const result = await refreshTemplates();
+      if (!mountedRef.current || modeRef.current !== 'featured' || attempt !== refreshAttemptRef.current) {
+        return;
+      }
+      if (result.stale || result.aborted) {
+        return;
+      }
+      dismissLastRefreshToast();
+      const liveCopy = getTranslations(useAppStore.getState().locale).community;
+      if (result.ok) {
+        lastRefreshToastRef.current = { kind: 'success', message: liveCopy.refreshSuccess };
+        pushToast(liveCopy.refreshSuccess, 'success');
+      } else {
+        const errorMsg = result.syncError
+          ? liveCopy.refreshSyncFailed
+          : liveCopy.refreshFailed;
+        lastRefreshToastRef.current = { kind: 'error', message: errorMsg };
+        pushToast(errorMsg, 'error');
+      }
+    } finally {
+      if (attempt === refreshAttemptRef.current) {
+        refreshingRef.current = false;
+        if (mountedRef.current) {
+          setRefreshing(false);
+        }
+      }
+    }
+  };
 
   const handleOpenTemplate = async (tpl: ShowcaseTemplate) => {
     if (busy) return;
@@ -397,8 +466,8 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       {
         title: locale === 'zh-CN' ? '03 · 接入 Codex / Antigravity / Claude Code MCP' : '03 · Connect Codex / Antigravity / Claude Code via MCP',
         body: locale === 'zh-CN'
-          ? '在「插件扩展」复制配置，外部 Coding Agent 即可通过内置 MCP 工具直接操控项目目录与画布。'
-          : 'Copy the MCP config in Plugins & MCP so external coding agents control your local canvas directly.',
+          ? '在「连接应用」复制配置，外部 Coding Agent 即可通过内置 MCP 工具直接操控项目目录与画布。'
+          : 'Copy the MCP config in Connect Apps so external coding agents control your local canvas directly.',
       },
     ];
 
@@ -431,10 +500,13 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
             type="button"
             variant="secondary"
             size="lg"
-            icon={<RiRefreshLine size={14} aria-hidden="true" />}
-            onClick={() => void refreshTemplates()}
+            disabled={refreshing}
+            loading={refreshing}
+            icon={refreshing ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
+            onClick={() => void handleRefreshTemplates()}
+            data-testid="featured-refresh-btn"
           >
-            <span>{t.app.refresh}</span>
+            <span>{refreshing ? t.community.refreshing : t.app.refresh}</span>
           </Button>
         }
       />

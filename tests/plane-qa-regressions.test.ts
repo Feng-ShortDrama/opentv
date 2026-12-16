@@ -1578,7 +1578,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
           return request.respond({
             contentType: 'application/json',
             body: JSON.stringify({
-              agents: [{ id: 'opentv-native', label: 'OpenTV Native', installed: true, models: [] }],
+              agents: [{ id: 'opentv-native', label: 'OpenDesign TV Native', installed: true, models: [] }],
             }),
           });
         }

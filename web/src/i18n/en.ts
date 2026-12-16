@@ -251,6 +251,10 @@ export const en = {
     autoLayoutTooltip: 'Auto-Layout DAG (Shift+L)',
     autoLayoutDesc: 'Auto-layout canvas nodes',
     runAll: 'Run Workflow',
+    regenerate: 'Regenerate',
+    regenerateNodes: (count: number) => `Regenerate ${count} Nodes`,
+    regenerateNodeHint: (reason?: string) =>
+      `${reason || 'Inputs changed'}. Regenerate only this node.`,
     presetsSelectedSingle: '1 preset selected',
     presetsSelectedPlural: '{count} presets selected',
     clearPresetCategory: 'Clear tab',
@@ -305,6 +309,10 @@ export const en = {
     allTemplates: 'All templates',
     categories: 'Template categories',
     oneClickUse: 'Use template',
+    refreshing: 'Refreshing...',
+    refreshSuccess: 'Templates refreshed',
+    refreshFailed: 'Failed to refresh templates. Check your connection and try again.',
+    refreshSyncFailed: 'Could not sync online templates. Showing local cached templates.',
     challengeTitle: 'Creator Challenge',
     academyTitle: 'OpenDesign TV Creator Academy',
     comingSoon: {

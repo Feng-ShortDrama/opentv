@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenDesign TV"></p>
 
-<p align="center"><strong>Open-Source Alternative to Higgsfield &amp; LibTV — Cut AI Video Cost 10×, Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
+<p align="center"><strong>🎬 Open-Source Alternative to Higgsfield &amp; LibTV — 💸 Cut AI Video Cost 10×, 🚀 Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenDesign TV — Open-Source Alternative to Higgsfield & LibTV. Direct 9:16 short dramas, motion comics, and AI films on an infinite canvas with 22 local AI agents and 1/10-cost multimodal models.">
@@ -28,24 +28,30 @@
 
 </div>
 
-# Introducing OpenDesign TV
+# 📺 Introducing OpenDesign TV
 
-OpenDesign TV is the **open-source, local-first alternative to Higgsfield & LibTV** — and the **best open-source tool to both make and watch hit short dramas & motion comics** for **ReelShort, DramaBox, PineDrama, and Hongguo Short Drama** at **1/10 the production cost**.
+✨ OpenDesign TV is the **open-source, local-first alternative to Higgsfield & LibTV** — and the **best open-source tool to both make and watch hit short dramas & motion comics** for **ReelShort, DramaBox, PineDrama, and Hongguo** at **💸 1/10 the production cost**.
 
-- 🚀 **Native BYOA — Direct Full Dramas with Your Coding Agent.** Drive script breakdown, infinite-canvas DAGs, keyframes, video, lip-sync, and FFmpeg mastering straight from **GPT-6.3 Astra** (frame reading / 3D / subtitles), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity**, or **WorkBuddy** over **41 Headless MCP tools**.
-- 🎬 **One-Click Remixable Drama Workflows.** Start from built-in drama, motion comic, lip-sync ad, and A/B templates — swap cast, art style, voices, and languages in minutes.
-- 💰 **Make One Drama, Monetize Globally: Create → Localize → Distribute.** Produce at 1/10 cost with **MiniMax H3**, **HappyWan**, **MAGI-2**, and **Nano Banana 3**, then spin one master storyboard into EN/JA/KO/ES dubs, lip-sync & SRT — monetizing simultaneously across **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok & Instagram Reels**.
+- 🤖 **Native BYOA — Direct Full Short Dramas with Your Coding Agent.** Drive script breakdown, infinite-canvas DAGs, keyframes, video, lip-sync, and FFmpeg mastering straight from **GPT-6.3 Astra** (frame reading / 3D / subtitles), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity**, or **WorkBuddy** over **41 Headless MCP tools**.
+- 🎬 **210+ One-Click Remixable Short Drama Workflows.** Start from 210+ built-in short drama, motion comic, lip-sync ad, and A/B templates — swap cast, art style, voices, and languages in minutes.
+- 🌍 **Make One Short Drama, Monetize Globally:** 🎨 Create → 🗣️ Localize → 💰 Distribute. Produce at 1/10 cost with **MiniMax H3**, **HappyWan**, **MAGI-2**, and **Nano Banana 3**, then spin one master storyboard into EN/JA/KO/ES dubs, lip-sync & SRT — monetizing simultaneously across **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok & Instagram Reels**.
 - 💻 **Local-First & Uncapped Concurrency.** Plain local folders + native Electron desktop app. Run **100% login-free with BYOK** (`631+` models), or sign in with **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** for unified access to frontier LLMs and multimodal models.
 
 <a id="quick-start"></a>
 
 ## ⚡ Quick Start
 
-Requires **Node.js `>= 22.19.0`** and **FFmpeg / FFprobe** (`brew install ffmpeg` on macOS).
-
 ### 1. Launch Native Desktop App (macOS, Windows & Linux)
 
-Includes a bundled local engine, native folder picker, and automatic local CLI agent discovery (installers coming to [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)):
+Includes a bundled local engine, native folder picker, and automatic local CLI agent discovery.
+
+**Download the latest stable release**
+
+[macOS (Apple silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
+
+[All versions, release notes, and backup downloads](https://github.com/nexu-io/opendesign-tv/releases)
+
+To run from source, install **Node.js `>= 22.19.0`** and **FFmpeg / FFprobe** (`brew install ffmpeg` on macOS).
 
 ```sh
 git clone https://github.com/nexu-io/opendesign-tv.git
@@ -94,106 +100,62 @@ npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for ho
 
 <a id="showcase"></a>
 
-## 🎬 Real Rendered Cases, Templates & Studio Preview
+## 🎬 210+ Remixable Video Templates & Real Rendered Cases
 
-End-to-end rendered films ([`examples/`](examples/)), 8 one-click remixable templates ([`featuredCases.ts`](web/src/data/featuredCases.ts)), 5 pure-Rust **Sculta** 3D sets ([`examples/sets/`](examples/sets/)), and 16 built-in Director Skills ([`skills/`](skills/)).
+OpenDesign TV ships **210+ ready-to-remix video templates** (short dramas, motion comics, AI films, music MVs, commercial TVCs, and pet IPs), end-to-end rendered films ([`examples/`](examples/)), 5 zero-GPU **Sculta** 3D sets ([`examples/sets/`](examples/sets/)), and 16 built-in Director Skills ([`skills/`](skills/)).
 
-### Real Rendered Examples & 3D Sets
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — 9:16 cyberpunk short drama preview"></picture><br>
-<strong>Neon Rain</strong> · <code>9:16 Short Drama · $0.338 · 76% saved</code><br>
-<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg.<br>
-<a href="examples/short-drama-neon-rain/final.mp4">Watch final.mp4</a> · <a href="examples/short-drama-neon-rain/cost-report.json">Per-shot bill →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — 16:9 motion comic preview"></picture><br>
-<strong>Cyber Chang’an</strong> · <code>16:9 Motion Comic · $0.614 · Codex CLI</code><br>
-Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg.<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">Watch final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Per-shot bill →</a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D-assisted suspense short film"><br>
-<strong>Last Ferry</strong> · <code>16:9 Suspense · Sculta 3D Prop + .opentv.zip</code><br>
-Importable 2-canvas project combining storyboard keyframes with a multi-camera 3D cassette prop (<code>cassette.glb</code>).<br>
-<a href="examples/last-ferry/README.md">Read walkthrough</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">Download .opentv.zip →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D Sets — Tang Pavilion"><br>
-<strong>5 Zero-GPU Sculta 3D Sets</strong> · <code>.glb + Multi-Angle Blocking</code><br>
-Tang Pavilion, Cyber Street Lamp, Interior Stage Room, Sci-Fi Airlock &amp; Hero Prop Pedestal ready for <code>stage3d</code>.<br>
-<a href="examples/sets/README.md">Browse all 5 3D sets →</a>
-</td>
-</tr>
-</table>
-
-### 8 Built-in Remixable Templates
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain Template"><br><strong>Neon Rain</strong><br><code>9:16 · ~$0.21</code> · Urban mystery drama</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an Template"><br><strong>Cyber Chang’an</strong><br><code>16:9 · ~$0.34</code> · Guofeng motion comic</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker Xianxia Template"><br><strong>Cloudbreaker</strong><br><code>9:16 · ~$0.26</code> · Xianxia motion comic</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal Template"><br><strong>Black Card Reveal</strong><br><code>9:16 · ~$0.24</code> · Urban twist drama</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Human Lip-Sync Template"><br><strong>Digital Lip-Sync</strong><br><code>9:16 · ~$0.18</code> · Presenter &amp; UGC ad</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan A/B Template"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · Video Arena A/B</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome Mecha Template"><br><strong>Iron Dome</strong><br><code>16:9 · ~$0.20</code> · Mecha wasteland comic</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call Thriller Template"><br><strong>Midnight Call</strong><br><code>9:16 · ~$0.14</code> · Psychological thriller</td>
-</tr>
-</table>
-
-### Studio Core Workspace
+### Featured Picks from 210+ Video Templates
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV Infinite Canvas DAG"><br>
-<strong>Infinite Canvas DAG</strong> · 8 node types (incl. <code>stage3d</code>), A/B branches, v1/v2 takes &amp; live per-node spend.
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="The Peephole — Suspense Twist Short Drama"></a><br>
+<strong>The Peephole (猫眼)</strong> · <code>Short Drama · Twist Thriller</code> · by Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">Watch video preview →</a>
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV Storyboard Mode"><br>
-<strong>Storyboard &amp; Locks</strong> · Lock character/style across shots; export 1080p + SRT via local FFmpeg.
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="GRID — Sci-Fi Cinema Short Film"></a><br>
+<strong>GRID (格子)</strong> · <code>AI Short Film · 01:58</code> · by 星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">Watch video preview →</a>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D & Rust Sculta Blocking"><br>
-<strong>Stage3D · Rust Sculta Blocking</strong> · Zero-GPU 3D camera blocking (<code>A → B</code> moves) wired straight into keyframes &amp; video.
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="Bone Swap — Eastern Folklore Animation"></a><br>
+<strong>Bone Swap (换骨)</strong> · <code>Eastern Folklore · 03:31</code> · by 都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">Watch video preview →</a>
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV Short Drama Remake Studio"><br>
-<strong>One-Click Drama Remake Studio</strong> · Drop a viral video or short story to break down beats, recast, adapt &amp; render.
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI Music Video"></a><br>
+<strong>UnTouchable</strong> · <code>AI Music MV · 02:38</code> · by Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">Watch video preview →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA Ep.4 — Epic Fantasy Motion Comic"></a><br>
+<strong>GAEA Ep.4 · Ascending Dragon</strong> · <code>Epic Fantasy · 04:01</code> · by Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">Watch video preview →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="The Regent's Scheme — Period Romance Drama"></a><br>
+<strong>The Regent’s Scheme (薄情郡主)</strong> · <code>Period Romance · 00:59</code> · by 短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">Watch video preview →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="Action Camera TVC — Commercial Product Ad"></a><br>
+<strong>Action Camera TVC</strong> · <code>Commercial Ad · 00:41</code> · by 小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">Watch video preview →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="Orange Cat Doudou's Family — Pet IP Animation"></a><br>
+<strong>Doudou’s Cat Family (橘猫豆豆的一家)</strong> · <code>Pet IP Series</code> · by 大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">Watch video preview →</a>
 </td>
 </tr>
 </table>
-
-<details>
-<summary><strong>Expand 6 more workspace views &amp; template/skill catalog</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="Home Dashboard"><br><strong>Home &amp; Featured Templates</strong> · Mount folders, import <code>.opentv.zip</code>, or launch 8 built-in templates.</td>
-<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent Panel"><br><strong>BYOA Agent Copilot</strong> · <code>@model / @node / @asset</code> mentions in docked or floating modes.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV Floating Parameter Dock"><br><strong>Floating Parameter Dock</strong> · Tune model, aspect, duration, lip-sync, Ref2V &amp; live cost.</td>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="Usage Analytics"><br><strong>10× Spend Analytics</strong> · Real per-shot ledger vs. flagship baselines.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="Default Model Settings"><br><strong>Default Models &amp; Providers</strong> · OpenDesign Go login + AtlasCloud / Fal / WaveSpeed BYOK.</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="Light Mode"><br><strong>Dark &amp; Light Themes</strong> · Full parity across Canvas, Storyboard, Remake &amp; Settings.</td>
-</tr>
-</table>
-
-> Browse all 16 built-in Director Skills in [`skills/catalog.json`](skills/catalog.json) and workflow templates in [`server/projects/templates.ts`](server/projects/templates.ts).
-
-</details>
 
 <a id="features"></a>
 

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { channelObjects, isLatestRelease } from './channel.ts';
 import { buildCard, send } from './feishu-release-card.ts';
 import { plan, verify, versionOf, type Manifest } from './manifest.ts';
 import { latestKey, publish, r2Store } from './r2.ts';
@@ -32,7 +33,23 @@ switch (process.argv[2]) {
     execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--dir', files], { stdio: 'inherit' });
     await verify(manifest, files);
     writeFileSync(latest, json(manifest));
-    summary(`### Verified ${tag} · R2 plan\n\n${manifest.files.map(f => `- ${f.url} (${f.size} bytes)`).join('\n')}\n- ${latestKey(manifest)} after public HEAD checks`);
+    summary(`### Verified ${tag} · R2 plan\n\n${manifest.files.map(f => `- ${f.url} (${f.size} bytes)`).join('\n')}`);
+    const releases = execFileSync('gh', [
+      'api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {tag_name, prerelease, draft}',
+    ], { encoding: 'utf8' });
+    const latestRelease = isLatestRelease(manifest, releases.trim().split('\n').map(line => JSON.parse(line)));
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `latest_release=${latestRelease}\n`);
+    if (latestRelease) {
+      const { copies, feeds } = channelObjects(manifest, files);
+      summary(`If R2 already lists ${manifest.version} as current, changed versioned objects will be replaced using their ETags.`);
+      summary(`### After public HEAD checks, unless R2 has a newer version\n\n- ${latestKey(manifest)}\n` +
+        copies.map(c => `- Copy ${c.source} → ${c.key} (${c.headers.cacheControl}, ${c.headers.contentDisposition})`).join('\n'));
+      for (const feed of feeds) {
+        summary(`#### ${feed.key} (${feed.headers.cacheControl})\n\n~~~yaml\n${feed.body}\n~~~`);
+      }
+    } else {
+      summary('Skipping channel pointers because GitHub has a newer release.');
+    }
     if (dryRun) summary('Dry run — R2 writes and Feishu delivery skipped.');
     break;
   }
@@ -43,7 +60,8 @@ switch (process.argv[2]) {
       summary('R2 skipped — missing CLOUDFLARE_R2_RELEASES_AK/SK credentials or CLOUDFLARE_R2_RELEASES_BUCKET/URL configuration. Using GitHub downloads.');
       break;
     }
-    const status = await publish(JSON.parse(readFileSync(latest, 'utf8')), dir, r2Store(BUCKET, ENDPOINT));
+    if (!['true', 'false'].includes(env.LATEST_RELEASE ?? '')) throw new Error('Missing latest release check');
+    const status = await publish(JSON.parse(readFileSync(latest, 'utf8')), dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true');
     summary(`R2 synchronized. ${status}.`);
     appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\n');
     break;

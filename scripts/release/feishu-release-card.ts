@@ -4,7 +4,7 @@ import { platforms, type Manifest } from './manifest.ts';
 export function buildCard(manifest: Manifest, synced: boolean) {
   const { version, tag, channel, publishedAt, files } = manifest;
   const test = channel === 'test';
-  const title = test ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布';
+  const title = test ? 'OpenDesign TV 客户端测试版发布' : 'OpenDesign TV 客户端正式版发布';
   const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
   const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
   const origin = new URL(files[0].url).origin;
@@ -53,7 +53,8 @@ export function buildCard(manifest: Manifest, synced: boolean) {
           markdown([
             '**安装提示**',
             test
-              ? '测试版 macOS 已签名但跳过 Apple 公证以加速交付，推荐使用上方命令一键安装；若手动下载 DMG，拖入后需执行 `xattr -dr com.apple.quarantine /Applications/OpenTV.app`。'
+              ? 'macOS 测试版默认签名并通过 Apple 公证。手动安装时，将 OpenDesign TV（OpenTV.app）拖入「应用程序」后直接打开。\n' +
+                '仅当发布者确认该包未公证且首次打开被拦截时，请先核对 SHA256SUMS.txt，再执行 `xattr -dr com.apple.quarantine /Applications/OpenTV.app`。'
               : 'macOS 已签名并公证，拖入「应用程序」后直接打开。',
             'Windows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。',
             ...(files.some(f => f.platform === 'linux-x64') ? ['Linux 运行 `chmod +x OpenTV-*.AppImage` 后打开。'] : []),

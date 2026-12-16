@@ -19,6 +19,7 @@ import type { LinkBilling } from './link-billing.ts';
 import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export * from './local-h3-types.ts';
 export type { NodeStylePresets };
 
 export type NodeType =
@@ -37,7 +38,7 @@ export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
 export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
-export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '2.39:1';
+export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9' | '2.39:1';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
@@ -154,6 +155,8 @@ export interface NodeTake {
   providerId?: string;
   voiceId?: string;
   inputFingerprint?: string;
+  /** Ordered media content hashes, independent of generated file names and take IDs. */
+  outputDigest?: string;
   /** Submitted settings for this take, independent of the editable node. */
   mode?: string;
   outscale?: number;
@@ -359,6 +362,7 @@ export interface EditorTimelineClip {
   transitionIn?: EditorTransitionType;
   transitionDurationSec?: number;
   sourceNodeId?: string;
+  sourceProjectId?: string;
   thumbnailUrl?: string;
 }
 
@@ -407,6 +411,9 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
+  batchCount?: number;
+  imageBackground?: 'auto' | 'opaque' | 'transparent';
+  imageScenarioId?: string;
   adaptProduction?: AdaptProductionSettings;
   adaptDirection?: { summary: string; action: string };
   adaptImageInput?: { edge: CanvasEdge; prompt?: string; mode?: string; native: boolean };
@@ -591,6 +598,8 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
     costUsd: number;
     count: number;
   }>;
+  /** Dominant canvas node modality observed per raw modelId (e.g. 'video', 'image', 'audio', 'text', '3d'). */
+  byModelModality?: Record<string, string>;
 }
 
 export type AssetRecoveryStatus =
@@ -645,9 +654,20 @@ export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'base
   catalogOnly?: boolean;
 }
 
+export type ProviderConnectionErrorCode =
+  | 'connection_refused'
+  | 'dns_not_found'
+  | 'timeout'
+  | 'tls_error'
+  | 'invalid_url'
+  | 'network_unreachable';
+
 export interface ProviderTestResult {
   ok: boolean;
   message: string;
+  errorCode?: ProviderConnectionErrorCode;
+  errorTarget?: string;
+  isLocalEndpoint?: boolean;
   modelCount?: number;
   latencyMs?: number;
   models?: ModelDescriptor[];
@@ -711,6 +731,8 @@ export interface ModelDescriptor {
   paramSpecs?: ModelParamSpec[];
   capabilities?: ModelCapabilities;
   aliases?: string[];
+  estimatedSeconds?: number;
+  powerCost?: number;
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
@@ -736,6 +758,8 @@ export interface OpenDesignWorkspaceSummary {
   workspaceName: string;
   workspaceType: OpenDesignWorkspaceType;
   role?: string;
+  permissions?: { canManageBilling?: boolean };
+  canManageBilling?: boolean;
   isDefault?: boolean;
   memberCount?: number;
   lifecycleState?: string;
@@ -775,6 +799,7 @@ export interface AccountStatus {
   personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
+  billingWorkspaceUnresolved?: boolean;
   accountScope?: string;
   billingSyncWarning?: string;
   connectorInstalled: boolean;
@@ -1096,40 +1121,16 @@ export interface ScultaBuildResult {
   stdout?: string;
 }
 
-export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'cloud-fallback';
+export type ProjectArchiveMode = 'full' | 'lightweight';
 
-export interface LocalH3HardwareInfo {
-  platform: 'darwin' | 'win32' | 'linux';
-  arch: string;
-  cpuModel?: string;
-  totalRamGb: number;
-  freeDiskGb: number;
-  gpuVendor: 'nvidia' | 'apple' | 'amd' | 'intel' | 'unknown';
-  gpuName?: string;
-  vramGb?: number;
-  appleSilicon: boolean;
-  computeCapability?: string;
+export interface ProjectExportOptions {
+  mode?: ProjectArchiveMode;
+  includeSessions?: boolean;
 }
 
-export interface LocalH3ServiceInfo {
-  engine: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
-  running: boolean;
-  installed: boolean;
-  endpoint?: string;
-  binaryPath?: string;
-  detail?: string;
-}
-
-export interface LocalH3DoctorReport {
-  checkedAt: string;
-  hardware: LocalH3HardwareInfo;
-  services: LocalH3ServiceInfo[];
-  recommendedEngine: LocalH3EngineKind;
-  canRunLocally: boolean;
-  summary: string;
-  setupCommand: string;
-  startCommand: string;
-  cnSetupCommand: string;
-  activeEndpoint?: string;
-  activeEngine?: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
+export interface ImportedBlockedNode {
+  nodeId: string;
+  label: string;
+  modality: ModelModality;
+  reason: string;
 }

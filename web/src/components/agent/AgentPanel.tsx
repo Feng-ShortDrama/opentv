@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import RiAddCircleLine from 'open-design-ui/icons/add-circle-line';
+import { getTranslations } from '@/i18n';
+import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/tracking-config';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
+import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -738,6 +742,24 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       }
       const ctx = latestCtxRef.current;
       const switchingEngine = next.agentId !== ctx.currentAgentId;
+      const safeAgent = normalizeTrackingAgentId(next.agentId);
+      const safeModel = normalizeTrackingModelId(next.modelId);
+      if (switchingEngine) {
+        trackUiClick('agent_panel', 'select_agent', {
+          option_value: safeAgent,
+          ...(safeModel ? { model_id: safeModel } : {}),
+          ...(ctx.activeProjectId ? { work_id: ctx.activeProjectId } : {}),
+          ...(ctx.activeSession?.id ? { chat_id: ctx.activeSession.id } : {}),
+        });
+      }
+      if (next.modelId !== ctx.currentModelId || !switchingEngine) {
+        trackUiClick('agent_panel', 'select_model', {
+          option_value: safeAgent,
+          ...(safeModel ? { model_id: safeModel } : {}),
+          ...(ctx.activeProjectId ? { work_id: ctx.activeProjectId } : {}),
+          ...(ctx.activeSession?.id ? { chat_id: ctx.activeSession.id } : {}),
+        });
+      }
       if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
           ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
         // Enter can arrive before React commits the service-switch confirmation.
@@ -838,6 +860,11 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   };
 
   const handleUpdatePermissionMode = async (nextPerm: AgentPermissionMode) => {
+    trackUiClick('agent_panel', 'toggle_permission', {
+      option_value: nextPerm,
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+      ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+    });
     if (activeProjectId && activeSession) {
       await updateAgentSession(activeProjectId, activeSession.id, { permissionMode: nextPerm });
     } else {
@@ -1212,6 +1239,41 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     }
   };
 
+  const panelVisible = Boolean(activeProjectId && agentDock !== 'closed');
+  const isAgentEmpty = Boolean(
+    panelVisible &&
+      (!activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED')),
+  );
+
+  useElementViewed(
+    panelVisible,
+    panelVisible ? `agent_panel:${activeProjectId}:${agentDock}` : null,
+    'agent_panel',
+    'panel',
+    { option_value: agentDock, ...(activeProjectId ? { work_id: activeProjectId } : {}) },
+  );
+  useElementViewed(
+    isAgentEmpty,
+    isAgentEmpty ? `agent_panel:empty:${activeProjectId}:${activeCanvasId ?? 'none'}` : null,
+    'agent_panel',
+    'empty_state',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
+  useElementViewed(
+    panelVisible && drawerOpen,
+    panelVisible && drawerOpen ? `agent_panel:sessions:${activeProjectId}` : null,
+    'agent_panel',
+    'session_drawer',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
+  useElementViewed(
+    panelVisible && settingsOpen,
+    panelVisible && settingsOpen ? `agent_panel:settings:${activeProjectId}` : null,
+    'agent_panel',
+    'settings_popover',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
+
   if (!activeProjectId) return null;
 
   const isRunning = activeSession?.state === 'running';
@@ -1220,7 +1282,10 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const hasPendingApproval = Boolean(activeApproval);
   const queuedMessages = activeSession?.queuedMessages ?? [];
   const hasNonDefaultSettings =
-    currentMode !== 'auto' || currentPermissionMode === 'on-request';
+    currentMode !== 'auto' ||
+    currentPermissionMode === 'on-request' ||
+    Boolean(choices.executionScope) ||
+    Boolean(choices.requiredProviderId);
   const panelClass = dock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const sessionScopeLabel =
     currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
@@ -1230,25 +1295,21 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       isZh
         ? [
             {
-              icon: <RiFilmLine size={14} />,
               title: '从一句话策划分镜脚本',
               prompt:
                 '策划一部 16:9 赛博古风短片《赛博长安》，先和我分步确认视觉风格、镜头节奏和配音方案，再搭建剧本、角色设定、分镜画面、动态视频与成片剪辑工作流。',
             },
             {
-              icon: <RiUserLine size={14} />,
               title: '创建角色与场景视觉设定',
               prompt:
                 '分析当前项目中的人物与场景，提取核心外观与氛围描述为角色与场景设定卡，确保多镜头画面一致。',
             },
             {
-              icon: <RiMagicLine size={14} />,
               title: '补全画布并批量生成镜头',
               prompt:
                 '检查当前画布缺失的下游分镜与画面提示词，列出清晰步骤并逐步补全画面、视频与配音链路。',
             },
             {
-              icon: <RiFolderOpenLine size={14} />,
               title: '读取本地剧本与素材目录',
               prompt:
                 '整理当前项目目录中的剧本、参考图与音视频素材，梳理可用资产并给出下一步制作方案。',
@@ -1256,25 +1317,21 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           ]
         : [
             {
-              icon: <RiFilmLine size={14} />,
               title: 'Plan a storyboard from one idea',
               prompt:
                 'Plan a 16:9 short film workflow — confirm visual style, pacing, and voiceover choices with me first, then build the script, character sheets, keyframes, video clips, and final cut.',
             },
             {
-              icon: <RiUserLine size={14} />,
               title: 'Create character & scene sheets',
               prompt:
                 'Review the project and create reusable character and scene visual cards for consistent multi-shot generation.',
             },
             {
-              icon: <RiMagicLine size={14} />,
               title: 'Complete canvas & generate shots',
               prompt:
                 'Inspect current canvas nodes, outline a clear step-by-step plan, and wire missing image, video, and audio steps.',
             },
             {
-              icon: <RiFolderOpenLine size={14} />,
               title: 'Import local scripts & media',
               prompt:
                 'Inspect local project scripts, reference images, and media assets, then recommend a production workflow.',
@@ -1336,7 +1393,12 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             type="button"
             className="otv-session-trigger-btn"
             data-testid="agent-session-trigger"
-            onClick={() => setDrawerOpen((v) => !v)}
+            onClick={() => {
+              if (!drawerOpen) {
+                trackUiClick('agent_panel', 'open_session_drawer', { work_id: activeProjectId });
+              }
+              setDrawerOpen((v) => !v);
+            }}
             title={isZh ? '切换会话 / 查看全部任务' : 'Switch session / All tasks'}
           >
             {isRunning ? (
@@ -1358,28 +1420,37 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             <IconButton
               variant="plain"
               className="otv-icon-action"
-              onClick={() =>
-                isolated && activeSession
-                  ? setServiceChoice({ sessionId: activeSession.id, modelId: activeSession.modelId })
-                  : selection.canUseModel() && void createSession(activeProjectId, {
-                  agentId: currentAgentId,
-                  modelId: currentModelId,
-                  reasoning: currentReasoning,
-                  mode: currentMode,
-                  permissionMode: currentPermissionMode,
-                  canvasId: activeCanvasId ?? undefined,
-                })
-              }
+              onClick={() => {
+                trackUiClick('agent_panel', 'create_session', { work_id: activeProjectId });
+                if (isolated && activeSession) {
+                  setServiceChoice({ sessionId: activeSession.id, modelId: activeSession.modelId });
+                } else if (selection.canUseModel()) {
+                  void createSession(activeProjectId, {
+                    agentId: currentAgentId,
+                    modelId: currentModelId,
+                    reasoning: currentReasoning,
+                    mode: currentMode,
+                    permissionMode: currentPermissionMode,
+                    canvasId: activeCanvasId ?? undefined,
+                  });
+                }
+              }}
               title={isZh ? '新建会话' : 'New session'}
               aria-label={isZh ? '新建会话' : 'New session'}
-              icon={<RiAddCircleLine size={14} />}
+              icon={<RiAddLine size={15} />}
             />
             {activeSession && activeSession.messages.length > 0 && (
               <>
                 <IconButton
                   variant="plain"
                   className="otv-icon-action"
-                  onClick={() => void compactAgentSession(activeProjectId, activeSession.id)}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'compact_session', {
+                      work_id: activeProjectId,
+                      chat_id: activeSession.id,
+                    });
+                    void compactAgentSession(activeProjectId, activeSession.id);
+                  }}
                   title={isZh ? '压缩上下文' : 'Compact context'}
                   aria-label={isZh ? '压缩上下文' : 'Compact context'}
                   icon={<RiCollapseDiagonalLine size={13} />}
@@ -1388,6 +1459,12 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   className="otv-icon-action"
                   href={api.getAgentSessionExportUrl(activeProjectId, activeSession.id)}
                   download={`session-${activeSession.id}.md`}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'export_session_md', {
+                      work_id: activeProjectId,
+                      chat_id: activeSession.id,
+                    });
+                  }}
                   title={isZh ? '导出 Markdown' : 'Export Markdown'}
                 >
                   <RiDownload2Line size={13} />
@@ -1397,7 +1474,14 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             <IconButton
               variant="plain"
               className="otv-icon-action"
-              onClick={() => setAgentDock(agentDock === 'floating' ? 'sidebar' : 'floating')}
+              onClick={() => {
+                const nextDock = agentDock === 'floating' ? 'sidebar' : 'floating';
+                trackUiClick('agent_panel', 'toggle_dock', {
+                  option_value: nextDock,
+                  work_id: activeProjectId,
+                });
+                setAgentDock(nextDock);
+              }}
               title={
                 agentDock === 'floating'
                   ? isZh
@@ -1427,7 +1511,13 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             <IconButton
               variant="plain"
               className="otv-icon-action"
-              onClick={() => setAgentDock('closed')}
+              onClick={() => {
+                trackUiClick('agent_panel', 'toggle_dock', {
+                  option_value: 'closed',
+                  work_id: activeProjectId,
+                });
+                setAgentDock('closed');
+              }}
               title={isZh ? '收起对话面板' : 'Collapse panel'}
               aria-label={isZh ? '收起对话面板' : 'Collapse panel'}
               icon={<RiSubtractLine size={14} />}
@@ -1480,10 +1570,18 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   type="button"
                   className="otv-agent-prompt-card"
                   title={p.prompt}
-                  onClick={() => void handleSendText(p.prompt, { clearInput: false })}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'starter_prompt', {
+                      option_value: currentMode,
+                      position: idx + 1,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                    });
+                    void handleSendText(p.prompt, { clearInput: false });
+                  }}
                 >
                   <span className="otv-agent-prompt-lead">
-                    <span className="otv-agent-prompt-icon" aria-hidden="true">{p.icon}</span>
+                    <span className="otv-agent-prompt-dot" aria-hidden="true" />
                     <span className="otv-agent-prompt-title otv-truncate">{p.title}</span>
                   </span>
                   <RiArrowRightLine size={13} className="otv-agent-prompt-arrow" aria-hidden="true" />
@@ -1839,6 +1937,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           onOpenChange={(open) => {
             setSettingsOpen(open);
             if (open) {
+              trackUiClick('agent_panel', 'open_settings', { work_id: activeProjectId });
               setAttachOpen(false);
               setMentionOpen(false);
               setSlashOpen(false);
@@ -1912,7 +2011,14 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                     className="otv-composer-seg-btn"
                     data-composer-mode={item.id}
                     data-active={currentMode === item.id || undefined}
-                    onClick={() => void changeSession({ mode: item.id })}
+                    onClick={() => {
+                      trackUiClick('agent_panel', 'switch_agent_mode', {
+                        option_value: item.id,
+                        ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                        ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                      });
+                      void changeSession({ mode: item.id });
+                    }}
                   >
                     {item.label}
                   </Button>
@@ -1930,7 +2036,13 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   type="button"
                   className="otv-composer-seg-btn"
                   data-active={followUpMode === 'queue' || undefined}
-                  onClick={() => setFollowUpMode('queue')}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'switch_followup_mode', {
+                      option_value: 'queue',
+                      work_id: activeProjectId,
+                    });
+                    setFollowUpMode('queue');
+                  }}
                 >
                   {isZh ? '排队依次执行' : 'Queue'}
                 </Button>
@@ -1939,11 +2051,62 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   type="button"
                   className="otv-composer-seg-btn"
                   data-active={followUpMode === 'steer' || undefined}
-                  onClick={() => setFollowUpMode('steer')}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'switch_followup_mode', {
+                      option_value: 'steer',
+                      work_id: activeProjectId,
+                    });
+                    setFollowUpMode('steer');
+                  }}
                 >
                   {isZh ? '立即插话调整' : 'Steer'}
                 </Button>
               </div>
+            </div>
+
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '本轮运行范围' : 'Execution scope'}
+              </div>
+              <SelectDropdown
+                size="sm"
+                placement="top-start"
+                testId="agent-scope"
+                value={choices.executionScope ?? ''}
+                disabled={currentMode === 'plan' || sending || updating}
+                ariaLabel={isZh ? '本轮运行范围' : 'Execution scope for this turn'}
+                options={[
+                  { value: '', label: isZh ? '按任务指定节点' : 'Task-specific nodes' },
+                  { value: 'selected', label: isZh ? '仅限选中节点' : 'Selected nodes only', disabled: !selectedNodes.length },
+                  { value: 'all', label: isZh ? '本轮允许整图运行（可能产生费用）' : 'Allow full workflow this turn (may incur charges)', shortLabel: isZh ? '本轮允许整图' : 'Allow all this turn', disabled: currentMode !== 'auto' },
+                ]}
+                onValueChange={(value) => setChoices({ ...choices, executionScope: value === 'all' || value === 'selected' ? value : undefined })}
+              />
+              {canvas && (
+                <p className="otv-composer-settings-hint" data-testid="agent-canvas-scope" title={canvas.id}>
+                  {canvas.name} · {currentMode === 'canvas-only' ? (isZh ? '仅修改画布' : 'Canvas only')
+                    : currentMode === 'plan' ? (isZh ? '仅做规划' : 'Plan only')
+                    : choices.executionScope === 'all' ? (isZh ? '可运行整图' : 'Whole canvas')
+                    : choices.executionScope === 'selected' ? (isZh ? '仅运行选中节点' : 'Selected nodes only')
+                    : (isZh ? '可运行任务指定节点' : 'Task-specific nodes')}
+                </p>
+              )}
+            </div>
+
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '本轮媒体来源' : 'Media provider'}
+              </div>
+              <SelectDropdown
+                size="sm"
+                placement="top-end"
+                testId="agent-media-source"
+                value={choices.requiredProviderId ?? ''}
+                disabled={sending || updating}
+                ariaLabel={isZh ? '本轮媒体来源' : 'Media provider for this turn'}
+                options={[{ value: '', label: isZh ? '默认' : 'Default' }, ...mediaSources]}
+                onValueChange={(value) => setChoices({ ...choices, requiredProviderId: value || undefined })}
+              />
             </div>
           </PopoverContent>
 
@@ -1974,6 +2137,36 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                     : isZh
                       ? '仅搭画布'
                       : 'Canvas only'}
+                </span>
+              </PopoverTrigger>
+            )}
+            {choices.executionScope && (
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
+                className="otv-mode-status-chip"
+                data-testid="agent-scope-chip"
+                data-value={choices.executionScope}
+                title={isZh ? '点击调整本轮运行范围' : 'Click to adjust execution scope'}
+              >
+                <span>
+                  {choices.executionScope === 'all'
+                    ? isZh
+                      ? '本轮允许整图'
+                      : 'Full workflow'
+                    : isZh
+                      ? '仅限选中节点'
+                      : 'Selected only'}
+                </span>
+              </PopoverTrigger>
+            )}
+            {choices.requiredProviderId && (
+              <PopoverTrigger
+                render={<Button variant="plain" type="button" />}
+                className="otv-mode-status-chip"
+                title={isZh ? '点击调整本轮媒体来源' : 'Click to adjust media provider'}
+              >
+                <span>
+                  {mediaSources.find((s) => s.value === choices.requiredProviderId)?.label ?? choices.requiredProviderId}
                 </span>
               </PopoverTrigger>
             )}
@@ -2039,44 +2232,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             ))}
           </div>
         )}
-
-        {canvas && (
-          <div className="otv-subtle otv-truncate" data-testid="agent-canvas-scope" title={canvas.id}>
-            {canvas.name} · {currentMode === 'canvas-only' ? (isZh ? '仅修改画布' : 'Canvas only')
-              : currentMode === 'plan' ? (isZh ? '仅做规划' : 'Plan only')
-              : choices.executionScope === 'all' ? (isZh ? '可运行整图' : 'Whole canvas')
-              : choices.executionScope === 'selected' ? (isZh ? '仅运行选中节点' : 'Selected nodes only')
-              : (isZh ? '可运行任务指定节点' : 'Task-specific nodes')}
-          </div>
-        )}
-        <div className="otv-agent-header-row">
-          <SelectDropdown
-            size="sm"
-            placement="top-start"
-            style={{ flex: '1 1 0', minWidth: 0 }}
-            testId="agent-scope"
-            value={choices.executionScope ?? ''}
-            disabled={currentMode === 'plan' || sending || updating}
-            ariaLabel={isZh ? '本轮运行范围' : 'Execution scope for this turn'}
-            options={[
-              { value: '', label: isZh ? '按任务指定节点' : 'Task-specific nodes' },
-              { value: 'selected', label: isZh ? '仅限选中节点' : 'Selected nodes only', disabled: !selectedNodes.length },
-              { value: 'all', label: isZh ? '本轮允许整图运行（可能产生费用）' : 'Allow full workflow this turn (may incur charges)', shortLabel: isZh ? '本轮允许整图' : 'Allow all this turn', disabled: currentMode !== 'auto' },
-            ]}
-            onValueChange={(value) => setChoices({ ...choices, executionScope: value === 'all' || value === 'selected' ? value : undefined })}
-          />
-          <SelectDropdown
-            size="sm"
-            placement="top-end"
-            style={{ flex: '1 1 0', minWidth: 0 }}
-            testId="agent-media-source"
-            value={choices.requiredProviderId ?? ''}
-            disabled={sending || updating}
-            ariaLabel={isZh ? '本轮媒体来源' : 'Media provider for this turn'}
-            options={[{ value: '', label: isZh ? '媒体来源 · 默认' : 'Default media provider' }, ...mediaSources]}
-            onValueChange={(value) => setChoices({ ...choices, requiredProviderId: value || undefined })}
-          />
-        </div>
 
         <div
           className="otv-agent-composer-box"
@@ -2172,6 +2327,12 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 if ((input.trim() || attachments.length > 0) && !hasPendingApproval && !uploadingFiles) {
+                  trackUiClick('agent_panel', 'send_message', {
+                    option_value: currentMode,
+                    trigger: 'enter',
+                    ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                  });
                   void handleSendText(input);
                 }
               }
@@ -2195,6 +2356,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 disabled={hasPendingApproval || uploadingFiles}
                 data-testid="agent-attach-btn"
                 onClick={() => {
+                  if (!attachOpen) {
+                    trackUiClick('agent_panel', 'open_attach_menu', { work_id: activeProjectId });
+                  }
                   setAttachOpen((v) => !v);
                   setMentionOpen(false);
                   setSlashOpen(false);
@@ -2217,6 +2381,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 disabled={hasPendingApproval}
                 data-testid="agent-context-btn"
                 onClick={() => {
+                  if (!mentionOpen) {
+                    trackUiClick('agent_panel', 'open_mention', { work_id: activeProjectId });
+                  }
                   setMentionOpen((v) => !v);
                   setAttachOpen(false);
                   setSlashOpen(false);
@@ -2233,6 +2400,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 disabled={hasPendingApproval}
                 data-testid="agent-commands-btn"
                 onClick={() => {
+                  if (!slashOpen) {
+                    trackUiClick('agent_panel', 'open_slash', { work_id: activeProjectId });
+                  }
                   setSlashQuery('');
                   setSlashOpen((v) => !v);
                   setAttachOpen(false);
@@ -2252,6 +2422,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 compact
                 isZh={isZh}
                 testId="agent-composer-model-picker"
+                trackingArea="agent_panel"
                 disabled={sending || updating}
                 onOpen={() => {
                   setAttachOpen(false);
@@ -2281,9 +2452,15 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   type="button"
                   className="otv-agent-composer-send-btn otv-composer-stop-btn"
                   data-testid="agent-composer-send-btn"
-                  onClick={() =>
-                    activeSession && void stopAgentSession(activeProjectId, activeSession.id)
-                  }
+                  onClick={() => {
+                    if (!activeSession) return;
+                    trackUiClick('agent_panel', 'stop_turn', {
+                      option_value: currentMode,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      chat_id: activeSession.id,
+                    });
+                    void stopAgentSession(activeProjectId, activeSession.id);
+                  }}
                   title={isZh ? '停止当前执行' : 'Stop'}
                   aria-label={isZh ? '停止当前执行' : 'Stop'}
                 >
@@ -2305,7 +2482,15 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                     !currentModelId ||
                     !canvas
                   }
-                  onClick={() => void handleSendText(input)}
+                  onClick={() => {
+                    trackUiClick('agent_panel', 'send_message', {
+                      option_value: currentMode,
+                      trigger: 'button',
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                      ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                    });
+                    void handleSendText(input);
+                  }}
                   title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'}
                   aria-label={isZh ? '发送消息' : 'Send'}
                 >

@@ -43,7 +43,7 @@ async function probeStreams(ffprobe: string, filePath: string) {
   return parsed.streams ?? [];
 }
 
-describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
+describe('OpenDesign TV v2 Reference Scenarios (SC-01..SC-12)', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {

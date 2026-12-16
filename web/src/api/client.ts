@@ -3,6 +3,7 @@ import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
+import { canUsePersonalSummary } from '@shared/workspace-billing';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
@@ -23,6 +24,7 @@ import type {
   CanvasEdge,
   CanvasNode,
   EditorTimelineState,
+  ImportedBlockedNode,
   LocalAgentInfo,
   LocalH3DoctorReport,
   MentionItem,
@@ -30,6 +32,7 @@ import type {
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
+  ProjectExportOptions,
   ProjectMetadata,
   ProviderConfig,
   ProviderSaveInput,
@@ -305,7 +308,7 @@ function unwrap<T>(data: unknown, key: string): T {
 async function readAccount(data: unknown, recheck = true): Promise<AccountStatus> {
   const account = unwrap<AccountStatus>(data, 'account');
   if (!account.signedIn || account.billing || !account.connectorInstalled || !account.accountScope) return account;
-  if (account.workspaceId && account.workspaceType !== 'personal') return account;
+  if (!canUsePersonalSummary(account)) return account;
   const balance = await request<{ availableUsd: number | null }>('/account/balance', {
     headers: { 'X-OpenTV-Account-Scope': account.accountScope },
   }).catch(() => null);
@@ -387,21 +390,38 @@ export const api = {
     return { project, canvas };
   },
 
-  async importProjectZip(file: File): Promise<{ project: ProjectMetadata; missingAssets?: MissingArchiveAsset[] }> {
+  async importProjectZip(
+    file: File,
+  ): Promise<{ project: ProjectMetadata; blockedNodes?: ImportedBlockedNode[]; missingAssets?: MissingArchiveAsset[] }> {
     const form = new FormData();
     form.append('file', file);
     const data = await requestJob<Record<string, unknown>>('/projects/import', {
       method: 'POST',
       body: form,
     });
+    const blockedNodes = Array.isArray(data.blockedNodes)
+      ? (data.blockedNodes as ImportedBlockedNode[])
+      : undefined;
     return {
       project: unwrap<ProjectMetadata>(data, 'project'),
-      missingAssets: Array.isArray(data.missingAssets) ? data.missingAssets : undefined,
+      blockedNodes,
+      missingAssets: Array.isArray(data.missingAssets)
+        ? (data.missingAssets as MissingArchiveAsset[])
+        : undefined,
     };
   },
 
-  async exportProject(projectId: string, signal?: AbortSignal): Promise<{ downloadUrl: string; filename: string }> {
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, { signal, method: 'POST', cache: 'no-store' });
+  async exportProject(
+    projectId: string,
+    signal?: AbortSignal,
+    options?: ProjectExportOptions,
+  ): Promise<{ downloadUrl: string; filename: string }> {
+    const init: RequestInit = { signal, method: 'POST', cache: 'no-store' };
+    if (options) {
+      init.headers = { 'Content-Type': 'application/json' };
+      init.body = JSON.stringify(options);
+    }
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, init);
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -659,13 +679,49 @@ export const api = {
     });
   },
 
-  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+  async translatePrompt(input: {
+    prompt: string;
+    nodeType?: CanvasNode['type'];
+    targetLang?: 'zh' | 'en';
+  }): Promise<{
+    translatedPrompt: string;
+    source: 'llm' | 'unavailable';
+    targetLang: 'zh' | 'en';
+    model?: string;
+  }> {
+    return request('/prompt/translate', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async listTemplatesWithStatus(opts?: {
+    locale?: string;
+    refresh?: boolean;
+  }): Promise<{ templates: WorkflowTemplate[]; syncError?: string }> {
     const params = new URLSearchParams();
     if (opts?.locale) params.set('locale', opts.locale);
     if (opts?.refresh) params.set('refresh', '1');
     const qs = params.toString();
-    const data = await request<unknown>(qs ? `/templates?${qs}` : '/templates');
-    return unwrap<WorkflowTemplate[]>(data, 'templates');
+    const data = await request<unknown>(
+      qs ? `/templates?${qs}` : '/templates',
+      opts?.refresh ? { cache: 'no-store' } : undefined,
+    );
+    const templates = unwrap<WorkflowTemplate[]>(data, 'templates');
+    const syncError =
+      data &&
+      typeof data === 'object' &&
+      'syncError' in data &&
+      typeof data.syncError === 'string' &&
+      data.syncError.trim()
+        ? data.syncError.trim()
+        : undefined;
+    return { templates, syncError };
+  },
+
+  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+    const { templates } = await this.listTemplatesWithStatus(opts);
+    return templates;
   },
 
   async saveTemplate(input: {
@@ -1236,6 +1292,7 @@ export const api = {
     running: boolean;
     pid?: number;
     exitCode: number | null;
+    failureReason?: 'disk' | 'sdk' | 'build';
     command?: string;
     logPath: string;
     startedAt?: string;

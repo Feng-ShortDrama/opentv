@@ -11,7 +11,7 @@ import { ProviderService } from '../server/providers/store.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
-const future = /该项目由更新版本的 OpenTV 创建，请升级后打开.*newer version of OpenTV/;
+const future = /该项目由更新版本的 OpenDesign TV 创建，请升级后打开.*newer version of OpenDesign TV/;
 const corrupt = /已损坏.*positive integer/;
 
 async function fixture(t: TestContext) {

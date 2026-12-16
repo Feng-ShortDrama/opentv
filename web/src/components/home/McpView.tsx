@@ -1,4 +1,5 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
+import { formatUserError } from '../../utils/errorDisplay';
 import { external, getHost } from '../../host';
 import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -28,6 +29,8 @@ import {
 } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { normalizeTrackingHostId } from '@shared/tracking-config';
+import { trackUiClick } from '../../tracking/tracert';
 import { McpClientAvatar } from '../common/BrandIcons';
 import { LazyStyle } from '../common/LazyStyle';
 import mcpHubCss from './mcp-hub.css?inline';
@@ -279,7 +282,7 @@ export function McpView() {
     }
     if (!isZh) return rawReason;
     const parts: string[] = [];
-    if (rawReason.includes('older OpenTV path')) parts.push('受管启动器指向旧版路径');
+    if (rawReason.includes('Managed launcher points to an older')) parts.push('受管启动器指向旧版路径');
     if (rawReason.includes('no longer exists')) parts.push('运行时路径已失效');
     if (rawReason.includes('main macOS app binary')) parts.push('需升级为 Helper 静默运行时');
     if (rawReason.includes('current managed launcher')) parts.push('配置未指向当前受管启动器');
@@ -327,6 +330,11 @@ export function McpView() {
     }
 
     if (copied) {
+      if (id !== 'starter-prompt' && !id.startsWith('prompt-') && !id.startsWith('opentv://')) {
+        trackUiClick('mcp_hub', 'copy_config', {
+          option_value: normalizeTrackingHostId(id.replace(/^(?:cmd|plugin)-/, '')),
+        });
+      }
       setCopiedId(id);
       schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } else {
@@ -338,13 +346,16 @@ export function McpView() {
   };
 
   const runMcpSelfCheck = async () => {
+    trackUiClick('mcp_hub', 'run_self_check');
     setCheckingMcp(true);
     setMcpCheckError(null);
     try {
       const result = await api.checkMcpConnection('both');
       setMcpCheck(result);
     } catch (error) {
-      setMcpCheckError(error instanceof Error ? error.message : String(error));
+      setMcpCheckError(
+        formatUserError(error instanceof Error ? error.message : String(error), isZh ? 'zh-CN' : 'en-US'),
+      );
     } finally {
       setCheckingMcp(false);
     }
@@ -520,6 +531,9 @@ export function McpView() {
 
   const installToHost = async (client: McpClientConfig, options?: { force?: boolean }) => {
     const hostId = client.hostId ?? client.id;
+    trackUiClick('mcp_hub', 'install_host', {
+      option_value: normalizeTrackingHostId(hostId),
+    });
     const statusKey = `${client.id}:${setupTransport}`;
     setInstallingHostId(client.id);
     setSyncNotice(null);
@@ -572,6 +586,9 @@ export function McpView() {
 
   const uninstallFromHost = async (client: McpClientConfig) => {
     const hostId = client.hostId ?? client.id;
+    trackUiClick('mcp_hub', 'uninstall_host', {
+      option_value: normalizeTrackingHostId(hostId),
+    });
     const statusKey = `${client.id}:${setupTransport}`;
     setUninstallingHostId(client.id);
     setSyncNotice(null);
@@ -599,6 +616,7 @@ export function McpView() {
   };
 
   const syncAllHosts = async () => {
+    trackUiClick('mcp_hub', 'sync_all');
     setSyncingAll(true);
     setSyncNotice(null);
     try {
@@ -608,8 +626,8 @@ export function McpView() {
         setSyncNotice({
           ok: false,
           message: isZh
-            ? '请先将 OpenTV.app 移至「应用程序」后重试同步。'
-            : 'Move OpenTV.app to /Applications and relaunch before syncing.',
+            ? '请先将 OpenDesign TV（OpenTV.app）移至「应用程序」并重新打开，再重试同步。'
+            : 'Move OpenDesign TV (OpenTV.app) to /Applications and relaunch before syncing.',
         });
       } else if (s.synced) {
         setSyncNotice({
@@ -758,8 +776,8 @@ export function McpView() {
           }
           description={
             isZh
-              ? '请先将 OpenTV.app 拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
-              : 'Move OpenTV.app to /Applications and relaunch before connecting local Agents.'
+              ? '请先将 OpenDesign TV（OpenTV.app）拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
+              : 'Move OpenDesign TV (OpenTV.app) to /Applications and relaunch before connecting local Agents.'
           }
         />
       )}

@@ -33,7 +33,7 @@ const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-describe('OpenTV Skill Marketplace MVP Tests', () => {
+describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -514,7 +514,7 @@ describe('OpenTV Skill Marketplace MVP Tests', () => {
         [
           '---',
           'name: custom-noir-lighting',
-          'description: Original custom film-noir chiaroscuro lighting playbook for OpenTV.',
+          'description: Original custom film-noir chiaroscuro lighting playbook for OpenDesign TV.',
           '---',
           '',
           '# Custom Noir Lighting',

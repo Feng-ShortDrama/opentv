@@ -1,4 +1,4 @@
-# OpenTV community code of conduct
+# OpenDesign TV community code of conduct
 
 Treat participants with respect in project discussions, issues, reviews,
 and community spaces. Welcome different backgrounds and levels of experience.

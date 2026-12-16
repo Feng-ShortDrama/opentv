@@ -1280,7 +1280,7 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
         return void request.respond({
           contentType: 'application/json',
           body: JSON.stringify({
-            agents: [{ id: 'opentv-native', label: 'OpenTV Native', installed: true, models: [] }],
+            agents: [{ id: 'opentv-native', label: 'OpenDesign TV Native', installed: true, models: [] }],
           }),
         });
       }
@@ -1352,7 +1352,13 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
     await page.locator('[data-testid="dock-run-btn"]').click();
     await page.waitForFunction(() => {
       const nodeEl = document.querySelector('[data-id="node-tv36-atlas"]');
-      return Boolean(nodeEl?.textContent?.includes('401') || document.body.textContent?.includes('Invalid API key'));
+      const alertText = nodeEl?.querySelector('[role="alert"]')?.textContent ?? '';
+      return Boolean(
+        alertText.includes('API Key') ||
+          alertText.includes('API key') ||
+          nodeEl?.textContent?.includes('401') ||
+          document.body.textContent?.includes('Invalid API key'),
+      );
     });
     assert.equal(atlasImageHits, 1);
     assert.equal(odMediaGenerateHits, 0);

@@ -62,6 +62,7 @@ import { RecentProjectTrack } from '../home/RecentProjects';
 import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
 import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
 import { focusComposerExample } from '../common/composerMotion';
+import { trackUiClick } from '../../tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { AdaptProductionStage } from './AdaptProductionStage';
 import { portraitError, runPortraitQueue } from './cast-portraits';
@@ -1258,6 +1259,7 @@ export function AdaptStudio() {
     setDraftError(null);
     setBuildError(null);
     try {
+      trackUiClick('remake', 'analyze_reference', { option_value: sourceTab });
       let result: { analysis: AdaptAnalysis; reused: boolean };
       if (sourceTab === 'link') {
         if (!link) return;
@@ -1344,6 +1346,7 @@ export function AdaptStudio() {
     setDraftError(null);
     setBuildError(null);
     try {
+      trackUiClick('remake', 'draft_script', { aspect_ratio: aspectRatio });
       // Every script is a new adaptation, so the one open now is saved first and left as it is.
       await flushPendingSave();
       const result = await remakeApi.draftAdaptScript({
@@ -1536,6 +1539,10 @@ export function AdaptStudio() {
 
   const handleBuildWorkflow = async () => {
     if (!analysis || !draft || building) return;
+    trackUiClick('remake', 'build_workflow', {
+      aspect_ratio: draft.aspectRatio,
+      shot_count: draft.shots.length,
+    });
     setBuilding(true);
     setBuildError(null);
     try {

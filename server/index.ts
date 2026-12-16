@@ -15,7 +15,8 @@ import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
-import { optimizeNodePrompt } from './prompt-optimizer.ts';
+import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
+import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
@@ -29,10 +30,12 @@ import type {
   CanvasDocument,
   CanvasNode,
   EditorTimelineState,
+  ImportedBlockedNode,
   LocalAgentInfo,
   MaterialCategory,
   ModelModality,
   NodeType,
+  ProjectExportOptions,
   ProjectMetadata,
   ProviderSaveInput,
   ProviderTestInput,
@@ -98,7 +101,7 @@ import {
   ProjectStore,
   clientProject,
 } from './projects/store.ts';
-import { normalizeCanvasMedia } from './projects/account-models.ts';
+import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
@@ -108,6 +111,7 @@ import {
   getLocalH3LaunchStatus,
   launchLocalH3StartScript,
   runLocalH3Doctor,
+  verifyLocalH3Engine,
 } from './providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
@@ -401,16 +405,20 @@ export async function createServer(
 
   // Capture only the validated, consented identity at submission. A queued
   // turn may run after the user has switched accounts or left the page.
-  function turnReporter(request: Request): SendAgentMessageInput['onTurnFinished'] {
+  function turnTelemetry(request: Request): Pick<SendAgentMessageInput, 'onTurnFinished' | 'trackingContext'> {
     try {
-      if (!tracker.isActive()) return;
       const attribution = extractRequestTrackingContext(request);
-      if (attribution.dnt) return;
+      if (!tracker.isActive() || attribution.dnt) {
+        return { trackingContext: attribution };
+      }
       const userId = (options.tracking?.getUserId ?? getCachedAccountUserId)() ?? null;
       const ctx = { ...attribution, userId };
-      return result => tracker.trackTurnFinished({ ...result, ctx });
+      return {
+        trackingContext: ctx,
+        onTurnFinished: result => tracker.trackTurnFinished({ ...result, ctx }),
+      };
     } catch {
-      return;
+      return {};
     }
   }
 
@@ -418,6 +426,7 @@ export async function createServer(
     store,
     createWorkflowProviderAdapter(providers),
     options.jobLimits,
+    tracker,
   );
 
   await cleanAbandonedExports(options.jobLimits?.tempRoot);
@@ -437,6 +446,7 @@ export async function createServer(
     providers,
     executor,
     templateStore,
+    tracker,
     skillStore,
     mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
@@ -500,6 +510,14 @@ export async function createServer(
       projectsDir: store.projectsRoot,
       ...media,
     });
+  });
+
+  api.get('/github-stars', async (c) => {
+    const data = await readGithubStars();
+    if (!data) {
+      return c.json({ repository: OPENTV_STARS_REPOSITORY, stars: null, available: false });
+    }
+    return c.json(data);
   });
 
   api.get('/tracking/config', (c) => {
@@ -655,9 +673,15 @@ export async function createServer(
     });
 
     tracker.trackWorkCreated({
-      source: body.rootDir?.trim() ? 'link_folder' : 'blank',
+      workId: result.project.id,
+      source: body.rootDir?.trim()
+        ? 'link_folder'
+        : body.initialPrompt?.trim()
+          ? 'home_prompt'
+          : 'blank',
       kind: result.project.kind,
       aspectRatio: result.project.aspectRatio,
+      caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
@@ -688,9 +712,11 @@ export async function createServer(
       payload: { project: result.project },
     });
     tracker.trackWorkCreated({
+      workId: result.project.id,
       source: 'link_folder',
       kind: result.project.kind,
       aspectRatio: result.project.aspectRatio,
+      caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
     return c.json({ ...result, project: clientProject(result.project) }, 201);
@@ -738,12 +764,24 @@ export async function createServer(
         payload: { project: result.project },
       });
       tracker.trackWorkCreated({
+        workId: result.project.id,
         source: 'import_zip',
         kind: result.project.kind,
         aspectRatio: result.project.aspectRatio,
+        caller: 'ui',
         ctx,
       });
-      return result;
+      let blockedNodes: ImportedBlockedNode[] | undefined;
+      try {
+        const graphModels = await loadGraphModels(providers, result.canvas.nodes.map((n) => n.data));
+        const report = graphModels?.report(result.canvas.nodes);
+        if (report?.blockedNodes?.length) {
+          blockedNodes = report.blockedNodes;
+        }
+      } catch {
+        // Non-fatal: import must still succeed if provider catalog check fails
+      }
+      return { ...result, ...(blockedNodes ? { blockedNodes } : {}) };
     }, 201);
   });
 
@@ -828,6 +866,28 @@ export async function createServer(
     return c.json(result);
   });
 
+  api.post('/prompt/translate', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      prompt?: string;
+      nodeType?: NodeType;
+      targetLang?: 'zh' | 'en';
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return c.json({ error: 'Prompt is required' }, 400);
+    }
+    const result = await translateNodePrompt(
+      createWorkflowProviderAdapter(providers),
+      {
+        prompt,
+        nodeType: body.nodeType,
+        targetLang: body.targetLang === 'zh' || body.targetLang === 'en' ? body.targetLang : undefined,
+      },
+      c.req.raw.signal,
+    );
+    return c.json(result);
+  });
+
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -874,16 +934,32 @@ export async function createServer(
       return c.json({ error: 'Submit exports with POST' }, 405, { Allow: 'POST' });
     }
     const projectId = c.req.param('id');
+    const body = c.req.method === 'POST'
+      ? ((await c.req.json().catch(() => ({}))) as { mode?: unknown; includeSessions?: unknown })
+      : {};
+    const rawMode = body.mode ?? c.req.query('mode');
+    const rawIncludeSessions = body.includeSessions ?? c.req.query('includeSessions');
+    const exportOpts: ProjectExportOptions = {};
+    if (rawMode === 'lightweight' || rawMode === 'full') {
+      exportOpts.mode = rawMode;
+    }
+    if (typeof rawIncludeSessions === 'boolean') {
+      exportOpts.includeSessions = rawIncludeSessions;
+    } else if (rawIncludeSessions === '0' || rawIncludeSessions === 'false') {
+      exportOpts.includeSessions = false;
+    } else if (rawIncludeSessions === '1' || rawIncludeSessions === 'true') {
+      exportOpts.includeSessions = true;
+    }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'));
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
-          const { buffer, filename } = await exportProjectZip(store, projectId);
+          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts);
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
@@ -893,13 +969,25 @@ export async function createServer(
           });
         }
         tracker.trackExportFinished({
-          exportKind: 'project_zip', durationMs: Date.now() - startedAt, outcome: 'success', ctx,
+          workId: projectId,
+          exportKind: 'project_zip',
+          format: 'zip',
+          caller: 'ui',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
         });
         return result;
       } catch (error) {
         tracker.trackExportFinished({
-          exportKind: 'project_zip', durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure', error, ctx,
+          workId: projectId,
+          exportKind: 'project_zip',
+          format: 'zip',
+          caller: 'ui',
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
         });
         throw error;
       }
@@ -1526,44 +1614,20 @@ export async function createServer(
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
-      const startedAt = Date.now();
-
-      try {
-        const result = await executor.runNode(projectId, canvasId, nodeId, {
-          checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
-          jobId,
-          idempotencyKey,
-          expectedRevision,
-          expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
-          overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-          signal,
-        });
-        const outcome =
-          result.job.status === 'cancelled'
-            ? 'cancelled'
-            : result.job.status === 'error'
-              ? 'failure'
-              : 'success';
-        tracker.trackGenerationFinished({
-          nodeType: result.node.type,
-          model: result.node.data.model,
-          durationMs: Date.now() - startedAt,
-          estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
-          outcome,
-          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+      return executor.runNode(projectId, canvasId, nodeId, {
+        checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
+        jobId,
+        idempotencyKey,
+        expectedRevision,
+        expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
+        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        signal,
+        tracking: {
           ctx,
-        });
-        return result;
-      } catch (error) {
-        if (error instanceof NodeValidationError) throw error;
-        tracker.trackGenerationFinished({
-          durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx,
-        });
-        throw error;
-      }
+          caller: 'ui',
+          runScope: 'single_node',
+        },
+      });
     });
   });
 
@@ -1624,44 +1688,21 @@ export async function createServer(
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
-      const startedAt = Date.now();
-      try {
-        const result = await executor.runWorkflow(projectId, canvasId, {
-          checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
-          jobId,
-          idempotencyKey,
-          ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides } : scope),
-          expectedRevision: body.expectedRevision,
-          expectedVideoSpecs: body.expectedVideoSpecs,
-          concurrency: body.concurrency,
-          stopOnError: checked ? true : body.stopOnError,
-          signal,
-        });
-        const outcome =
-          result.job.status === 'cancelled'
-            ? 'cancelled'
-            : result.job.status === 'error'
-              ? 'failure'
-              : 'success';
-        tracker.trackWorkflowRunFinished({
-          totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
-          durationMs: Date.now() - startedAt,
-          outcome,
-          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+      return executor.runWorkflow(projectId, canvasId, {
+        checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
+        jobId,
+        idempotencyKey,
+        ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides } : scope),
+        expectedRevision: body.expectedRevision,
+        expectedVideoSpecs: body.expectedVideoSpecs,
+        concurrency: body.concurrency,
+        stopOnError: checked ? true : body.stopOnError,
+        signal,
+        tracking: {
           ctx,
-        });
-        return result;
-      } catch (error) {
-        if (error instanceof NodeValidationError) throw error;
-        tracker.trackWorkflowRunFinished({
-          totalNodes: body.nodeIds?.length ?? 0,
-          durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx,
-        });
-        throw error;
-      }
+          caller: 'ui',
+        },
+      });
     });
   });
 
@@ -1686,15 +1727,18 @@ export async function createServer(
 
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+      const stitchStartedMs = Date.now();
+      let stitchTracked = false;
+      const absClips: StitchClipInput[] = [];
+      let resolvedSrt = body.subtitlesSrt;
+      try {
       const project = await store.getProject(projectId);
       let canvas = await store.getCanvas(projectId, canvasId);
 
       const timeline = body.timeline;
-      const absClips: StitchClipInput[] = [];
       let absAudios: StitchAudioInput[] = [];
       let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
       const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
-      let resolvedSrt = body.subtitlesSrt;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
       if (timeline) {
@@ -1979,8 +2023,6 @@ export async function createServer(
         emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job } });
       }
 
-      const stitchStartedMs = Date.now();
-
       let stitched;
       try {
         stitched = await ffmpegMedia.stitchClips({
@@ -2003,8 +2045,12 @@ export async function createServer(
           signal.throwIfAborted();
         }
       } catch (error) {
+        stitchTracked = true;
         tracker.trackExportFinished({
+          workId: projectId,
           exportKind: 'video_stitch',
+          format: 'mp4',
+          caller: 'ui',
           durationMs: Date.now() - stitchStartedMs,
           outcome: signal.aborted ? 'cancelled' : 'failure',
           clipCount: absClips.length,
@@ -2165,8 +2211,12 @@ export async function createServer(
         emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job: completedJob } });
       }
 
+      stitchTracked = true;
       tracker.trackExportFinished({
+        workId: projectId,
         exportKind: 'video_stitch',
+        format: 'mp4',
+        caller: 'ui',
         durationMs: Date.now() - stitchStartedMs,
         outcome: 'success',
         clipCount: absClips.length,
@@ -2175,6 +2225,23 @@ export async function createServer(
       });
 
       return { job: completedJob, asset, canvas };
+      } catch (error) {
+        if (!stitchTracked) {
+          tracker.trackExportFinished({
+            workId: projectId,
+            exportKind: 'video_stitch',
+            format: 'mp4',
+            caller: 'ui',
+            durationMs: Date.now() - stitchStartedMs,
+            outcome: signal.aborted ? 'cancelled' : 'failure',
+            clipCount: absClips.length,
+            hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+            error,
+            ctx: stitchCtx,
+          });
+        }
+        throw error;
+      }
     });
   });
 
@@ -2219,8 +2286,14 @@ export async function createServer(
       undefined;
     const locale = c.req.query('locale') || undefined;
     const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
-    const templates = await templateStore.listTemplates(category, { locale, refresh });
-    return c.json({ templates });
+    const { templates, syncError } = await templateStore.captureListTemplatesSync(() =>
+      templateStore.listTemplates(category, { locale, refresh }),
+    );
+    return c.json(
+      refresh && syncError ? { templates, syncError } : { templates },
+      200,
+      refresh ? { 'Cache-Control': 'no-store' } : undefined,
+    );
   });
 
   api.get('/templates/status', async (c) => {
@@ -2278,10 +2351,13 @@ export async function createServer(
         payload: { project: result.project },
       });
       tracker.trackWorkCreated({
+        workId: result.project.id,
         source: 'template',
         kind: result.project.kind,
-        templateId: body.templateId,
+        templateId: result.template.id,
+        isOfficialTemplate: result.template.source !== 'custom',
         aspectRatio: result.project.aspectRatio,
+        caller: 'ui',
         ctx,
       });
       return result;
@@ -2295,6 +2371,7 @@ export async function createServer(
       name?: string;
       locale?: string;
     };
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'template-canvas', projectId, message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
       const result = await templateStore.instantiateCanvas(
         store,
@@ -2316,6 +2393,16 @@ export async function createServer(
         projectId,
         canvasId: result.canvas.id,
         payload: { canvas: result.canvas },
+      });
+      tracker.trackWorkCreated({
+        workId: projectId,
+        source: 'template',
+        kind: project.kind,
+        templateId: result.template.id,
+        isOfficialTemplate: result.template.source !== 'custom',
+        aspectRatio: project.aspectRatio,
+        caller: 'ui',
+        ctx,
       });
       return result;
     }, 201);
@@ -2487,18 +2574,50 @@ export async function createServer(
     if (!body?.code?.trim()) {
       return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
     }
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      return buildScultaAsset(store, projectId, {
-        signal,
-        onPersist: () => progress(90, '正在保存素材', false),
-        name: body.name,
-        code: body.code,
-        unit: body.unit,
-        views: body.views,
-        strict: body.strict,
-        drawBlueprint: body.drawBlueprint,
-        canvasId: body.canvasId,
-      });
+      const startedAt = Date.now();
+      try {
+        const result = await buildScultaAsset(store, projectId, {
+          signal,
+          onPersist: () => progress(90, '正在保存素材', false),
+          name: body.name,
+          code: body.code,
+          unit: body.unit,
+          views: body.views,
+          strict: body.strict,
+          drawBlueprint: body.drawBlueprint,
+          canvasId: body.canvasId,
+        });
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
     }, 201);
   });
 
@@ -2513,15 +2632,47 @@ export async function createServer(
     if (!body?.glbRelativePath?.trim()) {
       return c.json({ error: 'glbRelativePath is required.' }, 400);
     }
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      return renderScultaGlbView(store, projectId, {
-        signal,
-        onPersist: () => progress(90, '正在保存素材', false),
-        glbRelativePath: body.glbRelativePath,
-        views: body.views,
-        outputName: body.outputName,
-        canvasId: body.canvasId,
-      });
+      const startedAt = Date.now();
+      try {
+        const result = await renderScultaGlbView(store, projectId, {
+          signal,
+          onPersist: () => progress(90, '正在保存素材', false),
+          glbRelativePath: body.glbRelativePath,
+          views: body.views,
+          outputName: body.outputName,
+          canvasId: body.canvasId,
+        });
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackGenerationFinished({
+          workId: projectId,
+          nodeType: 'stage3d',
+          model: 'sculta-3d',
+          modelProvider: 'sculta',
+          billingRoute: 'local',
+          caller: 'ui',
+          runScope: 'single_node',
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
     });
   });
 
@@ -2547,6 +2698,9 @@ export async function createServer(
       (report.recommendedEngine !== 'cloud-fallback'
         ? report.recommendedEngine
         : 'freevideo');
+    if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
+      return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
+    }
     const baseUrl =
       body.baseUrl?.trim() ||
       report.activeEndpoint ||
@@ -2799,7 +2953,7 @@ export async function createServer(
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
       ...body,
-      onTurnFinished: turnReporter(c.req.raw),
+      ...turnTelemetry(c.req.raw),
     });
     return c.json(result);
   });
@@ -2853,7 +3007,7 @@ export async function createServer(
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
       c.req.param('sid'),
-      { ...body, onTurnFinished: turnReporter(c.req.raw) },
+      { ...body, ...turnTelemetry(c.req.raw) },
     );
     return c.json({ session });
   });
@@ -2916,15 +3070,19 @@ export async function createServer(
   });
 
   api.post('/projects/:id/agent/sessions/:sid/feedback', async (c) => {
+    const projectId = c.req.param('id');
+    const sessionId = c.req.param('sid');
     const body = (await c.req.json()) as {
       messageId: string;
       rating: AgentTurnFeedback['rating'];
       reasons?: string[];
       note?: string;
     };
+    const priorSession = await agentRuntime.getSession(projectId, sessionId);
+    const hadPriorRating = Boolean(priorSession?.turnFeedback?.[body.messageId]);
     const session = await agentRuntime.rateTurn(
-      c.req.param('id'),
-      c.req.param('sid'),
+      projectId,
+      sessionId,
       body.messageId,
       {
         rating: body.rating,
@@ -2933,6 +3091,20 @@ export async function createServer(
       },
     );
     if (!session) return c.json({ error: 'Session not found' }, 404);
+    if (body.rating === 'positive' || body.rating === 'negative') {
+      tracker.trackFeedbackSubmitted({
+        feedbackId: `${sessionId}:${body.messageId}`,
+        feedbackScene: 'turn',
+        action: hadPriorRating ? 'update' : 'rate',
+        rating: body.rating,
+        reasonTags: body.reasons,
+        hasNote: Boolean(body.note?.trim()),
+        workId: projectId,
+        chatId: sessionId,
+        turnId: body.messageId,
+        ctx: extractRequestTrackingContext(c.req.raw),
+      });
+    }
     return c.json({ session });
   });
 
@@ -2996,7 +3168,7 @@ export async function createServer(
     const body = readAgentInput(raw, projectId);
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const input = await agentRuntime.validateMessage(projectId, sessionId, {
-      ...body, onTurnFinished: turnReporter(c.req.raw),
+      ...body, ...turnTelemetry(c.req.raw),
     });
     const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
     const stagePrompt = !asyncReceipt && typeof raw.stagePrompt === 'string' ? raw.stagePrompt : undefined;
@@ -3359,8 +3531,8 @@ export async function createServer(
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 
-  const remakeService = new RemakeService(store, providers);
-  const adaptService = new AdaptService(store, providers, remakeService);
+  const remakeService = new RemakeService(store, providers, tracker);
+  const adaptService = new AdaptService(store, providers, remakeService, { tracker });
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
       const project = await store.getProject(projectId).catch(() => null);
@@ -3388,6 +3560,7 @@ export async function createServer(
     providers,
     remakeService,
     adaptService,
+    tracker,
     onProjectCreated: watchCreatedProject,
   });
 
@@ -3477,7 +3650,7 @@ export async function createServer(
     const missingDistDetail = hasPublicOrigin
       ? 'Web UI build not found.'
       : `Web UI build not found at <code>${escapedDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.`;
-    const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenTV Server Running</h2><p>${missingDistDetail}</p></body></html>`;
+    const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenDesign TV Server Running</h2><p>${missingDistDetail}</p></body></html>`;
 
     if (!hasDist || !existsSync(indexPath)) {
       return new Response(missingDistHtml, {

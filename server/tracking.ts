@@ -22,8 +22,13 @@ import {
   classifyTrackingError,
   hasUtmParams,
   isAutomatedTestRuntime,
+  isDevModeTelemetryDisabled,
   isTelemetryForceDisabled,
+  normalizeFeedbackReasons,
   normalizeTracertEnvironment,
+  normalizeTrackingModelId,
+  normalizeTrackingProvider,
+  normalizeTrackingTemplateId,
   OPENTV_FIRST_REFERRING_DOMAIN_HEADER,
   OPENTV_FIRST_UTM_HEADERS,
   OPENTV_PRODUCT,
@@ -38,14 +43,18 @@ import {
   parseUtmSource,
   sanitizeTrackingProperties,
   sanitizeUtmTouch,
+  toTrackingWorkId,
   TRACERT_ANON_HEADER,
   TRACERT_SESSION_HEADER,
   UTM_PARAM_KEYS,
   type BrowserTrackingRuntimeConfig,
   type OpenTvHookId,
   type TracertEnvironment,
+  type TrackingBillingRoute,
+  type TrackingCaller,
   type TrackingConfigFile,
   type TrackingLockReason,
+  type TrackingRunScope,
   type TrackingSurface,
   type UtmHeaderScope,
   type UtmTouch,
@@ -91,6 +100,7 @@ export interface OpenTvTrackerOptions {
   readonly appVersion?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execArgv?: readonly string[];
+  readonly argv?: readonly string[];
   readonly spmA?: string | number | null;
   readonly endpoint?: string | null;
   readonly environment?: string | null;
@@ -462,10 +472,12 @@ export function extractRequestTrackingContext(
 function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   const env = options.env ?? process.env;
   const execArgv = options.execArgv ?? process.execArgv;
-  const appVersion = (options.appVersion?.trim() || readPackageVersion()).slice(
-    0,
-    MAX_APP_VERSION_LENGTH,
-  );
+  const argv = options.argv ?? process.argv;
+  const appVersion = (
+    options.appVersion?.trim() ||
+    env.OPENTV_APP_VERSION?.trim() ||
+    readPackageVersion()
+  ).slice(0, MAX_APP_VERSION_LENGTH);
 
   if (!endpoints.tracert || isTelemetryForceDisabled(env)) {
     return {
@@ -481,7 +493,8 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   }
 
   const hasExplicitOverride = options.spmA !== undefined || options.forceAllowInTests === true;
-  if (!hasExplicitOverride && isAutomatedTestRuntime(env, execArgv)) {
+  const devDisabled = !hasExplicitOverride && isDevModeTelemetryDisabled(env, argv);
+  if (devDisabled || (!hasExplicitOverride && isAutomatedTestRuntime(env, execArgv))) {
     return {
       spmA: null,
       browserEndpoint: null,
@@ -489,7 +502,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
       environment: null,
       appVersion,
       locked: false,
-      reason: 'unconfigured',
+      reason: devDisabled ? 'dev_mode' : 'unconfigured',
       configured: false,
     };
   }
@@ -548,27 +561,36 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   };
 }
 
+// Multiple writes can share an mtime. Also detect replacements and in-place edits.
+function preferenceVersion(file: string): string {
+  try {
+    const st = statSync(file, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    throw error;
+  }
+}
+
 function readTelemetryPreferenceFileSync(configFilePath: string): {
-  mtimeMs: number;
+  version: string | null;
   enabled: boolean;
 } {
   try {
-    if (!existsSync(configFilePath)) {
-      return { mtimeMs: -1, enabled: true };
-    }
-    const st = statSync(configFilePath);
+    const version = preferenceVersion(configFilePath);
+    if (version === 'missing') return { version, enabled: true };
     const parsed = JSON.parse(readFileSync(configFilePath, 'utf8')) as {
       settings?: { telemetryEnabled?: unknown };
     };
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { mtimeMs: st.mtimeMs, enabled: false };
+      return { version, enabled: false };
     }
     const rawVal = parsed.settings?.telemetryEnabled;
     const enabled = typeof rawVal === 'boolean' ? rawVal : true;
-    return { mtimeMs: st.mtimeMs, enabled };
+    return { version, enabled };
   } catch {
     // Corrupt or unreadable config file fails closed.
-    return { mtimeMs: -2, enabled: false };
+    return { version: null, enabled: false };
   }
 }
 
@@ -585,7 +607,7 @@ export class OpenTvTracker {
   private readonly startupUtm: UtmTouch | null;
   private identity: TrackingIdentity | null = null;
   private telemetryEnabled: boolean;
-  private lastConfigMtimeMs: number | null = null;
+  private lastConfigVersion: string | null = null;
   private client: TracertNode | null = null;
   private initFailed = false;
   private closed = false;
@@ -609,7 +631,7 @@ export class OpenTvTracker {
       this.telemetryEnabled = Boolean(options.initialTelemetryEnabled);
     } else if (this.configFilePath) {
       const pref = readTelemetryPreferenceFileSync(this.configFilePath);
-      this.lastConfigMtimeMs = pref.mtimeMs;
+      this.lastConfigVersion = pref.version;
       this.telemetryEnabled = pref.enabled;
     } else {
       this.telemetryEnabled = true;
@@ -619,16 +641,13 @@ export class OpenTvTracker {
   private syncPreferenceFromDiskIfNeeded(): void {
     if (!this.configFilePath || !this.runtime.configured || this.runtime.locked) return;
     try {
-      const exists = existsSync(this.configFilePath);
-      const currentMtime = exists ? statSync(this.configFilePath).mtimeMs : -1;
-      if (this.lastConfigMtimeMs === currentMtime) return;
+      if (this.lastConfigVersion === preferenceVersion(this.configFilePath)) return;
       const pref = readTelemetryPreferenceFileSync(this.configFilePath);
-      this.lastConfigMtimeMs = pref.mtimeMs;
-      if (pref.enabled !== this.telemetryEnabled) {
-        this.setTelemetryEnabled(pref.enabled);
-      }
+      this.lastConfigVersion = pref.version;
+      if (pref.enabled !== this.telemetryEnabled) this.applyTelemetryEnabled(pref.enabled);
     } catch {
-      this.setTelemetryEnabled(false);
+      this.lastConfigVersion = null;
+      this.applyTelemetryEnabled(false);
     }
   }
 
@@ -672,16 +691,13 @@ export class OpenTvTracker {
   }
 
   setTelemetryEnabled(enabled: boolean): void {
-    this.telemetryEnabled = Boolean(enabled);
-    if (this.configFilePath) {
-      try {
-        this.lastConfigMtimeMs = existsSync(this.configFilePath)
-          ? statSync(this.configFilePath).mtimeMs
-          : -1;
-      } catch {
-        // Ignore stat failures.
-      }
-    }
+    // A settings update may race another writer. Revalidate before the next event.
+    this.lastConfigVersion = null;
+    this.applyTelemetryEnabled(enabled);
+  }
+
+  private applyTelemetryEnabled(enabled: boolean): void {
+    this.telemetryEnabled = enabled;
     if (!this.telemetryEnabled && this.client) {
       try {
         this.client.destroy();
@@ -791,9 +807,11 @@ export class OpenTvTracker {
       const sessionUtm = ctx?.utmScope === 'first_touch' ? null : requestUtm;
       const utmProps = buildUtmEventProperties({ firstTouch, sessionUtm });
       const utmContext = buildUtmContextAttribution({ firstTouch, sessionUtm });
+      const defaultSurface: TrackingSurface =
+        this.sdkName === 'tracert-mcp-stdio' ? 'external_mcp' : 'server';
       const cleanedProps = sanitizeTrackingProperties({
         product: OPENTV_PRODUCT,
-        surface: ctx?.surface ?? 'server',
+        surface: ctx?.surface ?? defaultSurface,
         ...utmProps,
         ...properties,
       });
@@ -847,18 +865,28 @@ export class OpenTvTracker {
   }
 
   trackWorkCreated(input: {
-    source: 'blank' | 'template' | 'link_folder' | 'import_zip';
+    workId?: string;
+    source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt';
     kind?: string;
     templateId?: string;
+    isOfficialTemplate?: boolean;
     aspectRatio?: string;
+    caller?: TrackingCaller;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const templateId = normalizeTrackingTemplateId(
+      input.templateId,
+      input.isOfficialTemplate ?? true,
+    );
     this.capture(
       'work_created',
       {
+        ...(workId ? { work_id: workId } : {}),
         source: input.source,
+        caller: input.caller ?? 'ui',
         ...(input.kind ? { project_kind: input.kind } : {}),
-        ...(input.templateId ? { template_id: input.templateId } : {}),
+        ...(templateId ? { template_id: templateId } : {}),
         ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
       },
       input.ctx,
@@ -866,19 +894,40 @@ export class OpenTvTracker {
   }
 
   trackGenerationFinished(input: {
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
     nodeType?: string;
     model?: string;
+    modelProvider?: string;
+    billingRoute?: TrackingBillingRoute;
+    attemptNo?: number;
+    caller?: TrackingCaller;
+    runScope?: TrackingRunScope;
     durationMs: number;
     estimatedCostUsd?: number;
     outcome: 'success' | 'failure' | 'cancelled';
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const provider = normalizeTrackingProvider(input.modelProvider);
+    const model = normalizeTrackingModelId(input.model, input.billingRoute, input.modelProvider);
     this.capture(
       'generation_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
         ...(input.nodeType ? { node_type: input.nodeType } : {}),
-        ...(input.model ? { model: input.model } : {}),
+        ...(model ? { model } : {}),
+        ...(provider ? { model_provider: provider } : {}),
+        ...(input.billingRoute ? { billing_route: input.billingRoute } : {}),
+        ...(typeof input.attemptNo === 'number' && input.attemptNo >= 1
+          ? { attempt_no: Math.round(input.attemptNo) }
+          : {}),
+        caller: input.caller ?? 'ui',
+        run_scope: input.runScope ?? 'single_node',
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         ...(typeof input.estimatedCostUsd === 'number' && Number.isFinite(input.estimatedCostUsd)
           ? { estimated_cost_usd: Number(input.estimatedCostUsd.toFixed(6)) }
@@ -893,16 +942,41 @@ export class OpenTvTracker {
   }
 
   trackWorkflowRunFinished(input: {
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
+    caller?: TrackingCaller;
     totalNodes: number;
+    executedNodes?: number;
+    succeededNodes?: number;
+    failedNodes?: number;
+    cancelledNodes?: number;
     durationMs: number;
     outcome: 'success' | 'failure' | 'cancelled';
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
     this.capture(
       'workflow_run_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
+        caller: input.caller ?? 'ui',
         total_nodes: Math.max(0, Math.round(input.totalNodes)),
+        ...(input.executedNodes !== undefined
+          ? { executed_nodes: Math.max(0, Math.round(input.executedNodes)) }
+          : {}),
+        ...(input.succeededNodes !== undefined
+          ? { succeeded_nodes: Math.max(0, Math.round(input.succeededNodes)) }
+          : {}),
+        ...(input.failedNodes !== undefined
+          ? { failed_nodes: Math.max(0, Math.round(input.failedNodes)) }
+          : {}),
+        ...(input.cancelledNodes !== undefined
+          ? { cancelled_nodes: Math.max(0, Math.round(input.cancelledNodes)) }
+          : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
@@ -914,7 +988,10 @@ export class OpenTvTracker {
   }
 
   trackExportFinished(input: {
+    workId?: string;
     exportKind: 'video_stitch' | 'project_zip';
+    format?: 'mp4' | 'zip';
+    caller?: TrackingCaller;
     durationMs: number;
     outcome: 'success' | 'failure' | 'cancelled';
     clipCount?: number;
@@ -922,10 +999,14 @@ export class OpenTvTracker {
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
     this.capture(
       'export_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
         export_kind: input.exportKind,
+        format: input.format ?? (input.exportKind === 'video_stitch' ? 'mp4' : 'zip'),
+        caller: input.caller ?? 'ui',
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.clipCount !== undefined ? { clip_count: input.clipCount } : {}),
@@ -939,23 +1020,89 @@ export class OpenTvTracker {
   }
 
   trackTurnFinished(input: {
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
     agentId?: string;
     mode?: string;
+    modelId?: string;
+    modelProvider?: string;
+    billingRoute?: TrackingBillingRoute;
+    toolCallCount?: number;
+    toolFailureCount?: number;
+    attachmentCount?: number;
+    isWorkModified?: boolean;
+    hadChoiceCard?: boolean;
+    hadApprovalCard?: boolean;
     durationMs: number;
-    outcome: 'success' | 'failure';
+    outcome: 'success' | 'failure' | 'cancelled';
     error?: unknown;
     ctx?: RequestTrackingContext;
   }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const modelId = normalizeTrackingModelId(input.modelId, input.billingRoute, input.modelProvider);
     this.capture(
       'turn_finished',
       {
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
         agent_id: input.agentId || 'opentv-native',
         ...(input.mode ? { agent_mode: input.mode } : {}),
+        ...(modelId ? { model_id: modelId } : {}),
+        ...(input.billingRoute ? { billing_route: input.billingRoute } : {}),
+        ...(input.toolCallCount !== undefined
+          ? { tool_call_count: Math.max(0, Math.round(input.toolCallCount)) }
+          : {}),
+        ...(input.toolFailureCount !== undefined
+          ? { tool_failure_count: Math.max(0, Math.round(input.toolFailureCount)) }
+          : {}),
+        ...(input.attachmentCount !== undefined
+          ? { attachment_count: Math.max(0, Math.round(input.attachmentCount)) }
+          : {}),
+        ...(input.isWorkModified !== undefined ? { is_work_modified: input.isWorkModified } : {}),
+        ...(input.hadChoiceCard !== undefined ? { had_choice_card: input.hadChoiceCard } : {}),
+        ...(input.hadApprovalCard !== undefined
+          ? { had_approval_card: input.hadApprovalCard }
+          : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
           ? { error_category: classifyTrackingError(input.error) }
           : {}),
+      },
+      input.ctx,
+    );
+  }
+
+  trackFeedbackSubmitted(input: {
+    submissionId?: string;
+    feedbackId: string;
+    feedbackScene?: 'turn';
+    action: 'rate' | 'update';
+    rating: 'positive' | 'negative';
+    reasonTags?: readonly unknown[];
+    hasNote: boolean;
+    workId?: string;
+    chatId?: string;
+    turnId?: string;
+    ctx?: RequestTrackingContext;
+  }): void {
+    const workId = toTrackingWorkId(input.workId);
+    const safeReasons = normalizeFeedbackReasons(input.reasonTags);
+    this.capture(
+      'feedback_submitted',
+      {
+        submission_id: parseTrackingUuid(input.submissionId) ?? randomUUID(),
+        feedback_id: input.feedbackId,
+        feedback_scene: input.feedbackScene ?? 'turn',
+        action: input.action,
+        rating: input.rating,
+        ...(safeReasons.length > 0 ? { reason_tags: safeReasons } : {}),
+        has_note: Boolean(input.hasNote),
+        ...(workId ? { work_id: workId } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
       },
       input.ctx,
     );

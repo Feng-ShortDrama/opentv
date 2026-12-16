@@ -1,5 +1,6 @@
 import { loadGraphModels, type BlockedNode } from './account-models.ts';
 import type { ProviderService } from '../providers/store.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -312,8 +313,8 @@ export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
           voiceId: 'Kore',
           speakerVoice: 'Kore',
           audioTrackKind: 'voiceover',
-          dialogueText: '大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。',
-          prompt: '大家好，欢迎来到 OpenTV，用十分之一成本做出电影级短剧。',
+          dialogueText: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
+          prompt: '大家好，欢迎来到 OpenDesign TV，用十分之一成本做出电影级短剧。',
         },
       },
       {
@@ -535,6 +536,7 @@ export interface ListTemplatesOptions {
 export class TemplateStore {
   readonly templatesPath: string;
   readonly prismCatalog: PrismTemplateCatalog;
+  private readonly syncErrorContext = new AsyncLocalStorage<{ syncError: string | null }>();
 
   constructor(templatesPath?: string, prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions) {
     this.templatesPath = path.resolve(templatesPath ?? getTemplatesFilePath());
@@ -578,15 +580,33 @@ export class TemplateStore {
     return this.prismCatalog.getRepositoryTemplates(Boolean(refresh)).catch(() => []);
   }
 
+  async captureListTemplatesSync(
+    fn: () => Promise<WorkflowTemplate[]>,
+  ): Promise<{ templates: WorkflowTemplate[]; syncError: string | null }> {
+    const box = { syncError: null as string | null };
+    const templates = await this.syncErrorContext.run(box, fn);
+    return { templates, syncError: box.syncError };
+  }
+
   async listTemplates(
     category?: WorkflowTemplate['category'],
     opts: ListTemplatesOptions = {},
   ): Promise<WorkflowTemplate[]> {
     const locale = opts.locale ?? 'zh-CN';
-    const [custom, prism] = await Promise.all([
+    const [custom, prismResult] = await Promise.all([
       this.readCustomTemplates(),
-      this.prismCatalog.listPrismTemplates(locale, Boolean(opts.refresh)).catch(() => []),
+      this.prismCatalog
+        .listPrismTemplatesWithStatus(locale, Boolean(opts.refresh))
+        .catch((err) => ({
+          templates: [] as WorkflowTemplate[],
+          syncError: err instanceof Error ? err.message : String(err),
+        })),
     ]);
+    const ctx = this.syncErrorContext.getStore();
+    if (ctx) {
+      ctx.syncError = prismResult.syncError;
+    }
+    const prism = prismResult.templates;
 
     // Merge priority: user custom > Prism CMS published.
     // Repository & inline built-in starters act strictly as offline fallbacks when Prism returns none,
