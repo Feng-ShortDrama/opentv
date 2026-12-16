@@ -426,13 +426,14 @@ test('rollout percentage accepts whole percentages and distinguishes an omitted 
   for (const invalid of ['0', '-1', '101', '1.2', ' 4', '10%', '1e1']) assert.throws(() => stagingPercentage(invalid));
 });
 
-function existingChannel() {
+function existingChannel(product = 'OpenDesign-TV') {
   const root = 'opentv/desktop/stable/';
   const prefix = root + '0.1.0/';
-  const arm = 'OpenTV-0.1.0-mac-arm64.zip';
-  const intel = 'OpenTV-0.1.0-mac-x64.zip';
-  const win = installers[2];
-  const binaries = [...installers.slice(0, 3), arm, intel, ...[arm, intel, win].map(name => name + '.blockmap')];
+  const arm = product + '-0.1.0-mac-arm64.zip';
+  const intel = product + '-0.1.0-mac-x64.zip';
+  const downloads = installers.slice(0, 3).map(name => name.replace('OpenDesign-TV', product));
+  const win = downloads[2];
+  const binaries = [...downloads, arm, intel, ...[arm, intel, win].map(name => name + '.blockmap')];
   const hash = (name: string) => createHash('sha512').update(name).digest('base64');
   const feed = (...names: string[]) => `version: 0.1.0
 files:
@@ -492,7 +493,7 @@ test('feeds_only stages and clears the current version without reading or upload
     for (const name of ['latest-mac.yml', 'latest.yml']) {
       const feed = parse(objects.get(root + name)!);
       assert.equal(feed.stagingPercentage, percentage);
-      assert.ok(feed.files.every((f: { url: string }) => f.url.startsWith('0.1.0/')));
+      assert.ok(feed.files.every((f: { url: string }) => f.url.startsWith('0.1.0/OpenDesign-TV-')));
       assert.equal(parse(objects.get(prefix + name)!).stagingPercentage, undefined);
     }
   }
@@ -512,8 +513,8 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
   await updatePointers(temp(t), options, store);
   assert.equal(events.filter(e => e.startsWith('check ')).length, manifest.files.length);
   assert.deepEqual(events.slice(events.indexOf('put ' + latest)), [
-    'put ' + latest, 'copy ' + root + 'latest/OpenTV-mac-arm64.dmg', 'copy ' + root + 'latest/OpenTV-mac-x64.dmg',
-    'copy ' + root + 'latest/OpenTV-win-x64-setup.exe', 'get ' + root + 'latest-mac.yml',
+    'put ' + latest, 'copy ' + root + 'latest/OpenDesign-TV-mac-arm64.dmg', 'copy ' + root + 'latest/OpenDesign-TV-mac-x64.dmg',
+    'copy ' + root + 'latest/OpenDesign-TV-win-x64-setup.exe', 'get ' + root + 'latest-mac.yml',
     'put ' + root + 'latest-mac.yml', 'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
   ]);
   const restored = JSON.parse(objects.get(latest)!);
@@ -524,7 +525,18 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
   }
   for (const [key, value] of before) if (key.startsWith(prefix)) assert.equal(objects.get(key), value);
   for (const name of ['latest.yml', 'latest-mac.yml']) {
-    assert.equal(objects.get(root + name), objects.get(prefix + name)!.replaceAll('OpenTV-', '0.1.0/OpenTV-'));
+    assert.equal(objects.get(root + name), objects.get(prefix + name)!.replaceAll('OpenDesign-TV-', '0.1.0/OpenDesign-TV-'));
+  }
+});
+
+test('rollback to the original 0.1.0 keeps verified historical source names in feeds and copies', async t => {
+  const { root, objects, manifest, store } = existingChannel('OpenTV');
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.1.1', tag: 'v0.1.1' }));
+  await updatePointers(temp(t), { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false }, store);
+  assert.equal(objects.get(root + 'latest/OpenDesign-TV-win-x64-setup.exe'), 'OpenTV-0.1.0-win-x64-setup.exe');
+  for (const name of ['latest.yml', 'latest-mac.yml']) {
+    const feed = parse(objects.get(root + name)!);
+    assert.ok(feed.files.every((f: { url: string }) => f.url.startsWith('0.1.0/OpenTV-0.1.0-')));
   }
 });
 
