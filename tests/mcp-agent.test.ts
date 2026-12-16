@@ -600,6 +600,8 @@ esac
       projectsDir: path.join(root, 'projects'),
       configPath: path.join(root, 'config.json'),
       templatesPath: path.join(root, 'templates.json'),
+      // Use the bundled template so job polling never waits for the remote catalog.
+      prismCatalog: { env: 'off' },
       enableWatcher: false,
     });
     const { url } = await handle.listen(0);
