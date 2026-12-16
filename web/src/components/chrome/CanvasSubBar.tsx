@@ -18,7 +18,6 @@ import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import { Divider } from 'open-design-ui/divider';
 import {
   Dropdown,
   DropdownContent,
@@ -255,8 +254,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             />
           </div>
         )}
-
-        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
         {currentCanvas && (
           <div className="otv-current-canvas" title={currentCanvas.name}>
