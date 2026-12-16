@@ -49,11 +49,14 @@ export function IconTooltips() {
       timer = window.setTimeout(() => {
         if (!control.isConnected || control.matches('[aria-expanded="true"]')) return hide();
         tip.textContent = label;
+        tip.style.left = '';
+        tip.style.top = '';
         tip.showPopover();
         const anchor = control.getBoundingClientRect();
         const { width, height } = tip.getBoundingClientRect();
         const x = anchor.left + (anchor.width - width) / 2;
-        const y = anchor.top > height + 12 ? anchor.top - height - 6 : anchor.bottom + 6;
+        const preferBelow = control.dataset.iconTooltipSide === 'bottom' && anchor.bottom + height + 12 <= window.innerHeight;
+        const y = !preferBelow && anchor.top > height + 12 ? anchor.top - height - 6 : anchor.bottom + 6;
         tip.style.left = Math.max(6, Math.min(x, window.innerWidth - width - 6)) + 'px';
         tip.style.top = Math.max(6, Math.min(y, window.innerHeight - height - 6)) + 'px';
         observer.observe(control);

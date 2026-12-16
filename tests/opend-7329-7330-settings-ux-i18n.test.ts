@@ -305,7 +305,7 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
       });
       await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 15_000 });
 
-      const switchThemeAndLocale = async (locale: 'zh-CN' | 'en-US', theme: 'light' | 'dark') => {
+      const switchThemeAndLocale = async (locale: 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR', theme: 'light' | 'dark') => {
         await page.click('[data-testid="settings-nav-appearance"]');
         await page.waitForSelector(`[data-testid="settings-theme-${theme}"]`, { timeout: 5_000 });
         await page.click(`[data-testid="settings-theme-${theme}"]`);
@@ -328,8 +328,8 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
         );
       };
 
-      const runCase = async (locale: 'zh-CN' | 'en-US', theme: 'light' | 'dark') => {
-        const expected = LOCALE_EXPECTATIONS[locale];
+      const runCase = async (locale: 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR', theme: 'light' | 'dark') => {
+        const expected = LOCALE_EXPECTATIONS[locale === 'zh-CN' ? 'zh-CN' : 'en-US'];
         await switchThemeAndLocale(locale, theme);
 
         // Verify OPEND-7330 on live or mocked report
@@ -442,6 +442,9 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
       // Live doctor report on host machine (zh-CN light & en-US dark)
       await runCase('zh-CN', 'light');
       await runCase('en-US', 'dark');
+      // Settings navigation and H3 use English until their translations are available.
+      await runCase('ja-JP', 'light');
+      await runCase('ko-KR', 'dark');
 
       // Also verify mocked Apple Silicon low-disk report explicitly in zh-CN dark mode
       mockedDoctorReport = makeReport(

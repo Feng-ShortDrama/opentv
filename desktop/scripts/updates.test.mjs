@@ -79,15 +79,17 @@ async function nsisFixture(t) {
       return request({ hostname: '127.0.0.1', port: server.address().port }, callback);
     },
   });
+  const events = [];
   const updates = createDesktopUpdates({
+    report: event => events.push(event),
     packaged: true, platform: 'win32', env: {}, load: async () => updater,
     notify: async notice => { calls.push(notice); },
-    showReady(v, click) { calls.push('ready ' + v); restart = click; },
+    showReady(v, click, shown) { shown(); calls.push('ready ' + v); restart = click; },
     restartAndInstall: async () => { calls.push('restart'); },
     confirmRestart: async v => { calls.push('confirm ' + v); return false; },
   });
   return {
-    url, sha512, calls, checks, updates, updater,
+    url, sha512, calls, checks, updates, updater, events,
     publish(file, version = '1.2.3') { feed = { version, files: [file] }; },
     get quit() { return quit; },
     click() { restart(); },
@@ -106,6 +108,7 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   await updates.check('manual');
   assert.deepEqual(calls.splice(0), [stable + url, 'download']);
   assert.equal(fixture.quit, undefined);
+  assert.equal(fixture.events.at(-1).error_category, 'checksum');
   publish({ url, sha512 });
   await updates.check('scheduled');
   assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
@@ -123,6 +126,10 @@ test('NSIS retains the verified installer and its notification when a broken new
   await updates.check('scheduled');
   assert.deepEqual(checks, ['1.2.3', '1.2.4']);
   assert.equal(updater.installerPath, original);
+  assert.deepEqual(fixture.events.at(-1), {
+    type: 'check_finished', trigger: 'scheduled', metadata_only: true, outcome: 'available', target: '1.2.4',
+  });
+  assert.equal(fixture.events.filter(e => e.type === 'download_finished').length, 1);
   assert.deepEqual(await readFile(original, 'utf8'), 'offline installer fixture');
   await updates.check('manual');
   fixture.click();
@@ -147,17 +154,39 @@ test('a rejected sidecar stop disarms the real NSIS exit hook before quitting', 
   assert.equal(updater.autoInstallOnAppQuit, false);
 });
 
-async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
+test('normal quit records only the pinned installer, including late errors from the quit hook', async t => {
+  const fixture = await nsisFixture(t);
+  const { updates, updater, events, publish } = fixture;
+  await updates.check('startup');
+  publish({ url: '1.2.4/OpenTV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
+  await updates.check('scheduled');
+  const shutdown = createShutdown(async () => {}, () => {
+    assert.deepEqual(events.at(-1), { type: 'install_started', mode: 'quit', target: '1.2.3' });
+    fixture.quit(0);
+    updater.emit('error', new Error('ENOSPC /Users/alice'));
+  }, assert.fail, { staged: () => updates.staged, report: e => events.push(e), flush: async () => {} });
+  await shutdown.quit();
+  await shutdown.quit();
+  assert.deepEqual(events.filter(e => e.type.startsWith('install_')), [
+    { type: 'install_started', target: '1.2.3', mode: 'quit' },
+    { type: 'install_finished', target: '1.2.3', mode: 'quit', outcome: 'failure', error_category: 'disk' },
+  ]);
+});
+
+async function simulate({ report, mode, error, packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
   click = false, manual = false, available = true, signed = true, choice = 'open', accept = true, failure, version = '1.2.3', userData }) {
   const calls = [];
   const nativeMacUpdater = new EventEmitter();
   const updater = Object.assign(new EventEmitter(), {
+    logger: { info() {}, warn() {}, error() {} },
     setFeedURL(url) { assert.equal(url, stable); },
     autoDownload: true,
     autoInstallOnAppQuit: true,
     async downloadUpdate() {
       calls.push('download');
-      if (failure === 'download') throw new Error('offline');
+      if (mode) this.logger.info('Differential download: https://invalid.test?user=private');
+      if (mode === 'fallback') this.logger.error('Cannot download differentially, fallback to full download: private');
+      if (failure === 'download') throw error ?? new Error('offline');
       this.emit('update-downloaded');
       if (platform === 'darwin') {
         if (failure === 'native') nativeMacUpdater.emit('error', new Error('invalid signature'));
@@ -170,7 +199,7 @@ async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE:
       if (failure === 'disabled') return null;
       if (failure === 'check') {
         this.emit('error', new Error('404'));
-        throw new Error('404');
+        throw error ?? new Error('404');
       }
       return {
         isUpdateAvailable: available,
@@ -199,16 +228,22 @@ async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE:
     },
     () => calls.push('quit'),
     () => calls.push('show error'),
+    report && { report, staged: () => updates.staged, flush: async () => {} },
   );
   const updates = createDesktopUpdates({
-    packaged, platform, env, userData, nativeMacUpdater,
-    showReady(v, restart) { calls.push('ready ' + v); if (click) restart(); },
+    packaged, platform, env, userData, nativeMacUpdater, report,
+    showReady(v, restart, shown, failed) {
+      if (failure === 'notification') return failed();
+      shown();
+      calls.push('ready ' + v);
+      if (click) { restart(); restart(); }
+    },
     notify: async notice => { calls.push('notice ' + notice); },
     signed: async () => signed,
     load: async () => { calls.push('load'); return updater; },
-    promptRelease: async v => { calls.push('prompt ' + v); return choice; },
-    openExternal: async url => { calls.push(url); },
-    confirmRestart: async v => { calls.push('confirm ' + v); return accept; },
+    promptRelease: async (v, shown) => { shown(); calls.push('prompt ' + v); return choice; },
+    openExternal: async url => { calls.push(url); if (failure === 'open') throw error; },
+    confirmRestart: async (v, shown) => { shown(); calls.push('confirm ' + v); return accept; },
     restartAndInstall: shutdown.restartAndInstall,
   });
   await updates.check(manual ? 'manual' : 'startup');
@@ -220,6 +255,64 @@ async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE:
   }
   return calls;
 }
+
+test('update telemetry distinguishes differential, full fallback, choices and install failures', async t => {
+  const userData = await mkdtemp(path.join(os.tmpdir(), 'opentv-events-'));
+  t.after(() => rm(userData, { recursive: true, force: true }));
+  const events = async options => {
+    const list = [];
+    await simulate({ userData, platform: 'darwin', report: event => list.push(event), ...options });
+    assert.doesNotMatch(JSON.stringify(list), /private|https:|alice|@|installer/);
+    return list;
+  };
+  for (const mode of [undefined, 'delta', 'fallback']) {
+    const list = await events({ mode, click: true });
+    assert.deepEqual(list.map(e => e.type), [
+      'check_started', 'check_finished', 'download_finished', 'prompt_shown', 'prompt_choice', 'install_started',
+    ]);
+    assert.equal(list[1].outcome, 'available');
+    assert.equal(list[2].outcome, 'success');
+    assert.ok(Number.isInteger(list[2].duration_ms) && list[2].duration_ms >= 0);
+    assert.equal(list[2].differential, mode === 'delta');
+    assert.equal(list[3].prompt, 'notification');
+    assert.equal(list[5].mode, 'restart');
+    assert.equal(list[4].choice, 'restart_install');
+    assert.equal(list[5].target, '1.2.3');
+  }
+  assert.equal((await events({ manual: true, accept: false })).at(-1).choice, 'later');
+  assert.equal((await events({ failure: 'native' })).at(-1).error_category, 'signature');
+  assert.equal((await events({ failure: 'notification' })).at(-1).type, 'prompt_failed');
+  for (const failure of ['install', 'async', 'both', 'stop']) {
+    const list = await events({ failure, manual: true });
+    assert.deepEqual(list.filter(e => e.type === 'install_finished'), [
+      { type: 'install_finished', mode: 'restart', target: '1.2.3', outcome: 'failure', error_category: 'other' },
+    ]);
+    assert.equal(list.some(e => e.type === 'install_started'), failure !== 'stop');
+  }
+  for (const [choice, expected] of [['open', 'open_download'], ['later', 'later'], ['skip', 'skip_version']]) {
+    const list = await events({ platform: 'linux', choice, manual: true });
+    assert.deepEqual(list.map(e => e.type), ['check_started', 'check_finished', 'prompt_shown', 'prompt_choice']);
+    assert.equal(list[0].trigger, 'manual');
+    assert.equal(list.at(-1).choice, expected);
+  }
+  assert.equal((await events({ platform: 'linux' })).length, 2, 'skipped prompts have no exposure or choice');
+  const open = await events({ platform: 'linux', manual: true, failure: 'open', error: new Error('/Users/alice') });
+  assert.equal(open.at(-1).type, 'prompt_failed');
+  assert.equal(open.at(-1).action, 'open');
+  for (const [code, category] of [
+    ['ECONNRESET', 'network'], ['ERR_CHECKSUM_MISMATCH', 'checksum'], ['ERR_UPDATER_INVALID_SIGNATURE', 'signature'],
+    ['ENOSPC', 'disk'], ['UNKNOWN', 'other'],
+  ]) {
+    const error = Object.assign(new Error('alice@example.invalid /Users/alice https://invalid.test?private'), { code });
+    for (const failure of ['check', 'download']) {
+      const list = await events({ failure, error });
+      assert.equal(list.length, failure === 'check' ? 2 : 3);
+      assert.equal(list.at(-1).type, failure + '_finished');
+      assert.equal(list.at(-1).outcome, 'failure');
+      assert.equal(list.at(-1).error_category, category);
+    }
+  }
+});
 
 test('skip dev, unsigned macOS and unpacked Linux', async () => {
   for (const options of [{ packaged: false }, { platform: 'darwin', signed: false },
@@ -326,6 +419,7 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
   const interval = 4 * 60 * 60 * 1000;
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const calls = [];
+  const events = [];
   const pending = Promise.withResolvers();
   const updater = Object.assign(new EventEmitter(), {
     async checkForUpdates() {
@@ -335,6 +429,7 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
     },
   });
   const options = {
+    report: event => events.push(event),
     packaged: true, platform: 'win32', env: {},
     load: async () => updater,
     notify: async notice => { calls.push(notice); },
@@ -380,6 +475,11 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
   t.mock.timers.tick(interval);
   await flush();
   assert.equal(calls.length, 4);
+  assert.deepEqual(events.map(e => [e.type, e.trigger, e.outcome]), [
+    ['check_started', 'startup', undefined], ['check_finished', 'startup', 'current'],
+    ['check_started', 'scheduled', undefined], ['check_finished', 'scheduled', 'failure'],
+    ['check_started', 'scheduled', undefined], ['check_finished', 'scheduled', 'failure'],
+  ]);
 });
 
 test('later checks retain a staged Mac or NSIS update while AppImage still announces newer versions', async t => {
@@ -471,6 +571,7 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
     });
     const mocks = {
       electron,
+      './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
         async start() { return { appUrl: 'http://localhost' }; }
       } },

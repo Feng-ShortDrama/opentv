@@ -145,7 +145,7 @@ declare module 'electron' {
     constructor(options: {
       title: string; body: string; silent: boolean; actions?: { type: 'button'; text: string }[];
     });
-    once(event: 'click' | 'action', listener: () => void): this;
+    once(event: 'click' | 'action' | 'show' | 'failed', listener: () => void): this;
     show(): void;
   }
 

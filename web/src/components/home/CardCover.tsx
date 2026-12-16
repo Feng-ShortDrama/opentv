@@ -11,6 +11,10 @@ const defaultCovers = [
   '/stills/project-storyboard.webp',
 ];
 
+export function defaultProjectCover(index: number) {
+  return defaultCovers[index % defaultCovers.length];
+}
+
 type CoverImages = { generated?: AssetItem; other?: AssetItem };
 
 export function useProjectCovers(projects: ProjectMetadata[]) {
@@ -57,7 +61,7 @@ export function useProjectCovers(projects: ProjectMetadata[]) {
         source?.coverImageUrl,
         template?.coverImage,
       ].filter((url): url is string => !!url);
-      const placeholder = defaultCovers[nextPlaceholder % defaultCovers.length];
+      const placeholder = defaultProjectCover(nextPlaceholder);
       if (!candidates.length) nextPlaceholder++;
       covers.set(project.id, [...new Set([...candidates, placeholder])]);
     }

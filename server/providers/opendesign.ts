@@ -1,4 +1,5 @@
-import { API_ENV, desktopEnvironment, endpoints, isOpenDesignWebUrl } from '../../shared/api-environment.ts';
+import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
+import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -49,6 +50,11 @@ import {
   pickClosestDuration,
   resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
+import {
+  AMR_PROFILE_ENDPOINTS,
+  parseAmrProfileName,
+  type AmrProfileEndpoints,
+} from '../../shared/link-billing.ts';
 import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import {
@@ -65,13 +71,13 @@ const execFileAsync = promisify(execFile);
 export const OPENDESIGN_API_URL: string = endpoints.api;
 
 // Pair the control API, Link and browser login for the wallet handoff.
-export function resolveAmrProfile() {
-  return {
-    profileName: API_ENV,
-    apiUrl: endpoints.api,
-    linkUrl: endpoints.link,
-    loginUrl: endpoints.web + '/cloud/login',
-  };
+export function resolveAmrProfile(): AmrProfileEndpoints {
+  // Releases and candidates pin the entire handoff at startup. Only source
+  // development without an API environment can opt into an individual profile.
+  const selected = desktopEnvironment || process.env.OPENTV_API_ENV
+    ? API_ENV
+    : parseAmrProfileName(process.env.OPENTV_AMR_PROFILE);
+  return AMR_PROFILE_ENDPOINTS[selected];
 }
 
 export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
@@ -188,7 +194,7 @@ export async function withWorkflowAccount<T>(
   const tokenHash = hashToken(profile?.pendingLogin ? undefined : nonEmptyString(profile?.controlKey));
   const cached = cachedStatus?.tokenHash === tokenHash && cachedStatus?.selectionKey === buildSelectionKey(options)
     ? cachedStatus.status : undefined;
-  const apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   const userId = nonEmptyString(profile?.user?.id);
   const { workspaceId: preferred, unresolved } = resolveWorkspaceSelection(cached?.userId ?? userId, options);
   const status: AccountStatus = cached ? { ...cached } : {
@@ -606,21 +612,36 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-async function fetchOpenDesignJson(
+type AccountRequestOptions = { signal?: AbortSignal; intent?: { target: string } };
+
+function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
+  const account = input.kind === 'account' ? input : undefined;
+  return fetch(account?.url ?? 'https://go.open-design.ai/models/', {
+    method: account?.intent ? 'POST' : 'GET',
+    body: account?.intent ? JSON.stringify(account.intent) : undefined,
+    headers: account ? {
+      Authorization: `Bearer ${account.token}`,
+      Accept: 'application/json',
+      ...(account.intent ? { 'Content-Type': 'application/json' } : {}),
+    } : undefined,
+    signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
+    redirect: account ? 'error' : 'follow',
+  });
+}
+
+export async function fetchPublicGoCatalog() {
+  const response = await requestOpenDesign({ kind: 'catalog' });
+  if (!response.ok) throw new Error('Go catalog unavailable');
+  return response.text();
+}
+
+export async function fetchOpenDesignJson(
   url: string,
   token: string,
-  extraHeaders: Record<string, string> = {},
+  options: AccountRequestOptions = {},
 ): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        ...extraHeaders,
-      },
-      signal: AbortSignal.timeout(ACCOUNT_REMOTE_TIMEOUT_MS),
-    });
+    const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
     if (!res.ok) {
       return { ok: false, status: res.status };
     }
@@ -774,20 +795,22 @@ export async function resolveVelaBinary(): Promise<string | null> {
 
 function isolatedVelaHome() {
   if (desktopEnvironment?.candidate) return desktopEnvironment.candidate.velaHome;
-  if (API_ENV === 'test') return process.env.AMR_HOME || path.join(resolveHomeDir(), '.opentv', 'test', 'vela');
+  const { profileName } = resolveAmrProfile();
+  if (profileName !== 'prod') return process.env.AMR_HOME || path.join(resolveHomeDir(), '.opentv', profileName, 'vela');
   if (!desktopEnvironment && process.env.OPENTV_DESKTOP_APP === '1') return process.env.AMR_HOME;
 }
 
 function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
   // Keep loopback fixtures on the same upstream as the source provider.
-  const pin = desktopEnvironment || API_ENV === 'test';
+  const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
+  const pin = desktopEnvironment || profileName !== 'prod';
   return {
     ...process.env,
     ...(amrHome ? { AMR_HOME: amrHome } : {}),
-    OPEN_DESIGN_AMR_PROFILE: API_ENV,
-    VELA_PROFILE: API_ENV,
-    VELA_API_URL: pin ? endpoints.api : undefined,
-    VELA_LINK_URL: pin ? endpoints.link : undefined,
+    OPEN_DESIGN_AMR_PROFILE: profileName,
+    VELA_PROFILE: profileName,
+    VELA_API_URL: pin ? apiUrl : undefined,
+    VELA_LINK_URL: pin ? linkUrl : undefined,
     VELA_RUNTIME_KEY: undefined,
     VELA_CONTROL_KEY: undefined,
   };
@@ -797,7 +820,7 @@ function matchesEndpoint(value: unknown, expected: string) {
   const url = nonEmptyString(value)?.replace(/\/$/, '');
   if (!url || url === expected) return true;
   // Source tests use local mock upstreams. Packaged clients never honor URL overrides.
-  return !desktopEnvironment && API_ENV === 'prod' && URL.canParse(url) &&
+  return !desktopEnvironment && resolveAmrProfile().profileName === 'prod' && URL.canParse(url) &&
     /^(127\.0\.0\.1|localhost|.*\.invalid)$/.test(new URL(url).hostname);
 }
 
@@ -808,12 +831,12 @@ async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const profiles = (parsed as VelaConfigFile).profiles;
     if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
-    const { profileName } = resolveAmrProfile();
+    const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
     const active = profiles[profileName];
     if (!active || typeof active !== 'object' || Array.isArray(active)) return null;
-    if (!matchesEndpoint(active.apiUrl, endpoints.api) ||
-        !matchesEndpoint(active.linkUrl, endpoints.link) ||
-        !matchesEndpoint(active.linkBaseUrl, endpoints.link)) {
+    if (!matchesEndpoint(active.apiUrl, apiUrl) ||
+        !matchesEndpoint(active.linkUrl, linkUrl) ||
+        !matchesEndpoint(active.linkBaseUrl, linkUrl)) {
       throw new MissingProviderCredentialsError('Vela profile endpoints do not match the API environment.');
     }
     return active;
@@ -1033,6 +1056,24 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   }
 }
 
+// Preserve the workspace selected by ProviderService. An unscoped status refresh
+// here could switch to the default workspace before checking the caller's scope.
+export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string }> {
+  const { profile } = await resolveActiveCredentials();
+  const token = nonEmptyString(profile?.controlKey);
+  const current = cachedStatus;
+  if (!token || profile?.pendingLogin || pendingLogin || !current?.status.signedIn || !current.token) {
+    throw Object.assign(new Error('Sign in to OpenDesign to recharge.'), { status: 401 });
+  }
+  const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
+  const userId = nonEmptyString(profile?.user?.id);
+  if (!nonEmptyString(expectedScope) || expectedScope !== current.status.accountScope ||
+      token !== current.token || apiUrl !== current.apiUrl || (userId && userId !== current.status.userId)) {
+    throw Object.assign(new Error('OpenDesign account changed. Refresh and try again.'), { status: 409 });
+  }
+  return { apiUrl, token };
+}
+
 export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string, generation = false): Promise<{
   token: string;
   apiUrl: string;
@@ -1097,7 +1138,7 @@ export async function getAccountStatus(
   let runtimeHash: string | undefined;
   let connectorVersion: string | undefined;
   let token: string | undefined;
-  let apiUrl = OPENDESIGN_API_URL;
+  let apiUrl = resolveAmrProfile().apiUrl;
 
   if (!bin) {
     const { profile } = await resolveActiveCredentials();
@@ -1107,7 +1148,7 @@ export async function getAccountStatus(
     userId = nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
-    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+    apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   } else {
     connectorInstalled = true;
     const [{ amrHome, profile }, version] = await Promise.all([
@@ -1130,7 +1171,7 @@ export async function getAccountStatus(
     userId = whoami.userId || nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
-    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+    apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   }
 
   const nextTokenHash = hashToken(token);
@@ -1234,8 +1275,12 @@ export async function getAccountStatus(
 export function authorizationUrl(value?: string): string | undefined {
   if (!value || !URL.canParse(value)) return;
   const url = new URL(value);
-  if (!isOpenDesignWebUrl(url) || (API_ENV === 'test' && url.origin !== endpoints.web) ||
-      url.port || url.username || url.password || url.hash ||
+  const profile = resolveAmrProfile();
+  const trusted = profile.profileName === 'prod'
+    ? isProductionHost(url.hostname)
+    : url.origin === new URL(profile.loginUrl).origin;
+  if (url.protocol !== 'https:' || !trusted || url.port ||
+      url.username || url.password || url.hash ||
       [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
   return url.href;
 }
@@ -2433,6 +2478,13 @@ export function parseUnknownRequestState(errText: string): { isUnknownState: boo
   return { isUnknownState, taskId };
 }
 
+export class VideoSubmissionUnknownError extends Error {
+  constructor() {
+    super('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+    this.name = 'VideoSubmissionUnknownError';
+  }
+}
+
 export class OpenDesignMediaError extends Error {
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -2576,17 +2628,20 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
+  extendRunningVideo = false,
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
+  let lastRunningMs: number | undefined;
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
     ...buildOpenDesignWorkspaceHeaders(workspaceId),
   };
   let pollCount = 0;
-  while (Date.now() < deadline) {
+  while (true) {
     signal?.throwIfAborted();
-    await delay(2_500, undefined, { signal });
+    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, lastRunningMs);
+    if (!wait) break;
+    await delay(wait, undefined, { signal });
     pollCount += 1;
     let res: Response;
     try {
@@ -2632,6 +2687,9 @@ async function pollOpenDesignTask(
       const id = new URL(taskUrl).pathname.split('/').pop();
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
       throw createOpenDesignTaskFailureError(modality, String(task.status), task.error, ref);
+    }
+    if (extendRunningVideo) {
+      lastRunningMs = isActiveVideoTaskStatus(task.status) ? Date.now() - startedAt : undefined;
     }
     const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
     onProgress?.(progress, message);
@@ -2779,14 +2837,14 @@ export async function generateOpenDesignImage(opts: {
     modelDesc,
   );
 
-  await opts.beforeDispatch?.();
-  checkChargeAccount(cachedStatus?.status, auth.workspaceId);
-  const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
-  });
+  const submitRes = await submitImageWithRecovery(
+    `${auth.apiUrl}${endpoint}`, headers, JSON.stringify(payload),
+    async () => {
+      await opts.beforeDispatch?.();
+      checkChargeAccount(cachedStatus?.status, auth.workspaceId);
+    },
+    opts.signal, () => opts.onProgress?.(12, '会员权益服务暂时不可用，正在重试原图片请求…'),
+  );
   let imageTaskId: string | undefined;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
@@ -2960,28 +3018,20 @@ function videoCost(task: Record<string, unknown>) {
   return parseFiniteUsd(task.actual_cost_usd) ?? parseFiniteUsd(task.actualCostUsd) ?? extractUpstreamCostUsd(task);
 }
 
-async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal) {
-  const download = () => fetch(`${taskUrl}/content`, {
-    headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
-    signal: signal ?? AbortSignal.timeout(120_000),
-  });
-  // The task has already settled. Only retry its content GET.
-  let res = await download();
-  if (res.status >= 500) {
-    await res.body?.cancel();
-    await delay(500, undefined, { signal });
-    res = await download();
-  }
-  if (!res.ok) {
-    if (res.status === 401 || res.status === 402 || res.status === 429) {
-      const errText = await res.text().catch(() => '');
-      throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
-    }
-    throw new Error(`OpenDesign video download HTTP ${res.status}`);
-  }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (!buffer.length) throw new Error('OpenDesign video download empty');
-  return buffer;
+async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal, onRetry?: () => void) {
+  return downloadVideoContent(
+    `${taskUrl}/content`,
+    { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+    signal,
+    onRetry,
+    120_000,
+    async (res) => {
+      if (res.status === 401 || res.status === 402 || res.status === 429) {
+        const errText = await res.text().catch(() => '');
+        throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
+      }
+    },
+  );
 }
 
 export async function recoverOpenDesignVideo(
@@ -3160,7 +3210,7 @@ export async function generateOpenDesignVideo(opts: {
   // receipt pending and never replace this POST with a fresh order.
   const unknownSubmission = (): never => {
     opts.signal?.throwIfAborted();
-    throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+    throw new VideoSubmissionUnknownError();
   };
   const spec = { durationSec: payload.duration, resolution: payload.resolution };
   await opts.beforeDispatch?.({ workspaceId: auth.workspaceId }, spec);
@@ -3214,6 +3264,7 @@ export async function generateOpenDesignVideo(opts: {
       'video',
       async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
       opts.onProgress,
+      true,
     );
   } catch (err) {
     if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
@@ -3227,7 +3278,14 @@ export async function generateOpenDesignVideo(opts: {
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
   opts.onProgress?.(92, '视频已生成，正在下载成片...');
-  const buf = await downloadVideo(taskUrl, auth, opts.signal);
+  const buf = await downloadVideo(taskUrl, auth, opts.signal,
+    () => opts.onProgress?.(92, '视频已生成，正在重新下载原视频，无需重拍…'),
+  ).catch(error => {
+    if (opts.signal?.aborted || !opts.onReceipt || error instanceof OpenDesignMediaError) throw error;
+    const httpMatch = error instanceof Error ? error.message.match(/\bdownload HTTP (\d{3})\b/) : null;
+    const suffix = httpMatch ? ` (download HTTP ${httpMatch[1]})` : '';
+    throw new Error(`OpenDesign video download failed after generation${suffix}`, { cause: error });
+  });
   return {
     buffers: [buf],
     taskId: submittedTaskId,

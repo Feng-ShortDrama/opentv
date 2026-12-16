@@ -208,7 +208,7 @@ test('OpenDesign TV runtime SEO TDK, ?lang=en switch, theme-color, and Settings 
       if (res.status() >= 500) http500s.push(`${res.status()} ${res.url()}`);
     });
 
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${url}/?lang=zh`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForSelector('[data-testid="home-view"]', { timeout: 15_000 });
 
     const zhMeta = await page.evaluate(() => {

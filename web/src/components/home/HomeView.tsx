@@ -43,6 +43,7 @@ import { createTrackingEntryId, trackDraftEdited, trackUiClick } from '../../tra
 import { useElementViewed } from '../../tracking/useElementViewed';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
+import { focusComposerExample } from '../common/composerMotion';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
 import { GenerationModelMentions } from '../agent/GenerationModelMentions';
 import { useProjectActions } from '../chrome/ProjectActions';
@@ -1429,14 +1430,7 @@ export function HomeView() {
                       position: idx + 1,
                     });
                     setPrompt(item.prompt);
-                    const input = composerInputRef.current;
-                    input?.focus();
-                    if (!isSelected && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
-                      input?.animate(
-                        [{ opacity: 0.35, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
-                        { duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
-                      );
-                    }
+                    focusComposerExample(composerInputRef.current, !isSelected);
                   }}
                 >
                   <span>{item.label}</span>

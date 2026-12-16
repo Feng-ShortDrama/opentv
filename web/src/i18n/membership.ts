@@ -1,4 +1,4 @@
-export const membership = {
+const copy = {
   'zh-CN': {
     current: (plan: string) => `当前 · ${plan}`,
     local: '本地创作版',
@@ -24,3 +24,5 @@ export const membership = {
     pending: 'Plan updates may take time. We’ll check again, or you can select Refresh balance.',
   },
 };
+
+export const membership = { ...copy, 'ja-JP': copy['en-US'], 'ko-KR': copy['en-US'] };

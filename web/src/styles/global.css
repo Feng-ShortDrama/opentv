@@ -68,6 +68,7 @@ a[data-odui-component],
   inset: auto;
   margin: 0;
   pointer-events: none;
+  box-sizing: border-box;
   width: max-content;
   max-width: min(320px, calc(100vw - 12px));
   padding: var(--od-space-5) var(--od-space-8);
@@ -325,18 +326,17 @@ select option {
   border: 0;
   border-radius: var(--otv-radius-pill);
   background: color-mix(in srgb, var(--otv-text-1) 8%, transparent);
-  color: var(--otv-text-2);
+  color: var(--otv-text-1);
   font-size: var(--od-text-xs);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 120ms ease;
 }
 
 .otv-github-stars:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--otv-text-1) 14%, transparent);
-  color: var(--otv-text-1);
   text-decoration: none;
 }
 
@@ -1368,6 +1368,24 @@ select optgroup {
   scroll-snap-align: start;
 }
 
+button.otv-recent-project {
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.otv-recent-project:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.otv-recent-project > [data-slot='button-spinner'] {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  z-index: 1;
+}
+
 .otv-recent-project:focus-visible {
   outline: 2px solid var(--otv-focus);
   outline-offset: -2px;
@@ -1394,6 +1412,12 @@ select optgroup {
   padding: var(--od-space-32) var(--od-space-12) var(--od-space-10);
   background: linear-gradient(transparent, var(--otv-media-scrim) 55%, var(--otv-media-scrim-strong));
   font-size: var(--od-text-sm);
+}
+
+.otv-recent-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .otv-recent-copy time {
