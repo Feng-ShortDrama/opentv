@@ -102,6 +102,7 @@ async function createCatalogFixture(t: TestContext) {
     linkStatus: number;
     mediaModels: MockMediaRow[];
     linkModels: MockLinkRow[];
+    atlasModels?: { model: string; type: string }[];
     chatModelsCalled: string[];
     requests: string[];
     uploads: Map<string, string>;
@@ -215,7 +216,7 @@ async function createCatalogFixture(t: TestContext) {
     if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}`) return json({ status: 'succeeded' });
     if (req.url === `/api/v1/media/videos/tasks/video-${videoTaskId}/content`) return res.end('mock-video');
     if (req.url === '/atlas/api/v1/models') {
-      return json({ data: [] });
+      return json({ data: state.atlasModels ?? [] });
     }
     if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
       if (bearer !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
@@ -1689,6 +1690,57 @@ test('Settings API rejects disabled default models and persists valid OpenDesign
   assert.equal(reloaded.settings.defaultModels?.text, 'opendesign:glm-5.4');
 });
 
+test('OPEND-7328: default model search stays within the requested output modality', async t => {
+  const executablePath = process.env.CHROME_PATH;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and CHROME_PATH');
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
+  state.atlasModels = Array.from({ length: 204 }, (_, i) => ({ model: `example/chat-${i}`, type: 'llm' }));
+  // Legacy Link rows without output metadata arrive in the text catalog.
+  state.linkModels.push(
+    { id: 'gpt-image-2', name: 'GPT Image 2' },
+    { id: 'gemini-3.1-flash-image', name: 'Gemini 3.1 Flash Image' },
+    { id: 'gemini-3-pro-image-preview', name: 'Gemini 3 Pro Image' },
+  );
+  await signIn();
+  const { page, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
+  await page.setViewport({ width: 1280, height: 800 });
+  await page.goto(new URL('/settings/defaults', canvasUrl).href, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="default-model-text"][data-value*="deepseek"]');
+
+  for (const [kind, query, id] of [
+    ['text', 'GLM', 'glm-5.4'],
+    ['image', 'opendesign:nano', 'nano-banana-3'],
+    ['video', 'opendesign:MAGI', 'magi-2'],
+    ['audio', 'opendesign:elevenlabs', 'elevenlabs-v3'],
+  ]) {
+    await page.click(`[data-testid="default-model-${kind}"]`);
+    const options = `[data-testid^="default-model-${kind}-option-"]`;
+    if (kind === 'text') {
+      await page.waitForSelector(options);
+      const rows = await page.$$eval(options, items => items.map(item => item.getAttribute('data-testid')));
+      assert.deepEqual(rows.filter(id => id?.includes('image')), []);
+      assert.equal(rows.length, 2);
+      await page.click('[data-testid="default-model-text-unavailable"]');
+      await page.waitForSelector('[data-testid="default-model-text-option-atlascloud:example/chat-203"][data-disabled]');
+    }
+    await page.waitForSelector('.otv-model-picker input:focus:placeholder-shown');
+    await page.keyboard.type(query);
+    const expected = `default-model-${kind}-option-opendesign-account:opendesign:${id}`;
+    await page.waitForFunction((selector, target) => {
+      const items = document.querySelectorAll(selector);
+      return items.length === 1 && items[0].getAttribute('data-testid') === target;
+    }, {}, options, expected);
+    if (kind === 'text') {
+      await page.click('.otv-model-picker .otv-search-wrap button');
+      await page.keyboard.type('gpt-image');
+      await page.waitForSelector('.otv-model-empty:not(:empty)');
+      assert.equal((await page.$$(options)).length, 0);
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.otv-model-picker', { hidden: true });
+  }
+});
+
 test('headless browser verifies greyed-out disabled models, modality counts, default persistence across reload, and missing runtimeKey warning', async (t) => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   const captureDir = process.env.OPENTV_CAPTURE_DIR;
@@ -1786,6 +1838,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     visible: true,
   });
 
+  await page.click('[data-testid="default-model-text-unavailable"]');
   const dropdownState = await page.evaluate(() => {
     const opusOpt = document.querySelector<HTMLElement>(
       '[data-testid="default-model-text-option-opendesign-account:opendesign:claude-opus-4.8"]',
@@ -1802,6 +1855,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   assert.equal(dropdownState.opusPresent, true);
   assert.equal(dropdownState.opusDisabled, true);
   assert.equal(dropdownState.magiPresent, false);
+  await page.click('.otv-model-picker > .otv-model-provider');
   await capture('02-defaults-text-dropdown');
 
   // Switch default to DeepSeek V4.1 Flash and reload page to verify persistence.

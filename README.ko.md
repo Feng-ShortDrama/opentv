@@ -45,11 +45,11 @@ OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이
 
 ### 1. 네이티브 데스크톱 앱 실행 (macOS / Windows / Linux)
 
-로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다 (설치 파일은 [GitHub Releases](https://github.com/nexu-io/opentv/releases)에 배포 예정):
+로컬 엔진 내장, 네이티브 폴더 선택, 로컬 CLI 에이전트 자동 감지를 지원합니다 (설치 파일은 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)에 배포 예정):
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ OpenDesign TV MCP 도구와 opentv://skills/short-drama를 사용해 9:16 사이
 ### 4. 소스에서 Web Studio 실행 (브라우저 모드)
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY 입력 (또는 설정에서 OpenDesign Go 로그인)
 npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 npm run dev)
 ```
@@ -343,7 +343,7 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 
 숏드라마·광고 템플릿([`server/projects/templates.ts`](server/projects/templates.ts)), 연출 Skill([`skills/`](skills/)), 로컬 GPU/BYOK 어댑터([`server/providers/`](server/providers/)) 기여를 환영합니다.
 
-[Issue 등록](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Issue 등록](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign 오픈소스 패밀리:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -359,17 +359,17 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 
 ## 기여자
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

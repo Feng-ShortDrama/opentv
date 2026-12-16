@@ -6,8 +6,10 @@ import { after, describe, it } from 'node:test';
 import {
   computeAlignedPositions,
   computeCompactAutoLayout,
+  computeNonOverlappingPosition,
   ensureNonOverlappingLayout,
   findDownstreamNodeIds,
+  getDefaultNodeDimensions,
   getStaleNodeIds,
   hasOverlappingNodes,
   markDownstreamStale,
@@ -734,6 +736,63 @@ describe('shared/canvas-graph', () => {
     const fixedWide = ensureNonOverlappingLayout(cleanNodes, cleanEdges, wideMeasured);
     assert.equal(fixedWide.relaidOut, true);
     assert.equal(hasOverlappingNodes(fixedWide.nodes, wideMeasured), false);
+  });
+
+  it('offsets consecutive manually added nodes so they never stack on top of each other', () => {
+    const center = { x: 240, y: 120 };
+    const firstPos = computeNonOverlappingPosition([], center, 'image', {}, '9:16');
+    assert.deepEqual(firstPos, center);
+
+    const firstNode: CanvasNode = {
+      ...makeNode('img-1', 'image', firstPos),
+      data: { label: 'Image 1', nodeType: 'image', status: 'idle', aspectRatio: '9:16' },
+    };
+
+    // Simulate consecutive click near the same viewport center (38x66px drift)
+    const secondPos = computeNonOverlappingPosition(
+      [firstNode],
+      { x: center.x + 38, y: center.y + 66 },
+      'video',
+      {},
+      '9:16',
+    );
+    const firstDim = getDefaultNodeDimensions('image', '9:16');
+    assert.ok(
+      secondPos.x >= firstPos.x + firstDim.width + 64,
+      `Expected second node x (${secondPos.x}) to clear first node right edge (${firstPos.x + firstDim.width})`,
+    );
+
+    const secondNode: CanvasNode = {
+      ...makeNode('vid-1', 'video', secondPos),
+      data: { label: 'Video 1', nodeType: 'video', status: 'idle', aspectRatio: '9:16' },
+    };
+    const thirdPos = computeNonOverlappingPosition([firstNode, secondNode], secondPos, 'audio');
+    const thirdNode = makeNode('aud-1', 'audio', thirdPos);
+
+    assert.equal(hasOverlappingNodes([firstNode, secondNode, thirdNode]), false);
+  });
+
+  it('reserves >= 480px width for director nodes and prevents overlap with downstream script nodes', () => {
+    const directorDim = getDefaultNodeDimensions('director');
+    assert.ok(directorDim.width >= 480, `Expected director default width >= 480, got ${directorDim.width}`);
+
+    // Simulate Agent placing script only 380px to the right of director
+    const cramped = [
+      makeNode('dir-1', 'director', { x: 100, y: 100 }),
+      makeNode('scr-1', 'script', { x: 480, y: 100 }),
+    ];
+    const edges = [makeEdge('e-dir-scr', 'dir-1', 'scr-1')];
+    assert.equal(hasOverlappingNodes(cramped), true);
+
+    const { nodes: laidOut, relaidOut } = ensureNonOverlappingLayout(cramped, edges);
+    assert.equal(relaidOut, true);
+    const dir = laidOut.find((n) => n.id === 'dir-1')!;
+    const scr = laidOut.find((n) => n.id === 'scr-1')!;
+    assert.ok(
+      scr.position.x - dir.position.x >= directorDim.width + 80,
+      `Expected gap >= 80px after director (${directorDim.width}px), got ${scr.position.x - dir.position.x}`,
+    );
+    assert.equal(hasOverlappingNodes(laidOut), false);
   });
 
   it('ships built-in and repository workflow templates without overlapping node positions and auto-fixes cramped custom templates on instantiate', async () => {

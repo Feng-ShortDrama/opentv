@@ -1,3 +1,4 @@
+import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -531,7 +532,10 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
 
 export function getOpenTvConfigPath(): string {
   loadLocalEnvOnce();
-  return process.env.OPENTV_CONFIG_PATH?.trim() || path.join(os.homedir(), '.opentv', 'config.json');
+  const candidate = desktopEnvironment?.candidate;
+  if (candidate) return path.join(candidate.home, 'config.json');
+  const dir = path.join(os.homedir(), '.opentv');
+  return process.env.OPENTV_CONFIG_PATH?.trim() || path.join(API_ENV === 'test' ? path.join(dir, 'test') : dir, 'config.json');
 }
 
 function isConfigured(value: unknown): boolean {

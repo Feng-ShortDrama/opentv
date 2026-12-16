@@ -5,7 +5,7 @@ export function buildCard(manifest: Manifest, synced: boolean) {
   const { version, tag, channel, publishedAt, files } = manifest;
   const test = channel === 'test';
   const title = test ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布';
-  const releases = 'https://github.com/nexu-io/opentv/releases';
+  const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
   const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
   const origin = new URL(files[0].url).origin;
   const installScriptUrl = `${origin}/opentv/desktop/test/install.sh`;

@@ -35,6 +35,7 @@ import RiImageAddLine from 'open-design-ui/icons/image-add-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import {
   ASSET_UPLOAD_ACCEPT,
@@ -49,6 +50,7 @@ import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { addNodeStylePreset } from '@shared/node-presets';
 import {
   computeCompactAutoLayout,
+  computeNonOverlappingPosition,
   computeQuickSpawnPosition,
   findDownstreamNodeIds,
   getDefaultNodeDimensions,
@@ -269,6 +271,10 @@ const CanvasInner: React.FC = () => {
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
   const focusNodeId = useAppStore((s) => s.focusNodeId);
   const requestFocusNode = useAppStore((s) => s.requestFocusNode);
+  const workflowErrors = useAppStore((s) => s.workflowErrors);
+  const locateWorkflowError = useAppStore((s) => s.locateWorkflowError);
+  const dismissWorkflowErrors = useAppStore((s) => s.dismissWorkflowErrors);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const setSelectedEdgeIds = useAppStore((s) => s.setSelectedEdgeIds);
   const pushHistorySnapshot = useAppStore((s) => s.pushHistorySnapshot);
   const runNode = useAppStore((s) => s.runNode);
@@ -457,7 +463,8 @@ const CanvasInner: React.FC = () => {
       const nodeW = measured?.width ?? fallback.width;
       const nodeH = measured?.height ?? fallback.height;
       const dockTotalH = estimateDockHeight(target.type) + 18;
-      const topPad = 76;
+      const notice = noticeRef.current;
+      const topPad = notice ? notice.offsetTop + notice.offsetHeight + 84 : 76;
       const bottomPad = 60;
 
       const rect = stageRef.current?.getBoundingClientRect();
@@ -502,6 +509,14 @@ const CanvasInner: React.FC = () => {
           y: Math.round(center.y - dim.height / 2 - dockShiftY),
         };
       }
+      const existingNodes = useAppStore.getState().getActiveCanvas()?.nodes ?? [];
+      pos = computeNonOverlappingPosition(
+        existingNodes,
+        pos,
+        nodeType,
+        measuredRef.current,
+        ar,
+      );
       const created = addNode(nodeType, { position: pos });
       if (created) {
         schedule(() => centerOnNode(created, { duration: 260 }), 40);
@@ -516,15 +531,18 @@ const CanvasInner: React.FC = () => {
     const target = canvasNodes.find((n) => n.id === focusNodeId);
     if (target) {
       selectNode(focusNodeId);
+      if (selectedNodeId !== focusNodeId || selectedNodeIds.length !== 1) return;
       centerOnNode(target, { duration: 300 });
     }
     requestFocusNode(null);
-  }, [focusNodeId, canvasNodes, selectNode, centerOnNode, requestFocusNode]);
+  }, [focusNodeId, canvasNodes, selectNode, selectedNodeId, selectedNodeIds.length, centerOnNode, requestFocusNode]);
 
   const nodesById = useMemo(
     () => new Map(canvasNodes.map((n) => [n.id, n])),
     [canvasNodes],
   );
+  const issue = workflowErrors?.issues[workflowErrors.index];
+  const invalidNode = issue && nodesById.get(issue.nodeId);
 
   const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
 
@@ -1849,6 +1867,7 @@ const CanvasInner: React.FC = () => {
   }, [singleSelectedNode, viewport, dimsTick, stageSize]);
 
   const makeDockRoom = React.useEffectEvent(() => {
+    if (focusNodeId) return;
     if (dockAnchor.fitBottom && singleSelectedNode) {
       void reactFlow.fitView({
         nodes: [{ id: singleSelectedNode.id }],
@@ -1961,6 +1980,36 @@ const CanvasInner: React.FC = () => {
           openSpawnPickerAt(e.clientX, e.clientY);
         }}
       >
+        {workflowErrors && issue && invalidNode && (
+          <div ref={noticeRef} className="otv-toast-stack otv-workflow-errors" onDoubleClick={event => event.stopPropagation()}>
+            <Alert
+              className="otv-toast"
+              variant="error"
+              compact
+              closable
+              closeLabel={isZh ? '关闭提示' : 'Dismiss notification'}
+              onClose={dismissWorkflowErrors}
+              description={
+                <>
+                  <strong>#{workflowErrors.numbers.get(issue.nodeId)} {displayNodeLabel(invalidNode.data) || invalidNode.type}</strong>
+                  {isZh ? '：' : ': '}{issue.message}
+                </>
+              }
+              action={
+                <>
+                  <Button type="button" size="xs" variant="secondary" onClick={() => locateWorkflowError()}>
+                    {isZh ? '定位到节点' : 'Locate node'}
+                  </Button>
+                  {workflowErrors.issues.length > 1 && (
+                    <Button type="button" size="xs" variant="ghost" onClick={() => locateWorkflowError(true)}>
+                      {isZh ? '下一个' : 'Next'} ({workflowErrors.index + 1}/{workflowErrors.issues.length})
+                    </Button>
+                  )}
+                </>
+              }
+            />
+          </div>
+        )}
         <ReactFlow
           nodes={rfNodes}
           edges={rfEdges}

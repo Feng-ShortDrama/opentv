@@ -1,4 +1,4 @@
-const OPENTV_REPOSITORY_SLUG = 'nexu-io/opentv';
+const OPENTV_REPOSITORY_SLUG = 'nexu-io/opendesign-tv';
 export const OPENTV_GITHUB_REPOSITORY = `https://github.com/${OPENTV_REPOSITORY_SLUG}`;
 const STARS_API = `https://api.github.com/repos/${OPENTV_REPOSITORY_SLUG}`;
 const STARS_RELAY = '/api/github-stars';

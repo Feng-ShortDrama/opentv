@@ -1,3 +1,4 @@
+import { withApiEnvironment } from '../shared/api-environment.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
@@ -18,6 +19,7 @@ export default defineConfig({
   base: '/',
   plugins: [
     react(),
+    { name: 'opentv:api-environment', apply: 'serve', transformIndexHtml: withApiEnvironment },
     {
       name: 'opentv:theme-storage',
       transformIndexHtml: (html) => html.replace('__OPENTV_STORAGE_PREFIX__', storagePrefix),
