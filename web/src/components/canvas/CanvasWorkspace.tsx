@@ -86,7 +86,8 @@ import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
 import { RunReviewDialog } from './RunReviewDialog';
-import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
+import { resolveUnsupportedMediaFallback } from '@shared/account-models';
+import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { useTemplateAutoLayout } from './useTemplateAutoLayout';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
@@ -163,8 +164,15 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelWarnings = useAppStore((s) => s.modelWarnings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
   const canvasMediaHealth = useAppStore((s) =>
@@ -331,10 +339,49 @@ const CanvasInner: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const canvasNodes = canvas?.nodes ?? [];
-  const missingAccountModel = useMissingAccountModel();
   const evaluateNodeAvailability = useNodeAvailabilityEvaluator(true);
-  const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
+
+  // Auto-fallback unsupported template/external models on image/video nodes:
+  // Image -> GPT Image 2.6, Video -> HappyWan (never touches explicit opendesign:* / BYOK / specialized pins).
+  const autoReboundRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      !bootstrapped ||
+      accountStatus === null ||
+      providers.length === 0 ||
+      !activeProjectId ||
+      !activeCanvasId ||
+      !modelsLoaded ||
+      modelsStatus === 'loading' ||
+      modelsStatus === 'error'
+    ) {
+      return;
+    }
+    const mediaCatalogIncomplete = modelWarnings.some(
+      (w) =>
+        (w.code === 'media_catalog_failed' || w.code === 'provider_catalog_failed') &&
+        (!w.modality || w.modality === 'image' || w.modality === 'video'),
+    );
+    if (mediaCatalogIncomplete) return;
+    const signedIn = Boolean(accountStatus.signedIn);
+    for (const node of canvasNodes) {
+      if (node.type !== 'image' && node.type !== 'video') continue;
+      const modelId = node.data.model?.trim();
+      if (!modelId) continue;
+      const key = `${activeProjectId}:${activeCanvasId}:${node.id}:${modelId}:${signedIn ? 'in' : 'out'}`;
+      if (autoReboundRef.current.has(key)) continue;
+      const patch = resolveUnsupportedMediaFallback(node.type, node.data, {
+        models,
+        providers,
+        signedIn,
+      });
+      if (patch) {
+        autoReboundRef.current.add(key);
+        updateNode(node.id, patch);
+      }
+    }
+  }, [bootstrapped, accountStatus, activeProjectId, activeCanvasId, canvasNodes, models, providers, modelsLoaded, modelsStatus, modelWarnings, updateNode]);
 
   const schedule = useScopedTimeout();
 
@@ -2101,21 +2148,6 @@ const CanvasInner: React.FC = () => {
             onDeleteEdge={(edgeId) => deleteEdges([edgeId])}
             onClose={() => setContextMenu(null)}
           />
-        )}
-
-        {!singleSelectedNode && blockedNodes.length > 0 && (
-          <div className="otv-blocked-nodes" data-testid="blocked-nodes">
-            <span>{isZh ? '部分节点尚未选择可用模型，点击节点切换模型或配置接口密钥' :
-              'No available model for these nodes. Select a node to switch models or configure an API key.'}</span>
-            {blockedNodes.map(n => (
-              <Button key={n.id} type="button" size="sm" variant="secondary" onClick={() => {
-                selectNode(n.id);
-                void reactFlow.fitView({ nodes: [{ id: n.id }], maxZoom: 1, duration: 200 });
-              }}>
-                {n.data.label}
-              </Button>
-            ))}
-          </div>
         )}
 
         {/* Floating Node Parameter Dock (single selection only, unified across all node types including Stage3D) */}
