@@ -205,7 +205,7 @@ export class HttpJobs {
 
   async run(
     c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
-    prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId: string }>,
+    prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId?: string }>,
   ) {
     if (this.closed || this.active.size >= (this.limits.concurrency ?? 8)) {
       return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });

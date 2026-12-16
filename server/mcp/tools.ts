@@ -217,6 +217,8 @@ const NODE_TYPE_ENUM = z.enum([
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
 const RESOLUTION_ENUM = z.enum(NODE_RESOLUTIONS);
+// Codex skips tools with tuple-style JSON Schema items. Keep a single numeric schema and exact arity.
+const STAGE_VECTOR = z.array(z.number()).length(3);
 
 const EXPECTED_REVISION_SCHEMA = z
   .string()
@@ -2933,12 +2935,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           z.object({
             id: z.string(),
             label: z.string(),
-            position: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
-            target: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
+            position: STAGE_VECTOR.describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
+            target: STAGE_VECTOR.describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
             fov: z.number().optional(),
           }),
         )
@@ -2949,9 +2947,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             id: z.string(),
             label: z.string(),
             color: z.string(),
-            position: z
-              .tuple([z.number(), z.number(), z.number()])
-              .describe('Three.js Y-up floor position [x, 0, depth_z].'),
+            position: STAGE_VECTOR.describe('Three.js Y-up floor position [x, 0, depth_z].'),
             rotationY: z.number().optional(),
             height: z.number().optional(),
           }),

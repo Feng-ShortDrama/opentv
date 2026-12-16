@@ -383,6 +383,18 @@ function validationMessage(
   return locale === 'en-US' ? entry.en : entry.zh;
 }
 
+export function imageReferenceModelError(
+  model: ModelDescriptor,
+  mode?: string,
+  locale: NodeValidationLocale = 'zh-CN',
+): string | undefined {
+  if (model.modality === 'image' && normalizeImageMode(mode, model.id) !== 'upscale' &&
+      model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' &&
+      !model.supportsReferenceImages) {
+    return validationMessage('image_reference_model_conflict', locale);
+  }
+}
+
 export function videoFrameReferenceError(
   modelId?: string,
   model?: ModelDescriptor,
@@ -753,9 +765,8 @@ export function validateResolvedNodeInputs(
         const model = input.models?.find(m => m.modality === 'image' && m.id === node.data.model &&
           (!node.data.providerId || m.providerId === node.data.providerId)) ??
           findCuratedModel(resolveModelAlias(node.data.model));
-        if (model?.modality === 'image' && (!node.data.providerId || model.providerId === node.data.providerId) &&
-            model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' &&
-            !model.supportsReferenceImages) {
+        if (model && (!node.data.providerId || model.providerId === node.data.providerId) &&
+            imageReferenceModelError(model, imageMode, locale)) {
           return makeIssue('image_reference_model_conflict', imageMode);
         }
       }

@@ -32,6 +32,7 @@ import {
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
 import {
+  createWorkflowProviderAdapter,
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
   ModelUnavailableError,
@@ -1163,7 +1164,10 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
 
 test('OpenDesign rechecks consent after reference uploads and before each media submission', async t => {
   const { state, providers, signIn } = await createCatalogFixture(t);
-  state.mediaModels.push({ model: 'picture', kind: 'image' }, { ...speechRows[0], model: 'voice' });
+  state.mediaModels.push(
+    { model: 'picture', kind: 'image', capabilities: { edits: true } },
+    { ...speechRows[0], model: 'voice' },
+  );
   await signIn();
   const guard = {
     requiredProviderId: 'opendesign-account', prompt: 'test',
@@ -1924,4 +1928,49 @@ test('unusable explicit OpenDesign provider rejects instead of falling back to k
       err instanceof MissingProviderCredentialsError &&
       !/AtlasCloud API key is missing/i.test(err.message),
   );
+});
+
+test('TV-60: dynamic text-only images reject references in HTTP, MCP and workflow preflight', async t => {
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'nano-banana-3', kind: 'image', enabled: true, capabilities: { max_input_images: 0 } },
+    { model: 'reference-edit', kind: 'image', enabled: true, capabilities: { edits: true } },
+  ];
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { project, canvas } = await studio.store.createProject({ name: 'Catalog image input' });
+  const source = await studio.store.saveAssetBuffer(project.id, {
+    buffer: makeValidPng(10, 20, 30), filename: 'source.png', kind: 'image', category: 'image', role: 'reference',
+  });
+  const model = 'opendesign:nano-banana-3';
+  const providerId = 'opendesign-account';
+  const target: CanvasNode = {
+    id: 'ref', type: 'image', position: { x: 0, y: 0 },
+    data: { label: 'Ref', nodeType: 'image', status: 'idle', mode: 'text-to-image',
+      model, providerId, prompt: 'red coat', inputAssets: [source] },
+  };
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [target], edges: [] });
+  const reason = 'image_reference_model_conflict';
+  const url = `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ref/run?wait=1`;
+  const blocked = await studio.app.request(url, { method: 'POST' });
+  assert.equal((await blocked.json() as { reason: string }).reason, reason);
+  assert.equal(blocked.status, 400);
+  const mcp = await callOpenTvMcpTool('opentv_run_node', {
+    projectId: project.id, canvasId: canvas.id, nodeId: target.id,
+  }, { projectStore: studio.store, providers: studio.providers, executor: studio.executor, templateStore: studio.templateStore });
+  assert.equal(mcp.structuredContent?.reason, reason);
+  await assert.rejects(studio.executor.runWorkflow(project.id, canvas.id, { all: true }), { code: reason });
+  assert.equal(studio.executor.listJobs(project.id).length, 0);
+  await assert.rejects(providers.generateImage({ model, providerId, prompt: 'red coat', mode: 'text-to-image',
+    referenceImages: [source.relativePath] }), { code: reason });
+  const adapter = createWorkflowProviderAdapter(providers);
+  await adapter.validateMediaBindings([target], undefined, new Map([['ref', { mode: 'text-to-image', hasReferenceImages: false }]]));
+  const edit = { ...target, data: { ...target.data, model: 'opendesign:reference-edit', mode: 'image-to-image' } };
+  await adapter.validateMediaBindings([edit], undefined, new Map([['ref', { mode: 'image-to-image', hasReferenceImages: true }]]));
+  assert.ok(state.requests.some(request => request.startsWith('GET /api/v1/media/models')));
+  assert.deepEqual(state.requests.filter(request => /^(POST|PUT) /.test(request)), []);
 });

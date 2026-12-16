@@ -77,6 +77,7 @@ export function setupModelId(state: AppState, action: SetupAction, location: Set
 }
 
 export type SendOptions = {
+  retryOf?: Draft;
   resumeRevision?: string;
   implicitModelId?: string;
   onSetupAccepted?: () => void;
@@ -299,7 +300,7 @@ export async function sendMessage(
     const body = { ...payload, expectedRevision: target.revision };
     const res = delivery === 'turn'
       ? await api.startAgentTurn(projectId, sessionId, body)
-      : await api.sendAgentMessage(projectId, sessionId, body);
+      : await api.sendAgentMessage(projectId, sessionId, body, body.stagePrompt ? options.onSetupAccepted : undefined);
     if (context.signal.aborted) return false;
     if (res.session) {
       const session = res.session;
@@ -317,7 +318,17 @@ export async function sendMessage(
         };
       });
     }
-    if (delivery === 'turn') return true;
+    if (delivery === 'turn') {
+      // A home retry rebuilds the payload. Only retire the exact rejected
+      // submission, never a later draft with identical content.
+      const key = agentDraftKey(projectId, targetCanvasId, sessionId);
+      if (options.retryOf && get().rejectedTurns[key] === options.retryOf) {
+        const remaining = { ...get().rejectedTurns };
+        delete remaining[key];
+        set({ rejectedTurns: remaining });
+      }
+      return true;
+    }
     refreshRemoteCanvas(projectId, targetCanvasId);
     void get().refreshProjectAssets(projectId);
   } catch (err) {

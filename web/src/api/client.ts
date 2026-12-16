@@ -54,6 +54,7 @@ import {
 } from '../tracking/tracert';
 
 export interface AgentTurnInput {
+  stagePrompt?: string;
   canvasId: string;
   content: string;
   agentId?: string;
@@ -1069,11 +1070,12 @@ export const api = {
     projectId: string,
     sessionId: string,
     payload: AgentTurnRequest,
+    onAccepted?: () => void,
   ): Promise<{ session: AgentSession }> {
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
+    }, reportJob, undefined, onAccepted);
   },
 
   async getMcpConfig(): Promise<McpConfigResponse> {
