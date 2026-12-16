@@ -18,7 +18,9 @@ import type {
 } from '../../shared/agent-types.ts';
 import {
   buildUnifiedDiffPreview,
+  CANVAS_EDIT_DECLINED,
   classifyAgentTool,
+  describeAgentApproval,
   countUnifiedDiffStats,
   matchSupportedReasoning,
   normalizeOpenTvToolName,
@@ -237,7 +239,11 @@ function buildToolEventFromClassified(
 // 1. CODEX ADAPTER (App-Server JSON-RPC + Exec JSON fallback)
 // ---------------------------------------------------------------------------
 
-const codexGraphTools = new Set(['opentv_batch_build_workflow', 'opentv_add_node', 'opentv_connect_nodes']);
+// Only edits to the bound canvas. Execution and project-level tools stay outside this flow.
+const codexCanvasEdits = new Set([
+  'opentv_batch_build_workflow', 'opentv_add_node', 'opentv_update_node', 'opentv_delete_node',
+  'opentv_connect_nodes', 'opentv_disconnect_nodes', 'opentv_import_asset', 'opentv_stage_update',
+]);
 
 // Avoid merging an HTTP turn URL into a user's persistent stdio configuration.
 function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
@@ -407,14 +413,15 @@ async function runCodexAppServerTurn(
       if (
         id !== undefined && method === 'mcpServer/elicitation/request' &&
         opts.mcpUrl && !isPlan && opts.permissionMode === 'on-request' &&
-        p.serverName === 'opentv_session' && p.mode === 'form' &&
+        p?.serverName === 'opentv_session' && p.mode === 'form' &&
         p.requestedSchema?.type === 'object' && !Object.keys(p.requestedSchema.properties ?? {}).length &&
         meta?.codex_approval_kind === 'mcp_tool_call' &&
-        codexGraphTools.has(meta.tool_name)
+        codexCanvasEdits.has(meta.tool_name)
       ) {
-        const accepted = await opts.callbacks.onApprovalRequest(
-          'tool', '确认修改当前画布', previewText(meta.tool_params) ?? meta.tool_name, { tool: meta.tool_name },
-        );
+        const tool = meta.tool_name;
+        const detail = previewText(meta.tool_params) ?? tool;
+        const { heading } = describeAgentApproval({ kind: 'tool', tool, title: tool, detail }, false);
+        const accepted = await opts.callbacks.onApprovalRequest('tool', heading, detail, { tool });
         sendRaw({ jsonrpc: '2.0', id, result: accepted ? { action: 'accept', content: {} } : { action: 'decline' } });
         return;
       }
@@ -626,9 +633,9 @@ async function runCodexAppServerTurn(
           const ev: AgentToolEvent = {
             ...baseEv,
             status: ok ? 'completed' : 'failed',
-            summary: item.server === 'opentv_session' && codexGraphTools.has(item.tool) &&
+            summary: item.server === 'opentv_session' && codexCanvasEdits.has(item.tool) &&
               item.error?.message === 'user rejected MCP tool call'
-              ? '画布修改未获批准。请重试并点击「确认执行」。'
+              ? CANVAS_EDIT_DECLINED
               : summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
             outputPreview: previewText(rawResult, 2400),
             finishedAt,

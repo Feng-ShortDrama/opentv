@@ -50,6 +50,7 @@ import type {
   AgentTurnActivity,
 } from '@shared/agent-types';
 import {
+  CANVAS_EDIT_DECLINED,
   describeAgentApproval,
   formatConsumerAgentError,
   hasStreamingChoiceCardFence,
@@ -576,6 +577,7 @@ const ToolStepRow = React.memo<{
   const hasDetail = Boolean(ev.command || ev.inputPreview || ev.outputPreview || ev.files?.length);
   const isOpen = hasDetail && expanded;
   const localizedLabel = localizeAgentToolLabel(ev.label || ev.tool, isZh);
+  const summary = ev.summary === CANVAS_EDIT_DECLINED ? localizeAgentToolLabel(ev.summary, isZh) : ev.summary;
   const fileOp = ev.fileOp ?? ev.files?.[0];
 
   const headerContent = (
@@ -597,9 +599,9 @@ const ToolStepRow = React.memo<{
           {isZh ? '等待确认' : 'Awaiting approval'}
         </span>
       )}
-      {!ev.waitingApproval && ev.summary && ev.summary !== ev.label && ev.summary !== localizedLabel && (
-        <span className="otv-tool-summary" title={ev.summary}>
-          {ev.summary}
+      {!ev.waitingApproval && summary && summary !== ev.label && summary !== localizedLabel && (
+        <span className="otv-tool-summary" title={summary}>
+          {summary}
         </span>
       )}
       <span className="otv-step-trail">
