@@ -540,15 +540,20 @@ function makeDefaultNodeData(
     Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
     const mode = requestedMode || 'image-to-video';
+    base.mode = mode;
+    base.durationSec = 5;
+    base.generateAudio = false;
+    const preferred = userSettings.defaultModels?.video;
+    if (mode === 'video-extend' && preferred?.startsWith('opendesign:') &&
+      (state.modelsStatus !== 'ready' || state.modelWarnings.some(warning => warning.code === 'media_catalog_failed'))) {
+      return { ...base, model: preferred, providerId: 'opendesign-account' };
+    }
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video, mode,
+      models, providers, accountStatus?.signedIn, 'video', preferred, mode,
     );
     const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.video);
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = mode;
-    base.durationSec = 5;
-    base.generateAudio = false;
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
     const mode = requestedMode || 'text-to-speech';

@@ -789,7 +789,7 @@ const extensionModel = {
   input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
 };
 
-test('OPEND-7190: the Extend tool and a mode-only MCP edit keep the same OpenDesign binding with Atlas configured', async t => {
+async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
   const { state, signIn, providers, home } = await createCatalogFixture(t);
@@ -797,6 +797,10 @@ test('OPEND-7190: the Extend tool and a mode-only MCP edit keep the same OpenDes
   await signIn();
   await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
   await providers.updateUserSettings({ defaultModels: { video: 'opendesign:happywan' } });
+  await providers.listModels({ providerId: 'opendesign-account', modality: 'video' });
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 16 * 60_000);
+  state.mediaStatus = mediaStatus;
   const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
@@ -814,7 +818,13 @@ test('OPEND-7190: the Extend tool and a mode-only MCP edit keep the same OpenDes
   const [updated] = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes;
   const binding = ['opendesign:happywan', 'opendesign-account'];
   assert.deepEqual([created, updated].map(node => [node.data.model, node.data.providerId]), [binding, binding]);
-});
+  if (mediaStatus === 503) {
+    await assert.rejects(providers.resolveModel(updated.data.model, 'video', updated.data.providerId, undefined, updated.data), ModelUnavailableError);
+  }
+}
+
+test('OPEND-7190: the Extend tool and MCP keep the OpenDesign binding with Atlas configured', t => checkExtensionBinding(t, 200));
+test('OPEND-7190: the Extend tool and MCP cannot switch to Atlas during a catalog outage', t => checkExtensionBinding(t, 503));
 
 test('OPEND-7190: picking HappyWan preserves extension, its source edge and the saved ratio for other modes', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
