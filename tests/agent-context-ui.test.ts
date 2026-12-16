@@ -605,6 +605,34 @@ test('OPEND-7254: signing in cancels local sends waiting on a session and keeps 
   assert.equal(store.getState().modal, setup);
 });
 
+test('OPEND-7254: explicit setup survives first login and settings, but never a subsequent workspace switch', async t => {
+  const { store, api } = await loadUi(t);
+  const user = { signedIn: true, userId: 'A', workspaceId: 'one', accountScope: 'first' };
+  api.listAgentSessions = async () => [];
+  api.listAgentTasks = async () => [];
+  let sends = 0;
+  api.startAgentTurn = async () => { sends++; return {}; };
+  store.setState({
+    route: 'workspace', activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
+    providers: [{ enabled: true, kind: 'atlascloud', id: 'atlascloud' }],
+    accountStatus: { signedIn: false }, bootstrapped: true,
+    userSettings: { permissionMode: 'on-request', defaultAgent: { agentId: 'opentv-native' } },
+  });
+  assert.equal(await store.getState().startAgentTurn('p', undefined, { canvasId: 'a', content: 'local only' }), false);
+  const modal = store.getState().modal;
+  assert.equal(modal.pendingAction.originScope, 'local');
+  store.setState({ accountStatus: user });
+  store.setState({ route: 'settings', modal: null });
+  store.setState({ route: 'workspace' });
+  assert.equal(store.getState().modal, modal);
+  store.setState({ route: 'settings', modal: null });
+  store.setState({ accountStatus: { ...user, workspaceId: 'two', accountScope: 'second' } });
+  store.setState({ route: 'workspace' });
+  assert.equal(store.getState().modal, null);
+  assert.deepEqual(store.getState().rejectedTurns, {});
+  assert.equal(sends, 0);
+});
+
 test('OPEND-7254: a late stop cannot repopulate the task list after switching workspaces', async t => {
   const { store, api } = await loadUi(t);
   const old = { ...sessionFixture(), title: 'private title', updatedAt: '2026-01-01T00:00:00.000Z' };

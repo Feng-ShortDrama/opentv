@@ -9,7 +9,7 @@ import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
 import { needsProviderSetupForAgent } from '../utils/providerReadiness';
 import { getTranslations } from '../i18n';
-import { agentDraftKey, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
+import { agentDraftKey, agentDraftScope, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
 
 type Draft = Parameters<AppState['sendAgentMessage']>[2];
 export type SetupDraft = Omit<Draft, 'agentId' | 'modelId' | 'canvasId'>;
@@ -87,6 +87,7 @@ export type SendOptions = {
 export interface AgentContext {
   store: StoreApi<AppState>;
   signal: AbortSignal;
+  setupSignal: AbortSignal;
   prepareCanvas: (projectId: string, canvasId: string) => Promise<string | undefined>;
   pendingSelections: Map<string, PendingSelection>;
   bumpSessionLoadSeq: (key: string) => void;
@@ -138,7 +139,7 @@ export function resolveAgentSend(
 // Read the selection captured by the caller, even if its PATCH settled
 // while the lazy module was loading.
 async function prepareAgentSend(
-  { store, signal, pendingSelections }: AgentContext,
+  { store, signal, setupSignal, pendingSelections }: AgentContext,
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
   pending: PendingSelection | undefined, draft: Draft, options: SendOptions,
   delivery: 'turn' | 'message', saving: Promise<string | undefined>,
@@ -178,8 +179,9 @@ async function prepareAgentSend(
     trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
     // Only a bound model survives setup. Resolve preview IDs against the refreshed catalog.
     const { agentId: _agent, modelId: _model, canvasId: _canvas, ...turn } = draft;
-    openAgentSetup(store, signal, {
-      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, revision, delivery,
+    openAgentSetup(store, setupSignal, {
+      originScope: agentDraftScope(state.accountStatus),
+      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, originSessionId: live?.id, revision, delivery,
       draft: { ...turn, mode: draft.mode ?? live?.mode, reasoning: pending ? live?.reasoning : draft.reasoning },
       agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}),
     });

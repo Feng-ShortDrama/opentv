@@ -181,12 +181,20 @@ export const AgentPanel: React.FC = () => {
 
   const { markRead, isUnread } = useReadTaskResults();
 
-  const composerKey = agentDraftScope(accountStatus) + agentDraftKey(activeProjectId, activeCanvasId ?? undefined, activeSession?.id);
-  const [input, setInput] = useCanvasDraftField<string>(composerKey, activeSession?.localDraft?.content ?? '');
+  // A setup retry can create a session before the server accepts the turn.
+  // Keep the originating composer until confirmation, so rejection and acceptance use one draft.
+  const setup = useAppStore(s => {
+    const pending = s.modal?.kind === 'provider-setup' ? s.modal.pendingAction : undefined;
+    return pending?.kind === 'agent-message' && pending.delivery === 'turn' &&
+      pending.projectId === activeProjectId && pending.canvasId === activeCanvasId ? pending : undefined;
+  });
+  const composerKey = (setup?.originScope ?? agentDraftScope(accountStatus)) +
+    agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
+  const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, activeSession?.localDraft?.mentions ?? []);
-  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, activeSession?.localDraft?.attachments ?? []);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
+  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();

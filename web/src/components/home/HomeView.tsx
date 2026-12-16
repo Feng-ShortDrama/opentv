@@ -95,6 +95,9 @@ export function HomeView() {
   const scope = agentDraftScope(accountStatus);
   const storageKey = homeDraftKey(accountStatus);
   const [texts, updateTexts] = useState<Record<string, string>>({});
+  // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
+  const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
+    ? s.modal.pendingAction.draft.content : undefined);
   const prompt = texts[scope] ?? (storageKey && drafts?.get(storageKey)) ?? '';
   const setPrompt = useCallback((next: React.SetStateAction<string>) => {
     updateTexts(prev => {
@@ -815,7 +818,7 @@ export function HomeView() {
               rows={1}
               aria-label={t.home.composerPlaceholder}
               placeholder={t.home.composerPlaceholder}
-              value={prompt}
+              value={setupPrompt ?? prompt}
               onChange={(e) => {
                 const val = e.target.value;
                 setPrompt(val);

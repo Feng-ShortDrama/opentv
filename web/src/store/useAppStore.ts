@@ -1185,6 +1185,7 @@ function createAppStore(
   host?: StoreHost,
 ) {
   let accountLifetime = new AbortController();
+  let setupLifetime = new AbortController();
   const sessionLoadSeq = new Map<string, number>();
 
   function bumpSessionLoadSeq(key: string): number {
@@ -1555,6 +1556,7 @@ function createAppStore(
   const toastTimers = new Set<number>();
   signal.addEventListener('abort', () => {
     accountLifetime.abort();
+    setupLifetime.abort();
     pendingSelections.clear();
     workspaceNavSeq++;
     loginAttempt++;
@@ -5131,6 +5133,12 @@ function createAppStore(
         before?.accountScope !== next?.accountScope)) {
       accountLifetime.abort();
       accountLifetime = new AbortController();
+      // A visible setup dialog may survive the first sign-in for an explicit retry.
+      // Never resume a hidden dialog or carry one to another account or workspace.
+      if (before?.signedIn || state.modal?.kind !== 'provider-setup') {
+        setupLifetime.abort();
+        setupLifetime = new AbortController();
+      }
       pendingSelections.clear();
       blockingAgentSessions.clear();
       store.setState({
@@ -5165,7 +5173,7 @@ function createAppStore(
   }
 
   const agentContext: AgentContext = {
-    store, get signal() { return accountLifetime.signal; },
+    store, get signal() { return accountLifetime.signal; }, get setupSignal() { return setupLifetime.signal; },
     pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas, prepareCanvas,
   };
   return Object.assign(store, { setCapabilities, agentContext });
