@@ -202,7 +202,7 @@ async function createTv104Fixture(t: TestContext) {
     mediaStatus: number;
     running?: boolean;
     terminalStatus?: 'failed' | 'expired' | 'cancelled';
-    videoCost?: number | string;
+    videoCost?: number | string | null;
     rejectSubmit?: boolean;
     holdSubmit?: Promise<void>;
     submitStarted?: boolean;
@@ -360,7 +360,7 @@ async function createTv104Fixture(t: TestContext) {
       state.videoReads.push(url);
       if (state.terminalStatus) return json({ status: state.terminalStatus });
       if (state.running) return json({ status: 'running' });
-      return json({ status: 'succeeded', actual_cost_usd: state.videoCost ?? 0.18 });
+      return json({ status: 'succeeded', actual_cost_usd: state.videoCost === null ? undefined : state.videoCost ?? 0.18 });
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
@@ -1387,12 +1387,38 @@ async function videoOrderFixture(t: TestContext) {
   return { studio, runtime, run, read, takes, usage, recover, cancel, state, pageUrl };
 }
 
+test('OPEND-7143: distinguish settled, estimated and zero-cost videos through the gateway', async t => {
+  const { run, usage, state } = await videoOrderFixture(t);
+  state.videoCost = null;
+  assert.equal((await run()).status, 200);
+  const estimated = await usage();
+  assert.equal(estimated.totalCostUsd, 0.18);
+  assert.equal(estimated.settledCostUsd, undefined);
+
+  state.videoCost = 0;
+  assert.equal((await run()).status, 200);
+  const free = await usage();
+  assert.equal(free.settledCostUsd, 0);
+  assert.equal(free.unknownCostCount, undefined);
+
+  state.videoCost = 1;
+  assert.equal((await run()).status, 200);
+  const mixed = await usage();
+  assert.equal(mixed.totalGenerations, 3);
+  assert.equal(mixed.totalCostUsd, 1.18);
+  assert.equal(mixed.settledCostUsd, 1);
+  assert.equal(mixed.byProject[0].settledCostUsd, 1);
+  assert.equal(mixed.byModel[0].settledCostUsd, 1);
+  assert.deepEqual(mixed.byModality.video, { count: 3, costUsd: 1.18, settledCostUsd: 1 });
+});
+
 test('OPEND-7232: settle before download and recover the original video once', async t => {
   const { studio, run, read, takes, usage, recover, state } = await videoOrderFixture(t);
   state.contentStatus = 503;
   assert.match(await (await run()).text(), /download HTTP 503/);
   const project = await read();
   assert.equal(project.totalCostUsd, 1);
+  assert.equal((await usage()).settledCostUsd, 1);
   assert.equal((await usage()).totalGenerations, 1);
   assert.equal((await takes()).length, 0);
   const order = project.videoOrders![0];
@@ -1423,7 +1449,7 @@ test('OPEND-7232: settle before download and recover the original video once', a
   assert.equal((await read()).totalCostUsd, 2);
   assert.deepEqual((await read()).videoOrders?.map(o => o.taskId), ['vid-task-1', 'vid-task-2']);
   const saved = await usage();
-  assert.deepEqual(saved.byModality.video, { count: 2, costUsd: 2 });
+  assert.deepEqual(saved.byModality.video, { count: 2, costUsd: 2, settledCostUsd: 2 });
   const copy = await studio.store.duplicateCanvas(project.id, order.canvasId);
   assert.deepEqual(await usage(), saved);
   await studio.store.deleteCanvas(project.id, copy.id);
