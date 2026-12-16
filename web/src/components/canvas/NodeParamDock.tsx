@@ -625,7 +625,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadGlb(e.target.files)}
         />
 
-        <div style={{ padding: 'var(--od-space-10) var(--od-space-12) var(--od-space-6)' }}>
+        <div>
           <textarea
             className="otv-dock-textarea"
             rows={2}
@@ -2049,7 +2049,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
         )}
 
-        {/* Row 2 (LibTV-style layered composer box: action pills + spacious prompt input) */}
+        {/* Reference actions and prompt editor */}
         <div className="otv-dock-body">
         <div className="otv-dock-composer-box">
           <div className="otv-dock-top-strip">

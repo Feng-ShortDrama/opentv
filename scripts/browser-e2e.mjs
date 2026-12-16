@@ -336,15 +336,16 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true });
 
-    // 3. Verify Multi-Project Tabs + Multi-Canvas Tabs + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
-    assert.equal(await page.$('[data-testid="add-canvas-btn"], [data-testid="tab-add-project-btn"]'), null);
-    await page.click('[data-testid="canvas-switcher-btn"]');
+    // 3. Verify Multi-Project Tabs + Canvas Switcher + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
+    assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
     await page.locator('[data-testid="add-canvas-btn"]').click();
-    await sleep(350);
-    const canvasTabCount = await page.evaluate(
-      () => document.querySelectorAll('.otv-canvas-tab').length,
-    );
-    assert.ok(canvasTabCount >= 2, `Expected >=2 canvas tabs, got ${canvasTabCount}`);
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="canvas-switcher-btn"]')?.dataset.canvasCount) >= 2);
+    await page.locator('[data-testid="canvas-switcher-btn"]').click();
+    await page.waitForSelector('.otv-canvas-switcher-item[aria-current="page"]');
+    const canvasCount = await page.$$eval('.otv-canvas-switcher-item', items => items.length);
+    assert.ok(canvasCount >= 2, `Expected >=2 canvases, got ${canvasCount}`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="canvas-switcher-popover"]', { hidden: true });
 
     const switcherMeta = await page.evaluate(() => {
       const btn = document.querySelector('[data-testid="tab-switcher-btn"]');

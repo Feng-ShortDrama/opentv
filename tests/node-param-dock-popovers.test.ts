@@ -198,6 +198,61 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.deepEqual(await readNode(), styled);
   });
 
+  it('uses the same compact frame across every canvas node type', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+
+    const root = await makeTempDir('opentv-dock-frame-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    t.after(() => handle.close());
+    const browser = await puppeteer.launch({
+      executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const types = ['text', 'script', 'director', 'image', 'video', 'audio', 'stage3d', 'editor'] as const;
+    const { project, canvas } = await handle.store.createProject({ name: 'Dock frames' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: types.map((type, i) => ({
+        id: type, type, position: { x: (i % 4) * 640, y: Math.floor(i / 4) * 760 },
+        data: { label: type, nodeType: type, status: 'idle', prompt: 'A rainy street' },
+      })),
+      edges: [],
+    });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    for (const type of types) {
+      const selector = `.react-flow__node[data-id="${type}"]`;
+      await page.waitForSelector(selector);
+      await page.$eval(selector, el => (el as HTMLElement).click());
+      await page.waitForSelector(selector + '.selected', { timeout: 5000 });
+      await page.waitForSelector('.otv-param-dock');
+      const frame = await page.$eval('.otv-param-dock', el => {
+        const style = getComputedStyle(el);
+        const composer = el.querySelector('.otv-dock-composer-box');
+        return {
+          border: style.borderWidth,
+          padding: style.padding,
+          innerBackground: composer && getComputedStyle(composer).backgroundColor,
+        };
+      });
+      assert.equal(frame.border, '4px', type);
+      assert.equal(frame.padding, '10px 10px 8px', type);
+      if (type !== 'stage3d' && type !== 'editor') {
+        assert.equal(frame.innerBackground, 'rgba(0, 0, 0, 0)', type);
+      }
+    }
+  });
+
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -273,7 +328,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
             };
           });
           assert.deepEqual(layout, {
-            height: 264, footerHeight: 36, dockScrolls: false, editorScrolls: true, footerVisible: true,
+            height: 224, footerHeight: 36, dockScrolls: false, editorScrolls: true, footerVisible: true,
           }, label);
         }
         await page.locator(target).click();
