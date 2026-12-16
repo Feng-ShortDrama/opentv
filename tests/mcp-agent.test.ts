@@ -2470,10 +2470,10 @@ esac
       '/Applications/OpenDesign TV.app/Contents/Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper';
     const macHelperRuntime = resolveExternalNodeRuntime({
       platform: 'darwin',
-      execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenDesign TV',
+      execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenTV',
       isElectron: true,
       env: { PATH: '' },
-      exists: (candidate) => candidate === helperExec,
+      exists: (candidate) => candidate === helperExec || candidate === helperExec.replaceAll('OpenDesign TV Helper', 'OpenTV Helper'),
     });
     assert.equal(macHelperRuntime.command, helperExec);
     assert.deepEqual(macHelperRuntime.env, { ELECTRON_RUN_AS_NODE: '1' });
@@ -3869,7 +3869,7 @@ if (args.at(-1).includes('FAIL')) {
 describe('desktop rename and managed MCP startup sync', () => {
   it('accepts the renamed Mac binaries in Cursor and VS Code links with only the managed argument', () => {
     const contents = '/Applications/OpenDesign TV.app/Contents/';
-    for (const binary of ['MacOS/OpenDesign TV', 'Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper']) {
+    for (const binary of ['MacOS/OpenTV', 'MacOS/OpenDesign TV', 'Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper']) {
       const entry = { command: contents + binary, args: ['/Users/me/.opentv/run-mcp.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } };
       assert.ok(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', entry)));
       assert.ok(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'stdio', ...entry })));
@@ -3912,8 +3912,8 @@ describe('desktop rename and managed MCP startup sync', () => {
       const previous = win ? repoRoot : path.join(oldContents, 'Resources', 'app-server');
       await mkdir(path.dirname(current), { recursive: true });
       await writeFile(current, '');
-      if (bundle === 'OpenDesign TV.app') {
-        // Dragging the new bundle into Applications need not remove the old one.
+      if (bundle === 'OpenDesign TV.app' || bundle === 'OpenTV.app') {
+        // A manual drag can leave both apps. An in-place update ships both Helpers.
         await mkdir(path.dirname(old), { recursive: true });
         await writeFile(old, '');
       }

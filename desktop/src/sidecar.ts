@@ -1,3 +1,4 @@
+import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
@@ -31,10 +32,7 @@ export function resolveSidecarRuntimeBinary(options: {
     if (path.basename(macOsDir) === 'MacOS') {
       const appName = path.basename(normalized);
       const frameworksDir = path.resolve(macOsDir, '..', 'Frameworks');
-      const helperNames = appName === 'Electron'
-        ? ['Electron Helper']
-        : [`${appName} Helper`, 'Electron Helper'];
-      for (const helper of helperNames) {
+      for (const helper of macHelperNames(appName)) {
         const candidate = path.join(frameworksDir, `${helper}.app`, 'Contents', 'MacOS', helper);
         if (exists(candidate)) {
           return candidate;

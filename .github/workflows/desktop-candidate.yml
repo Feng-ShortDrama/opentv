@@ -434,6 +434,12 @@ jobs:
         run: |
           apps=(release/mac*/"OpenDesign TV.app")
           app="${apps[0]}"
+          plist="$app/Contents/Info.plist"
+          [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OpenTV ]]
+          [[ "$(plutil -extract CFBundleName raw "$plist")" == "OpenDesign TV" ]]
+          [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "OpenDesign TV" ]]
+          test -x "$app/Contents/MacOS/OpenTV"
+          test -x "$app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
           node scripts/smoke-sidecar.cjs "$app"
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
@@ -443,10 +449,11 @@ jobs:
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi
-          for bundle in "$app" "$app/Contents/Frameworks/OpenDesign TV Helper.app"; do
+          for bundle in "$app" "$app/Contents/Frameworks/OpenDesign TV Helper.app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
           node scripts/smoke-pi.cjs "$app"
+          node scripts/smoke-mac-update.mjs release/*.zip
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release
