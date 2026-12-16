@@ -13,7 +13,7 @@ function matrix(overrides: Record<string, string> = {}) {
     encoding: 'utf8', stdio: 'pipe',
     env: {
       ...process.env, PROFILE: 'release', SIGN: 'true', NOTARIZE: 'true',
-      WINDOWS_SIGNER: 'ssign', MAC_ARM64_RUNNER: 'macos-15', INCLUDE_MAC_X64: 'false', INCLUDE_LINUX: 'false',
+      WINDOWS_SIGNER: 'ssign', MAC_ARM64_RUNNER: workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default, INCLUDE_MAC_X64: 'false', INCLUDE_LINUX: 'false',
       ...overrides,
     },
   });
@@ -25,14 +25,17 @@ test('release keeps both default platforms, optional architectures and signing c
   assert.equal(inputs.profile.default, 'release');
   assert.equal(inputs.api_env.default, 'prod');
   assert.equal(inputs.enable_pricing.default, false);
-  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
+  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
   assert.deepEqual(matrix(), [
     { runner: 'windows-2025', arch: 'x64', certum: true },
-    { runner: 'macos-15', arch: 'arm64' },
+    { runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' },
   ]);
   const full = matrix({ INCLUDE_MAC_X64: 'true', INCLUDE_LINUX: 'true', MAC_ARM64_RUNNER: 'macos-26' });
   assert.deepEqual(full.map((job: { runner: string }) => job.runner),
     ['windows-2025', 'macos-26', 'macos-15-intel', 'ubuntu-24.04']);
+  assert.equal(full[1].host, 'macos-26');
+  assert.equal(matrix({ MAC_ARM64_RUNNER: 'macos-15' })[1].host, 'macos-15');
+  assert.throws(() => matrix({ MAC_ARM64_RUNNER: 'invalid' }));
   assert.throws(() => matrix({ SIGN: 'false' }));
   assert.throws(() => matrix({ WINDOWS_SIGNER: 'invalid' }));
   assert.equal(matrix({ SIGN: 'false', NOTARIZE: 'false' })[0].certum, false);
@@ -44,7 +47,7 @@ test('test builds exactly the selected platform without Certum, Intel or notariz
     SIGN: sign, NOTARIZE: 'false',
   });
   assert.deepEqual(single('windows'), [{ runner: 'windows-2025', arch: 'x64', certum: false }]);
-  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', arch: 'arm64' }]);
+  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' }]);
   assert.deepEqual(single('linux'), [{ runner: 'ubuntu-24.04', arch: 'x64' }]);
   assert.throws(() => single('mac-arm64', 'false'));
   assert.throws(() => single('mac-x64'));

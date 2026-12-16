@@ -952,7 +952,7 @@ export function SettingsCenter() {
                   </summary>
                   <div
                     className="otv-sc-card-pad"
-                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}
+                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
                   >
                     {mcpConfig.tools.map((t) => (
                       <span key={t.name} className="otv-sc-pill" style={{ fontFamily: 'var(--otv-font-mono)' }}>

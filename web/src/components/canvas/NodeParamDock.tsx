@@ -42,6 +42,7 @@ import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiText from 'open-design-ui/icons/text';
+import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
@@ -125,6 +126,7 @@ import {
   resolveNodeModeSwitchPatch,
 } from './nodeModeSelection';
 import { useI18n } from '@/store/useI18n';
+import { queueCopy } from '@/i18n/video-orders';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { buildWorkspacePath } from '@/router/paths';
 import { isHostChromeMode } from '@/utils/hostChrome';
@@ -918,6 +920,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const connectNodes = useAppStore((s) => s.connectNodes);
   const deleteEdges = useAppStore((s) => s.deleteEdges);
   const runNode = useAppStore((s) => s.runNode);
+  const jobs = useAppStore((s) => s.jobs);
+  const cancelJob = useAppStore((s) => s.cancelJob);
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
   const openDirector3D = useAppStore((s) => s.openDirector3D);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
@@ -1055,8 +1059,25 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   }, [openPopKind]);
 
   const isZh = locale === 'zh-CN';
+  const qCopy = queueCopy[locale];
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
-  const isRunning = node.data.status === 'running' || node.data.status === 'queued';
+  const isActive = node.data.status === 'running';
+  const isQueued = node.data.status === 'queued';
+  const isRunning = isActive || isQueued;
+  const queuedJob = useMemo(
+    () =>
+      isQueued
+        ? jobs.find(
+            (j) =>
+              j.nodeId === node.id &&
+              (!activeProjectId || j.projectId === activeProjectId) &&
+              (!activeCanvasId || j.canvasId === activeCanvasId) &&
+              j.status === 'queued' &&
+              j.cancellable !== false,
+          )
+        : undefined,
+    [isQueued, jobs, node.id, activeProjectId, activeCanvasId],
+  );
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
   const nodeModality = getModalityForNode(node.type);
@@ -4038,70 +4059,105 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <span
               className={cn(
                 'otv-dock-run-wrap',
-                isRunning && 'is-running',
-                isRunBlocked && 'is-disabled',
+                isActive && 'is-running',
+                ((isQueued && !queuedJob) || (!isQueued && isRunBlocked)) && 'is-disabled',
               )}
               title={
-                conflict?.message ??
-                mediaIssue?.message ??
-                (voiceBlocked ? voiceLabel : undefined) ??
-                (invalidUpscale
-                  ? upscaleWarning
-                  : !nodeModelCheck.ready
-                    ? nodeModelCheck.reason
-                    : effectiveModelPresentation
-                      ? isZh
-                        ? `预计生成约 ${effectiveModelPresentation.etaLabel}`
-                        : `Est. ~${effectiveModelPresentation.etaLabel}`
-                      : undefined)
+                isQueued
+                  ? queuedJob
+                    ? qCopy.cancelQueueNoCharge
+                    : qCopy.queuedWaiting
+                  : conflict?.message ??
+                    mediaIssue?.message ??
+                    (voiceBlocked ? voiceLabel : undefined) ??
+                    (invalidUpscale
+                      ? upscaleWarning
+                      : !nodeModelCheck.ready
+                        ? nodeModelCheck.reason
+                        : effectiveModelPresentation
+                          ? isZh
+                            ? `预计生成约 ${effectiveModelPresentation.etaLabel}`
+                            : `Est. ~${effectiveModelPresentation.etaLabel}`
+                          : undefined)
               }
             >
-              {costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
-              <Button
-                type="button"
-                aria-describedby={costLabel ? costId : undefined}
-                variant={isRunBlocked ? 'secondary' : 'primary'}
-                size="xs"
-                className="otv-dock-run-btn"
-                data-testid="dock-run-btn"
-                data-unavailable={isRunBlocked ? 'true' : undefined}
-                disabled={isRunBlocked}
-                loading={isRunning}
-                icon={
-                  isRunning
-                    ? undefined
-                    : isRunBlocked
-                      ? <RiLockLine size={12} aria-hidden="true" />
-                      : <RiFlashlightLine size={13} aria-hidden="true" />
-                }
-                onClick={handleRun}
-              >
-                <span>
-                  {conflict
-                    ? conflictAction
-                    : mediaIssue
-                      ? translations.workspace.replaceMedia
-                      : catalogPending
-                        ? catalogLabel
-                        : voiceBlocked && nodeModelCheck.ready
-                          ? voiceLabel
-                          : isRunBlocked
-                            ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
-                              ? isZh
-                                ? '请先登录'
-                                : 'Sign in required'
-                              : isZh
-                                ? '当前不可用'
-                                : 'Unavailable'
-                            : embedded && (node.data.outputAssets?.length ?? 0) > 0
-                              ? isZh
-                                ? '更新生成'
-                                : 'Update'
-                              : isZh
-                                ? '生成'
-                                : 'Generate'}
-                </span>
-              </Button>
+              {!isRunning && costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
+              {isQueued ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  className="otv-dock-run-btn"
+                  data-testid="dock-run-btn"
+                  disabled={!queuedJob}
+                  title={queuedJob ? qCopy.cancelQueueNoCharge : qCopy.queuedWaiting}
+                  icon={
+                    queuedJob ? (
+                      <RiCloseLine size={12} aria-hidden="true" />
+                    ) : (
+                      <RiTimeLine size={12} aria-hidden="true" />
+                    )
+                  }
+                  onClick={() => {
+                    if (!queuedJob) return;
+                    trackUiClick('canvas_run', 'cancel_job', {
+                      option_value: queuedJob.kind,
+                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                    });
+                    void cancelJob(queuedJob.id);
+                  }}
+                >
+                  <span>{queuedJob ? qCopy.cancelQueueShort : qCopy.queued}</span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  aria-describedby={!isRunning && costLabel ? costId : undefined}
+                  variant={isRunBlocked ? 'secondary' : 'primary'}
+                  size="xs"
+                  className="otv-dock-run-btn"
+                  data-testid="dock-run-btn"
+                  data-unavailable={isRunBlocked ? 'true' : undefined}
+                  disabled={isRunBlocked}
+                  loading={isActive}
+                  icon={
+                    isActive
+                      ? undefined
+                      : isRunBlocked
+                        ? <RiLockLine size={12} aria-hidden="true" />
+                        : <RiFlashlightLine size={13} aria-hidden="true" />
+                  }
+                  onClick={handleRun}
+                >
+                  <span>
+                    {isActive
+                      ? qCopy.generatingShort
+                      : conflict
+                        ? conflictAction
+                        : mediaIssue
+                          ? translations.workspace.replaceMedia
+                          : catalogPending
+                            ? catalogLabel
+                            : voiceBlocked && nodeModelCheck.ready
+                              ? voiceLabel
+                              : isRunBlocked
+                                ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
+                                  ? isZh
+                                    ? '请先登录'
+                                    : 'Sign in required'
+                                  : isZh
+                                    ? '当前不可用'
+                                    : 'Unavailable'
+                                : embedded && (node.data.outputAssets?.length ?? 0) > 0
+                                  ? isZh
+                                    ? '更新生成'
+                                    : 'Update'
+                                  : isZh
+                                    ? '生成'
+                                    : 'Generate'}
+                  </span>
+                </Button>
+              )}
             </span>
           </div>
         </div>

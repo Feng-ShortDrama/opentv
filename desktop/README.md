@@ -212,6 +212,8 @@ controlled feed before enabling public distribution.
 
 ## Windows x64 acceptance checklist
 
+Use the [macOS and Windows release checklist](../docs/qa/desktop-parity.md) for signed builds, cross-platform comparisons and known regressions.
+
 After native media preparation run `npm --prefix desktop run pack:win`.
 This builds assisted NSIS with a stable app ID and a distinct setup name.
 The optional portable target has its own filename and only prompts for updates.
@@ -242,6 +244,12 @@ artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
+Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
+Select `macos-15` or `macos-26` in `mac_arm64_runner` to use GitHub-hosted
+runners. Both macOS 15 hosts share the same R2 keys and artifact names.
+Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
+packaged smoke tests all run on the target architecture.
+
 For a single internal download, choose `profile=test` and `test_platform`
 (`windows`, `mac-arm64` or `linux`). Windows skips signing and approval.
 Mac requires signing and skips notarization. Intel is excluded. This choice
@@ -267,7 +275,10 @@ Both signed modes use the hardened runtime and verify the Developer ID
 signature and JIT permission on the main app and Node-mode Helper.
 Without notarization, Gatekeeper may reject the download. The workflow
 logs the `spctl` assessment without failing the build. With notarization,
-the app must pass `xcrun stapler validate`. Check Gatekeeper on a fresh Mac
+the app must pass `xcrun stapler validate` and Gatekeeper must report
+`Notarized Developer ID`. Signed builds also verify the packaged binaries'
+architecture and check that FFmpeg and ffprobe target macOS 12.0.
+Check Gatekeeper on a fresh Mac
 and test the actual downloaded DMG and extracted ZIP on both chips.
 
 ### Windows signing

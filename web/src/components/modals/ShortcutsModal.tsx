@@ -47,7 +47,7 @@ export function ShortcutsModal() {
     <div className="otv-modal-backdrop" onClick={closeModal}>
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <RiKeyboardBoxLine size={16} />
             <h2 className="otv-modal-title">{t.modals.shortcutsTitle}</h2>
           </div>
@@ -60,18 +60,18 @@ export function ShortcutsModal() {
             onClick={closeModal}
           />
         </div>
-        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-8)' }}>
           {items.map((item) => (
             <div
               key={item.key}
               className="otv-form-row"
               style={{
-                padding: '8px 12px',
+                padding: 'var(--od-space-8) var(--od-space-12)',
                 borderRadius: 'var(--otv-radius-sm)',
                 background: 'var(--otv-surface-2)',
               }}
             >
-              <span style={{ fontSize: 12 }}>{item.desc}</span>
+              <span style={{ fontSize: 'var(--od-text-sm)' }}>{item.desc}</span>
               <span className="otv-badge" style={{ fontFamily: 'var(--otv-font-mono)' }}>{item.key}</span>
             </div>
           ))}
