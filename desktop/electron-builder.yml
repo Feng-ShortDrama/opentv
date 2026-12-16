@@ -1,4 +1,6 @@
-appId: io.opentv.desktop
+# Channel-specific appId, protocols, fileAssociations and shortcuts.
+extends: file:scripts/channel.cjs
+electronLanguages: [en, zh_CN, ja, ko]
 productName: OpenDesign TV
 copyright: Copyright © OpenTV Contributors
 artifactName: OpenDesign-TV-${version}-${os}-${arch}.${ext}
@@ -58,6 +60,7 @@ mac:
   # ShipIt relaunches from the installed path. Keep its executable identity
   # independent of the display name and the DMG's OpenDesign TV.app filename.
   extendInfo:
+    CFBundleLocalizations: [en, zh_CN, ja, ko]
     CFBundleExecutable: OpenTV
   icon: build/icon.icns
   category: public.app-category.video
@@ -105,8 +108,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: OpenDesign TV
-  uninstallDisplayName: OpenDesign TV
 
 linux:
   executableName: opentv

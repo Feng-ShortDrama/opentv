@@ -1,3 +1,4 @@
+import { readLogTail, reserveH3, rotateH3Log } from '../storage-maintenance.ts';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, writeSync } from 'node:fs';
@@ -1090,7 +1091,8 @@ export async function generateLocalVideo(
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
 
   if (engine === 'h3c') {
-    return generateViaH3cCli(opts);
+    const release = await reserveH3('use');
+    return generateViaH3cCli(opts).finally(release);
   }
   if (engine === 'sglang') {
     return generateViaSglangVideo(opts);
@@ -1389,8 +1391,7 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
   let progressPercent: number | undefined;
   let progressDetail: string | undefined;
   try {
-    const raw = await readFile(logPath, 'utf8');
-    const slice = raw.length > 64 * 1024 ? raw.slice(-64 * 1024) : raw;
+    const slice = await readLogTail(logPath);
     const parsed = parseLogTail(slice, 16);
     lines = parsed.lines;
     progressPercent = running ? parsed.progressPercent : undefined;
@@ -1536,8 +1537,11 @@ export async function launchLocalH3StartScript(
   const command = [bin, ...args.map((a) => (a.includes(' ') ? `"${a}"` : a))].join(' ');
   const startedAt = new Date().toISOString();
 
-  const logFd = openSync(logPath, 'a');
+  const release = await reserveH3('use');
+  let logFd: number | undefined;
   try {
+    await rotateH3Log(logPath);
+    logFd = openSync(logPath, 'a', 0o600);
     writeSync(logFd, `\n--- [${startedAt}] Launching: ${command} ---\n`);
     const child = spawn(bin, args, {
       cwd: repoRoot,
@@ -1566,9 +1570,14 @@ export async function launchLocalH3StartScript(
       }
       clearLocalH3DoctorCache();
     });
+    child.once('close', release);
+    release.transfer(child.pid);
     child.unref();
+  } catch (error) {
+    await release();
+    throw error;
   } finally {
-    closeSync(logFd);
+    if (logFd !== undefined) closeSync(logFd);
   }
 
   clearLocalH3DoctorCache();

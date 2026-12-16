@@ -1,0 +1,124 @@
+import { renameSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+function inside(parent: string, file: string) {
+  const rel = path.relative(parent, file);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+export async function directorySafe(dir: string, paths: { home: string; temp: string; profile?: string; projects: string }) {
+  // macOS /var is itself an alias. Resolve trusted OS anchors only, then
+  // reject links (including Windows junctions) at every level below them.
+  const anchor = [paths.home, paths.temp, ...(paths.profile ? [path.dirname(paths.profile)] : [])].find(base => inside(base, dir))
+    ?? path.parse(dir).root;
+  let current = anchor;
+  for (const part of path.relative(anchor, dir).split(path.sep)) {
+    current = path.join(current, part);
+    const info = await lstat(current);
+    if (!info.isDirectory()) return false;
+    if (await lstat(path.join(current, 'project.json')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    })) return false;
+  }
+  const info = await lstat(dir);
+  if (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o022))) return false;
+  const projects = await realpath(paths.projects).catch(() => path.resolve(paths.projects));
+  const canonical = await realpath(dir);
+  return !inside(projects, canonical) && !inside(canonical, projects);
+}
+
+export const managedNames = {
+  templates: /^[a-f0-9]{64}\.zip$/,
+  vision: /^[a-f0-9]{16}$/,
+  models: /^FL2VA\/(?:transformer|text_encoder|audio_vae|video_vae\/source)\/model(?:-\d+-of-\d+)?\.safetensors$/,
+};
+
+// Mark each participant before checking for conflicts. Simultaneous operations
+// can both back off, but cannot both pass. PID checks tolerate a crashed owner.
+export async function reserveH3(mode: 'use' | 'clean', home = os.homedir()) {
+  const root = path.join(home, '.opentv', 'h3-activity');
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  let marker = path.join(root, `${mode}-${process.pid}-${randomUUID()}`);
+  await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
+  const release = () => unlink(marker).catch(() => undefined);
+  try {
+    for (const name of await readdir(root)) {
+      const owner = /^(use|clean)-(\d+)-[a-f0-9-]{36}$/.exec(name);
+      if (!owner || path.join(root, name) === marker || (mode === 'use' && owner[1] === 'use')) continue;
+      try {
+        process.kill(Number(owner[2]), 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+      }
+      throw new Error('Local H3 is busy');
+    }
+    // Detached setup can outlive the sidecar. Hand the lease to its actual
+    // process before yielding back to JS, and remove it on child close.
+    return Object.assign(release, {
+      transfer(pid: number | undefined) {
+        if (!pid) return;
+        const next = path.join(root, `${mode}-${pid}-${randomUUID()}`);
+        renameSync(marker, next);
+        marker = next;
+      },
+    });
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
+export async function readLogTail(file: string) {
+  const handle = await open(file, 'r');
+  try {
+    const size = (await handle.stat()).size;
+    const buf = Buffer.alloc(Math.min(64 * 1024, size));
+    const { bytesRead } = await handle.read(buf, 0, buf.length, size - buf.length);
+    return buf.toString('utf8', 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+// The detached setup process owns the fd until exit. Rotate between launches.
+export async function rotateH3Log(file: string) {
+  const info = await lstat(file).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!info) return;
+  if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe local log');
+  if (info.size >= 8 * 1024 * 1024) await rename(file, file + '.1');
+}
+
+// Keep the current artifact, then retain the newest entries within the budget.
+// Never recurse into build scratch directories or remove unrecognized files.
+export async function pruneCache(current: string, kind: 'vision' | 'templates',
+  budget = kind === 'templates' ? 2 * 1024 ** 3 : 64 * 1024 ** 2, now = Date.now()) {
+  const dir = path.dirname(current);
+  const home = os.homedir();
+  const paths = {
+    home, temp: os.tmpdir(), projects: path.resolve(process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(home, 'OpenTVProjects')),
+  };
+  if (!await directorySafe(dir, paths)) return;
+  const files = [];
+  for (const name of await readdir(dir)) {
+    if (!managedNames[kind].test(name)) continue;
+    const file = path.join(dir, name);
+    const info = await lstat(file).catch(() => null);
+    if (info?.isFile() && info.nlink === 1) files.push({ file, size: info.size, time: info.mtimeMs });
+  }
+  let remaining = budget - (files.find(entry => entry.file === current)?.size ?? 0);
+  for (const entry of files.sort((a, b) => b.time - a.time)) {
+    if (entry.file === current) continue;
+    if (entry.time < now - 30 * 86400_000 || entry.size > remaining) {
+      if (!await directorySafe(dir, paths)) return;
+      await unlink(entry.file).catch(() => undefined);
+    } else {
+      remaining -= entry.size;
+    }
+  }
+}

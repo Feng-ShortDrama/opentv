@@ -202,7 +202,9 @@ export class DesktopSidecarManager {
       options.preferredPort ??
       (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535
         ? envPort
-        : DEFAULT_SIDECAR_PORT);
+        // Leave the conventional MCP port to the stable profile, even if the
+        // candidate starts first or both apps probe for a port at once.
+        : desktopEnvironment?.candidate ? 0 : DEFAULT_SIDECAR_PORT);
   }
 
   get origin(): string {

@@ -57,6 +57,50 @@ Test has no configured R2 release mirror. Templates that depend on
 production-only downloads may be unavailable. OpenDesign TV does not substitute
 production links when a Test service is unavailable.
 
+## Profiles, storage and activation
+
+Release builds keep the original `OpenTV` Electron profile and the default
+`~/.opentv/runtime.json`. The CLI and release app respect a live owner's PID
+when publishing or removing this file. Use `OPENTV_RUNTIME_PATH` for a
+dedicated CLI discovery file when running both.
+
+A binary built with `OPENTV_API_ENV=test` uses the `OpenTV-Candidate` profile,
+a separate single-instance lock and an ephemeral loopback port. The sidecar
+and bundled MCP read `~/.opentv/desktop-candidate/<test|prod>/runtime.json`.
+Switching the API environment keeps the candidate identity. Both apps can
+still access the same projects and local weights. Avoid editing the same
+project in both windows. On macOS, keep the candidate in a separate folder or
+rename its app bundle before copying it into Applications. The test installer
+script uses `OpenDesign TV Candidate.app` for the new bundle identifier.
+
+**Settings → General → Storage and cache** scans the configured projects
+folder, default MiniMax H3 directory, template bundles, Vision binaries,
+logs and crash dumps. Refresh to update logical file sizes. Projects are
+read-only. The native confirmation shows the eligible byte count for the
+selected group. Only recognized files can be removed. H3 cleanup requires
+the installation marker and idle application workers. Stop any independent
+H3 processes first. Externally linked weights are skipped. To use existing
+weights on another disk, follow the [offline installation instructions](../scripts/local-h3/README.md).
+
+On a new download or compilation, the default caches retain recent files
+for up to 30 days within 2 GiB (templates) and 64 MiB (Vision), keeping the
+current artifact. H3 rotates a log of at least 8 MiB on the next launch.
+The sidecar writes to stderr. Each Electron profile records current paths in
+`layout.json` with `formatVersion: 1`. The app never migrates files at startup.
+Unknown versions and malformed manifests disable manual cleanup.
+
+Release installers associate `.odtv` with the existing ZIP import format.
+To use it, rename an exported `.opendesign-tv.zip` archive to end in `.odtv`.
+Some OS handlers match only the final extension of legacy double suffixes.
+Use Open With or the in-app importer in that case. Generic ZIP files keep
+their usual handler. Candidates can import the same files manually.
+
+The release protocol supports `opendesign-tv://open?project=<id>` and
+`opendesign-tv://template?id=<id>`. The latter opens a preview. Replace
+the scheme with `opendesign-tv-candidate` for QA. IDs allow ASCII letters,
+digits, underscores and hyphens, up to 128 characters. Other parameters,
+paths and fragments are rejected.
+
 ## OpenDesign Cloud connector
 
 Keep npm optional dependencies enabled. The root lock pins

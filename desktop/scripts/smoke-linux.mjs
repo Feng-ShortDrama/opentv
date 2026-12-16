@@ -32,6 +32,10 @@ async function checkAccount(page, origin) {
   await page.waitForSelector('[data-testid="settings-modal"]');
   assert.equal(Boolean(await page.$('[data-testid="settings-api-environment"]')), candidate);
 
+  await page.waitForSelector('[data-testid="storage-panel"] .otv-sc-row-label');
+  const inventory = await page.evaluate(() => window.__OPENTV_DESKTOP__.storage('scan'));
+  assert.equal(inventory.find(row => row.group === 'projects').reclaimable, 0);
+
   // Exercise the real settings button up to the POST boundary. Never send
   // the login request to the server or start a live authorization session.
   await page.goto(origin + '/settings/account');
@@ -148,7 +152,9 @@ async function launch(previous) {
     }
     const pid = findSidecar(app.pid);
     assert.ok(pid, 'No bundled sidecar child');
-    const runtimeFile = path.join(home, '.opentv', 'runtime.json');
+    const runtimeFile = path.join(home, '.opentv', candidate ? 'desktop-candidate/test' : '.', 'runtime.json');
+    const profile = path.join(home, '.config', candidate ? 'OpenTV-Candidate' : 'OpenTV');
+    assert.equal(JSON.parse(readFileSync(path.join(profile, 'layout.json'), 'utf8')).runtime, runtimeFile);
     const runtime = JSON.parse(readFileSync(runtimeFile, 'utf8'));
     assert.equal(runtime.pid, Number(pid));
     assert.equal(runtime.origin, origin);

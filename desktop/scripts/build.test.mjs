@@ -34,6 +34,21 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('candidate keeps separate OS handlers and leaves stable project associations alone', async t => {
+  const old = process.env.OPENTV_API_ENV;
+  t.after(() => {
+    if (old === undefined) delete process.env.OPENTV_API_ENV;
+    else process.env.OPENTV_API_ENV = old;
+  });
+  process.env.OPENTV_API_ENV = 'test';
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  assert.equal(new WinPackager(packager).appInfo.id, 'io.opentv.desktop.candidate');
+  assert.equal(packager.config.nsis.shortcutName, 'OpenDesign TV Candidate');
+  assert.deepEqual(packager.config.fileAssociations, []);
+  assert.deepEqual(packager.config.protocols[0].schemes, ['opendesign-tv-candidate']);
+});
+
 test('Mac DMG and updater preserve both installed paths and the pre-launch MCP command', async t => {
   const { createMacApp } = require('app-builder-lib/out/electron/electronMac.js');
   const { parsePlistFile, savePlistFile } = require('app-builder-lib/out/util/plist.js');
@@ -58,6 +73,10 @@ test('Mac DMG and updater preserve both installed paths and the pre-launch MCP c
   assert.equal(info.CFBundleName, 'OpenDesign TV');
   assert.equal(info.CFBundleDisplayName, 'OpenDesign TV');
   assert.equal(info.CFBundleExecutable, 'OpenTV');
+  assert.deepEqual(info.CFBundleLocalizations, ['en', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(info.CFBundleURLTypes.flatMap(type => type.CFBundleURLSchemes), ['opendesign-tv']);
+  assert.deepEqual(info.CFBundleDocumentTypes.flatMap(type => type.CFBundleTypeExtensions),
+    ['odtv', 'opendesign-tv.zip', 'opentv.zip']);
   assert.equal(await readFile(path.join(contents, 'MacOS', 'OpenTV'), 'utf8'), 'Electron');
 
   // SQRLUpdater only permits renaming when the installed filename matches its

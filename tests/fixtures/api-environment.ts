@@ -26,6 +26,13 @@ const web = test ? 'https://open-design.powerformer.net' : 'https://open-design.
 const other = test ? 'https://open-design.ai' : 'https://open-design.powerformer.net';
 const go = test ? 'https://corouter.powerformer.net/' : 'https://go.open-design.ai/';
 const candidate = desktopEnvironment?.candidate;
+const { resolveRuntimeStatePath } = await import('../../server/mcp/runtime-path.ts');
+assert.equal(resolveRuntimeStatePath(), path.join(candidate?.home ?? path.join(os.homedir(), '.opentv'), 'runtime.json'));
+if (candidate) {
+  assert.equal(resolveRuntimeStatePath({ OPENTV_RUNTIME_PATH: 'shared' }), path.join(candidate.home, 'runtime.json'));
+  const { DesktopSidecarManager } = await import('../../desktop/src/sidecar.ts');
+  assert.equal(new DesktopSidecarManager({ appRoot: '.', projectsDir: '.' }).preferredPort, 0);
+}
 assert.equal(API_ENV, expected);
 assert.deepEqual(provider.resolveAmrProfile(), {
   profileName: expected, apiUrl: api, linkUrl: link, loginUrl: web + '/cloud/login',

@@ -35,6 +35,7 @@ declare module 'electron' {
     static getFocusedWindow(): BrowserWindow | null;
     readonly webContents: {
       mainFrame: unknown;
+      getURL(): string;
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
       focus?(): void;
@@ -88,8 +89,8 @@ declare module 'electron' {
     hide(): void;
     focus?(options?: { steal?: boolean }): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
-    on(event: 'open-file', listener: (event: { preventDefault(): void }, path: string) => void): void;
-    on(event: 'second-instance', listener: (event: unknown, argv: string[]) => void): void;
+    on(event: 'open-file' | 'open-url', listener: (event: { preventDefault(): void }, path: string) => void): void;
+    on(event: 'second-instance', listener: (event: unknown, argv: string[], cwd: string) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 

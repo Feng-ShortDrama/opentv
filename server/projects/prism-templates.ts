@@ -1,3 +1,4 @@
+import { pruneCache } from '../storage-maintenance.ts';
 import { API_ENV, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -470,11 +471,14 @@ export class PrismTemplateCatalog {
 
     const cachedFile = this.bundleCachePath(bundleSha256);
     if (existsSync(cachedFile)) {
-      const existing = await readFile(cachedFile);
-      if (sha256Hex(existing) === bundleSha256 && (!bundleBytes || existing.length === bundleBytes)) {
+      const existing = await readFile(cachedFile).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null; // A concurrent cache cleanup won the race.
+      });
+      if (existing && sha256Hex(existing) === bundleSha256 && (!bundleBytes || existing.length === bundleBytes)) {
         return existing;
       }
-      await rm(cachedFile, { force: true }).catch(() => undefined);
+      if (existing) await rm(cachedFile, { force: true }).catch(() => undefined);
     }
 
     const trusted = API_ENV === 'test'
@@ -508,6 +512,10 @@ export class PrismTemplateCatalog {
     await rename(tmp, cachedFile).catch(async () => {
       await rm(tmp, { force: true }).catch(() => undefined);
     });
+    // Custom caches can be shared with other tools. Only expire our own.
+    if (path.resolve(os.homedir(), '.opentv', 'cache', API_ENV === 'test' ? 'test' : '.') === this.cacheDir) {
+      await pruneCache(cachedFile, 'templates').catch(() => undefined);
+    }
     return bytes;
   }
 }

@@ -1,7 +1,8 @@
+import lockfile from 'proper-lockfile';
+import { resolveRuntimeStatePath } from './runtime-path.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { renameWithRetry } from '../rename-with-retry.ts';
 
@@ -19,16 +20,7 @@ export interface OpenTvRuntimeState {
   managedBy: 'server' | 'desktop-sidecar';
 }
 
-export function resolveOpenTvHome(env: NodeJS.ProcessEnv = process.env): string {
-  const custom = env.OPENTV_HOME?.trim();
-  return path.resolve(custom || path.join(os.homedir(), '.opentv'));
-}
-
-export function resolveRuntimeStatePath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.OPENTV_RUNTIME_PATH?.trim();
-  if (override) return path.resolve(override);
-  return path.join(resolveOpenTvHome(env), 'runtime.json');
-}
+export { resolveOpenTvHome, resolveRuntimeStatePath } from './runtime-path.ts';
 
 export async function readRuntimeState(
   runtimePath = resolveRuntimeStatePath(),
@@ -52,26 +44,56 @@ export async function readRuntimeState(
   }
 }
 
+// Serialize check + replace and check + unlink across the CLI and desktop.
+// A lock lives only for the filesystem operation, never for the process lifetime.
+async function withRuntimeLock<T>(file: string, work: () => Promise<T>) {
+  const release = await lockfile.lock(file, {
+    realpath: false, retries: { retries: 8, minTimeout: 20, maxTimeout: 200 },
+  });
+  try {
+    return await work();
+  } finally {
+    await release();
+  }
+}
+
+function isLive(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
 export async function writeRuntimeState(
   state: OpenTvRuntimeState,
   runtimePath = resolveRuntimeStatePath(),
 ): Promise<void> {
   await mkdir(path.dirname(runtimePath), { recursive: true });
-  const tmpPath = `${runtimePath}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    await writeFile(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
-    await renameWithRetry(tmpPath, runtimePath);
-  } finally {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
-  }
+  await withRuntimeLock(runtimePath, async () => {
+    const current = await readRuntimeState(runtimePath);
+    if (current && current.pid !== state.pid && isLive(current.pid)) return;
+    const tmpPath = `${runtimePath}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      await writeFile(tmpPath, JSON.stringify(state, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+      await renameWithRetry(tmpPath, runtimePath);
+    } finally {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+    }
+  });
 }
 
 export async function clearRuntimeStateIfOwned(
   pid = process.pid,
   runtimePath = resolveRuntimeStatePath(),
 ): Promise<boolean> {
-  const current = await readRuntimeState(runtimePath);
-  if (!current || current.pid !== pid) return false;
-  await rm(runtimePath, { force: true }).catch(() => undefined);
-  return true;
+  if (!existsSync(runtimePath)) return false;
+  return withRuntimeLock(runtimePath, async () => {
+    const current = await readRuntimeState(runtimePath);
+    if (!current || current.pid !== pid) return false;
+    await rm(runtimePath, { force: true });
+    return true;
+  });
 }

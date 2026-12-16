@@ -1,3 +1,36 @@
+# Keep OpenTV.exe for the existing installer and signing contracts. Separate
+# the candidate's default destination before the multi-user macros expand.
+!if "${APP_ID}" == "io.opentv.desktop.candidate"
+  !define /redef APP_FILENAME "OpenDesignTV-Candidate"
+  !define OPENTV_SCHEME "opendesign-tv-candidate"
+!else
+  !define OPENTV_SCHEME "opendesign-tv"
+!endif
+
+# electron-builder generates NSIS file associations but no URL handler.
+# Quote both arguments, including installations under a path containing spaces.
+!macro quoteProjectHandler ext
+  WriteRegStr SHELL_CONTEXT "Software\Classes\OpenDesignTV.${ext}\shell\open\command" "" '"$appExe" -- "%1"'
+!macroend
+
+!macro customInstall
+  !if "${APP_ID}" == "io.opentv.desktop"
+    !insertmacro quoteProjectHandler "odtv"
+    !insertmacro quoteProjectHandler "opendesign-tv.zip"
+    !insertmacro quoteProjectHandler "opentv.zip"
+  !endif
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}" "" "URL:OpenDesign TV"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}\shell\open\command" "" '"$appExe" -- "%1"'
+!macroend
+
+!macro customUnInstall
+  ReadRegStr $0 SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}"
+  ${EndIf}
+!macroend
+
 # The assisted installer appends APP_FILENAME to a selected directory.
 # An earlier silent /D install can have any name. Keep its recorded path
 # when the user accepts it, and use the normal guard for new destinations.

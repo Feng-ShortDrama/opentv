@@ -567,7 +567,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
-      mainFrame: {},
+      mainFrame: {}, getURL: () => 'http://localhost/settings/general',
       async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
@@ -751,6 +751,29 @@ describe('desktop update entry points', () => {
         assert.equal(dialogs[1].buttonLabel, zh ? '选择文件夹' : 'Select Folder');
       }
     }
+  });
+
+  test('storage rejects subframes, off-origin windows, raw paths and project deletion', async t => {
+    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    const handle = handlers.get('opentv:storage');
+    await assert.rejects(handle({ ...event, senderFrame: {} }, 'scan'), /Invalid storage/);
+    await assert.rejects(bridge.storage('clean', '../projects'), /Invalid storage/);
+    await assert.rejects(bridge.storage('clean', 'projects'), /Read-only/);
+    event.sender.getURL = () => 'https://other.invalid';
+    await assert.rejects(bridge.storage('scan'), /Invalid storage/);
+  });
+
+  test('Japanese and Korean menus follow explicit and system language changes', async t => {
+    const fixture = await desktopFixture(t, 'darwin', false, 'show', {}, 'ja-JP');
+    assert.equal(fixture.menu[0].submenu[1].label, 'アップデートを確認…');
+    await fixture.bridge.selectFolder();
+    assert.equal(fixture.dialogs[0].buttonLabel, 'フォルダを選択');
+    fixture.setSystemLocale('ko-KR');
+    await fixture.bridge.setLocale('system');
+    assert.equal(fixture.menu[0].submenu[1].label, '업데이트 확인…');
+    fixture.result.resolve({ isUpdateAvailable: false });
+    await fixture.bridge.checkForUpdates();
+    assert.equal(fixture.dialogs[1].buttons[0], '확인');
   });
 
   test('System refreshes the installed menu and update dialog after a live language change', async t => {
