@@ -136,6 +136,21 @@ export function checkRepositoryStorage(
     const smallBuf = smallContents.get(entry.oid);
     const pointer = smallBuf ? parseLfsPointer(smallBuf) : null;
 
+    if (/(?:^|\/)node_modules(?:\/|$)/.test(entry.name)) {
+      errors.push(
+        `${entry.name}: tracked node_modules entry (mode ${entry.mode}) must never be committed to Git. Remove it with git rm.`,
+      );
+    }
+
+    if (entry.mode === '120000') {
+      const target = (smallBuf ? smallBuf.toString('utf8') : runGit(cwd, ['cat-file', '-p', entry.oid]).toString('utf8')).trim();
+      if (/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(target)) {
+        errors.push(
+          `${entry.name}: tracked symlink points to host-specific absolute path "${target}". Remove it from Git.`,
+        );
+      }
+    }
+
     if (size > MAX_ORDINARY_GIT_FILE_BYTES && changed.has(entry.name) && !pointer) {
       errors.push(
         `${entry.name}: ordinary Git file is ${(size / (1024 * 1024)).toFixed(2)} MiB (limit 1 MiB). Put large media/bundles in Git LFS or offload to R2.`,

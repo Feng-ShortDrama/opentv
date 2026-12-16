@@ -1,6 +1,7 @@
 import { API_ENV } from '@shared/api-environment';
 import { apiEnvironment, getHost } from '../../host';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
+import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
@@ -375,7 +376,7 @@ export function SettingsCenter() {
                       setAccountBusy(true);
                       const updated = await refreshAccount(true);
                       setAccountBusy(false);
-                      if (updated?.signedIn) {
+                      if (updated?.signedIn && (updated.billing || !updated.billingSyncWarning)) {
                         const nextScope = formatWorkspaceScope(updated, isZh);
                         const balText = updated.billing
                           ? ` · ${formatUsd(updated.billing.balanceUsd)}`
@@ -591,26 +592,28 @@ export function SettingsCenter() {
                       : 'Open OpenDesign Go to view account quotas, cloud credits, and subscription plans.'}
                   </div>
                 </div>
-                <AttributedOutboundLink
-                  targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
-                  hookId="settings_account_console"
-                  area="settings_account"
-                  element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
-                  variant="secondary"
-                  size="sm"
-                  testId="settings-opendesign-go-link"
-                  icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
-                >
-                  <span>
-                    {accountStatus?.signedIn
-                      ? isZh
-                        ? '管理套餐与积分'
-                        : 'Manage billing'
-                      : isZh
-                        ? '访问 OpenDesign Go'
-                        : 'Open OpenDesign Go'}
-                  </span>
-                </AttributedOutboundLink>
+                <WorkspaceBillingActions>
+                  <AttributedOutboundLink
+                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
+                    hookId="settings_account_console"
+                    area="settings_account"
+                    element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
+                    variant="secondary"
+                    size="sm"
+                    testId="settings-opendesign-go-link"
+                    icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
+                  >
+                    <span>
+                      {accountStatus?.signedIn
+                        ? isZh
+                          ? '管理套餐与积分'
+                          : 'Manage billing'
+                        : isZh
+                          ? '访问 OpenDesign Go'
+                          : 'Open OpenDesign Go'}
+                    </span>
+                  </AttributedOutboundLink>
+                </WorkspaceBillingActions>
               </div>
               )}
 
@@ -692,40 +695,42 @@ export function SettingsCenter() {
                 </div>
                 {standalone && (
                 <div className="otv-sc-row-actions">
-                  <AttributedOutboundLink
-                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
-                    hookId="settings_subscription_manage"
-                    area="settings_usage"
-                    element="manage_subscription"
-                    variant="secondary"
-                    size="sm"
-                    testId="settings-subscription-plans-link"
-                    icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
-                  >
-                    <span>
-                      {accountStatus?.signedIn
-                        ? isZh
-                          ? '管理订阅'
-                          : 'Manage subscription'
-                        : isZh
-                          ? '官网套餐详情'
-                          : 'Official pricing'}
-                    </span>
-                  </AttributedOutboundLink>
-                  {accountStatus?.signedIn && (
+                  <WorkspaceBillingActions>
                     <AttributedOutboundLink
-                      targetKind="billing_recharge"
-                      hookId="settings_subscription_recharge"
+                      targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
+                      hookId="settings_subscription_manage"
                       area="settings_usage"
-                      element="open_recharge"
+                      element="manage_subscription"
                       variant="secondary"
                       size="sm"
-                      testId="settings-subscription-recharge-link"
+                      testId="settings-subscription-plans-link"
                       icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                     >
-                      <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                      <span>
+                        {accountStatus?.signedIn
+                          ? isZh
+                            ? '管理订阅'
+                            : 'Manage subscription'
+                          : isZh
+                            ? '官网套餐详情'
+                            : 'Official pricing'}
+                      </span>
                     </AttributedOutboundLink>
-                  )}
+                    {accountStatus?.signedIn && (
+                      <AttributedOutboundLink
+                        targetKind="billing_recharge"
+                        hookId="settings_subscription_recharge"
+                        area="settings_usage"
+                        element="open_recharge"
+                        variant="secondary"
+                        size="sm"
+                        testId="settings-subscription-recharge-link"
+                        icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
+                      >
+                        <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                      </AttributedOutboundLink>
+                    )}
+                  </WorkspaceBillingActions>
                 </div>
                 )}
               </div>

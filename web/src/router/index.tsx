@@ -1,4 +1,4 @@
-import { use } from 'react';
+import { lazy, Suspense, use } from 'react';
 import { PortalContainer } from '../productRoot';
 import { isHostChromeMode } from '../utils/hostChrome';
 import {
@@ -8,6 +8,7 @@ import {
   type RouteObject,
 } from 'react-router';
 import { useAppStore } from '../store/useAppStore';
+import { loadModuleWithRetry } from '../utils/lazyWithRetry';
 import {
   AssetsPage,
   CanvasPage,
@@ -28,6 +29,12 @@ import {
 } from './lazyPages';
 import { buildWorkspacePath } from './paths';
 
+const LazyRootRouteErrorBoundary = lazy(() =>
+  import('../components/common/RootRouteErrorBoundary').then((m) => ({
+    default: m.RootRouteErrorBoundary,
+  })),
+);
+
 function PricingRoute() {
   return use(PortalContainer) || isHostChromeMode() ? <NotFoundPage /> : <PricingPage />;
 }
@@ -44,10 +51,21 @@ function ProjectIndexRedirect() {
   return <Navigate to={buildWorkspacePath(projectId, 'canvas', defaultCanvasId)} replace />;
 }
 
+function RootRouteErrorBoundary() {
+  return (
+    <Suspense fallback={<div className="otv-route-error" role="alert" data-testid="root-route-error-boundary" />}>
+      <LazyRootRouteErrorBoundary />
+    </Suspense>
+  );
+}
+
 export const appRoutes: RouteObject[] = [
   {
     path: '/',
-    lazy: async () => ({ Component: (await import('../layouts/RootLayout')).RootLayout }),
+    lazy: async () => ({
+      Component: (await loadModuleWithRetry(() => import('../layouts/RootLayout'))).RootLayout,
+    }),
+    ErrorBoundary: RootRouteErrorBoundary,
     children: [
       {
         path: 'settings/:section?',

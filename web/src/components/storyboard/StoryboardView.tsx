@@ -691,6 +691,19 @@ export const StoryboardView: React.FC = () => {
     measuredSpecs(selectedItem.kind, isZh, selectedItem.width, selectedItem.height, selectedItem.durationSec),
   ].filter(Boolean).join(' · ') : '';
 
+  const backToCanvasButton = (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      className="otv-sb-back-pill gap-1"
+      icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
+      onClick={returnToCanvas}
+    >
+      <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
+    </Button>
+  );
+
   return (
     <div ref={setRootEl} className="otv-storyboard" data-testid="storyboard-browser">
       <LazyStyle id="storyboard" css={storyboardCss} />
@@ -931,26 +944,14 @@ export const StoryboardView: React.FC = () => {
 
       {/* Main Content: Overview Mode vs Master-Detail Mode */}
       {selectedItem === null ? (
-        <>
-          <div className="otv-sb-overview">
-            <aside className="otv-sb-overview-audio">{renderAudioSection(false)}</aside>
-            <main className="otv-sb-overview-media">
-              {renderImagesSection(false)}
-              {renderVideosSection(false)}
-            </main>
-          </div>
-          <div className="otv-sb-back-float">
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-sb-back-pill"
-              icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
-              onClick={returnToCanvas}
-            >
-              <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
-            </Button>
-          </div>
-        </>
+        <div className="otv-sb-overview">
+          <aside className="otv-sb-overview-audio">{renderAudioSection(false)}</aside>
+          <main className="otv-sb-overview-media">
+            {renderImagesSection(false)}
+            {renderVideosSection(false)}
+          </main>
+          <div className="otv-sb-overview-footer">{backToCanvasButton}</div>
+        </div>
       ) : (
         <div className="otv-sb-split">
           <aside className="otv-sb-rail">
@@ -959,17 +960,7 @@ export const StoryboardView: React.FC = () => {
               {renderImagesSection(true)}
               {renderVideosSection(true)}
             </div>
-            <div className="otv-sb-rail-footer">
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-sb-back-pill"
-                icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
-                onClick={returnToCanvas}
-              >
-                <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
-              </Button>
-            </div>
+            <div className="otv-sb-rail-footer">{backToCanvasButton}</div>
           </aside>
 
           <main className="otv-sb-detail">

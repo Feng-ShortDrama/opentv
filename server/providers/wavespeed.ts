@@ -30,6 +30,7 @@ export async function listWaveSpeedModels(options: {
   forceRefresh?: boolean;
   preview?: boolean;
   signal?: AbortSignal;
+  onCatalogError?: (error: unknown) => void;
 } = {}): Promise<ModelDescriptor[]> {
   if (!options.apiKey) return [];
   const baseUrl = (options.baseUrl || DEFAULT_WAVESPEED_BASE_URL).replace(/\/$/, '');
@@ -65,7 +66,8 @@ export async function listWaveSpeedModels(options: {
     }
     if (!options.preview) cachedWaveSpeedModels = { key, fetchedAt: Date.now(), models };
     return models;
-  } catch {
+  } catch (error) {
+    options.onCatalogError?.(error);
     return cached?.models ?? [];
   }
 }

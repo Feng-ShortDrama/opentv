@@ -437,15 +437,16 @@ test('first stage messages and setup replay persist the actual session destinati
         if (panel) {
           await page.locator('.react-flow__node[data-id="stage"]').click();
           await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes'));
+          await page.click('.otv-composer-settings-btn');
+          await page.waitForSelector('[data-testid="agent-scope"]');
           await page.click('[data-testid="agent-scope"]');
           await page.locator('[data-testid="agent-scope-option-selected"]').click();
-          await page.click('.otv-composer-settings-btn');
           await page.locator('[data-composer-mode="plan"]').click();
           await page.waitForSelector('[data-testid="agent-scope"][data-value=""]');
           await page.locator('[data-composer-mode="auto"]').click();
-          await page.keyboard.press('Escape');
           await page.click('[data-testid="agent-scope"]');
           await page.locator('[data-testid="agent-scope-option-selected"]').click();
+          await page.keyboard.press('Escape');
           await page.type(input, '@');
           await page.locator('.otv-mention-popover .otv-picker-row').click();
         }
@@ -527,7 +528,7 @@ test('first stage messages and setup replay persist the actual session destinati
             await rejected;
             await page.waitForSelector(confirm + ':enabled');
             assert.equal(await draft(), panel ? '@node:stage Build stage' : 'Build stage');
-            if (panel) assert.ok(await page.$('[data-testid="agent-scope"][data-value="selected"]'));
+            if (panel) assert.ok(await page.$('[data-testid="agent-scope-chip"][data-value="selected"]'));
             assert.equal(sent.length, before);
             if (scenario === 'setup-retry') {
               assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, legacy);

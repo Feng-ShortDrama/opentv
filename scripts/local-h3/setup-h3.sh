@@ -17,6 +17,8 @@ ENGINE="auto"
 INSTALL_DIR="${HOME}/.opentv/local-h3"
 PORT="8188"
 OFFLINE_DIR=""
+BUILD_ONLY=0
+H3C_REV=8974cc055ea9c02fcd14cc27dfda3e1027c05153
 
 usage() {
   cat <<'EOF'
@@ -26,7 +28,8 @@ Options:
   --mirror <default|cn>        Use hf-mirror.com + domestic download hints when set to cn
   --engine <auto|freevideo|h3c|comfyui>
                                Target local inference engine (default: auto)
-  --dir <path>                 Install directory (default: ~/.opentv/local-h3)
+  --dir, --install-dir <path>  Install directory (default: ~/.opentv/local-h3)
+  --build-only                 Compile h3.c without downloading weights or registering
   --port <port>                HTTP port for FreeVideo / ComfyUI (default: 8188)
   --offline-dir <path>         Path to pre-downloaded MiniMax H3 weights directory
   -h, --help                   Show this help
@@ -43,9 +46,13 @@ while [[ $# -gt 0 ]]; do
       ENGINE="${2:-auto}"
       shift 2
       ;;
-    --dir)
+    --dir|--install-dir)
       INSTALL_DIR="${2:-$INSTALL_DIR}"
       shift 2
+      ;;
+    --build-only)
+      BUILD_ONLY=1
+      shift
       ;;
     --port)
       PORT="${2:-8188}"
@@ -90,7 +97,10 @@ node "$SCRIPT_DIR/doctor-h3.mjs" --port "$PORT" --install-dir "$INSTALL_DIR"
 
 # Parse key fields from doctor JSON via Node stdlib
 read_doctor_field() {
-  node -e 'const d = JSON.parse(process.argv[1]); const v = process.argv[2].split(".").reduce((a, k) => (a ? a[k] : undefined), d); if (v !== undefined && v !== null) process.stdout.write(String(v));' "$DOCTOR_JSON" "$1"
+  node -e 'const d = JSON.parse(process.argv[1]);
+    d.h3c = d.services.find(s => s.engine === "h3c");
+    const value = process.argv[2].split(".").reduce((obj, key) => obj?.[key], d);
+    process.stdout.write(String(value ?? ""));' "$DOCTOR_JSON" "$1"
 }
 
 ACTIVE_ENDPOINT="$(read_doctor_field "activeEndpoint")"
@@ -100,12 +110,15 @@ PLATFORM="$(uname -s)"
 ARCH="$(uname -m)"
 
 # 2. Reuse already-running local service immediately without redundant downloads
-if [[ -n "$ACTIVE_ENDPOINT" && -n "$ACTIVE_ENGINE" ]]; then
+if [[ "$BUILD_ONLY" == 1 ]]; then
+  ENGINE=h3c
+elif [[ -n "$ACTIVE_ENDPOINT" && -n "$ACTIVE_ENGINE" && -z "$OFFLINE_DIR" ]]; then
   if [[ "$ENGINE" == "auto" || "$ENGINE" == "$ACTIVE_ENGINE" ]]; then
     log "Detected running ${ACTIVE_ENGINE} service at ${ACTIVE_ENDPOINT} — reusing without re-downloading."
     if [[ "$ACTIVE_ENGINE" == "h3c" ]]; then
       H3C_BIN="$(node -e 'const d = JSON.parse(process.argv[1]); const s = d.services.find(x => x.engine === "h3c"); if (s?.binaryPath) process.stdout.write(s.binaryPath);' "$DOCTOR_JSON")"
       H3C_MODEL_DIR="${ACTIVE_ENDPOINT#h3c://}"
+      "$H3C_BIN" --info -d "$H3C_MODEL_DIR"
       node "$SCRIPT_DIR/register-h3.mjs" \
         --base-url "$ACTIVE_ENDPOINT" \
         --engine h3c \
@@ -163,45 +176,63 @@ if [[ "$ENGINE" == "h3c" ]]; then
   H3C_DIR="${INSTALL_DIR}/h3.c"
   MODEL_DIR="${INSTALL_DIR}/models/MiniMax-H3"
 
-  if [[ -d "${H3C_DIR}/.git" ]]; then
-    log "Updating existing h3.c checkout in ${H3C_DIR}..."
-    git -C "$H3C_DIR" pull --ff-only || true
-  else
-    log "Cloning https://github.com/antirez/h3.c.git into ${H3C_DIR}..."
-    git clone --depth 1 https://github.com/antirez/h3.c.git "$H3C_DIR"
+  if [[ "$BUILD_ONLY" == 0 ]]; then
+    if [[ -n "$OFFLINE_DIR" ]]; then
+      if ! node "$SCRIPT_DIR/doctor-h3.mjs" --check-weights "$OFFLINE_DIR"; then
+        log "未找到完整的 FL2VA 权重，请检查 --offline-dir 指向的 MiniMax-H3 目录。"
+        exit 1
+      fi
+      OFFLINE_DIR="$(cd "$OFFLINE_DIR" && pwd -P)"
+    elif [[ "$(read_doctor_field h3c.lowDisk)" == true ]]; then
+      log "磁盘空间不足：可用 $(read_doctor_field hardware.freeDiskGb) GB，已缓存 $(read_doctor_field h3c.cachedGb) GB。FL2VA 权重约 135 GB，请预留 140 GB（含缓存）后重试。"
+      log '已有完整权重？请替换外接盘名称后执行：bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir "/Volumes/SSD/MiniMax-H3"'
+      exit 20
+    fi
   fi
 
-  JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
-  log "Compiling h3.c with make -j${JOBS}..."
-  make -C "$H3C_DIR" -j"$JOBS"
+  if [[ "$PLATFORM" == Darwin ]] && { ! clang -x objective-c -fobjc-arc -fsyntax-only "$SCRIPT_DIR/h3-compat.h" ||
+      [[ "$(sw_vers -productVersion | cut -d. -f1)" -lt 15 ]]; }; then
+    log "无法使用 Metal SDK。需要 macOS 15 或更新系统及对应 SDK，请更新 Xcode Command Line Tools，检查 xcode-select -p 后重试。"
+    exit 21
+  fi
 
-  H3C_BIN="${H3C_DIR}/h3"
-  if [[ ! -x "$H3C_BIN" ]]; then
-    echo "[setup-h3] Build finished but ${H3C_BIN} was not found." >&2
+  log "Preparing antirez/h3.c at ${H3C_REV}..."
+  if [[ ! -d "$H3C_DIR/.git" ]]; then
+    mkdir -p "$H3C_DIR"
+    git -C "$H3C_DIR" init -q
+  fi
+  if git -C "$H3C_DIR" rev-parse --verify -q HEAD >/dev/null && ! git -C "$H3C_DIR" diff --quiet HEAD --; then
+    log "h3.c 源码有本地改动，请备份并移走 ${H3C_DIR} 后重试。"
     exit 1
   fi
-  "$H3C_BIN" --help >/dev/null 2>&1 || true
+  if ! git -C "$H3C_DIR" cat-file -e "${H3C_REV}^{commit}" 2>/dev/null; then
+    git -C "$H3C_DIR" fetch --depth 1 https://github.com/antirez/h3.c.git "$H3C_REV"
+  fi
+  git -C "$H3C_DIR" checkout --detach "$H3C_REV"
+
+  H3C_BIN="${H3C_DIR}/h3"
+  log "Compiling h3.c..."
+  if ! CPATH="$SCRIPT_DIR${CPATH:+:$CPATH}" make -B -C "$H3C_DIR" -j2 h3 \
+      'OBJCFLAGS=$(CFLAGS) -fobjc-arc -include h3-compat.h' || ! "$H3C_BIN" --help >/dev/null 2>&1; then
+    log "h3.c 编译或启动检查失败。请检查上方日志，并更新 Xcode Command Line Tools 后重试。"
+    exit 22
+  fi
   log "Compiled h3.c successfully: ${H3C_BIN}"
 
-  if [[ -n "$OFFLINE_DIR" ]]; then
-    link_offline_weights "$MODEL_DIR"
-    if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
-      touch "${MODEL_DIR}/.fl2va-complete" 2>/dev/null || true
-    fi
+  if [[ "$BUILD_ONLY" == 1 ]]; then
+    exit 0
   else
-    mkdir -p "$MODEL_DIR"
-    if [[ ! -f "${MODEL_DIR}/.fl2va-complete" ]]; then
-      # Account for already-downloaded resumable bytes so retries don't trip the 140 GB preflight guard
-      EXISTING_GB="$(du -sk "$MODEL_DIR" 2>/dev/null | awk '{print int($1 / 1024 / 1024)}' || echo 0)"
-      FREE_GB="$(node -e 'const fs = require("node:fs"); const s = fs.statfsSync(process.argv[1]); process.stdout.write(String(Math.floor((s.bavail * s.bsize) / 1024 / 1024 / 1024)));' "$INSTALL_DIR" 2>/dev/null || echo 0)"
-      EFFECTIVE_GB=$((FREE_GB + EXISTING_GB))
-      if [[ "$EFFECTIVE_GB" -lt 140 ]]; then
-        log "h3.c Metal binary compiled cleanly at ${H3C_BIN} (zero external client needed)."
-        log "Skipping automatic weight download: MiniMaxAI/MiniMax-H3 FL2VA weights require ~135 GB SSD, but only ${FREE_GB} GB is free (${EXISTING_GB} GB already cached)."
-        log "To use local weights on an external SSD, run:"
-        log "  bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/<YourSSD>/MiniMax-H3"
-        log "Or connect any remote/LAN ComfyUI or SGLang GPU server (e.g. via SSH tunnel to 127.0.0.1:8188)."
-      else
+    if [[ -n "$OFFLINE_DIR" ]]; then
+      if [[ ( -e "$MODEL_DIR" || -L "$MODEL_DIR" ) && ! "$MODEL_DIR" -ef "$OFFLINE_DIR" ]]; then
+        rmdir "$MODEL_DIR" 2>/dev/null || {
+          log "请先移走已有模型目录 ${MODEL_DIR}，再用 --offline-dir 指定外接盘。"
+          exit 1
+        }
+      fi
+      link_offline_weights "$MODEL_DIR"
+    else
+      mkdir -p "$MODEL_DIR"
+      if [[ "$(read_doctor_field h3c.weightsReady)" != true ]]; then
         DL_OK=0
 
         # When --mirror cn is enabled, try ModelScope (MiniMax/MiniMax-H3) FIRST over direct domestic CDN
@@ -251,21 +282,18 @@ if [[ "$ENGINE" == "h3c" ]]; then
           fi
         fi
 
-        if [[ "$DL_OK" -eq 1 ]]; then
-          if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
-            touch "${MODEL_DIR}/.fl2va-complete"
-            log "Verified MiniMax-H3 FL2VA weights complete in ${MODEL_DIR}!"
-          fi
+        if [[ "$DL_OK" -eq 1 ]] && node "$SCRIPT_DIR/doctor-h3.mjs" --check-weights "$MODEL_DIR"; then
+          touch "${MODEL_DIR}/.fl2va-complete"
+          log "Verified MiniMax-H3 FL2VA weights complete in ${MODEL_DIR}!"
         else
           log "Weight download interrupted — re-run setup-h3.sh / click Retry to resume from downloaded shards."
           exit 1
         fi
       fi
-    else
-      log "Found verified MiniMax-H3 FL2VA weights in ${MODEL_DIR}; skipping download."
     fi
-  fi
 
+  fi
+  "$H3C_BIN" --info -d "$MODEL_DIR"
   node "$SCRIPT_DIR/register-h3.mjs" \
     --base-url "h3c://${MODEL_DIR}" \
     --engine h3c \

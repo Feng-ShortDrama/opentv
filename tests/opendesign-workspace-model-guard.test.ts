@@ -1158,10 +1158,64 @@ for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] a
   });
 }
 
+test('OPEND-7358: billing follows the selected role, including shared personal workspaces', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, studio, url, workspaces } = await createTv104Fixture(t);
+  const shared = workspaces.find(w => w.workspaceId === 'ws_go')!;
+  shared.role = 'member';
+  shared.workspaceName = 'Shared Studio';
+  await studio.providers.setActiveOpenDesignWorkspace(shared.workspaceId);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.evaluateOnNewDocument(() => localStorage.setItem('od.opentv.v1.locale', 'zh-CN'));
+  await page.goto(url + '/settings/usage');
+  const select = '[data-testid="usage-workspace-select"]';
+  const notice = '[data-testid="billing-owner-notice"]';
+  const balance = '[data-testid="usage-cloud-balance"]';
+  const text = (selector: string) => page.$eval(selector, el => el.textContent?.trim());
+  await page.waitForSelector(balance);
+  assert.equal(await text(balance), '$25.0000');
+  assert.match(await text('[data-testid="settings-usage-plan-label"]') ?? '', /Go/);
+  assert.equal(await page.$('a[data-testid^="settings-subscription-"]'), null);
+  assert.equal(await text(select), '个人 · 成员 · Shared Studio');
+  await page.click(notice);
+  await page.waitForFunction(() => document.body.innerText.includes('如需充值或管理订阅，请联系工作区所有者'));
+  await page.click('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button');
+  await page.waitForSelector('[data-testid="pricing-modal"]');
+  assert.match(await text('.otv-member-status-pill') ?? '', /Go/);
+  assert.equal(await page.$('a[data-testid^="pricing-modal-"]'), null);
+  assert.match(await text('[data-testid="pricing-modal"] ' + notice) ?? '', /请联系工作区所有者/);
+  await page.click('.otv-modal-header button');
+
+  await page.click(select);
+  const owner = '[data-testid="usage-workspace-select-option-ws_plus"]';
+  await page.waitForSelector(owner, { visible: true });
+  assert.match(await text(owner) ?? '', /所有者/);
+  assert.match(await text('[data-testid="usage-workspace-select-option-ws_free"]') ?? '', /团队.*成员/);
+  await page.click(owner);
+  for (const action of ['plans', 'recharge']) {
+    await page.waitForSelector(`a[data-testid="settings-subscription-${action}-link"][href*="workspaceId=ws_plus"]`);
+  }
+  assert.equal(await page.$(notice), null);
+  await page.locator(select).click();
+  await page.locator('[data-testid="usage-workspace-select-option-ws_go"]').click();
+  await page.waitForSelector(notice);
+  assert.equal(await page.$('a[data-testid^="settings-subscription-"]'), null);
+  await page.click('[data-testid="settings-nav-account"]');
+  await page.waitForSelector('[data-testid="account-workspace-select"]');
+  assert.equal(await page.$('a[data-testid="settings-opendesign-go-link"]'), null);
+  assert.match(await text(notice) ?? '', /请联系工作区所有者/);
+});
+
 test('OPEND-7210: pricing links follow the verified workspace from canvas and settings', async t => {
   const executablePath = resolveChromePath();
   if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
   const { runtime, studio, url, workspaces } = await createTv104Fixture(t);
+  // Exercise the destinations for users who can manage all three plans.
+  workspaces.find(w => w.workspaceId === 'ws_free')!.role = 'owner';
   const { project, canvas } = await studio.store.createProject({ name: 'Billing' });
   const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
