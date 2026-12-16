@@ -1435,13 +1435,16 @@ function createAppStore(
     }, 1_500);
   }
 
-  const standalone = createStandaloneCapabilities(
+  // The mounted product always receives shell capabilities at startup.
+  const standalone = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__ ? null : createStandaloneCapabilities(
     api,
     () => store.setState({ modal: { kind: 'pricing' } }),
     () => store.getState().userSettings.defaultModels,
   );
 
-  const initial = host?.capabilities ?? standalone;
+  const provided = host?.capabilities ?? standalone;
+  if (!provided) throw new Error('Missing shell capabilities');
+  const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
   let billingVersion = 0;
