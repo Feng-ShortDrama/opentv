@@ -19,10 +19,11 @@ on:
         default: prod
         options: [prod, test]
       mac_arm64_runner:
-        description: Apple silicon runner (select macos-15 or macos-26 for GitHub-hosted runners)
+        description: Apple silicon runner (opentv-macos-arm64 uses self-hosted Mac minis; select macos-15 or macos-26 for GitHub-hosted)
         type: choice
-        default: blacksmith-6vcpu-macos-15
+        default: opentv-macos-arm64
         options:
+          - opentv-macos-arm64
           - blacksmith-6vcpu-macos-15
           - macos-15
           - macos-26
@@ -100,7 +101,7 @@ jobs:
               throw new Error("WINDOWS_SIGNER must be none or ssign.");
             }
             const macHost = process.env.MAC_ARM64_RUNNER;
-            if (!["blacksmith-6vcpu-macos-15", "macos-15", "macos-26"].includes(macHost)) {
+            if (!["opentv-macos-arm64", "blacksmith-6vcpu-macos-15", "macos-15", "macos-26"].includes(macHost)) {
               throw new Error("Unsupported Apple silicon runner.");
             }
             // Keep artifact names and prewarmed R2 keys tied to the OS image.
@@ -135,7 +136,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
-    runs-on: ${{ matrix.host || matrix.runner }}
+    runs-on: >-
+      ${{
+        (matrix.host || matrix.runner) == 'opentv-macos-arm64' &&
+        ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'opentv-macos-arm64' || 'macos-15') ||
+        (matrix.host || matrix.runner)
+      }}
     timeout-minutes: 90
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
