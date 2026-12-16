@@ -19,6 +19,7 @@ export function useRuntimeConfig(hosted: boolean) {
         if (!response.ok) return;
         const runtimeConfig: RuntimeConfig = await response.json();
         if (controller.signal.aborted || !runtimeConfig?.featureFlags || !Array.isArray(runtimeConfig.notices)) return;
+        if (JSON.stringify(runtimeConfig) === JSON.stringify(useAppStore.getState().runtimeConfig)) return;
         useAppStore.setState(state => ({
           runtimeConfig,
           ...(!runtimeConfig.featureFlags.pricingPageEnabled && state.modal?.kind === 'pricing' && { modal: null }),

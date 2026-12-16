@@ -141,10 +141,10 @@ export function ProjectTabBar() {
       <div className="otv-row1-left">
         <div
           className="otv-row1-start"
-          style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
+          style={hasBanner ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
           // Window controls share this row when the announcement is closed; the full
           // "OpenDesign TV" wordmark no longer fits, so only the mark is shown.
-          data-window-inset={(!showAnnouncement && Boolean(windowInsets?.paddingLeft)) || undefined}
+          data-window-inset={(!hasBanner && Boolean(windowInsets?.paddingLeft)) || undefined}
         >
           {homeTab ? (
             <Link
@@ -291,8 +291,8 @@ export function ProjectTabBar() {
   return (
     <>
       {notices.length > 0 && (
-        <aside className="otv-announcement" role="status" style={windowInsets} data-testid="runtime-notices">
-          <div className="otv-announcement-content" style={{ flexDirection: 'column', overflowWrap: 'anywhere' }}>
+        <aside className="otv-announcement" style={windowInsets} data-testid="runtime-notices">
+          <div className="otv-announcement-content" role="status" style={{ flexDirection: 'column', overflowWrap: 'anywhere' }}>
             {notices.map((notice, index) => (
               <span key={index}>{locale === 'zh-CN' && notice.zh ? notice.zh : notice.en}</span>
             ))}

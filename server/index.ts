@@ -3718,10 +3718,11 @@ export async function createServer(
     return c.json(config());
   });
   app.use(standaloneApiPrefix + '/billing/*', async (c, next) => {
-    if (!config().featureFlags.pricingPageEnabled) return c.json({ error: 'wallet_unavailable' }, 503);
+    const unavailable = () => c.json({ error: 'wallet_unavailable' }, 503, { 'Cache-Control': 'no-store' });
+    if (!config().featureFlags.pricingPageEnabled) return unavailable();
     await next();
-    // Don't return a checkout intent if the switch changed during the request.
-    if (!config().featureFlags.pricingPageEnabled) return c.json({ error: 'wallet_unavailable' }, 503);
+    // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
+    if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));

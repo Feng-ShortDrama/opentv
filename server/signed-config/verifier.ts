@@ -23,19 +23,23 @@ const envelope = z.strictObject({
     keyId, publicKeySpkiBase64: z.string(), notBefore: timestamp, notAfter: timestamp, rootSignature: z.string(),
   }),
   revocations: revocationList.optional(),
-  payload: z.strictObject({
-    product: z.literal('opentv'),
-    channel: z.enum(['stable', 'test']),
-    featureFlags: z.strictObject({
-      pricingPageEnabled: z.boolean().optional(),
-      communityContentReady: z.boolean().optional(),
-      hostedSkillsCatalogEnabled: z.boolean().optional(),
-    }).optional(),
-    notices: z.array(z.strictObject({ en: message, zh: message.optional() })).max(3).optional(),
-    minAppVersion: version.optional(),
-    recommendedMinVersion: version.optional(),
-  }),
+  // Preserve the complete payload for signature verification and cache re-verification.
+  payload: z.unknown(),
   signature: z.string(),
+});
+
+// New clients share the same feed. Strip unknown fields only when projecting verified data.
+const payload = z.object({
+  product: z.literal('opentv'),
+  channel: z.enum(['stable', 'test']),
+  featureFlags: z.object({
+    pricingPageEnabled: z.boolean().optional(),
+    communityContentReady: z.boolean().optional(),
+    hostedSkillsCatalogEnabled: z.boolean().optional(),
+  }).optional(),
+  notices: z.array(z.object({ en: message, zh: message.optional() })).max(3).optional(),
+  minAppVersion: version.optional(),
+  recommendedMinVersion: version.optional(),
 });
 
 export function parseEd25519PublicKey(spki: string): KeyObject {
@@ -72,13 +76,14 @@ export function verifySignedConfigEnvelope(raw: unknown, root: KeyObject, channe
   const { rootSignature, ...certBody } = certificate;
   const issued = Date.parse(body.issuedAt);
   const until = Math.min(Date.parse(certificate.notAfter), Date.parse(body.expiresAt ?? certificate.notAfter));
-  if (body.payload.channel !== channel || body.sequence < minimumSequence || revoked.has(certificate.keyId) ||
+  if (body.sequence < minimumSequence || revoked.has(certificate.keyId) ||
       !(Date.parse(certificate.notBefore) <= issued && issued <= now && now < until) ||
       !verifyEd25519Canonical(root, certBody, rootSignature) ||
       !verifyEd25519Canonical(parseEd25519PublicKey(certificate.publicKeySpkiBase64), body, signature)) {
     throw new Error('Invalid signed config');
   }
-  const { featureFlags, notices, minAppVersion, recommendedMinVersion } = body.payload;
+  const { channel: target, featureFlags, notices, minAppVersion, recommendedMinVersion } = payload.parse(body.payload);
+  if (target !== channel) throw new Error('Wrong signed config channel');
   const config: RuntimeConfig = {
     featureFlags: { ...defaultRuntimeConfig.featureFlags, ...featureFlags },
     notices: notices ?? [],

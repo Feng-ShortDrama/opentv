@@ -3,7 +3,7 @@
 The packaged sidecar reads the OpenMotion v1 Ed25519 envelope from
 `https://releases.open-design.ai/opentv/desktop/config/{channel}.json`.
 The [OpenMotion reference](https://github.com/nexu-io/openmotion/tree/77490055247ea9da97e675603e7ab4223aaab595/packages/signed-config)
-provides canonical JSON and the two-tier verification and cache design. OpenTV uses a smaller, strict schema.
+provides canonical JSON and the two-tier verification and cache design. OpenTV validates the signed envelope and consumes a small set of payload fields.
 There is no publishing or signing job here.
 
 ## Before enabling a channel
@@ -31,7 +31,9 @@ This example shows only the signed payload. All switches are optional and the va
 ```
 
 - The offline root signs `{keyId, publicKeySpkiBase64, notBefore, notAfter}` and optionally `{issuedAt, revokedKeyIds}`. Each gains a base64 `rootSignature`. Include these as `certificate` and optional `revocations`. A verified revocation is sticky even if the operational signature fails.
-- The operational key signs `{formatVersion: 1, sequence, issuedAt, expiresAt?, payload}`. Add the base64 `signature` and the certificate and optional revocation list to this object. Use canonical UTF-8 JSON, sorted keys, and ISO timestamps with time zones. The envelope must be issued during the certificate window. Unknown fields, wrong product/channel, new origins, commands and download URLs are rejected.
+- The operational key signs `{formatVersion: 1, sequence, issuedAt, expiresAt?, payload}`. Add the base64 `signature` and the certificate and optional revocation list to this object. Use canonical UTF-8 JSON, sorted keys, and ISO timestamps with time zones. The envelope must be issued during the certificate window. The reader rejects unknown envelope, certificate and revocation fields, incorrect products or channels, and invalid values for known fields.
+- The signature covers the entire payload, including future fields. The cache retains that signed body for verification on restart. Only known fields reach the runtime configuration. Older clients ignore additional payload, feature flag and notice properties, including origins, commands and URLs. Validate the complete intended schema before signing to catch typos.
+- Clients reject future `issuedAt` timestamps for both envelopes and revocations. Allow for slow clocks by dating issuance up to five minutes before publication, keeping envelope issuance within the certificate window. This does not extend either expiry.
 - Pricing off hides the page, wallet, upgrade and checkout links and blocks sidecar wallet requests. Existing Prism content and source policies remain in place. Community readiness controls Academy and Challenge. Disabling hosted skills takes precedence over hosted preferences and caches.
 - Up to three plain-text notices replace the promotion even if it was dismissed. Each requires `en` with optional `zh`, 1–240 characters per language. No markup or link actions are interpreted. Other locales use English. Optional `minAppVersion` and `recommendedMinVersion` accept numeric `major.minor.patch` values and are reserved for the updater. They have no enforcement effect here.
 

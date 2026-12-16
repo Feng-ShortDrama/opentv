@@ -111,8 +111,8 @@ test('rejects bad signatures, untrusted keys, invalid dates, channel confusion a
     { ...signed, revocations: { issuedAt: iso(0), revokedKeyIds: [], rootSignature: signed.signature } },
     envelope(1, { product: 'other' }), envelope(1, { channel: 'test' }),
     envelope(1, { featureFlags: { pricingPageEnabled: 'true' } }),
-    envelope(1, { featureFlags: { executable: true } }), envelope(1, { allowedOrigins: [] }),
-    envelope(1, { notices: [{ en: 'Hello', url: 'https://example.com' }] }),
+    { ...signed, unknown: true }, { ...signed, certificate: { ...signed.certificate, unknown: true } },
+    envelope(1, { notices: [{ en: 'Hello', zh: 42 }] }),
     envelope(1, { notices: [{ en: 'x'.repeat(241) }] }), envelope(1, { minAppVersion: 'invalid' }),
     envelope(0), envelope(1, {}, { formatVersion: 2 }), envelope(1, {}, { issuedAt: iso(170) }),
     envelope(1, {}, { expiresAt: iso(0) }), envelope(1, {}, {}, { notBefore: iso(1) }),
@@ -128,6 +128,27 @@ test('rejects bad signatures, untrusted keys, invalid dates, channel confusion a
   const untrusted = new RuntimeConfigStore({ ...f.options, rootSpki: spki(daily.publicKey) });
   await untrusted.refresh();
   assert.deepEqual(untrusted.current(), defaultRuntimeConfig);
+});
+
+test('authenticates future payload fields, preserves them for cache verification and exposes only known values', async t => {
+  const f = await fixture(t);
+  const future = envelope(2, {
+    allowedOrigins: ['https://example.invalid'],
+    featureFlags: { ...flags, executable: true },
+    notices: [{ ...payload.notices[0], url: 'https://example.invalid' }],
+  });
+  // Neither altering an unknown field nor adding one to a previously signed body is valid.
+  for (const item of [future, envelope(2)]) {
+    f.advance({ ...item, payload: { ...item.payload, allowedOrigins: [] } });
+    await f.store.refresh();
+    assert.deepEqual(f.store.current(), defaultRuntimeConfig);
+  }
+  f.advance(future);
+  await f.store.refresh();
+  const expected = { featureFlags: flags, notices: payload.notices, minAppVersion: '9.8.7' };
+  for (const store of [f.store, new RuntimeConfigStore(f.options)]) {
+    assert.deepEqual(JSON.parse(JSON.stringify(store.current())), expected);
+  }
 });
 
 test('cache re-verification preserves sequence through conflicts, tampering, revocation and rotation', async t => {
@@ -178,8 +199,14 @@ test('sidecar projects verified settings, blocks checkout, and switches a warm h
   const result = await read();
   assert.equal(result.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(await result.json(), { featureFlags: flags, notices: payload.notices, minAppVersion: '9.8.7' });
-  assert.equal((await studio.app.request('/api/billing/recharge', { method: 'POST' })).status, 503);
-  assert.equal((await studio.app.request('/api/billing/balance')).status, 503);
+  for (const response of [
+    await studio.app.request('/api/billing/recharge', { method: 'POST' }),
+    await studio.app.request('/api/billing/balance'),
+  ]) {
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await response.json(), { error: 'wallet_unavailable' });
+  }
   for (const refresh of [false, true]) {
     assert.equal((await studio.skillStore.listCatalog({ refresh })).source.mode, 'repository');
   }
@@ -188,6 +215,52 @@ test('sidecar projects verified settings, blocks checkout, and switches a warm h
   await read();
   assert.equal((await studio.skillStore.listCatalog({ refresh: true })).source.mode, 'hosted');
   assert.equal(reads, 2);
+});
+
+test('closing pricing during checkout replaces the finalized intent response with an uncached 503', async t => {
+  const f = await fixture(t);
+  const { home } = f.options;
+  const env = manageOpenDesignFixture(t, home);
+  env.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+  });
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({
+    profiles: { prod: { controlKey: 'mock-control', user: { id: 'owner' } } },
+  }));
+  const workspace = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceName: 'Studio', lifecycleState: 'active',
+    permissions: { canManageBilling: true }, workspaceMemberId: 'owner', role: 'owner', workspaceType: 'personal', isDefault: true };
+  let issued = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | Request) => {
+    const { pathname } = new URL(new Request(input).url);
+    if (pathname.endsWith('/workspaces')) return Response.json({ items: [workspace] });
+    if (pathname.endsWith('/current')) return Response.json(workspace);
+    if (pathname.endsWith('/billing/snapshot')) return Response.json({
+      ...workspace, apiWallet: { enabled: true, balanceUsd: '0' }, plan: {}, permissions: { canRecharge: true },
+    });
+    if (pathname.endsWith('/auth/intents')) {
+      await f.store.refresh();
+      issued = true;
+      return Response.json({ intentId: 'must-not-escape' });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const studio = await createServer({
+    runtimeConfig: f.store, projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  });
+  env.trackStudio(studio);
+  const { accountScope } = await studio.providers.getAccountStatus();
+  assert.ok(accountScope);
+  const response = await studio.app.request('/api/billing/recharge', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': accountScope },
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20 }),
+  });
+  assert.ok(issued);
+  assert.equal(f.store.current().featureFlags.pricingPageEnabled, false);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await response.json(), { error: 'wallet_unavailable' });
 });
 
 test('desktop hides direct pricing before page load, renders notices as text, and refreshes on wake', async t => {
@@ -210,9 +283,18 @@ test('desktop hides direct pricing before page load, renders notices as text, an
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
   const requests: string[] = [];
+  await page.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: { platform: 'darwin', insetLeft: 76 } });
+  });
+  let signedIn = false;
   await page.setRequestInterception(true);
   page.on('request', req => {
     requests.push(req.url());
+    if (signedIn && new URL(req.url()).pathname === '/api/account/status') {
+      return void req.respond({ contentType: 'application/json', body: JSON.stringify({
+        account: { signedIn: true, userId: 'mock-user', personalWithoutWorkspace: true },
+      }) });
+    }
     if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
     else void req.abort();
   });
@@ -222,6 +304,21 @@ test('desktop hides direct pricing before page load, renders notices as text, an
   await page.waitForSelector('[data-testid="not-found-page"]');
   assert.equal(await page.$eval(notice, el => el.textContent), payload.notices[0]!.en);
   assert.equal(await page.$(notice + ' b'), null);
+  // The banner owns the traffic-light inset. Only an actual session bar adds session height.
+  assert.deepEqual(await page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>('.otv-row1-start')!;
+    const toast = document.createElement('div');
+    toast.className = 'otv-toast-stack';
+    document.querySelector('.otv-app')!.append(toast);
+    const style = getComputedStyle(toast);
+    const result = {
+      inset: row.hasAttribute('data-window-inset'), padding: row.style.paddingLeft,
+      wordmark: getComputedStyle(row.querySelector('.otv-wordmark')!).display !== 'none',
+      banner: Boolean(style.getPropertyValue('--banner-h')), session: Boolean(style.getPropertyValue('--session-h')),
+    };
+    toast.remove();
+    return result;
+  }), { inset: false, padding: '', wordmark: true, banner: true, session: false });
   assert.equal(await page.$('[data-testid="nav-pricing"]'), null);
   assert.ok(!requests.some(p => p.includes('PricingPage') || p.includes('/api/pricing/')));
   f.advance(envelope(2, { featureFlags: {}, notices: [] }));
@@ -242,4 +339,17 @@ test('desktop hides direct pricing before page load, renders notices as text, an
   f.advance(envelope(4, { featureFlags: {}, notices: [] }));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForSelector('[data-testid="academy-coming-soon"]');
+  await page.click('[data-testid="dismiss-banner"]');
+  await page.waitForSelector('.otv-row1-start[data-window-inset]');
+  assert.equal(await page.$eval('.otv-row1-start', el => (el as HTMLElement).style.paddingLeft), '76px');
+
+  signedIn = true;
+  await page.goto(url + '/settings/account?lang=en', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  await page.waitForSelector('[data-testid="settings-opendesign-go-link"]');
+  f.advance(envelope(5));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForSelector(notice);
+  assert.equal(await page.$('[data-testid="settings-opendesign-go-link"]'), null);
+  assert.equal(await page.evaluate(() => document.body.textContent?.includes('OpenDesign Go Console')), false);
 });
