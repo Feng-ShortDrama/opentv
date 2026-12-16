@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { clearAgentDiscoveryCache } from '../../server/agents/discovery.ts';
+import { clearAgentDiscoveryCache, discoverLocalAgents, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { ProviderService } from '../../server/providers/store.ts';
@@ -14,6 +14,7 @@ async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-launch-'));
   const original = process.env;
   t.after(async () => {
+    await waitForAgentDiscoveryIdle();
     process.env = original;
     clearAgentDiscoveryCache();
     await rm(dir, { recursive: true, force: true });
@@ -122,4 +123,23 @@ if (args[0] === 'acp') {
   await assert.rejects(send(model), /flags provided but not defined: -bad/);
   await scenario('auth');
   await assert.rejects(send(model), /authentication failed/);
+});
+
+test('launch fixture keeps HOME available until background discovery finishes', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const output = await mkdtemp(path.join(tmpdir(), 'opentv-probe-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  const marker = path.join(output, 'probed');
+  let home = '';
+  await t.test('start discovery and immediately tear down', async child => {
+    await fixture(child, 'agy', `
+if (args.includes('--help')) require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
+`);
+    home = process.env.HOME!;
+    // The fast snapshot returns before the background probe runs agy --help.
+    await discoverLocalAgents();
+  });
+  assert.equal(await readFile(marker, 'utf8'), home);
+  await assert.rejects(stat(home), { code: 'ENOENT' });
 });
