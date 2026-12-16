@@ -115,7 +115,7 @@ import {
   resolveDiscoveredAgentBinary,
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
-import { canvasWrites, TurnGuard } from './turn-guard.ts';
+import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
@@ -4638,7 +4638,9 @@ ${choiceHint}
       throw new SessionProviderMismatchError();
     }
     const guard = new TurnGuard({
-      projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
+      projectId, canvasId: canvas.id, revision: canvas.revision!,
+      structuralRevision: computeStructuralCanvasRevision(canvas),
+      mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
       videoVersions: requestedVideoVersions(input.content, selected),

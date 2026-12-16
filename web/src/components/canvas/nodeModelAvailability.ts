@@ -490,7 +490,10 @@ export function resolveMappedOpenDesignModel(params: {
   if (
     isLocalVideoModelId(modelId) ||
     /^(?:fal:|wavespeed:)/i.test(modelId) ||
-    (node.data.providerId && !['atlascloud', 'opendesign-account'].includes(node.data.providerId))
+    (node.data.providerId && !['atlascloud', 'opendesign-account'].includes(node.data.providerId)) ||
+    (node.data.providerId === 'atlascloud' &&
+      !modelId.startsWith('opendesign:') &&
+      Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud')))
   ) {
     return undefined;
   }
@@ -843,20 +846,30 @@ export function evaluateNodeModelAvailability(
       currentModel?.displayName ??
       (displayModelId ? (findCuratedModel(displayModelId)?.displayName ?? displayModelId) : undefined);
 
-    // Explicit non-AtlasCloud BYOK providers never fall back to OpenDesign; require their key/config or switching model.
-    if (target.strictProvider) {
+    // Explicit non-AtlasCloud BYOK providers, and AtlasCloud nodes that already produced
+    // AtlasCloud BYOK takes, never silently fall back to OpenDesign credits.
+    const hadPriorAtlasCloudTake =
+      target.kind === 'atlascloud' &&
+      node.data.providerId === 'atlascloud' &&
+      !explicitModel.startsWith('opendesign:') &&
+      Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud'));
+    if (target.strictProvider || hadPriorAtlasCloudTake) {
       return {
         ready: false,
         catalogState,
         kind: 'byok_model_unavailable',
         suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
         canSwitchWorkspace: false,
-        reason: formatExplicitByokReason({
-          target,
-          nodeModality,
-          modelLabel,
-          isZh,
-        }),
+        reason: hadPriorAtlasCloudTake
+          ? isZh
+            ? `该节点此前使用 AtlasCloud 自备密钥运行，当前密钥已清空。为避免未经确认切换到平台计费，请重新填写 AtlasCloud API Key，或手动切换到 OpenDesign 云端模型。`
+            : `This node previously ran with your AtlasCloud BYOK key, which is now missing. Re-enter your AtlasCloud API key or explicitly switch to an OpenDesign Cloud model to avoid unexpected platform billing.`
+          : formatExplicitByokReason({
+              target,
+              nodeModality,
+              modelLabel,
+              isZh,
+            }),
       };
     }
 

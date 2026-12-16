@@ -3486,7 +3486,18 @@ function createAppStore(
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
-      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
+      if (err instanceof ApiError && err.status === 409) {
+        refreshRemoteCanvas(activeProjectId, activeCanvasId);
+        if (detail?.code === 'CANVAS_REVISION_CONFLICT' || /Canvas revision conflict/i.test(msg)) {
+          get().pushToast(
+            locale === 'zh-CN'
+              ? '画布已被后台任务更新，已自动同步最新版本，请重新操作。'
+              : 'Canvas was updated by a background task. Synced the latest version — please retry.',
+            'warning',
+          );
+          return;
+        }
+      }
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
@@ -3625,7 +3636,18 @@ function createAppStore(
           : undefined;
       const workspaceError = workspaceFailure(detail?.code, msg);
       if (workspaceError) return get().pushToast(workspaceError, 'warning');
-      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
+      if (err instanceof ApiError && err.status === 409) {
+        refreshRemoteCanvas(activeProjectId, activeCanvasId);
+        if (detail?.code === 'CANVAS_REVISION_CONFLICT' || /Canvas revision conflict/i.test(msg)) {
+          get().pushToast(
+            locale === 'zh-CN'
+              ? '画布已被后台任务更新，已自动同步最新版本，请重新运行工作流。'
+              : 'Canvas was updated by a background task. Synced the latest version — please retry running the workflow.',
+            'warning',
+          );
+          return;
+        }
+      }
       if (detail?.code === 'node_validation_error') {
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
