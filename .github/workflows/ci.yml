@@ -273,16 +273,22 @@ jobs:
             && "$media_dir/ffprobe" -version >/dev/null 2>&1; then
             echo "$media_dir" >> "$GITHUB_PATH"
             echo "Using R2-cached FFmpeg from $media_dir"
-            exit 0
-          fi
-          echo "Using system FFmpeg for media fixtures"
-          if ! has_fixture_encoders ffmpeg || ! ffprobe -version >/dev/null 2>&1; then
+            ffmpeg_path="$media_dir/ffmpeg"
+            ffprobe_path="$media_dir/ffprobe"
+          elif has_fixture_encoders ffmpeg && ffprobe -version >/dev/null 2>&1; then
+            ffmpeg_path=$(command -v ffmpeg)
+            ffprobe_path=$(command -v ffprobe)
+          else
             sudo apt-get update
             sudo apt-get install -y ffmpeg
             has_fixture_encoders /usr/bin/ffmpeg
-            echo "FFMPEG_PATH=/usr/bin/ffmpeg" >> "$GITHUB_ENV"
-            echo "FFPROBE_PATH=/usr/bin/ffprobe" >> "$GITHUB_ENV"
+            /usr/bin/ffprobe -version >/dev/null
+            ffmpeg_path=/usr/bin/ffmpeg
+            ffprobe_path=/usr/bin/ffprobe
           fi
+          echo "Using $ffmpeg_path and $ffprobe_path for media fixtures"
+          echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
+          echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-test-browser
         if: steps.scope.outputs.run_core != 'false'
       - name: Run offline core tests
