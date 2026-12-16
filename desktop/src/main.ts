@@ -1,6 +1,6 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,8 +24,23 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
 
-// Keep the 0.1.0 userData directory independent of the display name.
-app.setName('OpenTV');
+// Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
+const profile = path.join(app.getPath('appData'), 'OpenTV');
+const crashDumps = path.join(profile, 'Crashpad');
+const logs = platform === 'darwin'
+  ? path.join(app.getPath('home'), 'Library', 'Logs', 'OpenTV')
+  : path.join(profile, 'logs');
+// Recursive creation also prepares the profile on first launch.
+mkdirSync(crashDumps, { recursive: true });
+mkdirSync(logs, { recursive: true });
+app.setPath('userData', profile);
+app.setPath('sessionData', profile);
+app.setPath('crashDumps', crashDumps);
+app.setPath('logs', logs);
+
+// Electron 43 takes the macOS Keychain service and Linux password store name
+// from app.name during PostCreateMainMessageLoop, before ready.
+if (platform !== 'win32') app.setName('OpenTV');
 if (platform === 'win32' && app.isPackaged) app.setAppUserModelId('io.opentv.desktop');
 
 function resolveAppRoot(): string {
@@ -694,6 +709,7 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
   installMenu();

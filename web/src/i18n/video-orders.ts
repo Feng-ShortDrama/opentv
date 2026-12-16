@@ -112,9 +112,11 @@ export function getQueueCopy(isZh: boolean) {
 const translations = {
   'zh-CN': {
     original: '原工作区',
+    timedOut: '等待超时，云端任务可能仍在处理中，仍可能扣费。',
+    confirmNew: (id: string, saved: boolean) => `云端任务（${id}）${saved ? '的视频已取回' : '已确认未成功'}。重新下单可能重复扣费。确认提交新订单吗？`,
     pending: '平台已接单，仍可能扣费',
     ready: '生成成功，视频未保存',
-    query: '查询结算并取回',
+    query: '继续查询并取回',
     recover: '取回原视频',
     cancelRisk: '取消仅停止本地等待，仍可能扣费',
     stopped: '仅停止本地等待，仍可能扣费',
@@ -127,7 +129,7 @@ const translations = {
       `已取消 ${queued} 个排队任务（未扣费）；${dispatched} 个已提交镜头仍可能扣费，可在任务队列查询。`,
     workflowCancelledDispatchedToast: (dispatched: number) =>
       `仅停止本地等待，${dispatched} 个已提交镜头仍可能扣费，可在任务队列查询。`,
-    regenerate: '任务队列可查询并取回原视频。继续生成会重新下单，可能再次扣费。继续吗？',
+    regenerate: '已有订单会先查询并取回原视频。另下新单可能重复扣费。继续吗？',
     processing: '平台仍在处理，请稍后再查',
     failed: '平台任务未成功',
     recovered: '已取回原视频',
@@ -135,9 +137,11 @@ const translations = {
   },
   'en-US': {
     original: 'Original workspace',
+    timedOut: 'Local wait timed out. The cloud task may still be processing and charges may apply.',
+    confirmNew: (id: string, saved: boolean) => `Cloud task ${id} ${saved ? 'was recovered' : 'did not succeed'}. A new order may incur another charge. Place a new order?`,
     pending: 'Accepted. Charges may still apply.',
     ready: 'Generated. Video not saved.',
-    query: 'Check charge and recover',
+    query: 'Check and recover',
     recover: 'Recover original video',
     cancelRisk: 'Cancel stops local waiting only. Charges may still apply.',
     stopped: 'Stopped locally. Charges may still apply.',
@@ -150,7 +154,7 @@ const translations = {
       `Cancelled ${queued} queued task(s) (no charge); ${dispatched} submitted shot(s) may still incur charges. Check Jobs for updates.`,
     workflowCancelledDispatchedToast: (dispatched: number) =>
       `Stopped locally. ${dispatched} submitted shot(s) may still incur charges. Check Jobs for updates.`,
-    regenerate: 'Check Jobs to recover the original video. Generating again places a new order and may incur another charge. Continue?',
+    regenerate: 'Existing orders will be checked for the original video. A new order may incur another charge. Continue?',
     processing: 'Still processing. Check again later.',
     failed: 'The platform task did not succeed.',
     recovered: 'Original video recovered.',

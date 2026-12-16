@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { emitEvent } from '../events.ts';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
+import { MissingProviderCredentialsError, VideoPendingError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import type { VideoSpec } from '../../shared/workflow-scope.ts';
 import { canUsePersonalSummary } from '../../shared/workspace-billing.ts';
@@ -2645,7 +2645,7 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
-  extendRunningVideo = false,
+  videoTaskId?: string,
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
   let lastRunningMs: number | undefined;
@@ -2705,12 +2705,13 @@ async function pollOpenDesignTask(
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
       throw createOpenDesignTaskFailureError(modality, String(task.status), task.error, ref);
     }
-    if (extendRunningVideo) {
+    if (videoTaskId) {
       lastRunningMs = isActiveVideoTaskStatus(task.status) ? Date.now() - startedAt : undefined;
     }
     const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
     onProgress?.(progress, message);
   }
+  if (videoTaskId) throw new VideoPendingError(videoTaskId, true);
   throw new Error('OpenDesign media generation timed out');
 }
 
@@ -3022,7 +3023,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 }
 
 type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
-export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'workspaceId' | 'accountHash' | 'status' | 'actualCostUsd'> & {
+export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'taskUrl' | 'waitTimedOut' | 'workspaceId' | 'accountHash' | 'status' | 'actualCostUsd'> & {
   modelId: string;
   estimatedCostUsd?: number;
 };
@@ -3395,8 +3396,10 @@ export async function generateOpenDesignVideo(opts: {
   }
 
   const taskUrl = `${activeAuth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submittedTaskId!)}`;
+  const { origin, pathname } = new URL(taskUrl);
   const receipt = {
     taskId: submittedTaskId!,
+    taskUrl: origin + pathname,
     workspaceId: activeAuth.workspaceId,
     accountHash: videoAccountHash(activeAuth),
     modelId: opts.model,
@@ -3421,9 +3424,12 @@ export async function generateOpenDesignVideo(opts: {
         'video',
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
-        true,
+        submittedTaskId,
       );
     } catch (err) {
+      if (err instanceof VideoPendingError) {
+        await opts.onReceipt?.({ ...receipt, status: 'pending', waitTimedOut: true }, activeSpec!);
+      }
       opts.onTerminalError?.(err);
       if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
         throw new Error(

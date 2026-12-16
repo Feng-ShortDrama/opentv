@@ -37,13 +37,18 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
   if (base.protocol !== 'https:' || base.origin !== origin.replace(/\/$/, '')) throw new Error('Invalid public origin');
   const channel = channelOf(release);
   const prefix = `opentv/desktop/${channel}`;
+  // Rollback reconstructs the original manifest from the published checksums.
+  // Keep one naming scheme per release, including the original 0.1.0 builds.
+  const legacy = /^0\.1\.0(?:-|$)/.test(version) && release.assets.some(asset => asset.name.startsWith('OpenTV-'));
+  const artifactPrefix = legacy ? 'OpenTV-' : 'OpenDesign-TV-';
   const files = release.assets.map(({ name, size, digest }) => {
     if (!/^[\w.-]+$/.test(name) || !Number.isSafeInteger(size) || size <= 0 || !/^sha256:[a-f0-9]{64}$/.test(digest)) {
       throw new Error('Invalid release asset or missing GitHub SHA-256 digest');
     }
-    const platform = platforms.find(p => name.startsWith('OpenTV-') && name.endsWith(p.suffix))?.id;
+    const platform = platforms.find(p => name.startsWith(artifactPrefix) && name.endsWith(p.suffix))?.id;
     // Signed Mac ZIPs are updater inputs, separate from the DMG download buttons.
-    const updater = /^(latest.*\.yml|OpenTV-.*\.blockmap|OpenTV-.*-mac-(arm64|x64)\.zip)$/.test(name);
+    const updater = /^latest.*\.yml$/.test(name) ||
+      (name.startsWith(artifactPrefix) && /(?:\.blockmap|-mac-(arm64|x64)\.zip)$/.test(name));
     if (!platform && name !== sums && !updater) {
       throw new Error(`Unexpected release asset: ${name}`);
     }

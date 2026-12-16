@@ -88,7 +88,7 @@ export async function createDiagnosticsZip(
       'node', 'workflow', 'stitch', 'director', 'extract-entities', 'export', 'template-canvas',
       'asset-copy', 'asset-upload', 'sculta-build', 'sculta-render', 'agent-compact', 'agent-message',
     ]),
-    status: allowed(job.status, ['queued', 'running', 'completed', 'error', 'cancelled']),
+    status: allowed(job.status, ['queued', 'running', 'waiting', 'completed', 'error', 'cancelled']),
   })));
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

@@ -6,7 +6,33 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Arch, MacPackager, Packager, WinPackager } from 'electron-builder';
+import { getWindowsInstallationDirName } from 'app-builder-lib/out/targets/targetUtil.js';
 import { generateLicenses } from './licenses.mjs';
+
+test('builder keeps the NSIS install identity and expands the renamed artifacts', async () => {
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  const { nsis, portable } = packager.config;
+  const win = new WinPackager(packager);
+  const mac = new MacPackager(packager);
+  const prefix = 'OpenDesign-TV-' + mac.appInfo.version;
+  assert.equal(packager.metadata.productName, 'OpenDesign TV');
+  assert.equal(mac.appInfo.productFilename, 'OpenDesign TV');
+  assert.equal(win.appInfo.productName, 'OpenDesign TV');
+  assert.equal(win.appInfo.id, 'io.opentv.desktop');
+  assert.equal(win.appInfo.productFilename, 'OpenTV');
+  assert.equal(getWindowsInstallationDirName(win.appInfo, true), 'OpenTV');
+  assert.equal(nsis.shortcutName, 'OpenDesign TV');
+  assert.equal(nsis.uninstallDisplayName, 'OpenDesign TV');
+  assert.equal(win.expandArtifactNamePattern(nsis, 'exe', Arch.x64), prefix + '-win-x64-setup.exe');
+  assert.equal(win.expandArtifactNamePattern(portable, 'exe', Arch.x64), prefix + '-win-x64-portable.exe');
+  for (const arch of ['arm64', 'x64']) {
+    for (const ext of ['dmg', 'zip']) {
+      assert.equal(mac.expandArtifactNamePattern({}, ext, Arch[arch]), prefix + '-mac-' + arch + '.' + ext);
+    }
+  }
+});
 
 test('desktop notices cover both production locks and embedded license texts', () => {
   const text = generateLicenses(path.resolve(import.meta.dirname, '..'));
@@ -97,11 +123,12 @@ echo corrupt > "$2"
 test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated sidecar',
   { skip: process.platform === 'win32' }, async t => {
     const root = await fixture(t, 'smoke-pi.cjs');
-    const app = path.join(root, 'OpenTV.app');
+    await copyFile(path.join(import.meta.dirname, '../package.json'), path.join(root, 'package.json'));
+    const app = path.join(root, 'OpenDesign TV.app');
     const contents = path.join(app, 'Contents');
-    const helper = path.join(contents, 'Frameworks', 'OpenTV Helper.app', 'Contents', 'MacOS');
+    const helper = path.join(contents, 'Frameworks', 'OpenDesign TV Helper.app', 'Contents', 'MacOS');
     await mkdir(helper, { recursive: true });
-    await symlink(process.execPath, path.join(helper, 'OpenTV Helper'));
+    await symlink(process.execPath, path.join(helper, 'OpenDesign TV Helper'));
     const server = path.join(contents, 'Resources', 'app-server');
     await mkdir(path.join(server, 'server', 'agents'), { recursive: true });
     await mkdir(path.join(server, 'mcp'));

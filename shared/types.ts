@@ -38,7 +38,7 @@ export type NodeType =
   | 'audio'
   | 'stage3d';
 
-export type NodeStatus = 'idle' | 'queued' | 'running' | 'completed' | 'error';
+export type NodeStatus = 'idle' | 'waiting' | 'queued' | 'running' | 'completed' | 'error';
 
 export type ModelModality = 'text' | 'image' | 'video' | 'audio';
 
@@ -94,6 +94,11 @@ export interface TakeUsage {
 
 export interface VideoOrder {
   id: string;
+  /** Each item in a batch has its own order but shares the execution receipt. */
+  jobId?: string;
+  /** Server-only receipt. Always rebuild the authenticated request from the current account. */
+  taskUrl?: string;
+  waitTimedOut?: boolean;
   taskId: string;
   workspaceId?: string;
   accountHash: string;
@@ -1041,7 +1046,7 @@ export interface WorkflowJob {
   nodeId?: string;
   kind: 'node' | 'workflow' | 'stitch' | 'director' | 'extract-entities' | 'export' | 'import' | 'template-project' | 'template-canvas' | 'asset-copy' | 'asset-upload' | 'sculta-build' | 'sculta-render' | 'agent-compact' | 'agent-message';
   cancellable?: boolean;
-  status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled';
+  status: 'queued' | 'running' | 'waiting' | 'completed' | 'error' | 'cancelled';
   progress: number;
   message?: string;
   startedAt: string;

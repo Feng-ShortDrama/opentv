@@ -15,6 +15,7 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+import { ProjectStore } from '../server/projects/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
@@ -223,6 +224,7 @@ async function createTv104Fixture(t: TestContext) {
     beforeChatResponse?: () => Promise<void>;
     mediaStatus: number;
     running?: boolean;
+    onVideoPoll?: () => 'queued' | 'running' | undefined;
     terminalStatus?: 'failed' | 'expired' | 'cancelled';
     videoCost?: number | string | null;
     rejectSubmit?: boolean;
@@ -402,6 +404,12 @@ async function createTv104Fixture(t: TestContext) {
       return json({ error: 'access_denied' }, 403);
     }
 
+    if (req.method === 'POST' && url === '/api/v1/media/uploads') {
+      return json({ asset_id: 'first-frame', upload_url: apiUrl + '/first-frame' });
+    }
+    if (req.method === 'PUT' && url === '/first-frame') return json({});
+    if (req.method === 'POST' && url === '/api/v1/media/uploads/first-frame/commit') return json({});
+
     if (req.method === 'POST' && url === '/api/v1/media/videos/tasks') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
@@ -429,7 +437,8 @@ async function createTv104Fixture(t: TestContext) {
       if (state.videoCost !== undefined && wsHeader !== 'ws_plus') return json({}, 403);
       state.videoReads.push(url);
       if (state.terminalStatus) return json({ status: state.terminalStatus });
-      if (state.running) return json({ status: 'running' });
+      const status = state.onVideoPoll?.();
+      if (status || state.running) return json({ status: status ?? 'running' });
       return json({ status: 'succeeded', actual_cost_usd: state.videoCost === null ? undefined : state.videoCost ?? 0.18 });
     }
 
@@ -2370,8 +2379,9 @@ async function videoOrderFixture(t: TestContext) {
       aspectRatio: '16:9', resolution: '480p', durationSec: 4 },
   });
   const base = `${url}/api/projects/${project.id}`;
-  const post = (path: string) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const run = (wait = true) => post(`${base}/canvases/${canvas.id}/nodes/video/run${wait ? '?wait=1' : ''}`);
+  const post = (path: string, body = '{}') => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  const run = (wait = true, confirmedVideoOrderId?: string) => post(
+    `${base}/canvases/${canvas.id}/nodes/video/run${wait ? '?wait=1' : ''}`, JSON.stringify({ confirmedVideoOrderId }));
   const runWorkflow = async () => fetch(`${base}/canvases/${canvas.id}/run?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json',
       'X-OpenTV-Account-Scope': (await studio.providers.getAccountStatus()).accountScope! },
@@ -2385,6 +2395,168 @@ async function videoOrderFixture(t: TestContext) {
   const pageUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
   return { studio, runtime, run, runWorkflow, read, takes, usage, recover, cancel, state, pageUrl };
 }
+
+// Advance only after the mock gateway received a poll. The real provider still
+// submits, persists, reads the response and reaches its normal deadline check.
+function timeoutNextVideo(
+  t: TestContext, state: { onVideoPoll?: () => 'queued' | 'running' | undefined }, task = 1, status: 'queued' | 'running' = 'running',
+) {
+  const now = Date.now;
+  let count = 0;
+  state.onVideoPoll = () => {
+    if (++count !== task) return;
+    state.onVideoPoll = undefined;
+    t.mock.method(Date, 'now', () => now() + (status === 'queued' ? 10 : 30) * 60_000);
+    return status;
+  };
+}
+
+test('OPEND-7403: accepted video survives a local timeout, restart, workspace switch and recovery', async t => {
+  const { studio, state, run, read, takes, usage } = await videoOrderFixture(t);
+  const { id, activeCanvasId } = await read();
+  const frame = await studio.store.saveAssetBuffer(id, { filename: 'frame.png', buffer: VALID_PNG_BUFFER });
+  await studio.store.addNode(id, activeCanvasId, {
+    id: 'frame', type: 'image', data: { label: 'Frame', status: 'completed', outputAssets: [frame] },
+  });
+  await studio.store.connectNodes(id, activeCanvasId, { source: 'frame', target: 'video', targetHandle: 'first_frame' });
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: {
+    model: 'opendesign:magi-2', mode: 'image-to-video', resolution: '1080p', durationSec: 5,
+  } });
+  timeoutNextVideo(t, state, 1, 'queued');
+  const { jobId } = await (await run(false)).json();
+  await t.waitFor(async () => assert.ok((await read()).videoOrders?.length), { timeout: 10000 });
+  const accepted = (await read()).videoOrders![0];
+  assert.equal(accepted.taskId, 'vid-task-1');
+  assert.deepEqual([accepted.take.modelId, accepted.take.resolution, accepted.take.durationSec], ['opendesign:magi-2', '1080p', 5]);
+  assert.match(accepted.taskUrl!, /\/api\/v1\/media\/videos\/tasks\/vid-task-1$/);
+  assert.equal(accepted.status, 'pending');
+  assert.equal(accepted.waitTimedOut, undefined);
+  await t.waitFor(() => assert.ok(studio.executor.getJob(jobId)?.finishedAt), { timeout: 10000 });
+  const job = studio.executor.getJob(jobId)!;
+  assert.equal(job.status, 'waiting');
+  assert.equal(job.error, undefined);
+  assert.equal(job.videoTask?.taskId, accepted.taskId);
+  const deps = createDefaultMcpDeps({ projectsRoot: studio.store.projectsRoot, configPath: studio.providers.configPath });
+  const listed = await callOpenTvMcpTool('opentv_list_jobs', { projectId: id, status: 'waiting' }, { ...deps, executor: studio.executor });
+  assert.equal(listed.structuredContent!.totalCount, 1);
+  assert.match(job.message!, /timed out.*vid-task-1.*charges.*等待超时/);
+  assert.equal(studio.executor.cancelJob(jobId), false);
+  const store = new ProjectStore(studio.store.projectsRoot);
+  const persisted = (await store.getProject(id)).videoOrders![0];
+  assert.deepEqual(persisted, { ...accepted, waitTimedOut: true });
+  assert.equal((await store.getCanvas(id, activeCanvasId)).nodes[0].data.status, 'waiting');
+  assert.equal((await usage()).totalGenerations, 0);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  assert.equal((await run()).ok, false);
+  assert.equal(state.videoSubmissions.length, 1);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  state.running = true;
+  const pending = await run();
+  assert.equal((await pending.json()).code, 'video_pending');
+  assert.equal((await takes()).length, 0);
+  state.running = false;
+  state.contentStatus = 503;
+  assert.equal((await run()).ok, false);
+  assert.equal((await read()).videoOrders![0].status, 'succeeded');
+  state.contentStatus = undefined;
+  assert.equal((await run()).ok, true);
+  assert.equal((await read()).videoOrders![0].status, 'saved');
+  assert.deepEqual((await takes()).map(take => take.id), [accepted.take.id]);
+  assert.match(await (await run()).text(), /Confirm a new order/);
+  assert.equal((await usage()).settledCostUsd, 1);
+  assert.equal((await read()).totalCostUsd, 1);
+  assert.equal(state.videoSubmissions.length, 1);
+});
+
+test('OPEND-7403: built-in Agent retries read the same cloud task until it succeeds', async t => {
+  const { studio, project, canvas, state, run, pending, approve } = await chargeFixture(t);
+  timeoutNextVideo(t, state);
+  state.scriptedToolCall = () => {
+    state.running = state.chatRequests.length === 2;
+    return state.chatRequests.length <= 4
+      ? { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } }
+      : { kind: 'text', text: 'done' };
+  };
+  const turn = run();
+  await approve((await pending(turn)).id, 'session');
+  await turn;
+  const order = (await studio.store.getProject(project.id)).videoOrders![0];
+  assert.equal(state.videoSubmissions.length, 1);
+  const url = '/api/v1/media/videos/tasks/vid-task-1';
+  assert.deepEqual(state.videoReads, [url, url, url, url + '/content']);
+  assert.equal(order.status, 'saved');
+  assert.equal((await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory?.length, 1);
+});
+
+test('OPEND-7403: terminal failure on recheck requires explicit confirmation for a new order', async t => {
+  const { studio, state, read, run, takes } = await videoOrderFixture(t);
+  timeoutNextVideo(t, state);
+  const { id, activeCanvasId } = await read();
+  const guarded = () => studio.executor.runWorkflow(id, activeCanvasId, {
+    guarded: true, nodeIds: ['video'], idempotencyKey: 'guarded-workflow',
+  });
+  await assert.rejects(guarded(), /timed out.*vid-task-1/);
+  // Workflow preflight must not require valid inputs to check a paid order.
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { prompt: '' } });
+  state.terminalStatus = 'failed';
+  await assert.rejects(guarded(), /vid-task-1 failed/);
+  const order = (await read()).videoOrders![0];
+  assert.equal(order.status, 'failed');
+  assert.equal((await studio.store.getCanvas(id, activeCanvasId)).nodes[0].data.status, 'error');
+  assert.equal((await read()).totalCostUsd, 0);
+  assert.equal((await takes()).length, 0);
+  state.terminalStatus = undefined;
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { prompt: 'waves' } });
+  await assert.rejects(guarded(), /Confirm a new order/);
+  assert.match(await (await run()).text(), /Confirm a new order/);
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal((await run(true, order.id)).ok, true);
+  assert.equal(state.videoSubmissions.length, 2);
+  assert.equal((await takes()).length, 1);
+});
+
+test('OPEND-7403: batch retries recover the interrupted item without buying the rest', async t => {
+  const { studio, read, state, takes, usage } = await videoOrderFixture(t);
+  const { id, activeCanvasId } = await read();
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { batchCount: 3 } });
+  const guarded = (idempotencyKey: string) => studio.executor.runNode(id, activeCanvasId, 'video', { guarded: true, idempotencyKey });
+  timeoutNextVideo(t, state, 2);
+  await assert.rejects(guarded('original'), /timed out.*vid-task-2/);
+  const orders = (await read()).videoOrders!;
+  assert.deepEqual(orders.map(o => o.status), ['saved', 'pending']);
+  assert.equal((await takes()).length, 1);
+  await studio.store.updateNode(id, activeCanvasId, 'video', {
+    data: { prompt: '', model: 'opendesign:missing-from-catalog' },
+  });
+  await guarded('retry');
+  assert.equal((await takes())[1].prompt, 'waves');
+  assert.equal((await takes())[1].modelId, 'opendesign:happywan');
+  await studio.store.updateNode(id, activeCanvasId, 'video', { data: { prompt: 'waves', model: 'opendesign:happywan' } });
+  await assert.rejects(guarded('original'), /already completed/);
+  await assert.rejects(guarded('retry'), /already completed/);
+  assert.deepEqual((await takes()).map(take => take.id), orders.map(o => o.take.id));
+  assert.equal(state.videoSubmissions.length, 2);
+  assert.equal((await usage()).totalGenerations, 2);
+  assert.equal((await usage()).settledCostUsd, 2);
+});
+
+test('OPEND-7403: reopen the canvas and recover the timed out video on its node', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, run, state, pageUrl, takes } = await videoOrderFixture(t);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  timeoutNextVideo(t, state);
+  assert.equal((await run()).status, 409);
+  const page = await browser.newPage();
+  await page.goto(pageUrl);
+  const selector = '[data-testid="check-video-task"]';
+  await page.waitForSelector(selector, { visible: true });
+  assert.match(await page.evaluate(() => document.body.innerText), /(?:等待超时|timed out)[\s\S]*vid-task-1/);
+  await page.click(selector);
+  await page.waitForSelector(selector, { hidden: true });
+  assert.equal((await takes()).length, 1);
+  assert.equal(state.videoSubmissions.length, 1);
+});
 
 test('OPEND-7143: distinguish settled, estimated and zero-cost videos through the gateway', async t => {
   const { run, usage, state } = await videoOrderFixture(t);

@@ -829,7 +829,7 @@ async function setupMcpHostUnlocked(
   if (!dryRun && !force && isMacAppTranslocated({ platform, execPath, repoRoot, env })) {
     throw new McpSetupError(
       'MCP_APP_TRANSLOCATED',
-      'OpenDesign TV is running from a temporary macOS App Translocation folder. Move OpenTV.app to /Applications and relaunch before connecting local Agents.',
+      'OpenDesign TV is running from a temporary macOS App Translocation folder. Move OpenDesign TV.app to /Applications and relaunch before connecting local Agents.',
       409,
     );
   }
@@ -1197,6 +1197,18 @@ interface ParsedHostEntry {
   transport?: 'stdio' | 'http';
   command?: string;
   url?: string;
+}
+
+// Startup repair requires the actual generated stdio argument. A path in a
+// comment, environment value or unrelated command is not proof of ownership.
+function usesManagedLauncher(entry: ParsedHostEntry, launcher: string): boolean {
+  if (typeof entry.raw === 'string') {
+    const args = /^\s*args\s*=\s*\[\s*("(?:\\.|[^"\\])*"|'[^']*')\s*,?\s*\]/m.exec(entry.raw);
+    return Boolean(args && extractTomlStringValues(args[1])[0] === launcher);
+  }
+  const raw = entry.raw as { command?: unknown; args?: unknown };
+  const args = Array.isArray(raw.command) ? raw.command.slice(1) : raw.args;
+  return Array.isArray(args) && args.length === 1 && args[0] === launcher;
 }
 
 function parseCodexTomlField(section: string, key: string): string | undefined {
@@ -1692,7 +1704,10 @@ export async function syncInstalledMcpHosts(options: {
     quickState?.hosts && typeof quickState.hosts === 'object' && !Array.isArray(quickState.hosts)
       ? Object.keys(quickState.hosts)
       : [];
-  if (quickHosts.length === 0) {
+  // Cursor deep links can prepare the shared launcher without registering
+  // a host. Only consider an existing installer-owned launcher in that case.
+  if (quickState?.managedBy !== OPENTV_INSTALLER_OWNER ||
+      (quickHosts.length === 0 && !existsSync(path.join(home, 'run-mcp.mjs')))) {
     return {
       synced: false,
       reason: 'no_installed_hosts',
@@ -1754,7 +1769,13 @@ async function syncInstalledMcpHostsUnlocked(options: {
       ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
       : {};
   const hostEntries = Object.entries(hostsMap);
-  if (hostEntries.length === 0) {
+  const currentLauncher = existsSync(launcherPath)
+    ? await readFile(launcherPath, 'utf8').catch(() => '')
+    : '';
+  const launcherOnly = hostEntries.length === 0 && rawState?.launcherPath === launcherPath &&
+    typeof rawState.repoRoot === 'string' && typeof rawState.projectsDir === 'string' &&
+    currentLauncher === buildManagedLauncherSource({ repoRoot: rawState.repoRoot, projectsDir: rawState.projectsDir });
+  if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !launcherOnly)) {
     return {
       synced: false,
       reason: 'no_installed_hosts',
@@ -1766,9 +1787,6 @@ async function syncInstalledMcpHostsUnlocked(options: {
   }
 
   const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
-  const currentLauncher = existsSync(launcherPath)
-    ? await readFile(launcherPath, 'utf8').catch(() => '')
-    : '';
   let launcherUpdated = false;
   if (currentLauncher !== expectedLauncher) {
     await writeTextAtomic(launcherPath, expectedLauncher);
@@ -1841,20 +1859,19 @@ async function syncInstalledMcpHostsUnlocked(options: {
     const configFile = path.resolve(record.configFile ?? defaultHostConfigPath(host, env, platform));
     const existing = await readExistingHostEntry(host, configFile);
     if (!existing.present || existing.transport !== 'stdio') continue;
-    if (!isOwnedEntry(existing.raw, record, launcherPath, record.endpoint ?? defaultEndpoint, repoRoot)) {
-      continue;
-    }
-    const staleCommand = Boolean(
-      existing.command &&
-        path.isAbsolute(existing.command) &&
-        !existsSync(existing.command) &&
-        existing.command !== nodeRuntime.command,
-    );
+    if (!existing.command || !record.launcherPath || !usesManagedLauncher(existing, record.launcherPath)) continue;
+    const staleCommand = path.isAbsolute(existing.command) && !existsSync(existing.command) &&
+      existing.command !== nodeRuntime.command;
     const staleElectronMain =
       isMacMainAppElectronBinary(existing.command, platform) &&
       existing.command !== nodeRuntime.command;
-    const staleLauncherRef = !entryReferencesPath(existing.raw, launcherPath);
-    if (!staleCommand && !staleElectronMain && !staleLauncherRef) continue;
+    // Finder can leave both bundles installed. The old Helper still exists in
+    // that case, but must not run the new sidecar. Use the runtime from the
+    // running bundle even when Squirrel retained its original outer name.
+    const oldHelper = platform === 'darwin' && repoRoot.endsWith('.app/Contents/Resources/app-server') &&
+      existing.command.endsWith('.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper') &&
+      existing.command !== nodeRuntime.command;
+    if (!staleCommand && !staleElectronMain && !oldHelper && record.launcherPath === launcherPath) continue;
 
     try {
       await setupMcpHostUnlocked(

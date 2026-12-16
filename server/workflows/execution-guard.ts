@@ -136,12 +136,20 @@ export class ExecutionReceipt {
     if (await this.pendingJob() === prior) await this.release();
   }
 
-  async check() {
+  async check(recoveringJobId?: string) {
     const pending = await this.pendingJob();
-    if (pending) {
+    if (pending && pending !== recoveringJobId) {
       throw new Error(`Job ${pending} is running or its result is unknown. Check job and provider status. Do not retry automatically. After verification, regenerate manually in Studio.`);
     }
     await this.checkCompleted();
+  }
+
+  // A later turn may have recovered an earlier turn's order. Remember both
+  // logical operations without claiming or removing another pending receipt.
+  async rememberRecovery(jobId: string) {
+    if (!this.completed) return;
+    await mkdir(path.dirname(this.completed), { recursive: true });
+    await writeFile(this.completed, jobId, { mode: 0o600 });
   }
 
   private async checkCompleted() {

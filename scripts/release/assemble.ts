@@ -37,7 +37,7 @@ type Options = { tag: string; prerelease: boolean; dryRun: boolean };
 export async function assemble(source: string, output: string, { tag, prerelease, dryRun }: Options) {
   const version = versionOf(tag);
   if (!prerelease && version.includes('-')) throw new Error('Prerelease versions require the test channel');
-  const prefix = `OpenTV-${version}-`;
+  const prefix = `OpenDesign-TV-${version}-`;
   // Keep the two latest-mac.yml files in their respective artifact directories until verified.
   const mac = new Map<string, Awaited<ReturnType<typeof checkUpdate>>>();
   const assets = new Map<string, string>();

@@ -626,8 +626,8 @@ export function McpView() {
         setSyncNotice({
           ok: false,
           message: isZh
-            ? '请先将 OpenDesign TV（OpenTV.app）移至「应用程序」并重新打开，再重试同步。'
-            : 'Move OpenDesign TV (OpenTV.app) to /Applications and relaunch before syncing.',
+            ? '请先将 OpenDesign TV.app移至「应用程序」并重新打开，再重试同步。'
+            : 'Move OpenDesign TV.app to /Applications and relaunch before syncing.',
         });
       } else if (s.synced) {
         setSyncNotice({
@@ -776,8 +776,8 @@ export function McpView() {
           }
           description={
             isZh
-              ? '请先将 OpenDesign TV（OpenTV.app）拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
-              : 'Move OpenDesign TV (OpenTV.app) to /Applications and relaunch before connecting local Agents.'
+              ? '请先将 OpenDesign TV.app拖入「应用程序 (/Applications)」并重新打开，再连接本地 Agent。'
+              : 'Move OpenDesign TV.app to /Applications and relaunch before connecting local Agents.'
           }
         />
       )}
